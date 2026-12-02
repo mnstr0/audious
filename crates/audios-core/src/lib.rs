@@ -1,0 +1,17 @@
+//! `audios-core`: decoding and playback engine for the `audios` player.
+
+pub mod codecs;
+pub mod decode;
+pub mod engine;
+pub mod error;
+#[cfg(target_os = "linux")]
+pub mod exclusive;
+pub mod format;
+pub mod output;
+pub mod resample;
+
+pub use decode::{Decoder, TrackInfo};
+pub use engine::{Command, Event, ExclusiveInfo, Player, PlayerConfig, PlayingIndex};
+pub use error::{Error, Result};
+pub use format::StreamSpec;
+pub use output::OutputFormat;

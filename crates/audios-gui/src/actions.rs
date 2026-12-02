@@ -1,0 +1,106 @@
+//! Actions (everything the keyboard, menus and command palette can do) and default keys.
+
+use gpui_kit::{App, KeyBinding, actions};
+
+actions!(
+	audios,
+	[
+		PlayPause,
+		Stop,
+		NextTrack,
+		PreviousTrack,
+		SeekForward,
+		SeekBackward,
+		VolumeUp,
+		VolumeDown,
+		ToggleMute,
+		NewPlaylist,
+		ClosePlaylist,
+		RenamePlaylist,
+		NextPlaylist,
+		PreviousPlaylist,
+		ToggleLibrary,
+		ToggleNowPlaying,
+		CommandPalette,
+		FindTrack,
+		RescanLibrary,
+		ScrollToPlaying,
+		PlaySelected,
+		RemoveSelected,
+		SelectAll,
+		MoveSelectionUp,
+		MoveSelectionDown,
+		SelectUp,
+		SelectDown,
+		OpenFiles,
+		ToggleExclusive,
+		ChooseExclusiveCard,
+		/// Rebuild the audio engine from the current output settings (internal).
+		ApplyOutputSettings,
+		Quit,
+	]
+);
+
+/// The workspace key context. Shortcuts that would clash with typing are disabled while a
+/// text input has focus.
+pub const CONTEXT: &str = "Workspace";
+const NOT_TYPING: &str = "Workspace && !Input";
+
+pub fn bind_keys(cx: &mut App) {
+	cx.bind_keys([
+		KeyBinding::new("space", PlayPause, Some(NOT_TYPING)),
+		KeyBinding::new("ctrl-.", Stop, Some(CONTEXT)),
+		KeyBinding::new("ctrl-right", NextTrack, Some(NOT_TYPING)),
+		KeyBinding::new("ctrl-left", PreviousTrack, Some(NOT_TYPING)),
+		KeyBinding::new("right", SeekForward, Some(NOT_TYPING)),
+		KeyBinding::new("left", SeekBackward, Some(NOT_TYPING)),
+		KeyBinding::new("ctrl-up", VolumeUp, Some(NOT_TYPING)),
+		KeyBinding::new("ctrl-down", VolumeDown, Some(NOT_TYPING)),
+		KeyBinding::new("m", ToggleMute, Some(NOT_TYPING)),
+		KeyBinding::new("ctrl-t", NewPlaylist, Some(CONTEXT)),
+		KeyBinding::new("ctrl-w", ClosePlaylist, Some(CONTEXT)),
+		KeyBinding::new("f2", RenamePlaylist, Some(CONTEXT)),
+		KeyBinding::new("ctrl-pagedown", NextPlaylist, Some(CONTEXT)),
+		KeyBinding::new("ctrl-pageup", PreviousPlaylist, Some(CONTEXT)),
+		KeyBinding::new("ctrl-b", ToggleLibrary, Some(CONTEXT)),
+		KeyBinding::new("ctrl-alt-b", ToggleNowPlaying, Some(CONTEXT)),
+		KeyBinding::new("ctrl-shift-p", CommandPalette, Some(CONTEXT)),
+		KeyBinding::new("ctrl-p", FindTrack, Some(CONTEXT)),
+		KeyBinding::new("ctrl-j", ScrollToPlaying, Some(CONTEXT)),
+		KeyBinding::new("enter", PlaySelected, Some(NOT_TYPING)),
+		KeyBinding::new("delete", RemoveSelected, Some(NOT_TYPING)),
+		KeyBinding::new("ctrl-a", SelectAll, Some(NOT_TYPING)),
+		KeyBinding::new("alt-up", MoveSelectionUp, Some(NOT_TYPING)),
+		KeyBinding::new("alt-down", MoveSelectionDown, Some(NOT_TYPING)),
+		KeyBinding::new("up", SelectUp, Some(NOT_TYPING)),
+		KeyBinding::new("down", SelectDown, Some(NOT_TYPING)),
+		KeyBinding::new("ctrl-o", OpenFiles, Some(CONTEXT)),
+		KeyBinding::new("ctrl-q", Quit, None),
+	]);
+}
+
+/// Entries for the command palette: label and the action it runs.
+pub fn palette_commands() -> Vec<(&'static str, Box<dyn gpui_kit::Action>)> {
+	vec![
+		("Play / Pause", Box::new(PlayPause)),
+		("Stop", Box::new(Stop)),
+		("Next Track", Box::new(NextTrack)),
+		("Previous Track", Box::new(PreviousTrack)),
+		("Find Track…", Box::new(FindTrack)),
+		("Open Files…", Box::new(OpenFiles)),
+		("Toggle Exclusive Output", Box::new(ToggleExclusive)),
+		("Choose Exclusive Output Device…", Box::new(ChooseExclusiveCard)),
+		("Scroll to Playing Track", Box::new(ScrollToPlaying)),
+		("New Playlist", Box::new(NewPlaylist)),
+		("Rename Playlist…", Box::new(RenamePlaylist)),
+		("Close Playlist", Box::new(ClosePlaylist)),
+		("Next Playlist", Box::new(NextPlaylist)),
+		("Previous Playlist", Box::new(PreviousPlaylist)),
+		("Remove Selected Tracks", Box::new(RemoveSelected)),
+		("Toggle Library Panel", Box::new(ToggleLibrary)),
+		("Toggle Now Playing Panel", Box::new(ToggleNowPlaying)),
+		("Toggle Mute", Box::new(ToggleMute)),
+		("Rescan Library", Box::new(RescanLibrary)),
+		("Quit", Box::new(Quit)),
+	]
+}

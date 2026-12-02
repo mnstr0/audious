@@ -1,0 +1,983 @@
+//! The playback engine: a dedicated thread that decodes, converts and feeds the output.
+//!
+//! ```text
+//!  Player (any thread) --Command--> engine thread --f32 ring buffer--> cpal RT callback
+//!                      <--Event---
+//! ```
+
+use std::collections::VecDeque;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+use crossbeam_channel::{Receiver, RecvTimeoutError, Sender};
+
+use crate::decode::{Decoder, TrackInfo};
+use crate::error::{Error, Result};
+use crate::format::{StreamSpec, remap_channels};
+use crate::output::{self, Output, OutputFormat, Shared};
+use crate::resample::Resampler;
+
+/// Requests sent to the engine.
+#[derive(Debug, Clone)]
+pub enum Command {
+	/// Append files to the queue. Starts playback if the engine is idle.
+	Enqueue(Vec<PathBuf>),
+	/// Replace the queue and start playing entry `start`, optionally at `position`.
+	SetQueue {
+		paths: Vec<PathBuf>,
+		start: usize,
+		position: Option<Duration>,
+	},
+	/// The queue was edited (reordered, items added or removed) while playing. Swaps in the new
+	/// queue without interrupting the current track. `playing` says where that track is now.
+	UpdateQueue {
+		paths: Vec<PathBuf>,
+		playing: PlayingIndex,
+	},
+	Play,
+	Pause,
+	TogglePause,
+	/// Stop playback and release the audio device. The queue is kept.
+	Stop,
+	Next,
+	/// Restart the current track, or go to the previous one if near the start.
+	Previous,
+	/// Seek within the current track.
+	Seek(Duration),
+	/// Linear gain in `0.0..=1.0`. Anything other than 1.0 disables bit-perfect output.
+	SetVolume(f32),
+}
+
+/// Where the currently playing track is in an updated queue (see [`Command::UpdateQueue`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PlayingIndex {
+	/// The playing track is now at this index.
+	At(usize),
+	/// The playing track was removed. It plays to the end, then playback continues at `next`
+	/// (normally the track that followed it).
+	Removed { next: usize },
+}
+
+/// Notifications from the engine.
+#[derive(Debug, Clone)]
+pub enum Event {
+	/// A track became audible.
+	TrackStarted {
+		index: usize,
+		info: Box<TrackInfo>,
+		output: OutputFormat,
+		/// `Some((from, to))` if the engine is resampling.
+		resampling: Option<(u32, u32)>,
+	},
+	Position {
+		position: Duration,
+		duration: Option<Duration>,
+		/// Buffer underruns since the output was opened.
+		underruns: u64,
+	},
+	Paused(bool),
+	Stopped,
+	/// Every queued track has finished playing.
+	QueueFinished,
+	Error {
+		path: Option<PathBuf>,
+		message: String,
+	},
+}
+
+#[derive(Debug, Clone)]
+pub struct PlayerConfig {
+	/// Output device selector (see [`output::find_device`]). `None` = system default.
+	pub device: Option<String>,
+	pub volume: f32,
+	/// Ring buffer length in milliseconds.
+	pub buffer_ms: u32,
+	/// Play exclusively to this ALSA card (index, id or name substring), bypassing the sound
+	/// server. Overrides `device`. Linux only.
+	pub exclusive: Option<String>,
+	/// How often [`Event::Position`] is sent while playing.
+	pub position_interval: Duration,
+}
+
+impl Default for PlayerConfig {
+	fn default() -> Self {
+		Self {
+			device: None,
+			volume: 1.0,
+			buffer_ms: 500,
+			exclusive: None,
+			position_interval: Duration::from_millis(100),
+		}
+	}
+}
+
+/// Handle to the engine thread. Dropping it shuts the engine down.
+pub struct Player {
+	commands: Option<Sender<Command>>,
+	events: Receiver<Event>,
+	thread: Option<JoinHandle<()>>,
+	exclusive: Option<ExclusiveInfo>,
+	/// Keeps the sound server off the card. Declared after `thread` and dropped after the engine
+	/// has closed its stream (see `Drop`), so the server only gets the card back once we're done.
+	#[cfg(target_os = "linux")]
+	_release: Option<crate::exclusive::PipewireRelease>,
+}
+
+/// Details of an exclusive-mode session.
+#[derive(Debug, Clone)]
+pub struct ExclusiveInfo {
+	/// Human-readable card description.
+	pub card: String,
+	/// What was done to free the card from the sound server, in words. `None` if nothing
+	/// needed doing.
+	pub released: Option<String>,
+}
+
+impl Player {
+	pub fn new(mut config: PlayerConfig) -> Result<Self> {
+		let (cmd_tx, cmd_rx) = crossbeam_channel::unbounded();
+		let (evt_tx, evt_rx) = crossbeam_channel::unbounded();
+
+		#[cfg(target_os = "linux")]
+		let (exclusive, release) = match config.exclusive.as_deref() {
+			Some(sel) => {
+				let card = crate::exclusive::resolve_card(sel)?;
+				let release = crate::exclusive::PipewireRelease::acquire(&card);
+				config.device = Some(card.hw_device_id());
+				let released = release.as_ref().map(|r| match r.method() {
+					crate::exclusive::ReleaseMethod::SinkSuspended { .. } => {
+						"PipeWire sink suspended".to_string()
+					}
+					crate::exclusive::ReleaseMethod::ProfileOff { .. } => {
+						let moved = r
+							.current_default_sink()
+							.map(|s| format!("; other apps moved to {s}"))
+							.unwrap_or_default();
+						format!(
+							"other apps were using it, so its PipeWire profile is off until exit{moved}"
+						)
+					}
+				});
+				let info = ExclusiveInfo {
+					card: card.to_string(),
+					released,
+				};
+				(Some(info), release)
+			}
+			None => (None, None),
+		};
+		#[cfg(not(target_os = "linux"))]
+		let exclusive = match config.exclusive {
+			Some(_) => return Err(Error::Unsupported("exclusive mode is Linux-only".into())),
+			None => None,
+		};
+
+		// Resolve the device up front so a bad selector is reported to the caller.
+		output::find_device(config.device.as_deref())?;
+		let thread = std::thread::Builder::new()
+			.name("audios-engine".into())
+			.spawn(move || {
+				// cpal devices/streams aren't Send on every platform, so they live on this thread.
+				let device = match output::find_device(config.device.as_deref()) {
+					Ok(d) => d,
+					Err(e) => {
+						let _ = evt_tx.send(Event::Error {
+							path: None,
+							message: e.to_string(),
+						});
+						return;
+					}
+				};
+				Engine::new(device, config, evt_tx).run(cmd_rx);
+			})
+			.map_err(|e| Error::Device(format!("failed to spawn engine thread: {e}")))?;
+		Ok(Self {
+			commands: Some(cmd_tx),
+			events: evt_rx,
+			thread: Some(thread),
+			exclusive,
+			#[cfg(target_os = "linux")]
+			_release: release,
+		})
+	}
+
+	/// Set when playing in exclusive mode.
+	pub fn exclusive(&self) -> Option<&ExclusiveInfo> {
+		self.exclusive.as_ref()
+	}
+
+	pub fn send(&self, cmd: Command) -> Result<()> {
+		self.commands
+			.as_ref()
+			.ok_or(Error::EngineGone)?
+			.send(cmd)
+			.map_err(|_| Error::EngineGone)
+	}
+
+	pub fn events(&self) -> &Receiver<Event> {
+		&self.events
+	}
+}
+
+impl Drop for Player {
+	fn drop(&mut self) {
+		// Closing the channel tells the engine to exit.
+		self.commands.take();
+		if let Some(t) = self.thread.take() {
+			let _ = t.join();
+		}
+	}
+}
+
+/// An open output stream plus everything needed to feed it.
+struct Sink {
+	output: Output,
+	producer: rtrb::Producer<f32>,
+	/// The source spec this sink was opened for.
+	source: StreamSpec,
+	resampler: Option<Resampler>,
+}
+
+/// A track instance being decoded. `id` distinguishes instances even when the same file is
+/// queued twice; `index` is its queue position (`None` once removed from the queue).
+struct Decoding {
+	id: u64,
+	index: Option<usize>,
+	dec: Decoder,
+}
+
+/// A point in the output stream where a new track becomes audible.
+struct Boundary {
+	id: u64,
+	frame: u64,
+	index: Option<usize>,
+	info: TrackInfo,
+	base_pos: Duration,
+}
+
+/// The track currently coming out of the speakers.
+struct Audible {
+	id: u64,
+	index: Option<usize>,
+	info: TrackInfo,
+	start_frame: u64,
+	base_pos: Duration,
+}
+
+struct Engine {
+	device: cpal::Device,
+	config: PlayerConfig,
+	shared: Arc<Shared>,
+	events: Sender<Event>,
+
+	queue: Vec<PathBuf>,
+	sink: Option<Sink>,
+	/// The track being decoded. When gapless, this runs ahead of the audible track.
+	decoding: Option<Decoding>,
+	/// Next track opened but needing a different output config; starts once the ring drains.
+	waiting: Option<(usize, Decoder)>,
+	/// Queue index to continue at after the current track, overriding "current + 1". Set when the
+	/// playing track was removed from the queue.
+	follow: Option<usize>,
+	/// Converted samples not yet in the ring buffer.
+	pending: Vec<f32>,
+	pending_off: usize,
+	stage: Vec<f32>,
+	frames_pushed: u64,
+	boundaries: VecDeque<Boundary>,
+	audible: Option<Audible>,
+	next_id: u64,
+	last_position: Instant,
+}
+
+impl Engine {
+	fn new(device: cpal::Device, config: PlayerConfig, events: Sender<Event>) -> Self {
+		Self {
+			device,
+			shared: Arc::new(Shared::new(config.volume)),
+			config,
+			events,
+			queue: Vec::new(),
+			sink: None,
+			decoding: None,
+			waiting: None,
+			follow: None,
+			pending: Vec::new(),
+			pending_off: 0,
+			stage: Vec::new(),
+			frames_pushed: 0,
+			boundaries: VecDeque::new(),
+			audible: None,
+			next_id: 0,
+			last_position: Instant::now(),
+		}
+	}
+
+	fn run(mut self, commands: Receiver<Command>) {
+		loop {
+			let active = self.sink.is_some();
+			let timeout = Duration::from_millis(if active { 5 } else { 200 });
+			match commands.recv_timeout(timeout) {
+				Ok(cmd) => {
+					self.handle(cmd);
+					while let Ok(cmd) = commands.try_recv() {
+						self.handle(cmd);
+					}
+				}
+				Err(RecvTimeoutError::Timeout) => {}
+				Err(RecvTimeoutError::Disconnected) => break,
+			}
+			self.pump();
+			self.tick();
+		}
+	}
+
+	fn emit(&self, event: Event) {
+		let _ = self.events.send(event);
+	}
+
+	fn emit_error(&self, path: Option<PathBuf>, err: impl std::fmt::Display) {
+		self.emit(Event::Error {
+			path,
+			message: err.to_string(),
+		});
+	}
+
+	fn handle(&mut self, cmd: Command) {
+		match cmd {
+			Command::Enqueue(paths) => {
+				let first_new = self.queue.len();
+				self.queue.extend(paths);
+				if first_new == self.queue.len() {
+					return;
+				}
+				if self.is_idle() {
+					self.play_from(first_new, None);
+				} else {
+					// The last track may already be fully decoded; line up the new ones.
+					self.prepare_next();
+				}
+			}
+			Command::SetQueue {
+				paths,
+				start,
+				position,
+			} => {
+				self.queue = paths;
+				self.play_from(start, position);
+			}
+			Command::UpdateQueue { paths, playing } => self.update_queue(paths, playing),
+			Command::Play => {
+				if self.is_idle() && !self.queue.is_empty() {
+					self.play_from(0, None);
+				}
+				self.set_paused(false);
+			}
+			Command::Pause => self.set_paused(true),
+			Command::TogglePause => {
+				let paused = self.shared.paused.load(Ordering::Relaxed);
+				self.set_paused(!paused);
+			}
+			Command::Stop => {
+				self.stop();
+				self.emit(Event::Stopped);
+			}
+			Command::Next => {
+				if let Some(next) = self.next_index() {
+					self.play_from(next, None);
+				}
+			}
+			Command::Previous => {
+				if self.current_id().is_none() {
+					return;
+				}
+				if self.position().is_some_and(|p| p > Duration::from_secs(3)) {
+					self.restart_current_at(Duration::ZERO);
+				} else if let Some(idx) = self.current_index() {
+					self.play_from(idx.saturating_sub(1), None);
+				} else if let Some(next) = self.next_index() {
+					// The playing track was removed: go to the one before where it was.
+					self.play_from(next.saturating_sub(1), None);
+				}
+			}
+			Command::Seek(pos) => self.seek(pos),
+			Command::SetVolume(v) => {
+				let v = v.clamp(0.0, 1.0);
+				self.shared.volume.store(v.to_bits(), Ordering::Relaxed);
+			}
+		}
+	}
+
+	fn set_paused(&mut self, paused: bool) {
+		let was = self.shared.paused.swap(paused, Ordering::Relaxed);
+		if was != paused {
+			self.emit(Event::Paused(paused));
+		}
+	}
+
+	fn is_idle(&self) -> bool {
+		self.decoding.is_none() && self.waiting.is_none() && self.audible.is_none()
+	}
+
+	/// The track the listener perceives as current: the audible one, or the one being decoded
+	/// before it becomes audible (at startup).
+	fn current_id(&self) -> Option<u64> {
+		self.audible
+			.as_ref()
+			.map(|a| a.id)
+			.or(self.decoding.as_ref().map(|d| d.id))
+	}
+
+	fn current_index(&self) -> Option<usize> {
+		match &self.audible {
+			Some(a) => a.index,
+			None => self.decoding.as_ref().and_then(|d| d.index),
+		}
+	}
+
+	fn current_path(&self) -> Option<PathBuf> {
+		match &self.audible {
+			Some(a) => Some(a.info.path.clone()),
+			None => self.decoding.as_ref().map(|d| d.dec.info().path.clone()),
+		}
+	}
+
+	/// The track that follows the current one, if any.
+	fn next_index(&self) -> Option<usize> {
+		let current = self.current_id()?;
+		if let Some(f) = self.follow {
+			return Some(f);
+		}
+		if let Some(d) = self.decoding.as_ref().filter(|d| d.id != current) {
+			return d.index;
+		}
+		if let Some((i, _)) = &self.waiting {
+			return Some(*i);
+		}
+		self.current_index().map(|i| i + 1)
+	}
+
+	fn frames_played(&self) -> u64 {
+		self.shared.frames_played.load(Ordering::Relaxed)
+	}
+
+	fn position(&self) -> Option<Duration> {
+		let a = self.audible.as_ref()?;
+		let rate = self.sink.as_ref()?.output.format.sample_rate as f64;
+		let frames = self.frames_played().saturating_sub(a.start_frame);
+		Some(a.base_pos + Duration::from_secs_f64(frames as f64 / rate))
+	}
+
+	/// Discard everything queued for output.
+	fn flush(&mut self) {
+		self.pending.clear();
+		self.pending_off = 0;
+		self.boundaries.clear();
+		if self.sink.is_none() {
+			return;
+		}
+		let req = self.shared.flush_requested.fetch_add(1, Ordering::AcqRel) + 1;
+		let deadline = Instant::now() + Duration::from_millis(500);
+		while self.shared.flush_done.load(Ordering::Acquire) < req && Instant::now() < deadline {
+			std::thread::sleep(Duration::from_millis(1));
+		}
+		self.frames_pushed = self.frames_played();
+	}
+
+	fn stop(&mut self) {
+		self.flush();
+		self.decoding = None;
+		self.waiting = None;
+		self.follow = None;
+		self.audible = None;
+		self.sink = None;
+	}
+
+	/// Start playing queue entry `index` (skipping unplayable files), optionally at `start`.
+	fn play_from(&mut self, mut index: usize, start: Option<Duration>) {
+		self.flush();
+		self.decoding = None;
+		self.waiting = None;
+		self.follow = None;
+		self.audible = None;
+		while index < self.queue.len() {
+			match self.open(index, start) {
+				Ok((dec, pos)) => {
+					self.start_track(Some(index), dec, pos);
+					return;
+				}
+				Err(e) => {
+					self.emit_error(Some(self.queue[index].clone()), e);
+					index += 1;
+				}
+			}
+		}
+		self.stop();
+		self.emit(Event::QueueFinished);
+	}
+
+	/// Open queue entry `index`, seeking to `start`. Returns the decoder and its start position.
+	fn open(&self, index: usize, start: Option<Duration>) -> Result<(Decoder, Duration)> {
+		open_at(&self.queue[index], start)
+	}
+
+	/// Begin decoding `dec` as a new track instance, reconfiguring the output if its format
+	/// differs. It becomes audible (and is announced) when playback reaches its first sample.
+	fn start_track(&mut self, index: Option<usize>, dec: Decoder, base_pos: Duration) {
+		if !self.ensure_sink(dec.info()) {
+			return;
+		}
+		self.next_id += 1;
+		let id = self.next_id;
+		self.boundaries.push_back(Boundary {
+			id,
+			frame: self.frames_pushed + self.pending_frames(),
+			index,
+			info: dec.info().clone(),
+			base_pos,
+		});
+		self.decoding = Some(Decoding { id, index, dec });
+	}
+
+	/// Make sure the open output can play `info`'s format, reopening it if not.
+	fn ensure_sink(&mut self, info: &TrackInfo) -> bool {
+		let spec = info.spec;
+		if self
+			.sink
+			.as_ref()
+			.is_some_and(|s| s.source.is_compatible(&spec))
+		{
+			return true;
+		}
+		self.sink = None;
+		match self.open_sink(spec) {
+			Ok(sink) => {
+				self.sink = Some(sink);
+				true
+			}
+			Err(e) => {
+				self.emit_error(Some(info.path.clone()), e);
+				false
+			}
+		}
+	}
+
+	/// Re-decode the current track from `pos`, discarding everything buffered (including any
+	/// pre-rolled next track). Works from the file path, so it's correct even if the track has
+	/// moved in or been removed from the queue.
+	fn restart_current_at(&mut self, pos: Duration) {
+		let (Some(id), Some(path)) = (self.current_id(), self.current_path()) else {
+			return;
+		};
+		let index = self.current_index();
+		self.flush();
+		self.decoding = None;
+		self.waiting = None;
+		let (dec, actual) = match open_at(&path, Some(pos)) {
+			Ok(v) => v,
+			Err(e) => {
+				self.emit_error(Some(path), e);
+				self.audible = None;
+				match self.follow.take().or(index.map(|i| i + 1)) {
+					Some(next) => self.play_from(next, None),
+					None => self.stop(),
+				}
+				return;
+			}
+		};
+		if let Some(r) = self.sink.as_mut().and_then(|s| s.resampler.as_mut()) {
+			r.reset();
+		}
+		if !self.ensure_sink(dec.info()) {
+			return;
+		}
+		match self.audible.as_mut() {
+			// Same track instance keeps playing from the new position: no announcement.
+			Some(a) => {
+				a.base_pos = actual;
+				a.start_frame = self.frames_pushed;
+			}
+			None => self.boundaries.push_back(Boundary {
+				id,
+				frame: self.frames_pushed,
+				index,
+				info: dec.info().clone(),
+				base_pos: actual,
+			}),
+		}
+		self.decoding = Some(Decoding { id, index, dec });
+	}
+
+	fn open_sink(&mut self, spec: StreamSpec) -> Result<Sink> {
+		self.try_open_sink(spec).map_err(|e| self.explain_busy(e))
+	}
+
+	/// If the exclusive card is held by another process, say who instead of a generic error.
+	fn explain_busy(&self, err: Error) -> Error {
+		#[cfg(target_os = "linux")]
+		if let Some(card) = self
+			.config
+			.exclusive
+			.as_deref()
+			.and_then(|sel| crate::exclusive::resolve_card(sel).ok())
+			&& let Some(h) = crate::exclusive::holder(card.index)
+			&& h.pid != std::process::id()
+		{
+			return Error::DeviceBusy {
+				device: card.to_string(),
+				holder: Some(h.to_string()),
+			};
+		}
+		err
+	}
+
+	fn try_open_sink(&mut self, spec: StreamSpec) -> Result<Sink> {
+		let format = output::choose_format(&self.device, &spec)?;
+		let capacity = (format.sample_rate as usize * format.channels as usize)
+			* self.config.buffer_ms.max(50) as usize
+			/ 1000;
+		let (producer, consumer) = rtrb::RingBuffer::new(capacity);
+		// Fresh counters for the new stream.
+		self.shared.frames_played.store(0, Ordering::Relaxed);
+		self.shared.underruns.store(0, Ordering::Relaxed);
+		self.frames_pushed = 0;
+		let output = Output::open(&self.device, format, consumer, self.shared.clone())?;
+		let resampler = if format.sample_rate != spec.sample_rate {
+			log::warn!(
+				"device can't run at {} Hz; resampling to {} Hz (not bit-perfect)",
+				spec.sample_rate,
+				format.sample_rate
+			);
+			Some(Resampler::new(
+				spec.sample_rate,
+				format.sample_rate,
+				format.channels as usize,
+			)?)
+		} else {
+			None
+		};
+		Ok(Sink {
+			output,
+			producer,
+			source: spec,
+			resampler,
+		})
+	}
+
+	fn seek(&mut self, pos: Duration) {
+		let Some(current) = self.current_id() else {
+			return;
+		};
+		let decoding_current = self.decoding.as_ref().is_some_and(|d| d.id == current);
+		if !decoding_current {
+			// The decoder already moved on to the next track (gapless pre-roll), or finished.
+			self.restart_current_at(pos);
+			return;
+		}
+		self.flush();
+		let d = self.decoding.as_mut().expect("checked above");
+		let actual = match d.dec.seek(pos) {
+			Ok(t) => t,
+			Err(e) => {
+				let path = d.dec.info().path.clone();
+				self.emit_error(Some(path), e);
+				return;
+			}
+		};
+		if let Some(r) = self.sink.as_mut().and_then(|s| s.resampler.as_mut()) {
+			r.reset();
+		}
+		match self.audible.as_mut() {
+			Some(a) => {
+				a.base_pos = actual;
+				a.start_frame = self.frames_pushed;
+			}
+			// Not audible yet (startup): the flush dropped its boundary, so add it back.
+			None => {
+				let d = self.decoding.as_ref().expect("checked above");
+				self.boundaries.push_back(Boundary {
+					id: d.id,
+					frame: self.frames_pushed,
+					index: d.index,
+					info: d.dec.info().clone(),
+					base_pos: actual,
+				});
+			}
+		}
+	}
+
+	/// Swap in an edited queue without interrupting the current track.
+	fn update_queue(&mut self, paths: Vec<PathBuf>, playing: PlayingIndex) {
+		self.queue = paths;
+		self.follow = None;
+		let Some(current) = self.current_id() else {
+			// Nothing playing; a waiting decoder (if any) belongs to the old queue.
+			self.waiting = None;
+			return;
+		};
+		let (new_index, next) = match playing {
+			PlayingIndex::At(i) => (Some(i), i + 1),
+			PlayingIndex::Removed { next } => (None, next),
+		};
+
+		// Re-label everything that belongs to the current track instance.
+		if let Some(a) = self.audible.as_mut().filter(|a| a.id == current) {
+			a.index = new_index;
+		}
+		if let Some(d) = self.decoding.as_mut().filter(|d| d.id == current) {
+			d.index = new_index;
+		}
+		for b in self.boundaries.iter_mut().filter(|b| b.id == current) {
+			b.index = new_index;
+		}
+
+		let expected_next = self.queue.get(next).cloned();
+		let preroll_id = self
+			.decoding
+			.as_ref()
+			.filter(|d| d.id != current)
+			.map(|d| d.id);
+		if let Some(pre_id) = preroll_id {
+			// The next track's audio is already buffered behind the current one.
+			let pre_path = self.decoding.as_ref().map(|d| d.dec.info().path.clone());
+			if pre_path == expected_next {
+				log::debug!("queue update: pre-rolled track still next, relabelled");
+				if let Some(d) = self.decoding.as_mut() {
+					d.index = Some(next);
+				}
+				for b in self.boundaries.iter_mut().filter(|b| b.id == pre_id) {
+					b.index = Some(next);
+				}
+			} else {
+				// Wrong track buffered: re-decode the current one from where it is now, which
+				// drops the pre-roll. Costs a few milliseconds of re-buffering.
+				let pos = self.position().unwrap_or_default();
+				log::debug!(
+					"queue update: wrong track pre-rolled, re-decoding current from {pos:?}"
+				);
+				if new_index.is_none() {
+					self.follow = Some(next);
+				}
+				self.restart_current_at(pos);
+			}
+			return;
+		}
+
+		if let Some((i, dec)) = self.waiting.as_mut() {
+			if Some(&dec.info().path) == expected_next.as_ref() {
+				log::debug!("queue update: waiting track still next, relabelled");
+				*i = next;
+			} else {
+				log::debug!("queue update: wrong track waiting, replacing it");
+				self.waiting = None;
+				self.open_next(next);
+			}
+			return;
+		}
+
+		if self.decoding.is_some() {
+			log::debug!("queue update: current track still decoding, next = {next}");
+			// Still decoding the current track; it continues at `next` when it ends.
+			if new_index.is_none() {
+				self.follow = Some(next);
+			}
+		} else {
+			log::debug!("queue update: current track fully decoded, lining up {next}");
+			// The current track is fully decoded and nothing follows yet (e.g. it was the last
+			// one and tracks were just added after it).
+			self.open_next(next);
+		}
+	}
+
+	/// If the current track is fully decoded and nothing is lined up after it, line up the next.
+	fn prepare_next(&mut self) {
+		if self.decoding.is_none()
+			&& self.waiting.is_none()
+			&& self.audible.is_some()
+			&& let Some(next) = self.next_index()
+		{
+			self.follow = None;
+			self.open_next(next);
+		}
+	}
+
+	/// Line up queue entry `from` (skipping unplayable files) to follow the current track:
+	/// gaplessly if its format matches the open output, otherwise after the output drains.
+	fn open_next(&mut self, mut from: usize) {
+		while from < self.queue.len() {
+			match self.open(from, None) {
+				Ok((dec, _)) => {
+					let compatible = self
+						.sink
+						.as_ref()
+						.is_some_and(|s| s.source.is_compatible(&dec.info().spec));
+					if compatible {
+						self.start_track(Some(from), dec, Duration::ZERO);
+					} else {
+						self.waiting = Some((from, dec));
+					}
+					return;
+				}
+				Err(e) => {
+					self.emit_error(Some(self.queue[from].clone()), e);
+					from += 1;
+				}
+			}
+		}
+	}
+
+	fn pending_frames(&self) -> u64 {
+		let ch = self
+			.sink
+			.as_ref()
+			.map_or(1, |s| s.output.format.channels as usize);
+		((self.pending.len() - self.pending_off) / ch) as u64
+	}
+
+	/// Move decoded audio into the ring buffer until it's full, then make sure the device runs.
+	fn pump(&mut self) {
+		self.fill();
+		// Start only after the ring is primed (or the decoder is done), to avoid an initial
+		// underrun.
+		if let Some(sink) = self.sink.as_mut()
+			&& let Err(e) = sink.output.start()
+		{
+			self.emit_error(None, e);
+			self.stop();
+		}
+	}
+
+	fn fill(&mut self) {
+		loop {
+			let Some(sink) = self.sink.as_mut() else {
+				return;
+			};
+			let ch = sink.output.format.channels as usize;
+
+			if self.pending_off < self.pending.len() {
+				let (pushed, rest) = sink
+					.producer
+					.push_partial_slice(&self.pending[self.pending_off..]);
+				self.pending_off += pushed.len();
+				self.frames_pushed += (pushed.len() / ch) as u64;
+				if !rest.is_empty() {
+					return; // ring full
+				}
+			}
+			self.pending.clear();
+			self.pending_off = 0;
+
+			let Some(d) = self.decoding.as_mut() else {
+				return;
+			};
+			let src_ch = d.dec.info().spec.channels as usize;
+			match d.dec.next_chunk() {
+				Ok(Some(chunk)) => {
+					self.stage.clear();
+					remap_channels(chunk.samples, src_ch, ch, &mut self.stage);
+					let res = match sink.resampler.as_mut() {
+						Some(r) => r.process(&self.stage, &mut self.pending),
+						None => {
+							std::mem::swap(&mut self.stage, &mut self.pending);
+							Ok(())
+						}
+					};
+					if let Err(e) = res {
+						self.emit_error(None, e);
+						self.finish_decoder();
+					}
+				}
+				Ok(None) => self.finish_decoder(),
+				Err(e) => {
+					let path = d.dec.info().path.clone();
+					self.emit_error(Some(path), e);
+					self.finish_decoder();
+				}
+			}
+		}
+	}
+
+	/// The current decoder hit end of stream: line up the next track.
+	fn finish_decoder(&mut self) {
+		let Some(d) = self.decoding.take() else {
+			return;
+		};
+		if let Some(r) = self.sink.as_mut().and_then(|s| s.resampler.as_mut()) {
+			let res = r.flush(&mut self.pending);
+			r.reset();
+			if let Err(e) = res {
+				self.emit_error(None, e);
+			}
+		}
+		if let Some(next) = self.follow.take().or(d.index.map(|i| i + 1)) {
+			self.open_next(next);
+		}
+	}
+
+	/// Housekeeping: track transitions, drain detection, position updates.
+	fn tick(&mut self) {
+		let Some(sink) = self.sink.as_ref() else {
+			return;
+		};
+		let played = self.frames_played();
+
+		while self.boundaries.front().is_some_and(|b| played >= b.frame) {
+			let b = self.boundaries.pop_front().expect("checked");
+			// Tracks removed from the queue before becoming audible aren't announced.
+			if let Some(index) = b.index {
+				self.emit(Event::TrackStarted {
+					index,
+					info: Box::new(b.info.clone()),
+					output: sink.output.format,
+					resampling: sink.resampler.as_ref().map(|r| (r.from_rate, r.to_rate)),
+				});
+			}
+			self.audible = Some(Audible {
+				id: b.id,
+				index: b.index,
+				info: b.info,
+				start_frame: b.frame,
+				base_pos: b.base_pos,
+			});
+			self.last_position = Instant::now() - self.config.position_interval;
+		}
+
+		let drained = self.decoding.is_none()
+			&& self.pending_off >= self.pending.len()
+			&& played >= self.frames_pushed;
+		if drained {
+			self.audible = None;
+			if let Some((index, dec)) = self.waiting.take() {
+				self.start_track(Some(index), dec, Duration::ZERO);
+			} else {
+				self.stop();
+				self.emit(Event::QueueFinished);
+			}
+			return;
+		}
+
+		if self.last_position.elapsed() >= self.config.position_interval
+			&& !self.shared.paused.load(Ordering::Relaxed)
+			&& let Some(position) = self.position()
+		{
+			self.last_position = Instant::now();
+			self.emit(Event::Position {
+				position,
+				duration: self.audible.as_ref().and_then(|a| a.info.duration),
+				underruns: self.shared.underruns.load(Ordering::Relaxed),
+			});
+		}
+	}
+}
+
+fn open_at(path: &std::path::Path, start: Option<Duration>) -> Result<(Decoder, Duration)> {
+	let mut dec = Decoder::open(path)?;
+	let pos = match start {
+		Some(pos) => dec.seek(pos)?,
+		None => Duration::ZERO,
+	};
+	Ok((dec, pos))
+}

@@ -1,0 +1,361 @@
+//! The command palette (Ctrl+Shift+P), track finder (Ctrl+P) and rename prompt: one Zed-style
+//! overlay with a text box and a filtered list.
+
+use std::sync::Arc;
+
+use audios_library::{Index, Searcher};
+use gpui_kit::component::input::{Escape, Input, InputEvent, InputState, MoveDown, MoveUp};
+use gpui_kit::component::{ActiveTheme, h_flex, v_flex};
+use gpui_kit::{
+	Action, App, AppContext, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable,
+	FontWeight, HighlightStyle, InteractiveElement, IntoElement, ParentElement, Render,
+	SharedString, StatefulInteractiveElement, Styled, StyledText, Window, div,
+	prelude::FluentBuilder, px,
+};
+
+use crate::actions::palette_commands;
+use crate::state::AppState;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+	Commands,
+	Tracks,
+	Rename { playlist: usize },
+}
+
+/// What the workspace should do when the palette closes.
+pub enum PaletteEvent {
+	Run(Box<dyn Action>),
+}
+
+struct Item {
+	label: SharedString,
+	/// Highlighted char positions in `label`.
+	highlights: Vec<u32>,
+	detail: Option<SharedString>,
+	kind: ItemKind,
+}
+
+enum ItemKind {
+	Command(usize),
+	Track(usize),
+}
+
+const MAX_RESULTS: usize = 50;
+
+pub struct Palette {
+	state: Entity<AppState>,
+	mode: Mode,
+	input: Entity<InputState>,
+	items: Vec<Item>,
+	selected: usize,
+	commands: Vec<(&'static str, Box<dyn Action>)>,
+	searcher: Option<(Arc<Index>, Searcher)>,
+}
+
+impl EventEmitter<DismissEvent> for Palette {}
+impl EventEmitter<PaletteEvent> for Palette {}
+
+impl Palette {
+	pub fn new(
+		state: Entity<AppState>,
+		mode: Mode,
+		window: &mut Window,
+		cx: &mut Context<Self>,
+	) -> Self {
+		let placeholder = match mode {
+			Mode::Commands => "Run a command…",
+			Mode::Tracks => "Find a track (Enter plays, Ctrl+Enter adds to playlist)",
+			Mode::Rename { .. } => "Playlist name",
+		};
+		let initial = match mode {
+			Mode::Rename { playlist } => state
+				.read(cx)
+				.session
+				.playlists
+				.get(playlist)
+				.map(|p| p.name.clone())
+				.unwrap_or_default(),
+			_ => String::new(),
+		};
+		let input = cx.new(|cx| {
+			let mut i = InputState::new(window, cx).placeholder(placeholder);
+			i.set_value(initial, window, cx);
+			i
+		});
+		cx.subscribe(&input, |this, _, event: &InputEvent, cx| match event {
+			InputEvent::Change => {
+				this.refresh(cx);
+				cx.notify();
+			}
+			InputEvent::PressEnter { secondary, .. } => this.confirm(*secondary, cx),
+			_ => {}
+		})
+		.detach();
+		input.update(cx, |i, cx| i.focus(window, cx));
+
+		let mut this = Self {
+			state,
+			mode,
+			input,
+			items: Vec::new(),
+			selected: 0,
+			commands: palette_commands(),
+			searcher: None,
+		};
+		this.refresh(cx);
+		this
+	}
+
+	fn query(&self, cx: &App) -> String {
+		self.input.read(cx).value().to_string()
+	}
+
+	fn refresh(&mut self, cx: &mut Context<Self>) {
+		let query = self.query(cx);
+		self.selected = 0;
+		self.items = match self.mode {
+			Mode::Commands => {
+				let q = query.to_lowercase();
+				self.commands
+					.iter()
+					.enumerate()
+					.filter_map(|(i, (label, _))| {
+						let highlights = subsequence(&label.to_lowercase(), &q)?;
+						Some(Item {
+							label: (*label).into(),
+							highlights,
+							detail: None,
+							kind: ItemKind::Command(i),
+						})
+					})
+					.collect()
+			}
+			Mode::Tracks => {
+				let library = self.state.read(cx).library.clone();
+				if !self
+					.searcher
+					.as_ref()
+					.is_some_and(|(l, _)| Arc::ptr_eq(l, &library))
+				{
+					self.searcher = Some((library.clone(), Searcher::new(&library)));
+				}
+				let (_, searcher) = self.searcher.as_mut().expect("just built");
+				searcher
+					.search(&query, MAX_RESULTS)
+					.into_iter()
+					.map(|hit| {
+						let text = searcher.haystack(hit.track).to_string();
+						let track = &library.tracks[hit.track];
+						let detail = (track.duration_ms > 0)
+							.then(|| crate::format::time(track.duration()).into());
+						Item {
+							label: text.into(),
+							highlights: hit.indices,
+							detail,
+							kind: ItemKind::Track(hit.track),
+						}
+					})
+					.collect()
+			}
+			Mode::Rename { .. } => Vec::new(),
+		};
+	}
+
+	fn confirm(&mut self, secondary: bool, cx: &mut Context<Self>) {
+		match self.mode {
+			Mode::Rename { playlist } => {
+				let name = self.query(cx).trim().to_string();
+				if !name.is_empty() {
+					self.state.update(cx, |s, cx| {
+						if let Some(p) = s.session.playlists.get_mut(playlist) {
+							p.name = name;
+						}
+						cx.notify();
+					});
+				}
+			}
+			Mode::Commands => {
+				if let Some(Item {
+					kind: ItemKind::Command(i),
+					..
+				}) = self.items.get(self.selected)
+				{
+					cx.emit(PaletteEvent::Run(self.commands[*i].1.boxed_clone()));
+				}
+			}
+			Mode::Tracks => {
+				let Some(Item {
+					kind: ItemKind::Track(t),
+					..
+				}) = self.items.get(self.selected)
+				else {
+					return;
+				};
+				let path = self.state.read(cx).library.tracks[*t].path.clone();
+				self.state.update(cx, |s, cx| {
+					if s.session.playlists.is_empty() {
+						s.new_playlist("Library", Vec::new());
+					}
+					let p = s.session.active;
+					let at = s.insert_tracks(p, None, vec![path]);
+					if !secondary {
+						s.play_playlist(p, at);
+					}
+					cx.notify();
+				});
+			}
+		}
+		cx.emit(DismissEvent);
+	}
+
+	fn move_selection(&mut self, delta: isize, cx: &mut Context<Self>) {
+		if self.items.is_empty() {
+			return;
+		}
+		let n = self.items.len() as isize;
+		self.selected = ((self.selected as isize + delta).rem_euclid(n)) as usize;
+		cx.notify();
+	}
+}
+
+/// Positions of `needle`'s chars appearing in order in `haystack` (simple fuzzy match for the
+/// short command list). `None` if they don't all appear.
+fn subsequence(haystack: &str, needle: &str) -> Option<Vec<u32>> {
+	let mut out = Vec::new();
+	let mut chars = haystack.chars().enumerate();
+	for n in needle.chars().filter(|c| !c.is_whitespace()) {
+		let (i, _) = chars.by_ref().find(|(_, h)| *h == n)?;
+		out.push(i as u32);
+	}
+	Some(out)
+}
+
+/// Text with the given char positions highlighted.
+fn highlighted(text: &SharedString, positions: &[u32], color: gpui_kit::Hsla) -> StyledText {
+	let style = HighlightStyle {
+		color: Some(color),
+		font_weight: Some(FontWeight::BOLD),
+		..Default::default()
+	};
+	let mut ranges = Vec::new();
+	for (i, (byte, ch)) in text.char_indices().enumerate() {
+		if positions.binary_search(&(i as u32)).is_ok() {
+			ranges.push((byte..byte + ch.len_utf8(), style));
+		}
+	}
+	StyledText::new(text.clone()).with_highlights(ranges)
+}
+
+impl Focusable for Palette {
+	fn focus_handle(&self, cx: &App) -> FocusHandle {
+		self.input.read(cx).focus_handle(cx)
+	}
+}
+
+impl Render for Palette {
+	fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+		let theme = cx.theme().clone();
+		let list = v_flex()
+			.id("palette-items")
+			.max_h(px(420.))
+			.overflow_y_scroll()
+			.py_1()
+			.children(self.items.iter().enumerate().map(|(i, item)| {
+				let selected = i == self.selected;
+				h_flex()
+					.id(("palette-item", i))
+					.mx_1()
+					.px_2()
+					.py_1()
+					.gap_2()
+					.rounded_sm()
+					.text_sm()
+					.cursor_pointer()
+					.when(selected, |d| d.bg(theme.list_active))
+					.when(!selected, |d| d.hover(|d| d.bg(theme.list_hover)))
+					.child(div().flex_1().min_w_0().truncate().child(highlighted(
+						&item.label,
+						&item.highlights,
+						theme.primary,
+					)))
+					.when_some(item.detail.clone(), |d, text| {
+						d.child(
+							div()
+								.text_xs()
+								.font_family(theme.mono_font_family.clone())
+								.text_color(theme.muted_foreground)
+								.child(text),
+						)
+					})
+					.on_click(cx.listener(move |this, _, _, cx| {
+						this.selected = i;
+						this.confirm(false, cx);
+					}))
+			}));
+
+		let empty_hint = match self.mode {
+			Mode::Tracks if self.query(cx).trim().is_empty() => Some("Type to search the library"),
+			Mode::Tracks | Mode::Commands if self.items.is_empty() => Some("No matches"),
+			_ => None,
+		};
+
+		v_flex()
+			.key_context("Palette")
+			.w(px(600.))
+			.bg(theme.popover)
+			.text_color(theme.popover_foreground)
+			.border_1()
+			.border_color(theme.border)
+			.rounded_lg()
+			.shadow_lg()
+			.overflow_hidden()
+			// The input binds Up/Down/Escape itself; take them first.
+			.capture_action(cx.listener(|this, _: &MoveUp, _, cx| {
+				cx.stop_propagation();
+				this.move_selection(-1, cx);
+			}))
+			.capture_action(cx.listener(|this, _: &MoveDown, _, cx| {
+				cx.stop_propagation();
+				this.move_selection(1, cx);
+			}))
+			.capture_action(cx.listener(|_, _: &Escape, _, cx| {
+				cx.stop_propagation();
+				cx.emit(DismissEvent);
+			}))
+			.child(
+				div()
+					.p_2()
+					.border_b_1()
+					.border_color(theme.border)
+					.child(Input::new(&self.input).appearance(false)),
+			)
+			.when(!self.items.is_empty(), |d| d.child(list))
+			.when_some(empty_hint, |d, hint| {
+				d.child(
+					div()
+						.px_3()
+						.py_2()
+						.text_sm()
+						.text_color(theme.muted_foreground)
+						.child(hint),
+				)
+			})
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	#[test]
+	fn subsequence_matching() {
+		assert_eq!(subsequence("next track", "nt"), Some(vec![0, 3]));
+		assert_eq!(
+			subsequence("next track", "next tr"),
+			Some(vec![0, 1, 2, 3, 5, 6])
+		);
+		assert_eq!(subsequence("stop", "x"), None);
+		assert_eq!(subsequence("stop", ""), Some(vec![]));
+	}
+}

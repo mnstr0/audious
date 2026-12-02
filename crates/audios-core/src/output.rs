@@ -1,0 +1,442 @@
+//! Audio output: device enumeration, bit-perfect config selection and the real-time callback.
+
+use std::fmt;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+
+pub use cpal::SampleFormat;
+use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+use cpal::{FromSample, I24, SizedSample, StreamConfig};
+
+use crate::error::{Error, Result};
+use crate::format::StreamSpec;
+
+/// A device and the configurations it supports.
+#[derive(Debug, Clone)]
+pub struct DeviceInfo {
+	pub id: String,
+	pub name: String,
+	pub is_default: bool,
+	pub configs: Vec<ConfigRange>,
+	/// For raw `hw:`/`plughw:` devices that couldn't be queried: who holds the card.
+	pub busy: Option<String>,
+}
+
+/// Card index of a raw ALSA device id like `alsa:hw:CARD=2,DEV=0`.
+fn raw_card_index(id: &str) -> Option<u32> {
+	let rest = id.strip_prefix("alsa:")?;
+	let rest = rest
+		.strip_prefix("hw:")
+		.or_else(|| rest.strip_prefix("plughw:"))?;
+	rest.strip_prefix("CARD=")?.split(',').next()?.parse().ok()
+}
+
+fn busy_holder(id: &str) -> Option<String> {
+	#[cfg(target_os = "linux")]
+	{
+		let index = raw_card_index(id)?;
+		crate::exclusive::holder(index).map(|h| h.to_string())
+	}
+	#[cfg(not(target_os = "linux"))]
+	{
+		let _ = raw_card_index(id);
+		None
+	}
+}
+
+#[derive(Debug, Clone)]
+pub struct ConfigRange {
+	pub channels: u16,
+	pub min_rate: u32,
+	pub max_rate: u32,
+	pub sample_format: SampleFormat,
+}
+
+/// Route ALSA's library error messages (printed to stderr while probing plugins that can't
+/// open) into a buffer instead. Thread-local; idempotent.
+pub fn quiet_alsa_errors() {
+	#[cfg(target_os = "linux")]
+	{
+		thread_local!(static INSTALLED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
+		if !INSTALLED.get() {
+			let _ = alsa::Output::local_error_handler();
+			INSTALLED.set(true);
+		}
+	}
+}
+
+/// List all output devices on the default host.
+pub fn list_devices() -> Result<Vec<DeviceInfo>> {
+	quiet_alsa_errors();
+	let host = cpal::default_host();
+	let default_id = host
+		.default_output_device()
+		.and_then(|d| d.id().ok())
+		.map(|id| id.to_string());
+	let devices = host.output_devices().map_err(device_err)?;
+	Ok(devices
+		.map(|d| {
+			let id = d.id().map(|id| id.to_string()).unwrap_or_default();
+			let name = d
+				.description()
+				.map(|desc| desc.to_string())
+				.unwrap_or_else(|_| id.clone());
+			let configs: Vec<ConfigRange> = d
+				.supported_output_configs()
+				.map(|cfgs| {
+					cfgs.map(|c| ConfigRange {
+						channels: c.channels(),
+						min_rate: c.min_sample_rate(),
+						max_rate: c.max_sample_rate(),
+						sample_format: c.sample_format(),
+					})
+					.collect()
+				})
+				.unwrap_or_default();
+			let busy = if configs.is_empty() {
+				busy_holder(&id)
+			} else {
+				None
+			};
+			DeviceInfo {
+				is_default: Some(&id) == default_id.as_ref(),
+				busy,
+				id,
+				name,
+				configs,
+			}
+		})
+		.collect())
+}
+
+/// Find an output device. `selector` matches a device id exactly, or a substring of its id or
+/// name (case-insensitive). `None` picks the system default.
+pub fn find_device(selector: Option<&str>) -> Result<cpal::Device> {
+	quiet_alsa_errors();
+	let host = cpal::default_host();
+	let Some(sel) = selector else {
+		return host
+			.default_output_device()
+			.ok_or_else(|| Error::Device("no default output device".into()));
+	};
+	let sel_lower = sel.to_lowercase();
+	let mut fallback = None;
+	for d in host.output_devices().map_err(device_err)? {
+		let id = d.id().map(|id| id.to_string()).unwrap_or_default();
+		if id == sel {
+			return Ok(d);
+		}
+		let name = d
+			.description()
+			.map(|desc| desc.to_string())
+			.unwrap_or_default();
+		if fallback.is_none()
+			&& (id.to_lowercase().contains(&sel_lower) || name.to_lowercase().contains(&sel_lower))
+		{
+			fallback = Some(d);
+		}
+	}
+	fallback.ok_or_else(|| Error::Device(format!("no output device matching '{sel}'")))
+}
+
+/// The output configuration chosen for a source stream.
+#[derive(Debug, Clone, Copy)]
+pub struct OutputFormat {
+	pub sample_rate: u32,
+	pub channels: u16,
+	pub sample_format: SampleFormat,
+	/// True if samples reach the device unmodified (no resampling, no precision loss).
+	/// Note: a sound server between us and the hardware may still resample.
+	pub bit_perfect: bool,
+	/// Requested device period in frames (`None` = driver default).
+	pub period_frames: Option<u32>,
+}
+
+/// Target device period. Small enough for responsive pause/seek, large enough to be safe
+/// at 192 kHz.
+const TARGET_PERIOD_MS: u32 = 20;
+
+fn period_for(rate: u32, range: &cpal::SupportedBufferSize) -> Option<u32> {
+	let want = rate * TARGET_PERIOD_MS / 1000;
+	match *range {
+		cpal::SupportedBufferSize::Range { min, max } => Some(want.clamp(min, max)),
+		cpal::SupportedBufferSize::Unknown => None,
+	}
+}
+
+impl fmt::Display for OutputFormat {
+	fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+		write!(
+			f,
+			"{} Hz / {} ch / {}",
+			self.sample_rate, self.channels, self.sample_format
+		)
+	}
+}
+
+/// Effective integer precision of a device sample format, in bits.
+fn format_bits(fmt: SampleFormat) -> u32 {
+	match fmt {
+		SampleFormat::I8 | SampleFormat::U8 => 8,
+		SampleFormat::I16 | SampleFormat::U16 => 16,
+		// f32 carries a 24-bit mantissa.
+		SampleFormat::I24 | SampleFormat::U24 | SampleFormat::F32 => 24,
+		SampleFormat::I32 | SampleFormat::U32 | SampleFormat::F64 => 32,
+		SampleFormat::I64 | SampleFormat::U64 => 64,
+		_ => 0,
+	}
+}
+
+/// Preference order among the sample formats we can drive.
+fn format_rank(fmt: SampleFormat) -> u32 {
+	match fmt {
+		SampleFormat::I32 => 6,
+		SampleFormat::I24 => 5,
+		SampleFormat::F32 => 4,
+		SampleFormat::I16 => 3,
+		_ => 0, // unsupported by our callback
+	}
+}
+
+/// Pick the best device configuration for `spec`: the native rate if any config supports it
+/// (bit-perfect), otherwise the device's default rate (requires resampling).
+pub fn choose_format(device: &cpal::Device, spec: &StreamSpec) -> Result<OutputFormat> {
+	let configs: Vec<_> = device
+		.supported_output_configs()
+		.map_err(device_err)?
+		.filter(|c| format_rank(c.sample_format()) > 0)
+		.collect();
+	let source_bits = spec.bits_per_sample.unwrap_or(24);
+
+	// Score: channel match first, then whether the format holds the source's precision, then
+	// format preference.
+	let score = |ch: u16, fmt: SampleFormat| {
+		let ch_score = if ch == spec.channels {
+			2
+		} else if ch >= 2 && spec.channels <= 2 {
+			1
+		} else {
+			0
+		};
+		(ch_score, format_bits(fmt) >= source_bits, format_rank(fmt))
+	};
+
+	let native = configs
+		.iter()
+		.filter(|c| {
+			c.min_sample_rate() <= spec.sample_rate && spec.sample_rate <= c.max_sample_rate()
+		})
+		.max_by_key(|c| score(c.channels(), c.sample_format()));
+
+	if let Some(c) = native {
+		return Ok(OutputFormat {
+			sample_rate: spec.sample_rate,
+			channels: c.channels(),
+			sample_format: c.sample_format(),
+			bit_perfect: format_bits(c.sample_format()) >= source_bits,
+			period_frames: period_for(spec.sample_rate, c.buffer_size()),
+		});
+	}
+
+	// Fall back to the device default rate and resample.
+	let default = device.default_output_config().map_err(device_err)?;
+	let rate = default.sample_rate();
+	let best = configs
+		.iter()
+		.filter(|c| c.min_sample_rate() <= rate && rate <= c.max_sample_rate())
+		.max_by_key(|c| score(c.channels(), c.sample_format()));
+	let (channels, sample_format, buffer_range) = match best {
+		Some(c) => (c.channels(), c.sample_format(), *c.buffer_size()),
+		None => (
+			default.channels(),
+			default.sample_format(),
+			*default.buffer_size(),
+		),
+	};
+	if format_rank(sample_format) == 0 {
+		return Err(Error::Device(format!(
+			"unsupported device sample format {sample_format}"
+		)));
+	}
+	Ok(OutputFormat {
+		sample_rate: rate,
+		channels,
+		sample_format,
+		bit_perfect: false,
+		period_frames: period_for(rate, &buffer_range),
+	})
+}
+
+/// State shared between the engine thread and the real-time callback. Lock-free.
+#[derive(Debug, Default)]
+pub struct Shared {
+	pub paused: AtomicBool,
+	/// `f32` bits of the linear volume.
+	pub volume: AtomicU32,
+	/// Frames handed to the device since the output was opened.
+	pub frames_played: AtomicU64,
+	/// Incremented by the engine to ask the callback to discard everything in the ring buffer.
+	pub flush_requested: AtomicU64,
+	/// Set by the callback to `flush_requested` once the discard is done.
+	pub flush_done: AtomicU64,
+	/// Number of callbacks that ran out of samples part-way through a buffer.
+	pub underruns: AtomicU64,
+}
+
+impl Shared {
+	pub fn new(volume: f32) -> Self {
+		let s = Self::default();
+		s.volume.store(volume.to_bits(), Ordering::Relaxed);
+		s
+	}
+
+	pub fn volume(&self) -> f32 {
+		f32::from_bits(self.volume.load(Ordering::Relaxed))
+	}
+}
+
+/// An output stream. Created stopped; call [`Output::start`] once the ring buffer is primed.
+/// Dropping it stops playback.
+pub struct Output {
+	stream: cpal::Stream,
+	started: bool,
+	pub format: OutputFormat,
+}
+
+impl Output {
+	pub fn open(
+		device: &cpal::Device,
+		format: OutputFormat,
+		consumer: rtrb::Consumer<f32>,
+		shared: Arc<Shared>,
+	) -> Result<Self> {
+		let mut config = StreamConfig {
+			channels: format.channels,
+			sample_rate: format.sample_rate,
+			buffer_size: match format.period_frames {
+				Some(n) => cpal::BufferSize::Fixed(n),
+				None => cpal::BufferSize::Default,
+			},
+		};
+		// The consumer moves into the callback, so a failed build can't be retried with it.
+		// Probe the fixed period first and fall back to the driver default.
+		if format.period_frames.is_some() && !probe(device, &config, format.sample_format) {
+			log::debug!("fixed period rejected; using driver default buffer");
+			config.buffer_size = cpal::BufferSize::Default;
+		}
+		let stream = match format.sample_format {
+			SampleFormat::I32 => build::<i32>(device, &config, consumer, shared),
+			SampleFormat::I24 => build::<I24>(device, &config, consumer, shared),
+			SampleFormat::F32 => build::<f32>(device, &config, consumer, shared),
+			SampleFormat::I16 => build::<i16>(device, &config, consumer, shared),
+			other => return Err(Error::Device(format!("unsupported sample format {other}"))),
+		}?;
+		Ok(Output {
+			stream,
+			started: false,
+			format,
+		})
+	}
+
+	/// Start the device pulling audio (no-op if already running).
+	pub fn start(&mut self) -> Result<()> {
+		if !self.started {
+			self.stream.play().map_err(device_err)?;
+			self.started = true;
+		}
+		Ok(())
+	}
+}
+
+/// Check that a stream with `config` can be built, without keeping it.
+fn probe(device: &cpal::Device, config: &StreamConfig, fmt: SampleFormat) -> bool {
+	fn try_build<T: SizedSample + Send + 'static>(d: &cpal::Device, c: &StreamConfig) -> bool {
+		d.build_output_stream(
+			*c,
+			|_: &mut [T], _: &cpal::OutputCallbackInfo| {},
+			|_| {},
+			None,
+		)
+		.is_ok()
+	}
+	match fmt {
+		SampleFormat::I32 => try_build::<i32>(device, config),
+		SampleFormat::I24 => try_build::<I24>(device, config),
+		SampleFormat::F32 => try_build::<f32>(device, config),
+		SampleFormat::I16 => try_build::<i16>(device, config),
+		_ => false,
+	}
+}
+
+fn build<T>(
+	device: &cpal::Device,
+	config: &StreamConfig,
+	mut consumer: rtrb::Consumer<f32>,
+	shared: Arc<Shared>,
+) -> Result<cpal::Stream>
+where
+	T: SizedSample + FromSample<f32> + Send + 'static,
+{
+	let channels = config.channels as u64;
+	let silence = T::from_sample(0.0f32);
+	let mut flush_seen = 0u64;
+
+	let callback = move |data: &mut [T], _: &cpal::OutputCallbackInfo| {
+		// Discard queued audio if the engine asked for it (seek / stop).
+		let flush = shared.flush_requested.load(Ordering::Acquire);
+		if flush != flush_seen {
+			let n = consumer.slots();
+			if let Ok(chunk) = consumer.read_chunk(n) {
+				chunk.commit_all();
+			}
+			flush_seen = flush;
+			shared.flush_done.store(flush, Ordering::Release);
+		}
+
+		if shared.paused.load(Ordering::Relaxed) {
+			data.fill(silence);
+			return;
+		}
+
+		let volume = shared.volume();
+		// Only whole frames, so channels never get out of step.
+		let want = data.len();
+		let avail = consumer.slots() / channels as usize * channels as usize;
+		let n = want.min(avail);
+		if let Ok(chunk) = consumer.read_chunk(n) {
+			let (a, b) = chunk.as_slices();
+			let src = a.iter().chain(b.iter());
+			if volume == 1.0 {
+				// Bit-perfect path: no arithmetic on the samples.
+				for (out, &s) in data.iter_mut().zip(src) {
+					*out = T::from_sample(s);
+				}
+			} else {
+				for (out, &s) in data.iter_mut().zip(src) {
+					*out = T::from_sample(s * volume);
+				}
+			}
+			chunk.commit_all();
+		}
+		if n < want {
+			data[n..].fill(silence);
+			// A partially filled buffer means the decoder fell behind mid-stream (an empty one
+			// is just idle / end of queue).
+			if n > 0 {
+				shared.underruns.fetch_add(1, Ordering::Relaxed);
+			}
+		}
+		shared
+			.frames_played
+			.fetch_add(n as u64 / channels, Ordering::Relaxed);
+	};
+
+	let err_fn = |e: cpal::Error| log::warn!("output stream: {e}");
+	device
+		.build_output_stream(*config, callback, err_fn, None)
+		.map_err(device_err)
+}
+
+fn device_err(e: impl fmt::Display) -> Error {
+	Error::Device(e.to_string())
+}

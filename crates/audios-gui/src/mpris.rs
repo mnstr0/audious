@@ -1,0 +1,283 @@
+//! MPRIS: lets KDE (media widget, lock screen, keyboard media keys), GNOME and `playerctl`
+//! control the player. On Wayland, apps can't grab global keys, so this is how media keys work.
+//!
+//! The D-Bus server runs on the UI thread. Remote commands arrive through a channel and are
+//! applied to [`AppState`]; state changes are pushed back as MPRIS properties.
+
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::time::Duration;
+
+use futures::StreamExt;
+use futures::channel::mpsc::{UnboundedSender, unbounded};
+use gpui_kit::{App, AsyncApp, Entity, WeakEntity};
+use mpris_server::{LoopStatus, Metadata, PlaybackStatus, Player, Time, TrackId};
+
+use crate::state::{AppState, Transport};
+
+/// A request from a media controller.
+enum Remote {
+	PlayPause,
+	Play,
+	Pause,
+	Stop,
+	Next,
+	Previous,
+	/// Relative seek.
+	Seek(Time),
+	/// Absolute position.
+	SetPosition(Time),
+	SetVolume(f64),
+	Raise,
+	Quit,
+}
+
+/// What MPRIS publishes, captured from the state on each change.
+#[derive(Clone, PartialEq)]
+struct Snapshot {
+	track: Option<PathBuf>,
+	title: Option<String>,
+	artist: Option<String>,
+	album: Option<String>,
+	album_artist: Option<String>,
+	track_no: Option<u32>,
+	length: Option<Duration>,
+	status: Transport,
+	position: Duration,
+	volume: f32,
+	seek_generation: u64,
+}
+
+impl Snapshot {
+	fn of(s: &AppState) -> Self {
+		let now = s.now.as_ref();
+		let lib = now.and_then(|n| s.track(&n.info.path));
+		Self {
+			track: now.map(|n| n.info.path.clone()),
+			title: now
+				.and_then(|n| n.info.title.clone())
+				.or_else(|| lib.map(|t| t.display_title())),
+			artist: now
+				.and_then(|n| n.info.artist.clone())
+				.or_else(|| lib.map(|t| t.display_artist().to_string())),
+			album: now
+				.and_then(|n| n.info.album.clone())
+				.or_else(|| lib.map(|t| t.display_album().to_string())),
+			album_artist: lib.and_then(|t| t.album_artist.clone()),
+			track_no: lib.and_then(|t| t.track_no),
+			length: s.duration,
+			status: s.transport,
+			position: s.position,
+			volume: s.settings.volume,
+			seek_generation: s.seek_generation,
+		}
+	}
+}
+
+fn to_time(d: Duration) -> Time {
+	Time::from_micros(d.as_micros() as i64)
+}
+
+fn to_duration(t: Time) -> Duration {
+	Duration::from_micros(t.as_micros().max(0) as u64)
+}
+
+fn status(t: Transport) -> PlaybackStatus {
+	match t {
+		Transport::Playing => PlaybackStatus::Playing,
+		Transport::Paused => PlaybackStatus::Paused,
+		Transport::Stopped => PlaybackStatus::Stopped,
+	}
+}
+
+/// MPRIS track ids are D-Bus object paths; derive a stable one per file.
+fn track_id(path: &std::path::Path) -> TrackId {
+	use std::hash::{Hash, Hasher};
+	let mut h = std::collections::hash_map::DefaultHasher::new();
+	path.hash(&mut h);
+	TrackId::try_from(format!("/org/audios/track/t{:016x}", h.finish())).unwrap_or(TrackId::NO_TRACK)
+}
+
+/// Start the MPRIS server (bus name `org.mpris.MediaPlayer2.audios`).
+pub fn start(state: &Entity<AppState>, cx: &mut App) {
+	let (remote_tx, mut remote_rx) = unbounded::<Remote>();
+	let (snap_tx, mut snap_rx) = unbounded::<Snapshot>();
+
+	// Publish state changes (deduplicated in the server task).
+	let _ = snap_tx.unbounded_send(Snapshot::of(state.read(cx)));
+	cx.observe(state, move |state, cx| {
+		let _ = snap_tx.unbounded_send(Snapshot::of(state.read(cx)));
+	})
+	.detach();
+
+	// Apply remote commands to the state.
+	let weak = state.downgrade();
+	cx.spawn(async move |cx| {
+		while let Some(cmd) = remote_rx.next().await {
+			if apply(&weak, cmd, cx).is_err() {
+				break;
+			}
+		}
+	})
+	.detach();
+
+	cx.spawn(async move |cx| {
+		let player = match build_player(remote_tx).await {
+			Ok(p) => Rc::new(p),
+			Err(e) => {
+				log::warn!("MPRIS unavailable: {e}");
+				return;
+			}
+		};
+		let runner = player.clone();
+		cx.foreground_executor().spawn(async move { runner.run().await }).detach();
+
+		let mut last: Option<Snapshot> = None;
+		while let Some(mut snap) = snap_rx.next().await {
+			// Only the newest snapshot matters.
+			while let Ok(newer) = snap_rx.try_recv() {
+				snap = newer;
+			}
+			if let Err(e) = publish(&player, last.as_ref(), &snap).await {
+				log::warn!("MPRIS update: {e}");
+			}
+			last = Some(snap);
+		}
+	})
+	.detach();
+}
+
+async fn build_player(tx: UnboundedSender<Remote>) -> mpris_server::zbus::Result<Player> {
+	let player = Player::builder("audios")
+		.identity("audios")
+		.desktop_entry("audios")
+		.can_quit(true)
+		.can_raise(true)
+		.can_play(true)
+		.can_pause(true)
+		.can_go_next(true)
+		.can_go_previous(true)
+		.can_seek(true)
+		.can_control(true)
+		.loop_status(LoopStatus::None)
+		.build()
+		.await?;
+
+	let send = move |cmd: Remote| {
+		let _ = tx.unbounded_send(cmd);
+	};
+	macro_rules! on {
+		($connect:ident, $make:expr) => {{
+			let send = send.clone();
+			player.$connect(move |_| send($make));
+		}};
+	}
+	on!(connect_play_pause, Remote::PlayPause);
+	on!(connect_play, Remote::Play);
+	on!(connect_pause, Remote::Pause);
+	on!(connect_stop, Remote::Stop);
+	on!(connect_next, Remote::Next);
+	on!(connect_previous, Remote::Previous);
+	on!(connect_raise, Remote::Raise);
+	on!(connect_quit, Remote::Quit);
+	{
+		let send = send.clone();
+		player.connect_seek(move |_, offset| send(Remote::Seek(offset)));
+	}
+	{
+		let send = send.clone();
+		player.connect_set_position(move |_, _, at| send(Remote::SetPosition(at)));
+	}
+	player.connect_set_volume(move |_, v| send(Remote::SetVolume(v)));
+	Ok(player)
+}
+
+fn apply(state: &WeakEntity<AppState>, cmd: Remote, cx: &mut AsyncApp) -> anyhow::Result<()> {
+	if let Remote::Quit = cmd {
+		cx.update(|cx| cx.quit());
+		return Ok(());
+	}
+	if let Remote::Raise = cmd {
+		cx.update(|cx| {
+			cx.activate(true);
+			if let Some(window) = cx.windows().first() {
+				let _ = window.update(cx, |_, window, _| window.activate_window());
+			}
+		});
+		return Ok(());
+	}
+	state.update(cx, |s, cx| {
+		match cmd {
+			Remote::PlayPause => s.toggle_pause(),
+			Remote::Play if s.transport != Transport::Playing => s.toggle_pause(),
+			Remote::Pause if s.transport == Transport::Playing => s.toggle_pause(),
+			Remote::Play | Remote::Pause => {}
+			Remote::Stop => s.stop(),
+			Remote::Next => s.next(),
+			Remote::Previous => s.previous(),
+			Remote::Seek(offset) => {
+				let micros = s.position.as_micros() as i64 + offset.as_micros();
+				let to = Duration::from_micros(micros.max(0) as u64);
+				match s.duration {
+					// Seeking past the end skips to the next track, per the MPRIS spec.
+					Some(d) if to >= d => s.next(),
+					_ => s.seek(to),
+				}
+			}
+			Remote::SetPosition(at) => s.seek(to_duration(at)),
+			Remote::SetVolume(v) => s.set_volume(v as f32),
+			Remote::Raise | Remote::Quit => unreachable!("handled above"),
+		}
+		cx.notify();
+	})
+}
+
+async fn publish(player: &Player, last: Option<&Snapshot>, now: &Snapshot) -> mpris_server::zbus::Result<()> {
+	// Position is polled by clients; setting it doesn't emit a signal.
+	player.set_position(to_time(now.position));
+
+	if last.is_none_or(|l| l.track != now.track || l.title != now.title || l.length != now.length) {
+		player.set_metadata(metadata(now)).await?;
+	}
+	if last.is_none_or(|l| l.status != now.status) {
+		player.set_playback_status(status(now.status)).await?;
+	}
+	if last.is_none_or(|l| (l.volume - now.volume).abs() > f32::EPSILON) {
+		player.set_volume(now.volume as f64).await?;
+	}
+	if last.is_some_and(|l| l.seek_generation != now.seek_generation) {
+		player.seeked(to_time(now.position)).await?;
+	}
+	Ok(())
+}
+
+fn metadata(s: &Snapshot) -> Metadata {
+	let Some(path) = &s.track else {
+		return Metadata::new();
+	};
+	let mut m = Metadata::builder().trackid(track_id(path));
+	if let Some(t) = &s.title {
+		m = m.title(t.clone());
+	}
+	if let Some(a) = &s.artist {
+		m = m.artist([a.clone()]);
+	}
+	if let Some(a) = &s.album {
+		m = m.album(a.clone());
+	}
+	if let Some(a) = &s.album_artist {
+		m = m.album_artist([a.clone()]);
+	}
+	if let Some(n) = s.track_no {
+		m = m.track_number(n as i32);
+	}
+	if let Some(len) = s.length {
+		m = m.length(to_time(len));
+	}
+	// Cover art as a file URL (cached on first use; the folder image needs no copy).
+	if let Some(art) = audios_library::cover_art_file(path) {
+		m = m.art_url(format!("file://{}", art.display()));
+	}
+	m = m.url(format!("file://{}", path.display()));
+	m.build()
+}

@@ -1,0 +1,604 @@
+//! The center pane: playlist tabs and the track table (Audacious's playlist, Zed's look).
+
+use std::collections::BTreeSet;
+use std::path::PathBuf;
+
+use gpui_kit::assets::IconName;
+use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::tab::{Tab, TabBar};
+use gpui_kit::component::{ActiveTheme, Sizable, h_flex, v_flex};
+use gpui_kit::{
+	App, ClickEvent, Context, Entity, FocusHandle, Focusable, FontWeight, InteractiveElement,
+	IntoElement, ParentElement, Render, ScrollStrategy, SharedString, StatefulInteractiveElement,
+	Styled, UniformListScrollHandle, Window, div, prelude::FluentBuilder, px, relative,
+	uniform_list,
+};
+
+use crate::actions::*;
+use crate::format;
+use crate::state::{AppState, Transport};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Column {
+	Number,
+	Title,
+	Artist,
+	Album,
+	Length,
+}
+
+const ROW_HEIGHT: f32 = 28.0;
+
+pub struct PlaylistView {
+	state: Entity<AppState>,
+	focus: FocusHandle,
+	scroll: UniformListScrollHandle,
+	selection: BTreeSet<usize>,
+	/// Shift-click / shift-arrow range anchor, and the keyboard cursor.
+	anchor: Option<usize>,
+	cursor: Option<usize>,
+	/// The playlist the selection belongs to; cleared on tab switch.
+	shown: usize,
+	sort: Option<(Column, bool)>,
+}
+
+/// One row's display text.
+struct RowText {
+	title: SharedString,
+	artist: SharedString,
+	album: SharedString,
+	length: SharedString,
+}
+
+impl PlaylistView {
+	pub fn new(state: Entity<AppState>, cx: &mut Context<Self>) -> Self {
+		cx.observe(&state, |this, state, cx| {
+			let active = state.read(cx).session.active;
+			if active != this.shown {
+				this.shown = active;
+				this.clear_selection();
+			}
+			cx.notify();
+		})
+		.detach();
+		Self {
+			shown: state.read(cx).session.active,
+			state,
+			focus: cx.focus_handle(),
+			scroll: UniformListScrollHandle::new(),
+			selection: BTreeSet::new(),
+			anchor: None,
+			cursor: None,
+			sort: None,
+		}
+	}
+
+	fn clear_selection(&mut self) {
+		self.selection.clear();
+		self.anchor = None;
+		self.cursor = None;
+	}
+
+	fn len(&self, cx: &App) -> usize {
+		let s = self.state.read(cx);
+		s.session
+			.playlists
+			.get(s.session.active)
+			.map_or(0, |p| p.tracks.len())
+	}
+
+	pub fn scroll_to_playing(&mut self, cx: &mut Context<Self>) {
+		let s = self.state.read(cx);
+		if let Some(playing) = s.playing_playlist {
+			let row = s.playing_row(playing);
+			self.state.update(cx, |s, cx| {
+				s.session.active = playing;
+				cx.notify();
+			});
+			if let Some(row) = row {
+				self.scroll.scroll_to_item(row, ScrollStrategy::Center);
+				self.selection = BTreeSet::from([row]);
+				self.cursor = Some(row);
+				self.anchor = Some(row);
+			}
+		}
+		cx.notify();
+	}
+
+	fn row_text(&self, path: &std::path::Path, cx: &App) -> RowText {
+		let s = self.state.read(cx);
+		match s.track(path) {
+			Some(t) => RowText {
+				title: t.display_title().into(),
+				artist: t.display_artist().to_string().into(),
+				album: t.display_album().to_string().into(),
+				length: if t.duration_ms > 0 {
+					format::time(t.duration()).into()
+				} else {
+					"".into()
+				},
+			},
+			None => RowText {
+				title: path
+					.file_stem()
+					.map(|f| f.to_string_lossy().into_owned())
+					.unwrap_or_default()
+					.into(),
+				artist: "".into(),
+				album: path
+					.parent()
+					.and_then(|p| p.file_name())
+					.map(|f| f.to_string_lossy().into_owned())
+					.unwrap_or_default()
+					.into(),
+				length: "".into(),
+			},
+		}
+	}
+
+	// ----- Mouse -----
+
+	fn click_row(
+		&mut self,
+		row: usize,
+		event: &ClickEvent,
+		window: &mut Window,
+		cx: &mut Context<Self>,
+	) {
+		window.focus(&self.focus, cx);
+		let clicks = match event {
+			ClickEvent::Mouse(m) => m.down.click_count,
+			_ => 1,
+		};
+		if clicks >= 2 {
+			let playlist = self.state.read(cx).session.active;
+			self.state.update(cx, |s, cx| {
+				s.play_playlist(playlist, row);
+				cx.notify();
+			});
+			return;
+		}
+		let m = event.modifiers();
+		if m.shift
+			&& let Some(anchor) = self.anchor
+		{
+			let (a, b) = (anchor.min(row), anchor.max(row));
+			if !m.control {
+				self.selection.clear();
+			}
+			self.selection.extend(a..=b);
+		} else if m.control {
+			if !self.selection.remove(&row) {
+				self.selection.insert(row);
+			}
+			self.anchor = Some(row);
+		} else {
+			self.selection = BTreeSet::from([row]);
+			self.anchor = Some(row);
+		}
+		self.cursor = Some(row);
+		cx.notify();
+	}
+
+	fn sort_by(&mut self, column: Column, cx: &mut Context<Self>) {
+		let ascending = !matches!(self.sort, Some((c, true)) if c == column);
+		self.sort = Some((column, ascending));
+		let s = self.state.read(cx);
+		let playlist = s.session.active;
+		let Some(p) = s.session.playlists.get(playlist) else {
+			return;
+		};
+		let key = |path: &PathBuf| -> (String, u32, u32, u64) {
+			match s.track(path) {
+				Some(t) => {
+					let text = match column {
+						Column::Title => t.display_title().to_lowercase(),
+						Column::Artist => t.display_artist().to_lowercase(),
+						Column::Album => t.display_album().to_lowercase(),
+						Column::Number | Column::Length => String::new(),
+					};
+					// Within equal keys keep album order (disc, track).
+					let length = if column == Column::Length {
+						t.duration_ms
+					} else {
+						0
+					};
+					(
+						text,
+						t.disc_no.unwrap_or(0),
+						t.track_no.unwrap_or(0),
+						length,
+					)
+				}
+				None => (path.to_string_lossy().to_lowercase(), 0, 0, 0),
+			}
+		};
+		let mut order: Vec<usize> = (0..p.tracks.len()).collect();
+		if column != Column::Number {
+			order.sort_by_cached_key(|&i| {
+				let (text, disc, track, length) = key(&p.tracks[i]);
+				match column {
+					Column::Length => (String::new(), 0, 0, length),
+					_ => (text, disc, track, 0),
+				}
+			});
+		}
+		if !ascending {
+			order.reverse();
+		}
+		self.state.update(cx, |s, cx| {
+			s.rearrange(playlist, &order);
+			cx.notify();
+		});
+		self.clear_selection();
+	}
+
+	// ----- Keyboard -----
+
+	fn move_cursor(&mut self, delta: isize, extend: bool, cx: &mut Context<Self>) {
+		let len = self.len(cx);
+		if len == 0 {
+			return;
+		}
+		let row = match self.cursor {
+			Some(c) => (c as isize + delta).clamp(0, len as isize - 1) as usize,
+			None => 0,
+		};
+		if extend {
+			let anchor = *self.anchor.get_or_insert(row);
+			self.selection = (anchor.min(row)..=anchor.max(row)).collect();
+		} else {
+			self.selection = BTreeSet::from([row]);
+			self.anchor = Some(row);
+		}
+		self.cursor = Some(row);
+		self.scroll.scroll_to_item(row, ScrollStrategy::Nearest);
+		cx.notify();
+	}
+
+	fn play_selected(&mut self, _: &PlaySelected, _: &mut Window, cx: &mut Context<Self>) {
+		let Some(row) = self.cursor.or(self.selection.first().copied()) else {
+			return;
+		};
+		let playlist = self.state.read(cx).session.active;
+		self.state.update(cx, |s, cx| {
+			s.play_playlist(playlist, row);
+			cx.notify();
+		});
+	}
+
+	fn remove_selected(&mut self, _: &RemoveSelected, _: &mut Window, cx: &mut Context<Self>) {
+		if self.selection.is_empty() {
+			return;
+		}
+		let rows: Vec<usize> = self.selection.iter().copied().collect();
+		let playlist = self.state.read(cx).session.active;
+		self.state.update(cx, |s, cx| {
+			s.remove_rows(playlist, &rows);
+			cx.notify();
+		});
+		// Keep a cursor near where the removed rows were.
+		let next = rows[0].min(self.len(cx).saturating_sub(1));
+		self.selection = if self.len(cx) > 0 {
+			BTreeSet::from([next])
+		} else {
+			BTreeSet::new()
+		};
+		self.cursor = self.selection.first().copied();
+		self.anchor = self.cursor;
+	}
+
+	fn select_all(&mut self, _: &SelectAll, _: &mut Window, cx: &mut Context<Self>) {
+		self.selection = (0..self.len(cx)).collect();
+		cx.notify();
+	}
+
+	/// Move the selected rows up or down by one, keeping them selected.
+	fn move_selection(&mut self, up: bool, cx: &mut Context<Self>) {
+		let len = self.len(cx);
+		if self.selection.is_empty()
+			|| (up && self.selection.first() == Some(&0))
+			|| (!up && self.selection.last() == Some(&(len - 1)))
+		{
+			return;
+		}
+		let mut order: Vec<usize> = (0..len).collect();
+		let rows: Vec<usize> = self.selection.iter().copied().collect();
+		if up {
+			for &r in &rows {
+				order.swap(r - 1, r);
+			}
+		} else {
+			for &r in rows.iter().rev() {
+				order.swap(r, r + 1);
+			}
+		}
+		let playlist = self.state.read(cx).session.active;
+		self.state.update(cx, |s, cx| {
+			s.rearrange(playlist, &order);
+			cx.notify();
+		});
+		let shift = |r: usize| if up { r - 1 } else { r + 1 };
+		self.selection = rows.iter().map(|&r| shift(r)).collect();
+		self.cursor = self.cursor.map(shift);
+		self.anchor = self.anchor.map(shift);
+		if let Some(c) = self.cursor {
+			self.scroll.scroll_to_item(c, ScrollStrategy::Nearest);
+		}
+	}
+
+	// ----- Rendering -----
+
+	fn render_tabs(&self, cx: &mut Context<Self>) -> impl IntoElement {
+		let s = self.state.read(cx);
+		let playing = s.playing_playlist;
+		let tabs: Vec<Tab> = s
+			.session
+			.playlists
+			.iter()
+			.enumerate()
+			.map(|(i, p)| {
+				let close = Button::new(("close-tab", i))
+					.icon(IconName::Close)
+					.ghost()
+					.xsmall()
+					.on_click(cx.listener(move |this, _, _, cx| {
+						cx.stop_propagation();
+						this.state.update(cx, |s, cx| {
+							s.close_playlist(i);
+							cx.notify();
+						});
+					}));
+				let mut tab = Tab::new().label(p.name.clone()).suffix(close);
+				if playing == Some(i) {
+					tab = tab.prefix(
+						div()
+							.pl_2()
+							.text_color(cx.theme().primary)
+							.child(IconName::Play),
+					);
+				}
+				tab
+			})
+			.collect();
+		TabBar::new("playlist-tabs")
+			.selected_index(s.session.active)
+			.children(tabs)
+			.on_click(cx.listener(|this, index: &usize, _, cx| {
+				let index = *index;
+				this.state.update(cx, |s, cx| {
+					s.session.active = index;
+					cx.notify();
+				});
+			}))
+			.suffix(
+				Button::new("new-playlist")
+					.icon(IconName::Plus)
+					.ghost()
+					.small()
+					.tooltip("New playlist (Ctrl+T)")
+					.on_click(cx.listener(|this, _, _, cx| {
+						this.state.update(cx, |s, cx| {
+							let n = s.session.playlists.len() + 1;
+							s.new_playlist(format!("Playlist {n}"), Vec::new());
+							cx.notify();
+						});
+					})),
+			)
+	}
+
+	fn render_header(&self, cx: &mut Context<Self>) -> impl IntoElement {
+		let theme = cx.theme();
+		let sort = self.sort;
+		let header =
+			|id: &'static str, label: &'static str, column: Column, cx: &mut Context<Self>| {
+				let arrow = match sort {
+					Some((c, true)) if c == column => " ↑",
+					Some((c, false)) if c == column => " ↓",
+					_ => "",
+				};
+				div()
+					.id(id)
+					.cursor_pointer()
+					.hover(|d| d.text_color(cx.theme().foreground))
+					.child(format!("{label}{arrow}"))
+					.on_click(cx.listener(move |this, _, _, cx| this.sort_by(column, cx)))
+			};
+		h_flex()
+			.h(px(26.))
+			.px_3()
+			.gap_3()
+			.flex_shrink_0()
+			.text_xs()
+			.font_weight(FontWeight::MEDIUM)
+			.text_color(theme.table_head_foreground)
+			.bg(theme.table_head)
+			.border_b_1()
+			.border_color(theme.border)
+			.child(
+				header("h-num", "#", Column::Number, cx)
+					.w(px(40.))
+					.text_right(),
+			)
+			.child(
+				header("h-title", "TITLE", Column::Title, cx)
+					.flex_1()
+					.min_w_0(),
+			)
+			.child(
+				header("h-artist", "ARTIST", Column::Artist, cx)
+					.w(relative(0.24))
+					.min_w_0(),
+			)
+			.child(
+				header("h-album", "ALBUM", Column::Album, cx)
+					.w(relative(0.24))
+					.min_w_0(),
+			)
+			.child(
+				header("h-len", "LENGTH", Column::Length, cx)
+					.w(px(64.))
+					.text_right(),
+			)
+	}
+
+	fn render_rows(
+		&mut self,
+		range: std::ops::Range<usize>,
+		cx: &mut Context<Self>,
+	) -> Vec<gpui_kit::AnyElement> {
+		let s = self.state.read(cx);
+		let playlist = s.session.active;
+		let playing_row = s.playing_row(playlist);
+		let transport = s.transport;
+		let paths: Vec<PathBuf> = s
+			.session
+			.playlists
+			.get(playlist)
+			.map(|p| {
+				p.tracks[range.start.min(p.tracks.len())..range.end.min(p.tracks.len())].to_vec()
+			})
+			.unwrap_or_default();
+		let theme = cx.theme().clone();
+		paths
+			.iter()
+			.enumerate()
+			.map(|(offset, path)| {
+				let row = range.start + offset;
+				let text = self.row_text(path, cx);
+				let selected = self.selection.contains(&row);
+				let playing = playing_row == Some(row);
+				let number: gpui_kit::AnyElement = if playing {
+					let icon = if transport == Transport::Paused {
+						IconName::Pause
+					} else {
+						IconName::Play
+					};
+					div()
+						.text_color(theme.primary)
+						.child(icon)
+						.into_any_element()
+				} else {
+					div().child(format!("{}", row + 1)).into_any_element()
+				};
+				h_flex()
+					.id(("row", row))
+					.w_full()
+					.h(px(ROW_HEIGHT))
+					.px_3()
+					.gap_3()
+					.text_sm()
+					.cursor_default()
+					.when(selected, |d| d.bg(theme.table_active))
+					.when(!selected, |d| d.hover(|d| d.bg(theme.table_hover)))
+					.when(playing, |d| {
+						d.text_color(theme.primary).font_weight(FontWeight::MEDIUM)
+					})
+					.child(
+						h_flex()
+							.w(px(40.))
+							.justify_end()
+							.text_xs()
+							.text_color(if playing {
+								theme.primary
+							} else {
+								theme.muted_foreground
+							})
+							.font_family(theme.mono_font_family.clone())
+							.child(number),
+					)
+					.child(div().flex_1().min_w_0().truncate().child(text.title))
+					.child(
+						div()
+							.w(relative(0.24))
+							.min_w_0()
+							.truncate()
+							.when(!playing, |d| d.text_color(theme.muted_foreground))
+							.child(text.artist),
+					)
+					.child(
+						div()
+							.w(relative(0.24))
+							.min_w_0()
+							.truncate()
+							.when(!playing, |d| d.text_color(theme.muted_foreground))
+							.child(text.album),
+					)
+					.child(
+						div()
+							.w(px(64.))
+							.text_right()
+							.text_xs()
+							.font_family(theme.mono_font_family.clone())
+							.text_color(theme.muted_foreground)
+							.child(text.length),
+					)
+					.on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
+						this.click_row(row, ev, window, cx)
+					}))
+					.into_any_element()
+			})
+			.collect()
+	}
+}
+
+impl Focusable for PlaylistView {
+	fn focus_handle(&self, _: &App) -> FocusHandle {
+		self.focus.clone()
+	}
+}
+
+impl Render for PlaylistView {
+	fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+		let theme = cx.theme().clone();
+		let count = self.len(cx);
+		let has_playlists = !self.state.read(cx).session.playlists.is_empty();
+
+		let body: gpui_kit::AnyElement = if count == 0 {
+			let hint = if has_playlists {
+				"Empty playlist. Double-click an album or track in the library to add it."
+			} else {
+				"No playlists. Double-click an album in the library, or press Ctrl+T."
+			};
+			v_flex()
+				.flex_1()
+				.items_center()
+				.justify_center()
+				.text_sm()
+				.text_color(theme.muted_foreground)
+				.child(hint)
+				.into_any_element()
+		} else {
+			uniform_list(
+				"playlist-rows",
+				count,
+				cx.processor(|this, range, _window, cx| this.render_rows(range, cx)),
+			)
+			.track_scroll(&self.scroll)
+			.flex_1()
+			.into_any_element()
+		};
+
+		v_flex()
+			.id("playlist-view")
+			.key_context("Playlist")
+			.track_focus(&self.focus)
+			.size_full()
+			.min_w_0()
+			.bg(theme.background)
+			.on_action(cx.listener(Self::play_selected))
+			.on_action(cx.listener(Self::remove_selected))
+			.on_action(cx.listener(Self::select_all))
+			.on_action(cx.listener(|this, _: &SelectUp, _, cx| this.move_cursor(-1, false, cx)))
+			.on_action(cx.listener(|this, _: &SelectDown, _, cx| this.move_cursor(1, false, cx)))
+			.on_action(
+				cx.listener(|this, _: &MoveSelectionUp, _, cx| this.move_selection(true, cx)),
+			)
+			.on_action(
+				cx.listener(|this, _: &MoveSelectionDown, _, cx| this.move_selection(false, cx)),
+			)
+			.when(has_playlists, |d| d.child(self.render_tabs(cx)))
+			.when(count > 0, |d| d.child(self.render_header(cx)))
+			.child(body)
+	}
+}
