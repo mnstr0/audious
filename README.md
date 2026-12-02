@@ -126,6 +126,26 @@ cargo run --release -- play -x USB ~/Music/album.flac
 
 This suspends PipeWire's sink for that card (or switches the card's profile off) so the DAC receives raw samples directly. The previous state is restored automatically when the player exits.
 
+### Desktop integration (KDE Plasma)
+
+```bash
+./scripts/install-desktop.sh            # install binary, launcher entry and icon
+./scripts/install-desktop.sh --remove   # uninstall
+```
+
+This puts `audios-gui` in `~/.local/bin` and adds an "audios" launcher entry with its icon, so it shows up in the app menu, gets its own taskbar icon, and appears under "Open With" for audio files.
+
+While the GUI runs it registers with MPRIS, so the Plasma media widget, lock screen and your keyboard's media keys control it. You can also drag files or folders from Dolphin onto the playlist, or press `Ctrl + O`. The status bar button switches between shared output and exclusive (bit-perfect) output; the first time it asks which sound card to use.
+
+### Rendering (GPU)
+
+The GUI is drawn entirely on the GPU: GPUI renders every frame through wgpu (Vulkan, falling back to OpenGL). You need a working Vulkan driver for your GPU (`vulkan-radeon`, `vulkan-intel`, or `nvidia-utils` on Arch). If only a software renderer such as llvmpipe is available, the app still runs but shows a warning, and the UI may be slow.
+
+```bash
+RUST_LOG=info cargo run -p audios-gui --release   # logs "GPU renderer: <device> (<driver>)"
+ZED_DEVICE_ID=0x1234 cargo run -p audios-gui       # force a specific GPU (PCI device id)
+```
+
 ## Configuration & data
 
 | Location | Contents |
