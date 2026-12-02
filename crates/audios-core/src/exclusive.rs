@@ -10,6 +10,7 @@ use std::process::Command;
 use std::time::{Duration, Instant};
 
 use crate::error::{Error, Result};
+use crate::output::{OutputFormat, SampleFormat};
 
 /// An ALSA sound card, as listed in `/proc/asound/cards`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -132,6 +133,87 @@ fn parse_field(text: &str, key: &str) -> Option<u32> {
 		(k.trim() == key)
 			.then(|| value.trim().parse().ok())
 			.flatten()
+	})
+}
+
+/// The settings a card's playback device is running with right now, as reported by the kernel.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HwParams {
+	/// ALSA's name for the sample format, e.g. `S32_LE`.
+	pub format: String,
+	pub channels: u16,
+	/// Sample rate in Hz.
+	pub rate: u32,
+}
+
+impl HwParams {
+	/// True if the card runs with exactly the rate, channel count and sample format of `format`.
+	pub fn matches(&self, format: &OutputFormat) -> bool {
+		// The byte order (`_LE` / `_BE`) is the driver's business; the sample layout is ours.
+		let layout = self
+			.format
+			.strip_suffix("_LE")
+			.or_else(|| self.format.strip_suffix("_BE"))
+			.unwrap_or(&self.format);
+		self.rate == format.sample_rate
+			&& self.channels == format.channels
+			&& alsa_layout(format.sample_format) == Some(layout)
+	}
+}
+
+impl fmt::Display for HwParams {
+	fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+		write!(
+			f,
+			"{} Hz / {} ch / {}",
+			self.rate, self.channels, self.format
+		)
+	}
+}
+
+/// ALSA's name, without the byte order, for each sample format we open devices with.
+fn alsa_layout(format: SampleFormat) -> Option<&'static str> {
+	match format {
+		SampleFormat::I16 => Some("S16"),
+		// 24 bits stored in 4 bytes. (Packed 3-byte samples are called `S24_3LE`.)
+		SampleFormat::I24 => Some("S24"),
+		SampleFormat::I32 => Some("S32"),
+		SampleFormat::F32 => Some("FLOAT"),
+		_ => None,
+	}
+}
+
+/// What the kernel says the card's playback device is set to. `None` if the device is closed,
+/// not configured yet, or the report can't be read.
+pub fn hw_params(card_index: u32) -> Option<HwParams> {
+	let text = std::fs::read_to_string(format!(
+		"/proc/asound/card{card_index}/pcm0p/sub0/hw_params"
+	))
+	.ok()?;
+	parse_hw_params(&text)
+}
+
+/// Parse an ALSA `hw_params` report: `key: value` lines, or just `closed` when nobody has the
+/// device open.
+fn parse_hw_params(text: &str) -> Option<HwParams> {
+	// The rate line reads `rate: 44100 (44100/1)`; the first number is the rate in Hz.
+	let rate = text_field(text, "rate")?
+		.split_whitespace()
+		.next()?
+		.parse()
+		.ok()?;
+	Some(HwParams {
+		format: text_field(text, "format")?,
+		channels: text_field(text, "channels")?.parse().ok()?,
+		rate,
+	})
+}
+
+/// The text after `key:` on the first line that starts with it.
+fn text_field(text: &str, key: &str) -> Option<String> {
+	text.lines().find_map(|line| {
+		let (k, value) = line.split_once(':')?;
+		(k.trim() == key).then(|| value.trim().to_string())
 	})
 }
 
@@ -332,6 +414,66 @@ mod tests {
 		assert_eq!(
 			parse_tgid("Name:\taudios-engine\nTgid:\t454120\nPid:\t454138\n"),
 			Some(454120)
+		);
+	}
+
+	fn wanted(sample_rate: u32, channels: u16, sample_format: SampleFormat) -> OutputFormat {
+		OutputFormat {
+			sample_rate,
+			channels,
+			sample_format,
+			period_frames: None,
+			check: crate::output::DeviceCheck::Unverified,
+		}
+	}
+
+	#[test]
+	fn parses_hw_params() {
+		let text = "access: RW_INTERLEAVED\nformat: S32_LE\nsubformat: STD\nchannels: 2\n\
+			rate: 44100 (44100/1)\nperiod_size: 882\nbuffer_size: 1764\n";
+		assert_eq!(
+			parse_hw_params(text),
+			Some(HwParams {
+				format: "S32_LE".into(),
+				channels: 2,
+				rate: 44_100
+			})
+		);
+		assert_eq!(parse_hw_params("closed\n"), None);
+		assert_eq!(parse_hw_params("no setup\n"), None);
+	}
+
+	#[test]
+	fn hw_params_match_only_the_requested_settings() {
+		let card = |format: &str, channels, rate| HwParams {
+			format: format.into(),
+			channels,
+			rate,
+		};
+		let want = wanted(44_100, 2, SampleFormat::I32);
+		assert!(card("S32_LE", 2, 44_100).matches(&want));
+		assert!(
+			card("S32_BE", 2, 44_100).matches(&want),
+			"byte order is the driver's choice"
+		);
+		assert!(
+			!card("S32_LE", 2, 48_000).matches(&want),
+			"ALSA picked a nearby rate"
+		);
+		assert!(!card("S16_LE", 2, 44_100).matches(&want), "fewer bits");
+		assert!(!card("S32_LE", 8, 44_100).matches(&want), "other channels");
+
+		assert!(card("S16_LE", 2, 48_000).matches(&wanted(48_000, 2, SampleFormat::I16)));
+		assert!(card("FLOAT_LE", 2, 96_000).matches(&wanted(96_000, 2, SampleFormat::F32)));
+		let want_24 = wanted(96_000, 2, SampleFormat::I24);
+		assert!(card("S24_LE", 2, 96_000).matches(&want_24));
+		assert!(
+			!card("S24_3LE", 2, 96_000).matches(&want_24),
+			"packed 24-bit is a different layout"
+		);
+		assert_eq!(
+			card("S32_LE", 2, 44_100).to_string(),
+			"44100 Hz / 2 ch / S32_LE"
 		);
 	}
 }

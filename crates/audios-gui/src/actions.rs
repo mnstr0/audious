@@ -40,6 +40,10 @@ actions!(
 		ChooseExclusiveCard,
 		/// Rebuild the audio engine from the current output settings (internal).
 		ApplyOutputSettings,
+		/// Open the Settings popup.
+		OpenSettings,
+		/// Does nothing; used by menu entries for features that don't exist yet.
+		Placeholder,
 		Quit,
 	]
 );
@@ -81,6 +85,7 @@ pub fn bind_keys(cx: &mut App) {
 		KeyBinding::new("s", ToggleShuffle, Some(NOT_TYPING)),
 		KeyBinding::new("r", CycleRepeat, Some(NOT_TYPING)),
 		KeyBinding::new("ctrl-k ctrl-t", SelectTheme, Some(CONTEXT)),
+		KeyBinding::new("ctrl-,", OpenSettings, Some(CONTEXT)),
 		KeyBinding::new("ctrl-q", Quit, None),
 	]);
 }
@@ -92,6 +97,7 @@ pub fn palette_commands() -> Vec<(&'static str, Box<dyn gpui_kit::Action>)> {
 		("Stop", Box::new(Stop)),
 		("Toggle Shuffle", Box::new(ToggleShuffle)),
 		("Cycle Repeat (Off / All / One)", Box::new(CycleRepeat)),
+		("Settings…", Box::new(OpenSettings)),
 		("Select Theme…", Box::new(SelectTheme)),
 		("Next Track", Box::new(NextTrack)),
 		("Previous Track", Box::new(PreviousTrack)),

@@ -7,7 +7,8 @@ use std::fmt;
 pub struct StreamSpec {
 	pub sample_rate: u32,
 	pub channels: u16,
-	/// Bit depth of the source, if it is a PCM-style (lossless) codec. `None` for lossy codecs.
+	/// Bit depth of the source, if the file reports one. `None` for lossy codecs and for some
+	/// lossless ones (ALAC), so don't use it to tell the two apart: see `TrackInfo::lossless`.
 	pub bits_per_sample: Option<u32>,
 }
 

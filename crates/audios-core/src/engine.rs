@@ -17,8 +17,9 @@ use crossbeam_channel::{Receiver, RecvTimeoutError, Sender};
 use crate::decode::{Decoder, TrackInfo};
 use crate::error::{Error, Result};
 use crate::format::{StreamSpec, remap_channels};
-use crate::output::{self, Output, OutputFormat, Shared};
+use crate::output::{self, DeviceCheck, Output, OutputFormat, Shared};
 use crate::resample::Resampler;
+use crate::signal::SignalPath;
 
 /// Requests sent to the engine.
 #[derive(Debug, Clone)]
@@ -47,7 +48,8 @@ pub enum Command {
 	Previous,
 	/// Seek within the current track.
 	Seek(Duration),
-	/// Linear gain in `0.0..=1.0`. Anything other than 1.0 disables bit-perfect output.
+	/// Linear gain in `0.0..=1.0`. Anything other than 1.0 disables bit-perfect output (the
+	/// engine reports that with [`Event::PathChanged`]).
 	SetVolume(f32),
 	/// What happens when a track ends: stop at the end of the queue, wrap around, or repeat
 	/// the track. Both repeats are gapless.
@@ -83,9 +85,11 @@ pub enum Event {
 		index: usize,
 		info: Box<TrackInfo>,
 		output: OutputFormat,
-		/// `Some((from, to))` if the engine is resampling.
-		resampling: Option<(u32, u32)>,
+		/// What happens to this track's samples on the way to the device.
+		path: SignalPath,
 	},
+	/// The signal path of the playing track changed (volume moved to or away from 100%).
+	PathChanged(SignalPath),
 	Position {
 		position: Duration,
 		duration: Option<Duration>,
@@ -430,7 +434,15 @@ impl Engine {
 			Command::Seek(pos) => self.seek(pos),
 			Command::SetVolume(v) => {
 				let v = v.clamp(0.0, 1.0);
+				let was_full = self.shared.volume() == 1.0;
 				self.shared.volume.store(v.to_bits(), Ordering::Relaxed);
+				// Crossing 100% switches between untouched and scaled samples.
+				if was_full != (v == 1.0)
+					&& let Some(a) = &self.audible
+					&& let Some(path) = self.signal_path(&a.info)
+				{
+					self.emit(Event::PathChanged(path));
+				}
 			}
 			Command::SetRepeat(mode) => {
 				if mode == self.repeat {
@@ -516,6 +528,18 @@ impl Engine {
 
 	fn frames_played(&self) -> u64 {
 		self.shared.frames_played.load(Ordering::Relaxed)
+	}
+
+	/// What the open output does to `info`'s samples right now. `None` if no output is open.
+	fn signal_path(&self, info: &TrackInfo) -> Option<SignalPath> {
+		let sink = self.sink.as_ref()?;
+		Some(SignalPath::new(
+			&info.spec,
+			info.lossless,
+			&sink.output.format,
+			self.shared.volume(),
+			self.config.exclusive.is_some(),
+		))
 	}
 
 	fn position(&self) -> Option<Duration> {
@@ -685,6 +709,37 @@ impl Engine {
 		err
 	}
 
+	/// In exclusive mode, ask the kernel what the sound card was really set to and compare that
+	/// with what we asked for. The stream must already be open.
+	fn verify_device(&self, format: &OutputFormat) -> DeviceCheck {
+		#[cfg(target_os = "linux")]
+		if self.config.exclusive.is_some()
+			&& let Some(card) = self
+				.config
+				.device
+				.as_deref()
+				.and_then(output::raw_card_index)
+			&& let Some(actual) = crate::exclusive::hw_params(card)
+		{
+			if actual.matches(format) {
+				log::info!("ALSA confirms the sound card is running at {actual}");
+				return DeviceCheck::Confirmed;
+			}
+			self.emit_error(
+				None,
+				format!(
+					"the sound card is running at {actual}, not the requested {format}; \
+					 playback is not bit-perfect"
+				),
+			);
+			return DeviceCheck::Mismatch;
+		}
+		// Only Linux has a kernel report to read.
+		#[cfg(not(target_os = "linux"))]
+		let _ = format;
+		DeviceCheck::Unverified
+	}
+
 	fn try_open_sink(&mut self, spec: StreamSpec) -> Result<Sink> {
 		let format = output::choose_format(&self.device, &spec)?;
 		let capacity = (format.sample_rate as usize * format.channels as usize)
@@ -695,7 +750,8 @@ impl Engine {
 		self.shared.frames_played.store(0, Ordering::Relaxed);
 		self.shared.underruns.store(0, Ordering::Relaxed);
 		self.frames_pushed = 0;
-		let output = Output::open(&self.device, format, consumer, self.shared.clone())?;
+		let mut output = Output::open(&self.device, format, consumer, self.shared.clone())?;
+		output.format.check = self.verify_device(&output.format);
 		let resampler = if format.sample_rate != spec.sample_rate {
 			log::warn!(
 				"device can't run at {} Hz; resampling to {} Hz (not bit-perfect)",
@@ -984,12 +1040,16 @@ impl Engine {
 		while self.boundaries.front().is_some_and(|b| played >= b.frame) {
 			let b = self.boundaries.pop_front().expect("checked");
 			// Tracks removed from the queue before becoming audible aren't announced.
-			if let Some(index) = b.index {
+			// The path is worked out per track: tracks sharing one output stream gaplessly can
+			// still differ in bit depth.
+			if let Some(index) = b.index
+				&& let Some(path) = self.signal_path(&b.info)
+			{
 				self.emit(Event::TrackStarted {
 					index,
 					info: Box::new(b.info.clone()),
 					output: sink.output.format,
-					resampling: sink.resampler.as_ref().map(|r| (r.from_rate, r.to_rate)),
+					path,
 				});
 			}
 			self.audible = Some(Audible {

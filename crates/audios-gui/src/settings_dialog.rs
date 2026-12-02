@@ -1,0 +1,706 @@
+//! The Settings popup (File → Settings…, Ctrl+,), modelled on Audacious's Preferences window.
+//!
+//! The popup is centred on the window and has the window's shape (aspect ratio). Changes apply
+//! straight away, like in Audacious; they are saved with the rest of the settings on exit.
+//!
+//! Some rows are greyed-out placeholders for features that don't exist yet.
+
+use std::path::PathBuf;
+use std::rc::Rc;
+
+use gpui_kit::assets::IconName;
+use gpui_kit::component::WindowExt;
+use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::setting::{
+	NumberFieldOptions, SettingField, SettingGroup, SettingItem, SettingPage, Settings,
+};
+use gpui_kit::component::{ActiveTheme, Icon, Sizable, h_flex, v_flex};
+use gpui_kit::{
+	AnyElement, AnyWindowHandle, App, AppContext, Context, Entity, InteractiveElement, IntoElement,
+	ParentElement, PathPromptOptions, SharedString, StatefulInteractiveElement, Styled, WeakEntity,
+	Window, div, prelude::FluentBuilder, px,
+};
+
+use crate::bridge;
+use crate::state::AppState;
+use crate::theme::{self, ZedSettings, ZedTheme};
+use crate::workspace::Workspace;
+use audios_library::settings::Repeat;
+
+/// Fraction of the window the popup covers, in each direction. Using the same fraction for
+/// width and height gives the popup the window's aspect ratio.
+const DIALOG_FRACTION: f32 = 0.75;
+/// The popup never gets smaller than this (in pixels), unless the window itself is smaller.
+const DIALOG_MIN: (f32, f32) = (360.0, 280.0);
+/// Room taken by the popup's title row and padding, above and below the settings themselves.
+const DIALOG_CHROME_HEIGHT: f32 = 72.0;
+
+/// Things the popup lists that come from disk or the sound system. They are read once on a
+/// background thread when the popup opens, so the window never freezes.
+struct Choices {
+	themes: Vec<ZedTheme>,
+	zed: ZedSettings,
+	/// Output devices as `(id, name)`.
+	devices: Vec<(String, String)>,
+	/// Sound cards for exclusive mode as `(id, name)`.
+	cards: Vec<(String, String)>,
+}
+
+impl Choices {
+	/// Reads everything. Slow-ish (it probes audio devices), so call it off the UI thread.
+	fn load() -> Self {
+		let devices = audios_core::output::list_devices()
+			.map(|list| list.into_iter().map(|d| (d.id, d.name)).collect())
+			.unwrap_or_default();
+		Self {
+			themes: theme::installed_themes(),
+			zed: theme::zed_settings(true),
+			devices,
+			cards: crate::palette::sound_cards(),
+		}
+	}
+}
+
+/// What every settings row needs to read and change the app.
+///
+/// `Rc` ("reference counted") lets many closures share one copy of the lists; `Entity` and
+/// `WeakEntity` are GPUI handles to the app state and the workspace.
+#[derive(Clone)]
+struct Ctx {
+	state: Entity<AppState>,
+	workspace: WeakEntity<Workspace>,
+	window: AnyWindowHandle,
+	choices: Rc<Choices>,
+}
+
+/// Popup size `(width, height)` for a window of the given size: the same fraction of each
+/// side, so the popup has the window's shape. Never bigger than the window.
+pub fn dialog_size(window_width: f32, window_height: f32) -> (f32, f32) {
+	let width = (window_width * DIALOG_FRACTION)
+		.max(DIALOG_MIN.0)
+		.min(window_width);
+	let height = (window_height * DIALOG_FRACTION)
+		.max(DIALOG_MIN.1)
+		.min(window_height);
+	(width, height)
+}
+
+/// Opens the Settings popup over `window`.
+pub fn open(
+	state: Entity<AppState>,
+	workspace: WeakEntity<Workspace>,
+	window: &mut Window,
+	cx: &mut Context<Workspace>,
+) {
+	// Read device and theme lists on the background executor, then open the popup on the UI
+	// thread once they're ready (it takes a fraction of a second).
+	let load = cx.background_spawn(async { Choices::load() });
+	cx.spawn_in(window, async move |_, cx| {
+		let choices = Rc::new(load.await);
+		let _ = cx.update(|window, cx| {
+			let ctx = Ctx {
+				state,
+				workspace,
+				window: window.window_handle(),
+				choices,
+			};
+			show(ctx, window, cx);
+		});
+	})
+	.detach();
+}
+
+/// Builds and shows the popup.
+fn show(ctx: Ctx, window: &mut Window, cx: &mut App) {
+	let bounds = window.bounds().size;
+	let (width, height) = dialog_size(bounds.width.as_f32(), bounds.height.as_f32());
+	let content_height = (height - DIALOG_CHROME_HEIGHT).max(120.0);
+
+	window.open_dialog(cx, move |dialog, _, _| {
+		let on_close = ctx.clone();
+		dialog
+			.title("Settings")
+			// If the popup closes mid-preview (e.g. Esc while hovering a theme), undo it.
+			.on_close(move |_, _, cx| restore_theme(&on_close, cx))
+			.centered()
+			.w(px(width))
+			.max_w(px(width))
+			.child(
+				div()
+					.w_full()
+					.h(px(content_height))
+					.child(build_settings(&ctx)),
+			)
+	});
+}
+
+/// All the settings pages.
+fn build_settings(ctx: &Ctx) -> Settings {
+	Settings::new("audios-settings")
+		.sidebar_width(px(180.))
+		.page(library_page(ctx))
+		.page(appearance_page(ctx))
+		.page(audio_page(ctx))
+		.page(playlist_page(ctx))
+		.page(song_info_page())
+}
+
+/// Changes the app state and redraws.
+fn update_state(state: &Entity<AppState>, cx: &mut App, f: impl FnOnce(&mut AppState)) {
+	state.update(cx, |s, cx| {
+		f(s);
+		cx.notify();
+	});
+}
+
+/// A greyed-out row for a feature that isn't built yet.
+fn placeholder_switch(title: &'static str) -> SettingItem {
+	SettingItem::new(title, SettingField::switch(|_| false, |_, _| {}))
+		.description("Not available yet.")
+		.disabled(true)
+}
+
+// ----- Appearance -----
+
+fn appearance_page(ctx: &Ctx) -> SettingPage {
+	SettingPage::new("Appearance")
+		.group(
+			SettingGroup::new()
+				.title("Theme")
+				.description(
+					"Zed themes installed on this computer. Hover over a theme to preview it, \
+					 click to use it.",
+				)
+				.item(theme_item(ctx)),
+		)
+		.group(
+			SettingGroup::new()
+				.title("Panels")
+				.item(dock_item(ctx, "Show library panel", DockSide::Left))
+				.item(dock_item(ctx, "Show now-playing panel", DockSide::Right)),
+		)
+}
+
+/// Height of the scrollable theme list, in pixels.
+const THEME_LIST_HEIGHT: f32 = 260.0;
+
+/// Every installed theme as a list. Hovering a row previews that theme across the whole app;
+/// clicking it picks it. Moving the mouse out of the list goes back to the picked theme.
+///
+/// (A dropdown can't do this: its menu doesn't say which entry the mouse is over.)
+fn theme_item(ctx: &Ctx) -> SettingItem {
+	let ctx = ctx.clone();
+	SettingItem::render(move |_, _, cx| theme_list(&ctx, cx))
+}
+
+fn theme_list(ctx: &Ctx, cx: &App) -> AnyElement {
+	let theme = cx.theme().clone();
+	let current = ctx.state.read(cx).theme_name.clone();
+	let leave = ctx.clone();
+	v_flex()
+		.id("theme-list")
+		.w_full()
+		.h(px(THEME_LIST_HEIGHT))
+		.overflow_y_scroll()
+		.p_1()
+		.gap_0p5()
+		.rounded_md()
+		.border_1()
+		.border_color(theme.border)
+		// The mouse left the list without clicking: undo the preview.
+		.on_hover(move |hovered, _, cx| {
+			if !*hovered {
+				restore_theme(&leave, cx);
+			}
+		})
+		.children(ctx.choices.themes.iter().enumerate().map(|(i, t)| {
+			let picked = t.name == current;
+			let (hover, click) = (ctx.clone(), ctx.clone());
+			let name = t.name.clone();
+			h_flex()
+				.id(("theme-row", i))
+				.w_full()
+				.gap_2()
+				.px_2()
+				.py_1()
+				.rounded_sm()
+				.text_sm()
+				.cursor_pointer()
+				.when(picked, |d| d.bg(theme.list_active))
+				.when(!picked, |d| d.hover(|d| d.bg(theme.list_hover)))
+				.child(div().flex_1().min_w_0().truncate().child(t.name.clone()))
+				.child(
+					div()
+						.text_xs()
+						.text_color(theme.muted_foreground)
+						.child(if t.dark { "dark" } else { "light" }),
+				)
+				.on_hover(move |hovered, _, cx| {
+					if *hovered {
+						preview_theme(&hover, i, cx);
+					}
+				})
+				.on_click(move |_, _, cx| apply_theme(&click, &name, cx))
+		}))
+		.into_any_element()
+}
+
+/// Shows theme number `index` across the app without saving it (a preview).
+fn preview_theme(ctx: &Ctx, index: usize, cx: &mut App) {
+	if let Some(t) = ctx.choices.themes.get(index) {
+		theme::apply(t, &ctx.choices.zed, cx);
+		cx.refresh_windows();
+	}
+}
+
+/// Ends a preview: shows the theme that is actually picked again.
+fn restore_theme(ctx: &Ctx, cx: &mut App) {
+	let current = ctx.state.read(cx).theme_name.clone();
+	if let Some(index) = ctx.choices.themes.iter().position(|t| t.name == current) {
+		preview_theme(ctx, index, cx);
+	}
+}
+
+/// Switches the whole app to the theme called `name` and remembers it.
+fn apply_theme(ctx: &Ctx, name: &str, cx: &mut App) {
+	let Some(t) = ctx.choices.themes.iter().find(|t| t.name == name) else {
+		return;
+	};
+	theme::apply(t, &ctx.choices.zed, cx);
+	cx.refresh_windows();
+	update_state(&ctx.state, cx, |s| {
+		s.theme_name = name.to_string();
+		s.settings.theme = Some(name.to_string());
+	});
+}
+
+#[derive(Clone, Copy)]
+enum DockSide {
+	Left,
+	Right,
+}
+
+fn dock_item(ctx: &Ctx, title: &'static str, side: DockSide) -> SettingItem {
+	let (read, write) = (ctx.state.clone(), ctx.state.clone());
+	SettingItem::new(
+		title,
+		SettingField::switch(
+			move |cx| {
+				let s = &read.read(cx).settings;
+				match side {
+					DockSide::Left => s.left_dock.visible,
+					DockSide::Right => s.right_dock.visible,
+				}
+			},
+			move |on, cx| {
+				update_state(&write, cx, |s| match side {
+					DockSide::Left => s.settings.left_dock.visible = on,
+					DockSide::Right => s.settings.right_dock.visible = on,
+				})
+			},
+		),
+	)
+}
+
+// ----- Audio -----
+
+fn audio_page(ctx: &Ctx) -> SettingPage {
+	SettingPage::new("Audio")
+		.group(
+			SettingGroup::new()
+				.title("Output")
+				.item(output_device_item(ctx)),
+		)
+		.group(
+			SettingGroup::new()
+				.title("Exclusive (bit-perfect) output")
+				.description(
+					"Sends audio straight to the sound card, bypassing PipeWire, so the \
+					 file's sample rate and bit depth reach the DAC unchanged.",
+				)
+				.item(exclusive_card_item(ctx))
+				.item(exclusive_switch_item(ctx)),
+		)
+		.group(
+			SettingGroup::new()
+				.title("Advanced")
+				.item(
+					SettingItem::new(
+						"Buffer size (ms)",
+						SettingField::number_input(
+							NumberFieldOptions {
+								min: 50.0,
+								max: 2000.0,
+								step: 50.0,
+							},
+							|_| 500.0,
+							|_, _| {},
+						),
+					)
+					.description("Not available yet.")
+					.disabled(true),
+				)
+				.item(placeholder_switch("Soft clipping"))
+				.item(placeholder_switch("ReplayGain")),
+		)
+}
+
+/// Value the "System default" device entry uses in the dropdown.
+const DEFAULT_DEVICE: &str = "";
+
+fn output_device_item(ctx: &Ctx) -> SettingItem {
+	let mut options: Vec<(SharedString, SharedString)> =
+		vec![(DEFAULT_DEVICE.into(), "System default".into())];
+	options.extend(
+		ctx.choices
+			.devices
+			.iter()
+			.map(|(id, name)| (id.clone().into(), name.clone().into())),
+	);
+	let (read, write) = (ctx.clone(), ctx.clone());
+	SettingItem::new(
+		"Output device",
+		SettingField::scrollable_dropdown(
+			options,
+			move |cx| {
+				let device = read.state.read(cx).settings.output_device.clone();
+				device.unwrap_or_default().into()
+			},
+			move |id, cx| {
+				update_state(&write.state, cx, |s| {
+					s.settings.output_device = if id.is_empty() {
+						None
+					} else {
+						Some(id.to_string())
+					};
+				});
+				restart_engine_later(&write, cx);
+			},
+		),
+	)
+	.description("Used for shared (PipeWire) output.")
+}
+
+fn exclusive_card_item(ctx: &Ctx) -> SettingItem {
+	let options = ctx
+		.choices
+		.cards
+		.iter()
+		.map(|(id, name)| (id.clone().into(), format!("{name} ({id})").into()))
+		.collect();
+	let (read, write) = (ctx.clone(), ctx.clone());
+	SettingItem::new(
+		"Sound card",
+		SettingField::dropdown(
+			options,
+			move |cx| {
+				let card = read.state.read(cx).settings.exclusive_card.clone();
+				card.unwrap_or_default().into()
+			},
+			move |id, cx| {
+				update_state(&write.state, cx, |s| {
+					s.settings.exclusive_card = Some(id.to_string())
+				});
+				// Only matters right now if exclusive output is in use.
+				if write.state.read(cx).settings.exclusive {
+					restart_engine_later(&write, cx);
+				}
+			},
+		),
+	)
+}
+
+fn exclusive_switch_item(ctx: &Ctx) -> SettingItem {
+	let (read, write) = (ctx.clone(), ctx.clone());
+	SettingItem::new(
+		"Use exclusive output",
+		SettingField::switch(
+			move |cx| read.state.read(cx).settings.exclusive,
+			move |on, cx| {
+				if on && write.state.read(cx).settings.exclusive_card.is_none() {
+					update_state(&write.state, cx, |s| {
+						s.push_error("Choose a sound card for exclusive output first")
+					});
+					return;
+				}
+				update_state(&write.state, cx, |s| s.settings.exclusive = on);
+				restart_engine_later(&write, cx);
+			},
+		),
+	)
+}
+
+/// Rebuilds the audio engine after an output setting changed (playback resumes where it was).
+///
+/// It runs "deferred", just after the current click is handled, because the workspace needs
+/// the window to show its notification and the window is busy handling the click right now.
+fn restart_engine_later(ctx: &Ctx, cx: &mut App) {
+	let (window, workspace) = (ctx.window, ctx.workspace.clone());
+	cx.defer(move |cx| {
+		let _ = window.update(cx, |_, window, cx| {
+			let _ = workspace.update(cx, |w, cx| w.restart_engine(window, cx));
+		});
+	});
+}
+
+// ----- Playlist -----
+
+fn playlist_page(ctx: &Ctx) -> SettingPage {
+	SettingPage::new("Playlist")
+		.group(
+			SettingGroup::new()
+				.title("Playback order")
+				.item(shuffle_item(ctx))
+				.item(repeat_item(ctx)),
+		)
+		.group(
+			SettingGroup::new()
+				.title("Behaviour")
+				.item(placeholder_switch("Resume playback on startup"))
+				.item(placeholder_switch(
+					"Advance when the current track is removed",
+				)),
+		)
+}
+
+fn shuffle_item(ctx: &Ctx) -> SettingItem {
+	let (read, write) = (ctx.state.clone(), ctx.state.clone());
+	SettingItem::new(
+		"Shuffle",
+		SettingField::switch(
+			move |cx| read.read(cx).settings.shuffle,
+			move |on, cx| update_state(&write, cx, |s| s.set_shuffle(on)),
+		),
+	)
+}
+
+fn repeat_item(ctx: &Ctx) -> SettingItem {
+	let options = [Repeat::Off, Repeat::All, Repeat::One]
+		.into_iter()
+		.map(|r| (repeat_key(r).into(), repeat_label(r).into()))
+		.collect();
+	let (read, write) = (ctx.state.clone(), ctx.state.clone());
+	SettingItem::new(
+		"Repeat",
+		SettingField::dropdown(
+			options,
+			move |cx| repeat_key(read.read(cx).settings.repeat).into(),
+			move |key, cx| {
+				if let Some(repeat) = repeat_from_key(&key) {
+					update_state(&write, cx, |s| s.set_repeat(repeat));
+				}
+			},
+		),
+	)
+}
+
+/// The short id the Repeat dropdown stores for each mode.
+fn repeat_key(repeat: Repeat) -> &'static str {
+	match repeat {
+		Repeat::Off => "off",
+		Repeat::All => "all",
+		Repeat::One => "one",
+	}
+}
+
+/// The opposite of [`repeat_key`]. `None` for an unknown id.
+fn repeat_from_key(key: &str) -> Option<Repeat> {
+	match key {
+		"off" => Some(Repeat::Off),
+		"all" => Some(Repeat::All),
+		"one" => Some(Repeat::One),
+		_ => None,
+	}
+}
+
+fn repeat_label(repeat: Repeat) -> &'static str {
+	match repeat {
+		Repeat::Off => "Off",
+		Repeat::All => "Whole playlist",
+		Repeat::One => "Current track",
+	}
+}
+
+// ----- Music library -----
+
+fn library_page(ctx: &Ctx) -> SettingPage {
+	let folders = ctx.state.clone();
+	let add = ctx.state.clone();
+	let rescan = ctx.state.clone();
+	SettingPage::new("Music Library")
+		.group(
+			SettingGroup::new()
+				.title("Music folders")
+				.description(
+					"Audios looks for music in these folders and everything inside them. \
+					 Changes rescan your library straight away.",
+				)
+				.item(SettingItem::render(move |_, _, cx| {
+					music_folder_list(&folders, cx)
+				}))
+				.item(SettingItem::new(
+					"Add a music folder",
+					SettingField::render(move |_, _, _| {
+						let state = add.clone();
+						Button::new("add-music-folder")
+							.icon(IconName::Plus)
+							.label("Add Music Folder…")
+							.outline()
+							.small()
+							.on_click(move |_, _, cx| pick_music_folders(state.clone(), cx))
+					}),
+				)),
+		)
+		.group(SettingGroup::new().title("Scanning").item(SettingItem::new(
+			"Rescan music library",
+			SettingField::render(move |_, _, _| {
+				let state = rescan.clone();
+				Button::new("rescan-library")
+					.label("Rescan")
+					.outline()
+					.small()
+					.on_click(move |_, _, cx| bridge::start_library(&state, cx))
+			}),
+		)))
+}
+
+/// One row per music folder, each with a button to remove it.
+fn music_folder_list(state: &Entity<AppState>, cx: &App) -> gpui_kit::Div {
+	let theme = cx.theme().clone();
+	let roots = state.read(cx).settings.music_roots.clone();
+	if roots.is_empty() {
+		return v_flex().child(
+			div()
+				.text_sm()
+				.text_color(theme.muted_foreground)
+				.child("No music folders yet. Add one to fill your library."),
+		);
+	}
+	v_flex()
+		.w_full()
+		.gap_1()
+		.children(roots.into_iter().enumerate().map(|(index, folder)| {
+			let state = state.clone();
+			h_flex()
+				.w_full()
+				.gap_2()
+				.px_2()
+				.py_1()
+				.rounded_md()
+				.bg(theme.secondary)
+				.child(
+					Icon::new(IconName::Music)
+						.small()
+						.text_color(theme.muted_foreground),
+				)
+				.child(
+					div()
+						.flex_1()
+						.min_w_0()
+						.truncate()
+						.text_sm()
+						.child(folder.display().to_string()),
+				)
+				.child(
+					Button::new(("remove-music-folder", index))
+						.icon(IconName::Close)
+						.ghost()
+						.xsmall()
+						.tooltip("Remove this folder from the library")
+						.on_click(move |_, _, cx| remove_music_folder(&state, index, cx)),
+				)
+		}))
+}
+
+/// Opens the desktop's folder picker; the chosen folders are added to the music library.
+fn pick_music_folders(state: Entity<AppState>, cx: &mut App) {
+	let picked = cx.prompt_for_paths(PathPromptOptions {
+		files: false,
+		directories: true,
+		multiple: true,
+		prompt: Some("Add Music Folder".into()),
+	});
+	// The picker runs asynchronously; this task waits for the answer without blocking the UI.
+	cx.spawn(async move |cx| {
+		let Ok(Ok(Some(folders))) = picked.await else {
+			return;
+		};
+		cx.update(|cx| add_music_folders(&state, folders, cx));
+	})
+	.detach();
+}
+
+/// Adds folders to the library and rescans it if anything changed.
+fn add_music_folders(state: &Entity<AppState>, folders: Vec<PathBuf>, cx: &mut App) {
+	log::info!("music folders picked: {folders:?}");
+	let mut changed = false;
+	update_state(state, cx, |s| {
+		for folder in folders {
+			changed |= s.settings.add_music_folder(folder);
+		}
+	});
+	log_music_folders(state, cx);
+	if changed {
+		bridge::start_library(state, cx);
+	}
+}
+
+/// Removes the folder at `index` from the library and rescans it.
+fn remove_music_folder(state: &Entity<AppState>, index: usize, cx: &mut App) {
+	let mut removed = false;
+	update_state(state, cx, |s| {
+		removed = s.settings.remove_music_folder(index)
+	});
+	log_music_folders(state, cx);
+	if removed {
+		bridge::start_library(state, cx);
+	}
+}
+
+/// Logs the current folder list (see it with `RUST_LOG=info`).
+fn log_music_folders(state: &Entity<AppState>, cx: &App) {
+	log::info!("music folders: {:?}", state.read(cx).settings.music_roots);
+}
+
+// ----- Song info -----
+
+fn song_info_page() -> SettingPage {
+	SettingPage::new("Song Info").group(
+		SettingGroup::new()
+			.title("Now playing")
+			.item(placeholder_switch("Show album art"))
+			.item(placeholder_switch("Fetch lyrics online"))
+			.item(placeholder_switch("Show stream details in the title bar")),
+	)
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	#[test]
+	fn dialog_keeps_window_shape() {
+		let (w, h) = dialog_size(1600.0, 900.0);
+		assert_eq!((w, h), (1200.0, 675.0));
+		assert!((w / h - 1600.0 / 900.0).abs() < 0.001);
+
+		// Portrait window: the popup is tall too.
+		let (w, h) = dialog_size(600.0, 1200.0);
+		assert!(h > w);
+	}
+
+	#[test]
+	fn dialog_has_a_minimum_but_fits_the_window() {
+		assert_eq!(dialog_size(400.0, 300.0), (360.0, 280.0));
+		// Smaller than the minimum: never bigger than the window itself.
+		assert_eq!(dialog_size(300.0, 200.0), (300.0, 200.0));
+	}
+
+	#[test]
+	fn repeat_keys_round_trip() {
+		for r in [Repeat::Off, Repeat::All, Repeat::One] {
+			assert_eq!(repeat_from_key(repeat_key(r)), Some(r));
+		}
+		assert_eq!(repeat_from_key("sometimes"), None);
+	}
+}

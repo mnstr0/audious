@@ -87,6 +87,33 @@ fn every_format_decodes_with_expected_spec_and_length() {
 	}
 }
 
+/// The bit-perfect label relies on telling lossless codecs from lossy ones. Bit depth can't be
+/// used for that: ALAC is lossless but doesn't report one.
+#[test]
+fn lossless_flag_matches_codec() {
+	let cases = [
+		("wav_16_44k.wav", true),
+		("wav_f32_192k.wav", true),
+		("flac_24_96k.flac", true),
+		("aiff_24_192k.aiff", true),
+		("alac_24_96k.m4a", true),
+		("mkv_24_96k.mka", true),
+		("caf_16_48k.caf", true),
+		("mp3_320_44k.mp3", false),
+		("vorbis_48k.ogg", false),
+		("opus_48k.opus", false),
+		("aac_44k.m4a", false),
+		("aac_adts_44k.aac", false),
+	];
+	for (name, lossless) in cases {
+		let Some(path) = test_file(name) else {
+			continue;
+		};
+		let dec = Decoder::open(&path).unwrap_or_else(|e| panic!("{name}: open failed: {e}"));
+		assert_eq!(dec.info().lossless, lossless, "{name}: lossless flag");
+	}
+}
+
 /// The same 24-bit/192 kHz signal stored as WAV, FLAC and AIFF must decode to identical samples.
 #[test]
 fn hires_lossless_formats_are_bit_identical() {

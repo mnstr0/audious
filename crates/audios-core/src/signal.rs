@@ -1,0 +1,269 @@
+//! The signal path: what happens to a track's samples between the file and the device.
+//!
+//! This is the one place that decides whether playback is bit-perfect. The engine builds a
+//! [`SignalPath`] for every track; the GUI and CLI only display it.
+
+use std::fmt;
+
+use crate::format::StreamSpec;
+use crate::output::{ASSUMED_SOURCE_BITS, DeviceCheck, OutputFormat, PIPELINE_BITS, format_bits};
+
+/// Everything the player does (or doesn't do) to one track's samples on their way to the device.
+///
+/// Each field is one reason the output can differ from the file. Printing it with `{}` gives the
+/// short status label, e.g. `bit-perfect` or `resampling 44.1 kHz → 48 kHz`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SignalPath {
+	/// The file uses a lossy codec (MP3, AAC, Vorbis, Opus), so it has no original samples to
+	/// preserve.
+	pub lossy_source: bool,
+	/// `Some((from, to))` in Hz when the device can't run at the file's sample rate.
+	pub resampling: Option<(u32, u32)>,
+	/// `Some((from, to))` in bits when the output holds fewer bits than the file has.
+	pub reduced_precision: Option<(u32, u32)>,
+	/// `Some((from, to))` when the device has fewer channels than the file, so some aren't played.
+	pub dropped_channels: Option<(u16, u16)>,
+	/// Volume is below 100%, so every sample is multiplied.
+	pub volume_scaled: bool,
+	/// Playing straight to the sound card, with no sound server in between.
+	pub exclusive: bool,
+	/// Whether the kernel confirmed the sound card's settings (exclusive mode only).
+	pub device: DeviceCheck,
+}
+
+impl SignalPath {
+	/// Work out the path for a track with layout `source` played through `output`.
+	///
+	/// `lossless` says whether the track's codec is lossless (see `TrackInfo::lossless`), `volume`
+	/// is the linear gain (`1.0` = 100%) and `exclusive` whether the sound server is bypassed.
+	pub fn new(
+		source: &StreamSpec,
+		lossless: bool,
+		output: &OutputFormat,
+		volume: f32,
+		exclusive: bool,
+	) -> Self {
+		// Samples travel as `f32` and are then converted to the device format, so the narrower
+		// of the two limits what survives.
+		let kept_bits = PIPELINE_BITS.min(format_bits(output.sample_format));
+		let source_bits = source.bits_per_sample.unwrap_or(ASSUMED_SOURCE_BITS);
+		Self {
+			lossy_source: !lossless,
+			resampling: (source.sample_rate != output.sample_rate)
+				.then_some((source.sample_rate, output.sample_rate)),
+			// A lossy decoder produces floating-point samples: there is no bit depth to lose.
+			reduced_precision: (lossless && source_bits > kept_bits)
+				.then_some((source_bits, kept_bits)),
+			// Extra device channels are fine (mono is duplicated, the rest stay silent).
+			dropped_channels: (output.channels < source.channels)
+				.then_some((source.channels, output.channels)),
+			volume_scaled: volume != 1.0,
+			exclusive,
+			device: output.check,
+		}
+	}
+
+	/// True if the player itself changes nothing: the decoded samples are handed to the output
+	/// exactly as they came out of the decoder, and the sound card wasn't found running with
+	/// other settings than the ones asked for.
+	pub fn is_unaltered(&self) -> bool {
+		self.resampling.is_none()
+			&& self.reduced_precision.is_none()
+			&& self.dropped_channels.is_none()
+			&& !self.volume_scaled
+			&& self.device != DeviceCheck::Mismatch
+	}
+
+	/// True if the file's samples reach the sound card bit for bit: a lossless file, nothing
+	/// changed by the player, and no sound server in between that could resample or mix.
+	///
+	/// `device` says whether the kernel also confirmed the card's settings; a mismatch there
+	/// makes this false.
+	pub fn is_bit_perfect(&self) -> bool {
+		self.is_unaltered() && !self.lossy_source && self.exclusive
+	}
+}
+
+impl fmt::Display for SignalPath {
+	/// The most important thing to know about the path, biggest change first.
+	fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+		if self.device == DeviceCheck::Mismatch {
+			f.write_str("device mismatch")
+		} else if let Some((from, to)) = self.resampling {
+			write!(f, "resampling {} → {}", khz(from), khz(to))
+		} else if self.reduced_precision.is_some() {
+			f.write_str("reduced precision")
+		} else if self.dropped_channels.is_some() {
+			f.write_str("channels dropped")
+		} else if self.volume_scaled {
+			f.write_str("volume scaled")
+		} else if self.lossy_source {
+			f.write_str("lossy source")
+		} else if self.exclusive {
+			f.write_str("bit-perfect")
+		} else {
+			// Our samples are untouched, but the sound server may still resample or mix them.
+			f.write_str("lossless to PipeWire")
+		}
+	}
+}
+
+/// `44.1 kHz`, `192 kHz`.
+fn khz(hz: u32) -> String {
+	if hz.is_multiple_of(1000) {
+		format!("{} kHz", hz / 1000)
+	} else {
+		format!("{:.1} kHz", hz as f64 / 1000.0)
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+	use crate::output::SampleFormat;
+
+	fn source(sample_rate: u32, channels: u16, bits: Option<u32>) -> StreamSpec {
+		StreamSpec {
+			sample_rate,
+			channels,
+			bits_per_sample: bits,
+		}
+	}
+
+	fn output(sample_rate: u32, channels: u16, sample_format: SampleFormat) -> OutputFormat {
+		OutputFormat {
+			sample_rate,
+			channels,
+			sample_format,
+			period_frames: None,
+			check: DeviceCheck::Unverified,
+		}
+	}
+
+	/// A lossless source at full volume in exclusive mode.
+	fn exclusive_path(bits: u32, src_ch: u16, fmt: SampleFormat, dev_ch: u16) -> SignalPath {
+		SignalPath::new(
+			&source(44_100, src_ch, Some(bits)),
+			true,
+			&output(44_100, dev_ch, fmt),
+			1.0,
+			true,
+		)
+	}
+
+	#[test]
+	fn bit_perfect_needs_enough_bits_and_channels() {
+		assert!(exclusive_path(16, 2, SampleFormat::I16, 2).is_bit_perfect());
+		assert!(exclusive_path(24, 2, SampleFormat::I32, 2).is_bit_perfect());
+		assert!(
+			exclusive_path(24, 1, SampleFormat::F32, 2).is_bit_perfect(),
+			"mono duplicated is fine"
+		);
+
+		let narrow = exclusive_path(24, 2, SampleFormat::I16, 2);
+		assert_eq!(narrow.reduced_precision, Some((24, 16)));
+		assert!(!narrow.is_bit_perfect());
+		assert_eq!(narrow.to_string(), "reduced precision");
+
+		let wide = exclusive_path(32, 2, SampleFormat::I32, 2);
+		assert_eq!(
+			wide.reduced_precision,
+			Some((32, 24)),
+			"f32 pipeline holds 24 bits"
+		);
+
+		let surround = exclusive_path(24, 6, SampleFormat::I32, 2);
+		assert_eq!(surround.dropped_channels, Some((6, 2)));
+		assert!(!surround.is_bit_perfect());
+		assert_eq!(surround.to_string(), "channels dropped");
+	}
+
+	/// The gapless case: one 16-bit output stream plays a 16-bit track, then a 24-bit one. Each
+	/// track gets its own verdict.
+	#[test]
+	fn each_track_is_judged_against_the_open_output() {
+		let out = output(44_100, 2, SampleFormat::I16);
+		let first = SignalPath::new(&source(44_100, 2, Some(16)), true, &out, 1.0, true);
+		let second = SignalPath::new(&source(44_100, 2, Some(24)), true, &out, 1.0, true);
+		assert_eq!(first.to_string(), "bit-perfect");
+		assert_eq!(second.to_string(), "reduced precision");
+	}
+
+	#[test]
+	fn shared_mode_is_lossless_but_not_bit_perfect() {
+		let out = output(44_100, 2, SampleFormat::I32);
+		let path = SignalPath::new(&source(44_100, 2, Some(16)), true, &out, 1.0, false);
+		assert!(path.is_unaltered());
+		assert!(!path.is_bit_perfect());
+		assert_eq!(path.to_string(), "lossless to PipeWire");
+	}
+
+	#[test]
+	fn volume_below_full_is_not_bit_perfect() {
+		let out = output(44_100, 2, SampleFormat::I32);
+		let path = SignalPath::new(&source(44_100, 2, Some(16)), true, &out, 0.5, true);
+		assert!(path.volume_scaled);
+		assert!(!path.is_unaltered());
+		assert!(!path.is_bit_perfect());
+		assert_eq!(path.to_string(), "volume scaled");
+	}
+
+	#[test]
+	fn lossy_source_is_never_bit_perfect() {
+		// Even into a 16-bit device: a lossy file has no bit depth to reduce.
+		let out = output(44_100, 2, SampleFormat::I16);
+		let path = SignalPath::new(&source(44_100, 2, None), false, &out, 1.0, true);
+		assert!(path.is_unaltered(), "the player changes nothing");
+		assert_eq!(path.reduced_precision, None);
+		assert!(!path.is_bit_perfect());
+		assert_eq!(path.to_string(), "lossy source");
+	}
+
+	/// Some lossless files (ALAC) don't report a bit depth; they are assumed to be 24-bit.
+	#[test]
+	fn lossless_source_with_unknown_depth() {
+		let src = source(96_000, 2, None);
+		let wide = output(96_000, 2, SampleFormat::I32);
+		assert!(SignalPath::new(&src, true, &wide, 1.0, true).is_bit_perfect());
+		let narrow = output(96_000, 2, SampleFormat::I16);
+		let path = SignalPath::new(&src, true, &narrow, 1.0, true);
+		assert_eq!(path.reduced_precision, Some((24, 16)));
+	}
+
+	/// The kernel's report on the card's real settings feeds into the verdict.
+	#[test]
+	fn device_check_can_confirm_or_veto() {
+		let src = source(44_100, 2, Some(16));
+		let mut out = output(44_100, 2, SampleFormat::I32);
+
+		out.check = DeviceCheck::Confirmed;
+		let confirmed = SignalPath::new(&src, true, &out, 1.0, true);
+		assert_eq!(confirmed.device, DeviceCheck::Confirmed);
+		assert!(confirmed.is_bit_perfect());
+		assert_eq!(confirmed.to_string(), "bit-perfect");
+
+		out.check = DeviceCheck::Mismatch;
+		let mismatch = SignalPath::new(&src, true, &out, 1.0, true);
+		assert!(!mismatch.is_bit_perfect());
+		assert!(!mismatch.is_unaltered());
+		assert_eq!(mismatch.to_string(), "device mismatch");
+	}
+
+	#[test]
+	fn resampling_is_reported_first() {
+		let out = output(48_000, 2, SampleFormat::I16);
+		let path = SignalPath::new(&source(44_100, 2, Some(24)), true, &out, 0.5, true);
+		assert_eq!(path.resampling, Some((44_100, 48_000)));
+		assert!(!path.is_bit_perfect());
+		assert_eq!(path.to_string(), "resampling 44.1 kHz → 48 kHz");
+
+		let hi = SignalPath::new(
+			&source(192_000, 2, Some(24)),
+			true,
+			&output(48_000, 2, SampleFormat::I32),
+			1.0,
+			false,
+		);
+		assert_eq!(hi.to_string(), "resampling 192 kHz → 48 kHz");
+	}
+}

@@ -191,9 +191,7 @@ impl Render for NowPlayingPanel {
 					.child(IconName::Music),
 			});
 
-		let path_ok =
-			now.resampling.is_none() && now.output.bit_perfect && s.settings.volume >= 1.0;
-		let path_color = if path_ok {
+		let path_color = if now.path.is_unaltered() {
 			theme.success
 		} else {
 			theme.warning
@@ -250,10 +248,7 @@ impl Render for NowPlayingPanel {
 					.min_w_0()
 					.truncate()
 					.text_color(path_color)
-					.child(format!(
-						"● {}",
-						format::output_path(&now.output, now.resampling, s.exclusive.is_some())
-					))
+					.child(format!("● {}", now.path))
 					.tooltip(move |window, cx| audio_tooltip(audio_info.clone()).build(window, cx)),
 			);
 		let stream_rows = v_flex()

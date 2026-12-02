@@ -23,7 +23,7 @@ pub struct DeviceInfo {
 }
 
 /// Card index of a raw ALSA device id like `alsa:hw:CARD=2,DEV=0`.
-fn raw_card_index(id: &str) -> Option<u32> {
+pub(crate) fn raw_card_index(id: &str) -> Option<u32> {
 	let rest = id.strip_prefix("alsa:")?;
 	let rest = rest
 		.strip_prefix("hw:")
@@ -145,11 +145,38 @@ pub struct OutputFormat {
 	pub sample_rate: u32,
 	pub channels: u16,
 	pub sample_format: SampleFormat,
-	/// True if samples reach the device unmodified (no resampling, no precision loss).
-	/// Note: a sound server between us and the hardware may still resample.
-	pub bit_perfect: bool,
 	/// Requested device period in frames (`None` = driver default).
 	pub period_frames: Option<u32>,
+	/// Whether the kernel confirmed that the sound card really runs with these settings. Filled
+	/// in by the engine after the stream is opened.
+	pub check: DeviceCheck,
+}
+
+/// The result of asking the kernel what a sound card was actually set to (exclusive mode).
+///
+/// We ask ALSA for a rate and sample format, but it may pick a "nearest" one, and the audio
+/// library doesn't tell us what it got. So after opening the device we read the kernel's own
+/// report and compare.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum DeviceCheck {
+	/// Not checked: a sound server sits in between (shared mode), or the kernel's report
+	/// couldn't be read.
+	#[default]
+	Unverified,
+	/// The card runs with exactly the rate, sample format and channels we asked for.
+	Confirmed,
+	/// The card runs with different settings than we asked for.
+	Mismatch,
+}
+
+impl fmt::Display for DeviceCheck {
+	fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+		f.write_str(match self {
+			DeviceCheck::Unverified => "not checked",
+			DeviceCheck::Confirmed => "confirmed by ALSA",
+			DeviceCheck::Mismatch => "MISMATCH: the card is not running at these settings",
+		})
+	}
 }
 
 /// Target device period. Small enough for responsive pause/seek, large enough to be safe
@@ -175,7 +202,7 @@ impl fmt::Display for OutputFormat {
 }
 
 /// Effective integer precision of a device sample format, in bits.
-fn format_bits(fmt: SampleFormat) -> u32 {
+pub(crate) fn format_bits(fmt: SampleFormat) -> u32 {
 	match fmt {
 		SampleFormat::I8 | SampleFormat::U8 => 8,
 		SampleFormat::I16 | SampleFormat::U16 => 16,
@@ -199,31 +226,21 @@ fn format_rank(fmt: SampleFormat) -> u32 {
 }
 
 /// Bits of precision our internal `f32` sample pipeline keeps (the f32 mantissa).
-const PIPELINE_BITS: u32 = 24;
+pub(crate) const PIPELINE_BITS: u32 = 24;
 
-/// True if a source with `source_bits` and `source_ch` channels reaches a device running
-/// `device_fmt` with `device_ch` channels unchanged (at the native rate, volume 100%).
-fn is_bit_perfect(
-	source_bits: u32,
-	device_fmt: SampleFormat,
-	source_ch: u16,
-	device_ch: u16,
-) -> bool {
-	let precision_kept = source_bits <= PIPELINE_BITS && format_bits(device_fmt) >= source_bits;
-	// Fewer device channels means some source channels are dropped.
-	let channels_kept = device_ch >= source_ch;
-	precision_kept && channels_kept
-}
+/// Bit depth assumed for a source that doesn't report one.
+pub(crate) const ASSUMED_SOURCE_BITS: u32 = 24;
 
-/// Pick the best device configuration for `spec`: the native rate if any config supports it
-/// (bit-perfect), otherwise the device's default rate (requires resampling).
+/// Pick the best device configuration for `spec`: the native rate if any config supports it,
+/// otherwise the device's default rate (requires resampling). Whether the result is bit-perfect
+/// for a given track is decided by [`crate::SignalPath`].
 pub fn choose_format(device: &cpal::Device, spec: &StreamSpec) -> Result<OutputFormat> {
 	let configs: Vec<_> = device
 		.supported_output_configs()
 		.map_err(device_err)?
 		.filter(|c| format_rank(c.sample_format()) > 0)
 		.collect();
-	let source_bits = spec.bits_per_sample.unwrap_or(24);
+	let source_bits = spec.bits_per_sample.unwrap_or(ASSUMED_SOURCE_BITS);
 
 	// Score: channel match first, then whether the format holds the source's precision, then
 	// format preference.
@@ -250,13 +267,8 @@ pub fn choose_format(device: &cpal::Device, spec: &StreamSpec) -> Result<OutputF
 			sample_rate: spec.sample_rate,
 			channels: c.channels(),
 			sample_format: c.sample_format(),
-			bit_perfect: is_bit_perfect(
-				source_bits,
-				c.sample_format(),
-				spec.channels,
-				c.channels(),
-			),
 			period_frames: period_for(spec.sample_rate, c.buffer_size()),
+			check: DeviceCheck::Unverified,
 		});
 	}
 
@@ -284,8 +296,8 @@ pub fn choose_format(device: &cpal::Device, spec: &StreamSpec) -> Result<OutputF
 		sample_rate: rate,
 		channels,
 		sample_format,
-		bit_perfect: false,
 		period_frames: period_for(rate, &buffer_range),
+		check: DeviceCheck::Unverified,
 	})
 }
 
@@ -420,27 +432,8 @@ where
 			return;
 		}
 
-		let volume = shared.volume();
-		// Only whole frames, so channels never get out of step.
 		let want = data.len();
-		let avail = consumer.slots() / channels as usize * channels as usize;
-		let n = want.min(avail);
-		if let Ok(chunk) = consumer.read_chunk(n) {
-			let (a, b) = chunk.as_slices();
-			let src = a.iter().chain(b.iter());
-			if volume == 1.0 {
-				// Bit-perfect path: no arithmetic on the samples (the clamp never changes a
-				// sample that came from a 16- or 24-bit source).
-				for (out, &s) in data.iter_mut().zip(src) {
-					*out = T::from_sample(to_device_range(s));
-				}
-			} else {
-				for (out, &s) in data.iter_mut().zip(src) {
-					*out = T::from_sample(to_device_range(s * volume));
-				}
-			}
-			chunk.commit_all();
-		}
+		let n = read_into(&mut consumer, data, channels as usize, shared.volume());
 		if n < want {
 			data[n..].fill(silence);
 			// A partially filled buffer means the decoder fell behind mid-stream (an empty one
@@ -458,6 +451,54 @@ where
 	device
 		.build_output_stream(*config, callback, err_fn, None)
 		.map_err(device_err)
+}
+
+/// Move as many whole frames as fit from the ring buffer into the device buffer `data`,
+/// converting each sample to the device's sample type `T`. Returns the number of samples
+/// written; the rest of `data` is left untouched.
+///
+/// This is the last thing that happens to the audio before the sound card. It lives outside the
+/// stream callback so tests can run it without audio hardware (see `tests/bit_perfect.rs`).
+pub fn read_into<T>(
+	consumer: &mut rtrb::Consumer<f32>,
+	data: &mut [T],
+	channels: usize,
+	volume: f32,
+) -> usize
+where
+	T: SizedSample + FromSample<f32>,
+{
+	// Only whole frames, so channels never get out of step.
+	let available = consumer.slots() / channels * channels;
+	let n = data.len().min(available);
+	let Ok(chunk) = consumer.read_chunk(n) else {
+		return 0;
+	};
+	// What's stored in a ring buffer can wrap around its end, so it arrives as two slices.
+	let (first, second) = chunk.as_slices();
+	let (out_first, out_second) = data[..n].split_at_mut(first.len());
+	convert(first, out_first, volume);
+	convert(second, out_second, volume);
+	chunk.commit_all();
+	n
+}
+
+/// Convert pipeline samples to device samples, one for one.
+fn convert<T>(src: &[f32], out: &mut [T], volume: f32)
+where
+	T: SizedSample + FromSample<f32>,
+{
+	if volume == 1.0 {
+		// Bit-perfect path: no arithmetic on the samples (the clamp never changes a sample
+		// that came from a 16- or 24-bit source).
+		for (o, &s) in out.iter_mut().zip(src) {
+			*o = T::from_sample(to_device_range(s));
+		}
+	} else {
+		for (o, &s) in out.iter_mut().zip(src) {
+			*o = T::from_sample(to_device_range(s * volume));
+		}
+	}
 }
 
 fn device_err(e: impl fmt::Display) -> Error {
@@ -507,25 +548,62 @@ mod tests {
 		assert_eq!(to_device_range(top), top);
 	}
 
+	/// 16-bit value `v` as a pipeline sample.
+	fn sample(v: i16) -> f32 {
+		v as f32 / 32_768.0
+	}
+
 	#[test]
-	fn bit_perfect_rules() {
-		assert!(is_bit_perfect(16, SampleFormat::I16, 2, 2));
-		assert!(is_bit_perfect(24, SampleFormat::I32, 2, 2));
-		assert!(
-			is_bit_perfect(24, SampleFormat::F32, 1, 2),
-			"mono duplicated is fine"
+	fn read_into_handles_wrap_around_and_partial_frames() {
+		let (mut producer, mut consumer) = rtrb::RingBuffer::<f32>::new(8);
+		let mut data = [0i16; 8];
+
+		// Fill and empty part of the ring so the next write wraps around its end.
+		for v in [1, 2, 3, 4, 5, 6] {
+			producer.push(sample(v)).expect("room");
+		}
+		assert_eq!(read_into(&mut consumer, &mut data, 2, 1.0), 6);
+		assert_eq!(data[..6], [1, 2, 3, 4, 5, 6]);
+
+		// Seven samples in stereo are three frames and half of a fourth.
+		for v in [10, -11, 12, -13, 14, -15, 16] {
+			producer.push(sample(v)).expect("room");
+		}
+		let mut data = [0i16; 8];
+		assert_eq!(
+			read_into(&mut consumer, &mut data, 2, 1.0),
+			6,
+			"whole frames only"
 		);
-		assert!(
-			!is_bit_perfect(24, SampleFormat::I16, 2, 2),
-			"precision lost"
-		);
-		assert!(
-			!is_bit_perfect(32, SampleFormat::I32, 2, 2),
-			"f32 pipeline holds 24 bits"
-		);
-		assert!(
-			!is_bit_perfect(24, SampleFormat::I32, 6, 2),
-			"surround channels dropped"
-		);
+		assert_eq!(data, [10, -11, 12, -13, 14, -15, 0, 0]);
+
+		// The half frame waits for its other channel.
+		assert_eq!(read_into(&mut consumer, &mut data, 2, 1.0), 0);
+		producer.push(sample(-17)).expect("room");
+		assert_eq!(read_into(&mut consumer, &mut data, 2, 1.0), 2);
+		assert_eq!(data[..2], [16, -17]);
+	}
+
+	#[test]
+	fn read_into_fills_at_most_the_device_buffer() {
+		let (mut producer, mut consumer) = rtrb::RingBuffer::<f32>::new(8);
+		for v in [1, 2, 3, 4, 5, 6] {
+			producer.push(sample(v)).expect("room");
+		}
+		let mut data = [0i16; 4];
+		assert_eq!(read_into(&mut consumer, &mut data, 2, 1.0), 4);
+		assert_eq!(data, [1, 2, 3, 4]);
+		assert_eq!(consumer.slots(), 2, "the rest stays queued");
+	}
+
+	#[test]
+	fn volume_scales_samples() {
+		let (mut producer, mut consumer) = rtrb::RingBuffer::<f32>::new(4);
+		for v in [1000, -2000] {
+			producer.push(sample(v)).expect("room");
+		}
+		let mut data = [0i16; 2];
+		assert_eq!(read_into(&mut consumer, &mut data, 2, 0.5), 2);
+		assert_eq!(data, [500, -1000]);
 	}
 }

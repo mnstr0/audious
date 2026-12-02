@@ -322,6 +322,21 @@ impl Palette {
 		cx.notify();
 	}
 
+	/// The mouse moved onto row `i`. In theme mode it becomes the selected row and its theme
+	/// is previewed, just like moving there with the arrow keys. Other modes only highlight
+	/// rows on hover, so nothing changes there.
+	fn hover_item(&mut self, i: usize, cx: &mut Context<Self>) {
+		if self.mode != Mode::Theme || self.selected == i {
+			return;
+		}
+		if let Some(ItemKind::Theme(t)) = self.items.get(i).map(|item| &item.kind) {
+			let t = *t;
+			self.selected = i;
+			self.preview_theme(t, cx);
+			cx.notify();
+		}
+	}
+
 	/// Apply theme `index` to the whole app (a preview until confirmed).
 	fn preview_theme(&mut self, index: usize, cx: &mut Context<Self>) {
 		if let Some(t) = self.themes.get(index) {
@@ -347,7 +362,7 @@ impl Palette {
 }
 
 /// Sound cards as `(id, name)`, e.g. `("USB", "Schiit Bifrost 2 Unison USB")`.
-fn sound_cards() -> Vec<(String, String)> {
+pub(crate) fn sound_cards() -> Vec<(String, String)> {
 	#[cfg(target_os = "linux")]
 	{
 		audios_core::exclusive::cards()
@@ -429,6 +444,11 @@ impl Render for Palette {
 								.child(text),
 						)
 					})
+					.on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+						if *hovered {
+							this.hover_item(i, cx);
+						}
+					}))
 					.on_click(cx.listener(move |this, _, _, cx| {
 						this.selected = i;
 						this.confirm(false, cx);

@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use audios_core::{ExclusiveInfo, OutputFormat, StreamSpec};
+use audios_core::{ExclusiveInfo, StreamSpec};
 
 use crate::state::NowPlaying;
 
@@ -14,6 +14,17 @@ pub fn time(d: Duration) -> String {
 	} else {
 		format!("{}:{:02}", s / 60, s % 60)
 	}
+}
+
+/// `2:41 / 4:12`: elapsed and total time, or `2:41 / --:--` when the length is unknown.
+pub fn play_time(position: Duration, duration: Option<Duration>) -> String {
+	let total = duration.map(time).unwrap_or_else(|| "--:--".into());
+	format!("{} / {total}", time(position))
+}
+
+/// `1939 kbit/s`.
+pub fn bitrate(kbps: u32) -> String {
+	format!("{kbps} kbit/s")
 }
 
 /// `44.1 kHz`, `192 kHz`.
@@ -100,23 +111,6 @@ pub fn short_codec(long: &str) -> String {
 	short.to_string()
 }
 
-/// `bit-perfect`, `lossless to PipeWire`, `resampling 192 kHz → 48 kHz`, or `reduced precision`.
-///
-/// Only exclusive mode is truly bit-perfect: in shared mode PipeWire may still resample and mix
-/// our (unchanged) samples.
-pub fn output_path(
-	output: &OutputFormat,
-	resampling: Option<(u32, u32)>,
-	exclusive: bool,
-) -> String {
-	match resampling {
-		Some((from, to)) => format!("resampling {} → {}", rate(from), rate(to)),
-		None if output.bit_perfect && exclusive => "bit-perfect".into(),
-		None if output.bit_perfect => "lossless to PipeWire".into(),
-		None => "reduced precision".into(),
-	}
-}
-
 /// Every piece of audio information we know about the playing track and how it reaches the
 /// speakers, as `(label, value)` rows. Shown in the signal-path tooltip.
 pub fn audio_details(
@@ -126,10 +120,8 @@ pub fn audio_details(
 ) -> Vec<(&'static str, String)> {
 	let info = &now.info;
 	let out = &now.output;
-	let mut rows = vec![(
-		"Status",
-		output_path(out, now.resampling, exclusive.is_some()),
-	)];
+	// The engine decides the status (see `audios_core::SignalPath`); we only show it.
+	let mut rows = vec![("Status", now.path.to_string())];
 
 	let short = short_codec(&info.codec);
 	let codec = if short == info.codec {
@@ -146,6 +138,9 @@ pub fn audio_details(
 	}
 	source.push(channels(info.spec.channels));
 	rows.push(("Source", source.join(" · ")));
+	if let Some(kbps) = info.bitrate_kbps {
+		rows.push(("Bitrate", format!("{} (average)", bitrate(kbps))));
+	}
 	if let Some(d) = info.duration {
 		rows.push(("Duration", time(d)));
 	}
@@ -164,7 +159,7 @@ pub fn audio_details(
 	));
 	rows.push((
 		"Resampling",
-		match now.resampling {
+		match now.path.resampling {
 			Some((from, to)) => format!("{} → {}", rate(from), rate(to)),
 			None => "none".into(),
 		},
@@ -175,6 +170,8 @@ pub fn audio_details(
 			if let Some(released) = &x.released {
 				rows.push(("Released", released.clone()));
 			}
+			// Whether the kernel agrees the card runs at the rate and format shown under Output.
+			rows.push(("Device check", now.path.device.to_string()));
 		}
 		None => rows.push(("Device", "shared (PipeWire)".into())),
 	}
@@ -205,6 +202,7 @@ pub fn audio_details(
 #[cfg(test)]
 mod tests {
 	use super::*;
+	use audios_core::{DeviceCheck, OutputFormat, SignalPath};
 
 	#[test]
 	fn formats() {
@@ -233,37 +231,40 @@ mod tests {
 		assert_eq!(thousands(1_000), "1,000");
 		assert_eq!(thousands(7_585_200), "7,585,200");
 		assert_eq!(samples(44_100, 1), "44,100");
-	}
-
-	#[test]
-	fn output_path_labels() {
-		let out = OutputFormat {
-			sample_rate: 44_100,
-			channels: 2,
-			sample_format: audios_core::output::SampleFormat::I32,
-			bit_perfect: true,
-			period_frames: None,
-		};
-		assert_eq!(output_path(&out, None, true), "bit-perfect");
-		assert_eq!(output_path(&out, None, false), "lossless to PipeWire");
+		assert_eq!(bitrate(1939), "1939 kbit/s");
 		assert_eq!(
-			output_path(&out, Some((44_100, 48_000)), true),
-			"resampling 44.1 kHz → 48 kHz"
+			play_time(Duration::from_secs(161), Some(Duration::from_secs(252))),
+			"2:41 / 4:12"
 		);
-		let reduced = OutputFormat {
-			bit_perfect: false,
-			..out
-		};
-		assert_eq!(output_path(&reduced, None, true), "reduced precision");
+		assert_eq!(play_time(Duration::from_secs(161), None), "2:41 / --:--");
 	}
 
-	fn flac_now(resampling: Option<(u32, u32)>, period_frames: Option<u32>) -> NowPlaying {
+	/// A signal path that changes nothing: lossless file, native rate, full volume. In exclusive
+	/// mode the kernel has confirmed the card's settings.
+	fn clean_path(exclusive: bool) -> SignalPath {
+		SignalPath {
+			lossy_source: false,
+			resampling: None,
+			reduced_precision: None,
+			dropped_channels: None,
+			volume_scaled: false,
+			exclusive,
+			device: if exclusive {
+				DeviceCheck::Confirmed
+			} else {
+				DeviceCheck::Unverified
+			},
+		}
+	}
+
+	fn flac_now(path: SignalPath, period_frames: Option<u32>) -> NowPlaying {
 		NowPlaying {
 			index: 0,
 			info: audios_core::TrackInfo {
 				path: "/music/a.flac".into(),
 				container: "FLAC".into(),
 				codec: "Free Lossless Audio Codec".into(),
+				lossless: true,
 				spec: StreamSpec {
 					sample_rate: 44_100,
 					channels: 2,
@@ -271,6 +272,7 @@ mod tests {
 				},
 				duration: Some(Duration::from_secs(172)),
 				total_frames: Some(7_585_200),
+				bitrate_kbps: Some(1411),
 				title: None,
 				artist: None,
 				album: None,
@@ -280,10 +282,10 @@ mod tests {
 				sample_rate: 44_100,
 				channels: 2,
 				sample_format: audios_core::output::SampleFormat::I32,
-				bit_perfect: true,
 				period_frames,
+				check: path.device,
 			},
-			resampling,
+			path,
 		}
 	}
 
@@ -300,13 +302,14 @@ mod tests {
 			card: "USB DAC".into(),
 			released: None,
 		};
-		let rows = audio_details(&flac_now(None, Some(882)), Some(&card), 1.0);
+		let rows = audio_details(&flac_now(clean_path(true), Some(882)), Some(&card), 1.0);
 		assert_eq!(row(&rows, "Status"), Some("bit-perfect"));
 		assert_eq!(
 			row(&rows, "Codec"),
 			Some("FLAC (Free Lossless Audio Codec)")
 		);
 		assert_eq!(row(&rows, "Source"), Some("44.1 kHz · 16-bit · stereo"));
+		assert_eq!(row(&rows, "Bitrate"), Some("1411 kbit/s (average)"));
 		assert_eq!(row(&rows, "Duration"), Some("2:52"));
 		assert_eq!(
 			row(&rows, "Samples"),
@@ -315,6 +318,7 @@ mod tests {
 		assert_eq!(row(&rows, "Resampling"), Some("none"));
 		assert_eq!(row(&rows, "Device"), Some("exclusive: USB DAC"));
 		assert_eq!(row(&rows, "Released"), None);
+		assert_eq!(row(&rows, "Device check"), Some("confirmed by ALSA"));
 		assert_eq!(row(&rows, "Buffer"), Some("882 frames (20.0 ms)"));
 		assert_eq!(row(&rows, "Volume"), Some("100%"));
 		assert_eq!(row(&rows, "File"), Some("/music/a.flac"));
@@ -322,14 +326,59 @@ mod tests {
 
 	#[test]
 	fn audio_details_shared_resampled_quiet() {
-		let rows = audio_details(&flac_now(Some((44_100, 48_000)), None), None, 0.5);
+		let path = SignalPath {
+			resampling: Some((44_100, 48_000)),
+			volume_scaled: true,
+			..clean_path(false)
+		};
+		let rows = audio_details(&flac_now(path, None), None, 0.5);
 		assert_eq!(row(&rows, "Status"), Some("resampling 44.1 kHz → 48 kHz"));
 		assert_eq!(row(&rows, "Resampling"), Some("44.1 kHz → 48 kHz"));
 		assert_eq!(row(&rows, "Device"), Some("shared (PipeWire)"));
+		assert_eq!(row(&rows, "Device check"), None, "exclusive mode only");
 		assert_eq!(row(&rows, "Buffer"), Some("driver default"));
 		assert_eq!(
 			row(&rows, "Volume"),
 			Some("50% (scales samples, not bit-perfect)")
+		);
+	}
+
+	/// Exclusive mode below full volume: the Status row must not say "bit-perfect" while the
+	/// Volume row says the opposite.
+	#[test]
+	fn audio_details_exclusive_quiet_is_not_bit_perfect() {
+		let card = ExclusiveInfo {
+			card: "USB DAC".into(),
+			released: None,
+		};
+		let path = SignalPath {
+			volume_scaled: true,
+			..clean_path(true)
+		};
+		let rows = audio_details(&flac_now(path, None), Some(&card), 0.5);
+		assert_eq!(row(&rows, "Status"), Some("volume scaled"));
+		assert_eq!(
+			row(&rows, "Volume"),
+			Some("50% (scales samples, not bit-perfect)")
+		);
+	}
+
+	/// The kernel reports the card running with other settings than requested.
+	#[test]
+	fn audio_details_device_mismatch() {
+		let card = ExclusiveInfo {
+			card: "USB DAC".into(),
+			released: None,
+		};
+		let path = SignalPath {
+			device: DeviceCheck::Mismatch,
+			..clean_path(true)
+		};
+		let rows = audio_details(&flac_now(path, None), Some(&card), 1.0);
+		assert_eq!(row(&rows, "Status"), Some("device mismatch"));
+		assert_eq!(
+			row(&rows, "Device check"),
+			Some("MISMATCH: the card is not running at these settings")
 		);
 	}
 }

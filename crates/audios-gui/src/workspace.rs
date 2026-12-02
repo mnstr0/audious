@@ -1,7 +1,8 @@
 //! The main window: Audacious's layout in Zed's style.
 //!
 //! ```text
-//!  title bar   ⏮ ⏯ ⏹ ⏭  now playing                         🔊 ━━━━   _ □ ✕
+//!  menu bar    File  Playlist  Output  View                          _ □ ✕
+//!  toolbar     ⏮ ⏯ ⏹ ⏭  now playing                         🔊 ━━━━
 //!  library dock | playlist tabs + track table | now-playing dock
 //!  seek bar    0:47 ━━━━━━━━━●──────────────────────── 2:52
 //!  status bar  format · output path · playlist info · dock toggles
@@ -26,9 +27,11 @@ use crate::bridge;
 use crate::format;
 use crate::layout::{self, LayoutClass};
 use crate::library_panel::LibraryPanel;
+use crate::menu_bar::MenuBar;
 use crate::now_playing::{NowPlayingPanel, PanelShape, audio_tooltip};
 use crate::palette::{Mode, Palette, PaletteEvent};
 use crate::playlist_view::PlaylistView;
+use crate::settings_dialog;
 use crate::state::{AppState, Transport};
 use audios_library::settings::Repeat;
 
@@ -90,6 +93,7 @@ pub struct Workspace {
 	state: Entity<AppState>,
 	focus: FocusHandle,
 	playlist: Entity<PlaylistView>,
+	menu_bar: Entity<MenuBar>,
 	library: Entity<LibraryPanel>,
 	now_playing: Entity<NowPlayingPanel>,
 	palette: Option<Entity<Palette>>,
@@ -113,6 +117,8 @@ impl Workspace {
 		let playlist = cx.new(|cx| PlaylistView::new(state.clone(), cx));
 		let library = cx.new(|cx| LibraryPanel::new(state.clone(), window, cx));
 		let now_playing = cx.new(|cx| NowPlayingPanel::new(state.clone(), cx));
+		let playlist_focus = playlist.focus_handle(cx);
+		let menu_bar = cx.new(|_| MenuBar::new(state.clone(), playlist_focus));
 
 		let seek = cx.new(|_| SliderState::new().min(0.0).max(SEEK_STEPS).step(1.0));
 		cx.subscribe(&seek, |this, _, event: &SliderEvent, cx| {
@@ -209,6 +215,7 @@ impl Workspace {
 			state,
 			focus,
 			playlist,
+			menu_bar,
 			library,
 			now_playing,
 			palette: None,
@@ -262,7 +269,14 @@ impl Workspace {
 
 	// ----- Rendering -----
 
-	fn render_title_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+	/// The top row: File / Playlist / Output / View menus. It is also the window's title bar
+	/// (drag it to move the window; the window buttons sit on its right).
+	fn render_menu_bar(&self) -> impl IntoElement {
+		TitleBar::new().child(self.menu_bar.clone())
+	}
+
+	/// The row under the menus: transport buttons, shuffle/repeat, the playing track, volume.
+	fn render_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
 		let theme = cx.theme().clone();
 		let s = self.state.read(cx);
 		let play_icon = if s.transport == Transport::Playing {
@@ -292,102 +306,110 @@ impl Workspace {
 			Button::new(id).icon(icon).ghost().small().tooltip(tooltip)
 		};
 
-		TitleBar::new().child(
-			h_flex()
-				.flex_1()
-				.min_w_0()
-				.gap_1()
-				.pr_3()
-				.child(
-					transport_button("prev", IconName::SkipBack, "Previous (Ctrl+←)").on_click(
-						cx.listener(|this, _, _, cx| this.update_state(cx, |s| s.previous())),
+		h_flex()
+			.h(px(36.))
+			.flex_shrink_0()
+			.bg(theme.title_bar)
+			.border_b_1()
+			.border_color(theme.border)
+			.child(
+				h_flex()
+					.flex_1()
+					.min_w_0()
+					.gap_1()
+					.px_2()
+					.child(
+						transport_button("prev", IconName::SkipBack, "Previous (Ctrl+←)").on_click(
+							cx.listener(|this, _, _, cx| this.update_state(cx, |s| s.previous())),
+						),
+					)
+					.child(
+						transport_button("play", play_icon, "Play / Pause (Space)").on_click(
+							cx.listener(|this, _, _, cx| {
+								this.update_state(cx, |s| s.toggle_pause())
+							}),
+						),
+					)
+					.child(
+						transport_button("stop", IconName::Square, "Stop (Ctrl+.)").on_click(
+							cx.listener(|this, _, _, cx| this.update_state(cx, |s| s.stop())),
+						),
+					)
+					.child(
+						transport_button("next", IconName::SkipForward, "Next (Ctrl+→)").on_click(
+							cx.listener(|this, _, _, cx| this.update_state(cx, |s| s.next())),
+						),
+					)
+					.child({
+						let on = s.settings.shuffle;
+						Button::new("shuffle")
+							.icon(IconName::Shuffle)
+							.ghost()
+							.small()
+							.toggled(on)
+							.tooltip(if on {
+								"Shuffle: on (S)"
+							} else {
+								"Shuffle: off (S)"
+							})
+							.on_click(cx.listener(|this, _, _, cx| {
+								this.update_state(cx, |s| s.set_shuffle(!s.settings.shuffle))
+							}))
+					})
+					.child({
+						let repeat = s.settings.repeat;
+						Button::new("repeat")
+							.icon(if repeat == Repeat::One {
+								IconName::Repeat1
+							} else {
+								IconName::Repeat
+							})
+							.ghost()
+							.small()
+							.toggled(repeat != Repeat::Off)
+							.tooltip(match repeat {
+								Repeat::Off => "Repeat: off (R)",
+								Repeat::All => "Repeat: playlist (R)",
+								Repeat::One => "Repeat: track (R)",
+							})
+							.on_click(cx.listener(|this, _, _, cx| this.cycle_repeat(cx)))
+					})
+					.child(
+						div()
+							.id("now-title")
+							.ml_2()
+							.flex_1()
+							.min_w_0()
+							.truncate()
+							.text_sm()
+							.cursor_pointer()
+							.when(s.now.is_some(), |d| d.font_weight(FontWeight::MEDIUM))
+							.when(s.now.is_none(), |d| d.text_color(theme.muted_foreground))
+							.child(now_text)
+							.on_click(cx.listener(|this, _, _, cx| {
+								this.playlist.update(cx, |p, cx| p.scroll_to_playing(cx));
+							})),
+					)
+					.child(
+						Button::new("mute")
+							.icon(volume_icon)
+							.ghost()
+							.small()
+							.tooltip("Mute (M)")
+							.on_click(cx.listener(|this, _, window, cx| {
+								this.toggle_mute(&ToggleMute, window, cx)
+							})),
+					)
+					.child(
+						div()
+							.w(px(if self.layout == LayoutClass::Portrait {
+								70.
+							} else {
+								110.
+							}))
+							.child(Slider::new(&self.volume).horizontal()),
 					),
-				)
-				.child(
-					transport_button("play", play_icon, "Play / Pause (Space)").on_click(
-						cx.listener(|this, _, _, cx| this.update_state(cx, |s| s.toggle_pause())),
-					),
-				)
-				.child(
-					transport_button("stop", IconName::Square, "Stop (Ctrl+.)").on_click(
-						cx.listener(|this, _, _, cx| this.update_state(cx, |s| s.stop())),
-					),
-				)
-				.child(
-					transport_button("next", IconName::SkipForward, "Next (Ctrl+→)").on_click(
-						cx.listener(|this, _, _, cx| this.update_state(cx, |s| s.next())),
-					),
-				)
-				.child({
-					let on = s.settings.shuffle;
-					Button::new("shuffle")
-						.icon(IconName::Shuffle)
-						.ghost()
-						.small()
-						.toggled(on)
-						.tooltip(if on {
-							"Shuffle: on (S)"
-						} else {
-							"Shuffle: off (S)"
-						})
-						.on_click(cx.listener(|this, _, _, cx| {
-							this.update_state(cx, |s| s.set_shuffle(!s.settings.shuffle))
-						}))
-				})
-				.child({
-					let repeat = s.settings.repeat;
-					Button::new("repeat")
-						.icon(if repeat == Repeat::One {
-							IconName::Repeat1
-						} else {
-							IconName::Repeat
-						})
-						.ghost()
-						.small()
-						.toggled(repeat != Repeat::Off)
-						.tooltip(match repeat {
-							Repeat::Off => "Repeat: off (R)",
-							Repeat::All => "Repeat: playlist (R)",
-							Repeat::One => "Repeat: track (R)",
-						})
-						.on_click(cx.listener(|this, _, _, cx| this.cycle_repeat(cx)))
-				})
-				.child(
-					div()
-						.id("now-title")
-						.ml_2()
-						.flex_1()
-						.min_w_0()
-						.truncate()
-						.text_sm()
-						.cursor_pointer()
-						.when(s.now.is_some(), |d| d.font_weight(FontWeight::MEDIUM))
-						.when(s.now.is_none(), |d| d.text_color(theme.muted_foreground))
-						.child(now_text)
-						.on_click(cx.listener(|this, _, _, cx| {
-							this.playlist.update(cx, |p, cx| p.scroll_to_playing(cx));
-						})),
-				)
-				.child(
-					Button::new("mute")
-						.icon(volume_icon)
-						.ghost()
-						.small()
-						.tooltip("Mute (M)")
-						.on_click(cx.listener(|this, _, window, cx| {
-							this.toggle_mute(&ToggleMute, window, cx)
-						})),
-				)
-				.child(
-					div()
-						.w(px(if self.layout == LayoutClass::Portrait {
-							70.
-						} else {
-							110.
-						}))
-						.child(Slider::new(&self.volume).horizontal()),
-				),
-		)
+			)
 	}
 
 	fn render_seek_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -430,14 +452,22 @@ impl Workspace {
 		let format_text = s
 			.now
 			.as_ref()
-			.map(|n| format::stream(&n.info.codec, &n.info.spec))
+			.map(|n| {
+				let mut t = format::stream(&n.info.codec, &n.info.spec);
+				if let Some(kbps) = n.info.bitrate_kbps {
+					t.push_str(&format!(" · {}", format::bitrate(kbps)));
+				}
+				t
+			})
 			.unwrap_or_default();
+		// Elapsed / total for the playing track. Follows the seek slider while it is dragged.
+		let play_time = s
+			.now
+			.as_ref()
+			.map(|_| format::play_time(self.seek_preview.unwrap_or(s.position), s.duration));
 		let portrait = self.layout == LayoutClass::Portrait;
 		let output = s.now.as_ref().map(|n| {
-			let mut t = format!(
-				"● {}",
-				format::output_path(&n.output, n.resampling, s.exclusive.is_some())
-			);
+			let mut t = format!("● {}", n.path);
 			if portrait {
 				// Portrait hides the stream format column, so show the track's frequency and
 				// bit depth here instead. It skips the card name; the "Exclusive: <card>"
@@ -446,7 +476,7 @@ impl Workspace {
 			} else if let Some(x) = &s.exclusive {
 				t.push_str(&format!(" · exclusive: {}", x.card));
 			}
-			let ok = n.resampling.is_none() && n.output.bit_perfect && s.settings.volume >= 1.0;
+			let ok = n.path.is_unaltered();
 			let details = format::audio_details(n, s.exclusive.as_ref(), s.settings.volume);
 			(t, if ok { theme.success } else { theme.warning }, details)
 		});
@@ -522,6 +552,15 @@ impl Workspace {
 						.on_click(cx.listener(|this, _, _, cx| {
 							this.update_state(cx, |s| s.errors.clear())
 						})),
+				)
+			})
+			// Mono font so the digits don't shift sideways as the time ticks.
+			.when_some(play_time, |d, t| {
+				d.child(
+					div()
+						.flex_shrink_0()
+						.font_family(theme.mono_font_family.clone())
+						.child(t),
 				)
 			})
 			.when_some(playlist_info, |d, t| d.child(t))
@@ -744,7 +783,7 @@ impl Workspace {
 	}
 
 	/// Replace the audio engine after an output setting changed, resuming where playback was.
-	fn restart_engine(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+	pub(crate) fn restart_engine(&mut self, window: &mut Window, cx: &mut Context<Self>) {
 		let resume = self.state.read(cx).resume_target();
 		bridge::start_player(&self.state, cx);
 		if let Some((playlist, row, position, paused)) = resume {
@@ -927,7 +966,13 @@ impl Render for Workspace {
 			.on_action(cx.listener(|this, _: &ApplyOutputSettings, window, cx| {
 				this.restart_engine(window, cx)
 			}))
-			.child(self.render_title_bar(cx))
+			.on_action(cx.listener(|this, _: &OpenSettings, window, cx| {
+				let workspace = cx.entity().downgrade();
+				settings_dialog::open(this.state.clone(), workspace, window, cx)
+			}))
+			.on_action(cx.listener(|_, _: &Placeholder, _, _| {}))
+			.child(self.render_menu_bar())
+			.child(self.render_toolbar(cx))
 			.child(panels)
 			.child(self.render_seek_bar(cx))
 			.child(self.render_status_bar(cx))

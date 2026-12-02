@@ -9,9 +9,11 @@ pub mod exclusive;
 pub mod format;
 pub mod output;
 pub mod resample;
+pub mod signal;
 
 pub use decode::{Decoder, TrackInfo};
 pub use engine::{Command, Event, ExclusiveInfo, Player, PlayerConfig, PlayingIndex, RepeatMode};
 pub use error::{Error, Result};
 pub use format::StreamSpec;
-pub use output::OutputFormat;
+pub use output::{DeviceCheck, OutputFormat};
+pub use signal::SignalPath;

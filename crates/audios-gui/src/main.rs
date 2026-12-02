@@ -7,11 +7,14 @@ mod bridge;
 mod format;
 mod layout;
 mod library_panel;
+mod menu_bar;
 mod mpris;
 mod now_playing;
 mod palette;
 mod playlist_view;
+mod settings_dialog;
 mod state;
+mod system_font;
 // Theme file metadata (`source`) is kept for a future theme picker.
 #[allow(dead_code)]
 mod theme;

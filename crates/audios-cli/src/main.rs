@@ -158,17 +158,15 @@ fn play(config: PlayerConfig, files: Vec<PathBuf>) -> Result<()> {
 			recv(player.events()) -> evt => {
 				let Ok(evt) = evt else { break };
 				match evt {
-					Event::TrackStarted { index, info, output, resampling } => {
+					Event::TrackStarted { index, info, output, path } => {
 						eprintln!("\n▶ [{}] {}", index + 1, info.display_name());
 						eprintln!("  {} · {} · {}", info.codec, info.container, info.spec);
-						let path = match resampling {
-							Some((from, to)) => format!("resampling {from} → {to} Hz"),
-							None if output.bit_perfect && player.exclusive().is_some() => "bit-perfect".to_string(),
-							None if output.bit_perfect => "lossless to PipeWire".to_string(),
-							None => "native rate, reduced precision".to_string(),
-						};
 						eprintln!("  output: {output} ({path})");
+						if path.exclusive {
+							eprintln!("  device check: {}", path.device);
+						}
 					}
+					Event::PathChanged(path) => eprintln!("\n  signal path: {path}"),
 					Event::Position { position: p, duration, underruns } => {
 						position = p;
 						let total = duration.map(fmt_time).unwrap_or_else(|| "--:--".into());

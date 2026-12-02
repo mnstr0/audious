@@ -119,6 +119,30 @@ impl Settings {
 		})
 	}
 
+	/// Add a music folder to the end of the library's folder list. Existing folders are always
+	/// kept; only an exact duplicate is skipped. Returns `true` if the folder was added.
+	///
+	/// Folders may overlap (e.g. `~/Music` and `~/Music/Live`): the scanner drops duplicate
+	/// files, so no song appears twice.
+	pub fn add_music_folder(&mut self, folder: PathBuf) -> bool {
+		if self.music_roots.contains(&folder) {
+			return false;
+		}
+		self.music_roots.push(folder);
+		true
+	}
+
+	/// Remove the music folder at `index` (its position in the list). Returns `true` if one was
+	/// removed.
+	pub fn remove_music_folder(&mut self, index: usize) -> bool {
+		if index < self.music_roots.len() {
+			self.music_roots.remove(index);
+			true
+		} else {
+			false
+		}
+	}
+
 	pub fn save(&self, path: &Path) -> Result<()> {
 		let json = serde_json::to_vec_pretty(self).map_err(|source| Error::Json {
 			path: path.to_owned(),
@@ -157,6 +181,42 @@ mod tests {
 		let s = Settings::load(&path);
 		assert_eq!(s.volume, 0.5);
 		assert_eq!(s.left_dock, Settings::default().left_dock);
+	}
+
+	#[test]
+	fn adding_music_folders_keeps_existing_ones() {
+		let mut s = Settings {
+			music_roots: vec!["/home/me/Music".into()],
+			..Default::default()
+		};
+		// Each new folder is added after the ones already there; nothing is replaced.
+		assert!(s.add_music_folder("/mnt/nas/music".into()));
+		assert!(s.add_music_folder("/home/me".into())); // holds ~/Music: still added
+		assert!(s.add_music_folder("/home/me/Music/Live".into())); // inside ~/Music: added
+		assert_eq!(
+			s.music_roots,
+			vec![
+				PathBuf::from("/home/me/Music"),
+				PathBuf::from("/mnt/nas/music"),
+				PathBuf::from("/home/me"),
+				PathBuf::from("/home/me/Music/Live"),
+			]
+		);
+		// Only an exact duplicate is skipped (a trailing slash is the same folder).
+		assert!(!s.add_music_folder("/mnt/nas/music".into()));
+		assert!(!s.add_music_folder("/mnt/nas/music/".into()));
+		assert_eq!(s.music_roots.len(), 4);
+	}
+
+	#[test]
+	fn removing_music_folders() {
+		let mut s = Settings {
+			music_roots: vec!["/a".into(), "/b".into()],
+			..Default::default()
+		};
+		assert!(!s.remove_music_folder(5));
+		assert!(s.remove_music_folder(0));
+		assert_eq!(s.music_roots, vec![PathBuf::from("/b")]);
 	}
 
 	#[test]

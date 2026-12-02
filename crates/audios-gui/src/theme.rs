@@ -6,10 +6,13 @@
 //! player matches the editor.
 
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 use gpui_kit::component::{Theme, ThemeMode};
 use gpui_kit::{App, Hsla, Rgba, SharedString, px};
 use serde_json::{Map, Value};
+
+use crate::system_font;
 
 /// A theme loaded from a Zed theme file.
 #[derive(Debug, Clone)]
@@ -375,17 +378,44 @@ pub fn apply(theme: &ZedTheme, zed: &ZedSettings, cx: &mut App) {
 		chart_5 = accents.get(4).copied(),
 	}
 
-	if let Some(f) = &zed.ui_font_family {
-		t.font_family = SharedString::from(f.clone());
-	}
 	if let Some(size) = zed.ui_font_size {
 		t.font_size = px(size);
 	}
-	if let Some(f) = &zed.buffer_font_family {
-		t.mono_font_family = SharedString::from(f.clone());
+	// Fonts: the desktop's choice first, then Zed's, else gpui's default. A family that isn't
+	// installed is skipped, because GPUI crashes when asked to draw text in a missing font.
+	let system = system_font::detect();
+	let installed = installed_font_names(cx);
+	let ui = pick_font(&[&system.ui, &zed.ui_font_family], installed);
+	let mono = pick_font(&[&system.mono, &zed.buffer_font_family], installed);
+	let t = Theme::global_mut(cx);
+	if let Some(f) = ui {
+		t.font_family = SharedString::from(f);
+	}
+	if let Some(f) = mono {
+		t.mono_font_family = SharedString::from(f);
 	}
 	Theme::sync_base(cx);
 	log::info!("theme: {}", theme.name);
+}
+
+/// Every font family installed on the machine. Listing them is slow-ish, so it's done once.
+fn installed_font_names(cx: &App) -> &'static [String] {
+	static NAMES: OnceLock<Vec<String>> = OnceLock::new();
+	NAMES.get_or_init(|| cx.text_system().all_font_names())
+}
+
+/// The first candidate font that is installed. Missing ones are logged and skipped.
+fn pick_font(candidates: &[&Option<String>], installed: &[String]) -> Option<String> {
+	candidates
+		.iter()
+		.filter_map(|c| c.as_deref())
+		.find_map(|family| {
+			let found = installed.iter().any(|name| name == family);
+			if !found {
+				log::warn!("font {family:?} is not installed, skipping it");
+			}
+			found.then(|| family.to_string())
+		})
 }
 
 #[cfg(test)]
@@ -400,6 +430,22 @@ mod tests {
 		assert!((parse_hex("#00000080").unwrap().a - 0.502).abs() < 1e-2);
 		assert_eq!(parse_hex("red"), None);
 		assert_eq!(parse_hex("#12345"), None);
+	}
+
+	#[test]
+	fn pick_font_skips_missing_families() {
+		let installed = vec!["Noto Sans".to_string(), "IBM Plex Sans".to_string()];
+		let system = Some("Not Installed".to_string());
+		let zed = Some("IBM Plex Sans".to_string());
+		assert_eq!(
+			pick_font(&[&system, &zed], &installed).as_deref(),
+			Some("IBM Plex Sans")
+		);
+		assert_eq!(
+			pick_font(&[&None, &zed], &installed).as_deref(),
+			Some("IBM Plex Sans")
+		);
+		assert_eq!(pick_font(&[&system, &None], &installed), None);
 	}
 
 	#[test]

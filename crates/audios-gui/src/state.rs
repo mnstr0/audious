@@ -10,7 +10,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use audios_core::{
-	Command, Event, ExclusiveInfo, OutputFormat, Player, PlayingIndex, RepeatMode, TrackInfo,
+	Command, Event, ExclusiveInfo, OutputFormat, Player, PlayingIndex, RepeatMode, SignalPath,
+	TrackInfo,
 };
 use audios_library::settings::Repeat;
 use audios_library::{Index, Playlist, ScanProgress, ScanStats, Session, Settings, Track};
@@ -23,7 +24,8 @@ pub struct NowPlaying {
 	pub index: usize,
 	pub info: TrackInfo,
 	pub output: OutputFormat,
-	pub resampling: Option<(u32, u32)>,
+	/// What the engine does to this track's samples (resampling, volume, bit-perfect or not).
+	pub path: SignalPath,
 }
 
 /// Names to show for the playing track: the file's own tags (read by the engine) where
@@ -220,7 +222,7 @@ impl AppState {
 				index,
 				info,
 				output,
-				resampling,
+				path,
 			} => {
 				self.duration = info.duration;
 				self.position = Duration::ZERO;
@@ -228,10 +230,15 @@ impl AppState {
 					index,
 					info: *info,
 					output,
-					resampling,
+					path,
 				});
 				if self.transport == Transport::Stopped {
 					self.transport = Transport::Playing;
+				}
+			}
+			Event::PathChanged(path) => {
+				if let Some(now) = self.now.as_mut() {
+					now.path = path;
 				}
 			}
 			Event::Position {
@@ -799,6 +806,7 @@ mod tests {
 			path: path.into(),
 			container: "FLAC".into(),
 			codec: "FLAC".into(),
+			lossless: true,
 			spec: StreamSpec {
 				sample_rate: 44_100,
 				channels: 2,
@@ -806,6 +814,7 @@ mod tests {
 			},
 			duration: Some(Duration::from_secs(172)),
 			total_frames: Some(7_585_200),
+			bitrate_kbps: None,
 			title: Some("Eight Easy Steps".into()),
 			artist: Some("Alanis Morissette".into()),
 			album: None,
@@ -818,9 +827,40 @@ mod tests {
 			sample_rate: 44_100,
 			channels: 2,
 			sample_format: cpal_format(),
-			bit_perfect: true,
 			period_frames: None,
+			check: audios_core::DeviceCheck::Unverified,
 		}
+	}
+
+	/// The signal path of the test track at `volume`, in shared mode.
+	fn path_at(volume: f32) -> SignalPath {
+		SignalPath::new(&info("/m/a.flac").spec, true, &output(), volume, false)
+	}
+
+	fn path() -> SignalPath {
+		path_at(1.0)
+	}
+
+	#[test]
+	fn path_changed_updates_now_playing() {
+		let mut s = AppState::new(Settings::default(), Session::default(), "Dracula".into());
+		// Nothing playing: the event is ignored.
+		s.apply_event(Event::PathChanged(path_at(0.5)));
+		assert!(s.now.is_none());
+
+		s.apply_event(Event::TrackStarted {
+			index: 0,
+			info: Box::new(info("/m/a.flac")),
+			output: output(),
+			path: path(),
+		});
+		let now = s.now.as_ref().expect("playing");
+		assert!(now.path.is_unaltered());
+
+		s.apply_event(Event::PathChanged(path_at(0.5)));
+		let now = s.now.as_ref().expect("still playing");
+		assert!(now.path.volume_scaled);
+		assert_eq!(now.path.to_string(), "volume scaled");
 	}
 
 	fn cpal_format() -> audios_core::output::SampleFormat {
@@ -838,7 +878,7 @@ mod tests {
 			index: 2,
 			info: Box::new(info("/m/a.flac")),
 			output: output(),
-			resampling: None,
+			path: path(),
 		});
 		assert_eq!(s.transport, Transport::Playing);
 		assert_eq!(s.playing_row(0), Some(2));
@@ -953,7 +993,7 @@ mod tests {
 			index: 0,
 			info: Box::new(info("/7")),
 			output: output(),
-			resampling: None,
+			path: path(),
 		});
 		s.set_shuffle(false);
 		assert_eq!(s.queue, (0..20).collect::<Vec<_>>());
@@ -970,7 +1010,7 @@ mod tests {
 			index: 2,
 			info: Box::new(info("/c")),
 			output: output(),
-			resampling: None,
+			path: path(),
 		});
 		s.insert_tracks(p, Some(0), vec!["/x".into(), "/y".into()]);
 		assert_eq!(s.playing_row(p), Some(4));

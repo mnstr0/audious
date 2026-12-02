@@ -4,7 +4,7 @@ use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use symphonia::core::codecs::audio::{AudioDecoder, AudioDecoderOptions};
+use symphonia::core::codecs::audio::{AudioCodecId, AudioDecoder, AudioDecoderOptions};
 use symphonia::core::errors::Error as SymError;
 use symphonia::core::formats::probe::Hint;
 use symphonia::core::formats::{FormatOptions, FormatReader, SeekMode, SeekTo, TrackType};
@@ -24,10 +24,15 @@ pub struct TrackInfo {
 	pub container: String,
 	/// Codec, e.g. "Free Lossless Audio Codec".
 	pub codec: String,
+	/// True if the codec stores the audio exactly (PCM, FLAC, ALAC). False for lossy codecs
+	/// (MP3, AAC, Vorbis, Opus) and for any codec we don't recognise.
+	pub lossless: bool,
 	pub spec: StreamSpec,
 	pub duration: Option<Duration>,
 	/// Total samples per channel (audio frames) in the track, if the file says.
 	pub total_frames: Option<u64>,
+	/// Average bitrate in kbit/s: file size × 8 ÷ duration. `None` if the length is unknown.
+	pub bitrate_kbps: Option<u32>,
 	pub title: Option<String>,
 	pub artist: Option<String>,
 	pub album: Option<String>,
@@ -81,6 +86,9 @@ impl Decoder {
 			path: path.to_owned(),
 			source,
 		})?;
+		// Read the size now: `MediaSourceStream::new` takes ownership of `file` (it is moved),
+		// so we can't use it afterwards. `.ok()` turns a failure into `None` instead of an error.
+		let file_bytes = file.metadata().ok().map(|m| m.len());
 		let mss = MediaSourceStream::new(Box::new(file), Default::default());
 
 		let mut hint = Hint::new();
@@ -139,6 +147,7 @@ impl Decoder {
 				path: path.to_owned(),
 				container,
 				codec,
+				lossless: is_lossless(params.codec),
 				spec: StreamSpec {
 					sample_rate: params.sample_rate.unwrap_or(0),
 					channels: params
@@ -150,6 +159,7 @@ impl Decoder {
 				},
 				duration,
 				total_frames,
+				bitrate_kbps: file_bytes.and_then(|bytes| average_kbps(bytes, duration)),
 				title,
 				artist,
 				album,
@@ -294,6 +304,27 @@ impl Decoder {
 	}
 }
 
+/// True for codecs that store the audio exactly: linear PCM and the lossless compressed codecs.
+///
+/// Anything not on the list counts as lossy, so an unknown codec is never labelled bit-perfect
+/// by mistake.
+fn is_lossless(codec: AudioCodecId) -> bool {
+	use symphonia::core::codecs::audio::well_known::*;
+	// Symphonia numbers every linear PCM variant (integer and float, either byte order) in one
+	// block. A-law and mu-law come after it; they squeeze samples into 8 bits, which is lossy.
+	let linear_pcm = (CODEC_ID_PCM_S32LE..=CODEC_ID_PCM_F64BE_PLANAR).contains(&codec);
+	let lossless_compressed = [
+		CODEC_ID_FLAC,
+		CODEC_ID_ALAC,
+		CODEC_ID_WAVPACK,
+		CODEC_ID_MONKEYS_AUDIO,
+		CODEC_ID_TTA,
+		CODEC_ID_TRUEHD,
+	]
+	.contains(&codec);
+	linear_pcm || lossless_compressed
+}
+
 /// Samples per channel in the whole track: the container's exact count when it has one,
 /// otherwise worked out from the duration and sample rate.
 fn total_frames(
@@ -305,6 +336,17 @@ fn total_frames(
 		let (d, rate) = (duration?, sample_rate?);
 		Some((d.as_secs_f64() * rate as f64).round() as u64)
 	})
+}
+
+/// Average bitrate in kbit/s (1 kbit = 1000 bits), or `None` if the length is unknown or zero.
+///
+/// Includes tag and cover-art bytes, so files with big embedded art read slightly high.
+fn average_kbps(file_bytes: u64, duration: Option<Duration>) -> Option<u32> {
+	let secs = duration?.as_secs_f64();
+	if secs <= 0.0 {
+		return None;
+	}
+	Some((file_bytes as f64 * 8.0 / secs / 1000.0).round() as u32)
 }
 
 fn time_to_duration(t: Time) -> Duration {
@@ -343,6 +385,33 @@ mod tests {
 	use super::*;
 
 	#[test]
+	fn lossless_codecs_are_recognised() {
+		use symphonia::core::codecs::audio::well_known::*;
+		for codec in [
+			CODEC_ID_FLAC,
+			CODEC_ID_ALAC,
+			CODEC_ID_PCM_S16LE,
+			CODEC_ID_PCM_S24BE,
+			CODEC_ID_PCM_U8,
+			CODEC_ID_PCM_F32LE,
+		] {
+			assert!(is_lossless(codec), "codec {codec} should be lossless");
+		}
+		for codec in [
+			CODEC_ID_MP3,
+			CODEC_ID_AAC,
+			CODEC_ID_VORBIS,
+			CODEC_ID_OPUS,
+			CODEC_ID_PCM_ALAW,
+			CODEC_ID_PCM_MULAW,
+			CODEC_ID_ADPCM_MS,
+			AudioCodecId::default(),
+		] {
+			assert!(!is_lossless(codec), "codec {codec} should be lossy");
+		}
+	}
+
+	#[test]
 	fn total_frames_prefers_exact_count() {
 		let d = Some(Duration::from_secs(172));
 		assert_eq!(
@@ -353,5 +422,14 @@ mod tests {
 		assert_eq!(total_frames(None, d, Some(44_100)), Some(7_585_200));
 		assert_eq!(total_frames(None, None, Some(44_100)), None);
 		assert_eq!(total_frames(None, d, None), None);
+	}
+
+	#[test]
+	fn average_kbps_from_size_and_length() {
+		// 10 MB over 40 s = 80,000,000 bits / 40 s = 2,000 kbit/s.
+		let forty = Some(Duration::from_secs(40));
+		assert_eq!(average_kbps(10_000_000, forty), Some(2000));
+		assert_eq!(average_kbps(10_000_000, None), None);
+		assert_eq!(average_kbps(10_000_000, Some(Duration::ZERO)), None);
 	}
 }
