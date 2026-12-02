@@ -140,7 +140,8 @@ impl Render for NowPlayingPanel {
 					.child(IconName::Music),
 			});
 
-		let path_ok = now.resampling.is_none() && now.output.bit_perfect;
+		let path_ok =
+			now.resampling.is_none() && now.output.bit_perfect && s.settings.volume >= 1.0;
 		let path_color = if path_ok {
 			theme.success
 		} else {
@@ -211,7 +212,11 @@ impl Render for NowPlayingPanel {
 							)
 							.child(div().text_color(path_color).child(format!(
 								"● {}",
-								format::output_path(&now.output, now.resampling)
+								format::output_path(
+									&now.output,
+									now.resampling,
+									s.exclusive.is_some()
+								)
 							))),
 					)
 					.when(s.settings.volume < 1.0, |d| {

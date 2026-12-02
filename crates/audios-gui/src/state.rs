@@ -449,7 +449,7 @@ impl AppState {
 	}
 
 	pub fn set_volume(&mut self, volume: f32) {
-		let volume = volume.clamp(0.0, 1.0);
+		let volume = snap_volume(volume);
 		self.settings.volume = volume;
 		self.send(Command::SetVolume(volume));
 	}
@@ -766,9 +766,32 @@ fn engine_repeat(repeat: Repeat) -> RepeatMode {
 	}
 }
 
+/// Clamp `volume` to `0.0..=1.0` and round it to the nearest 1%.
+///
+/// Adding and subtracting 0.05 steps in floating point can land on `0.99999994` instead of
+/// `1.0`. The engine only plays bit-perfect at exactly `1.0`, so rounding keeps full volume exact.
+fn snap_volume(volume: f32) -> f32 {
+	(volume.clamp(0.0, 1.0) * 100.0).round() / 100.0
+}
+
 #[cfg(test)]
 mod tests {
 	use super::*;
+
+	#[test]
+	fn volume_steps_return_to_exactly_full() {
+		let mut v = 1.0f32;
+		for _ in 0..7 {
+			v = snap_volume(v - 0.05);
+		}
+		for _ in 0..7 {
+			v = snap_volume(v + 0.05);
+		}
+		assert_eq!(v, 1.0);
+		assert_eq!(snap_volume(0.999_999_94), 1.0);
+		assert_eq!(snap_volume(1.7), 1.0);
+		assert_eq!(snap_volume(-0.2), 0.0);
+	}
 	use audios_core::StreamSpec;
 
 	fn info(path: &str) -> TrackInfo {

@@ -163,7 +163,8 @@ fn play(config: PlayerConfig, files: Vec<PathBuf>) -> Result<()> {
 						eprintln!("  {} · {} · {}", info.codec, info.container, info.spec);
 						let path = match resampling {
 							Some((from, to)) => format!("resampling {from} → {to} Hz"),
-							None if output.bit_perfect => "bit-perfect".to_string(),
+							None if output.bit_perfect && player.exclusive().is_some() => "bit-perfect".to_string(),
+							None if output.bit_perfect => "lossless to PipeWire".to_string(),
 							None => "native rate, reduced precision".to_string(),
 						};
 						eprintln!("  output: {output} ({path})");

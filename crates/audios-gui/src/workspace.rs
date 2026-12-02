@@ -392,7 +392,10 @@ impl Workspace {
 			.map(|n| format::stream(&n.info.codec, &n.info.spec))
 			.unwrap_or_default();
 		let output = s.now.as_ref().map(|n| {
-			let mut t = format!("● {}", format::output_path(&n.output, n.resampling));
+			let mut t = format!(
+				"● {}",
+				format::output_path(&n.output, n.resampling, s.exclusive.is_some())
+			);
 			if let Some(x) = &s.exclusive {
 				t.push_str(&format!(" · exclusive: {}", x.card));
 			}

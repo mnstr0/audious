@@ -198,6 +198,23 @@ fn format_rank(fmt: SampleFormat) -> u32 {
 	}
 }
 
+/// Bits of precision our internal `f32` sample pipeline keeps (the f32 mantissa).
+const PIPELINE_BITS: u32 = 24;
+
+/// True if a source with `source_bits` and `source_ch` channels reaches a device running
+/// `device_fmt` with `device_ch` channels unchanged (at the native rate, volume 100%).
+fn is_bit_perfect(
+	source_bits: u32,
+	device_fmt: SampleFormat,
+	source_ch: u16,
+	device_ch: u16,
+) -> bool {
+	let precision_kept = source_bits <= PIPELINE_BITS && format_bits(device_fmt) >= source_bits;
+	// Fewer device channels means some source channels are dropped.
+	let channels_kept = device_ch >= source_ch;
+	precision_kept && channels_kept
+}
+
 /// Pick the best device configuration for `spec`: the native rate if any config supports it
 /// (bit-perfect), otherwise the device's default rate (requires resampling).
 pub fn choose_format(device: &cpal::Device, spec: &StreamSpec) -> Result<OutputFormat> {
@@ -233,7 +250,12 @@ pub fn choose_format(device: &cpal::Device, spec: &StreamSpec) -> Result<OutputF
 			sample_rate: spec.sample_rate,
 			channels: c.channels(),
 			sample_format: c.sample_format(),
-			bit_perfect: format_bits(c.sample_format()) >= source_bits,
+			bit_perfect: is_bit_perfect(
+				source_bits,
+				c.sample_format(),
+				spec.channels,
+				c.channels(),
+			),
 			period_frames: period_for(spec.sample_rate, c.buffer_size()),
 		});
 	}
@@ -407,13 +429,14 @@ where
 			let (a, b) = chunk.as_slices();
 			let src = a.iter().chain(b.iter());
 			if volume == 1.0 {
-				// Bit-perfect path: no arithmetic on the samples.
+				// Bit-perfect path: no arithmetic on the samples (the clamp never changes a
+				// sample that came from a 16- or 24-bit source).
 				for (out, &s) in data.iter_mut().zip(src) {
-					*out = T::from_sample(s);
+					*out = T::from_sample(to_device_range(s));
 				}
 			} else {
 				for (out, &s) in data.iter_mut().zip(src) {
-					*out = T::from_sample(s * volume);
+					*out = T::from_sample(to_device_range(s * volume));
 				}
 			}
 			chunk.commit_all();
@@ -439,4 +462,70 @@ where
 
 fn device_err(e: impl fmt::Display) -> Error {
 	Error::Device(e.to_string())
+}
+
+/// Largest sample value that still fits in every integer device format. It equals the biggest
+/// 24-bit value (`8_388_607 / 2^23`) and is exactly representable as an `f32`.
+const MAX_SAMPLE: f32 = 8_388_607.0 / 8_388_608.0;
+
+/// Clamp a sample into the range the device conversion can handle.
+///
+/// cpal's `f32 -> I24` conversion doesn't clamp, so a sample at or above `1.0` (from the
+/// resampler, a lossy decoder or a float WAV) would wrap around into a loud click. Samples
+/// from 16- and 24-bit sources are always inside the range, so they pass through unchanged.
+fn to_device_range(s: f32) -> f32 {
+	s.clamp(-1.0, MAX_SAMPLE)
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+	use cpal::Sample;
+
+	#[test]
+	fn overs_do_not_wrap_in_24_bit() {
+		for s in [1.0f32, 1.5, 100.0] {
+			let v = <I24 as Sample>::from_sample(to_device_range(s)).inner();
+			assert_eq!(v, (1 << 23) - 1, "sample {s}");
+		}
+		for s in [-1.0f32, -1.5, -100.0] {
+			let v = <I24 as Sample>::from_sample(to_device_range(s)).inner();
+			assert_eq!(v, -(1 << 23), "sample {s}");
+		}
+	}
+
+	#[test]
+	fn clamp_keeps_every_24_bit_value_exact() {
+		// Step through the whole 24-bit range (with a stride to keep the test fast).
+		let mut v = -(1i32 << 23);
+		while v < (1 << 23) {
+			let f = v as f32 / (1u32 << 23) as f32;
+			assert_eq!(to_device_range(f), f, "value {v}");
+			v += 997;
+		}
+		let top = ((1i32 << 23) - 1) as f32 / (1u32 << 23) as f32;
+		assert_eq!(to_device_range(top), top);
+	}
+
+	#[test]
+	fn bit_perfect_rules() {
+		assert!(is_bit_perfect(16, SampleFormat::I16, 2, 2));
+		assert!(is_bit_perfect(24, SampleFormat::I32, 2, 2));
+		assert!(
+			is_bit_perfect(24, SampleFormat::F32, 1, 2),
+			"mono duplicated is fine"
+		);
+		assert!(
+			!is_bit_perfect(24, SampleFormat::I16, 2, 2),
+			"precision lost"
+		);
+		assert!(
+			!is_bit_perfect(32, SampleFormat::I32, 2, 2),
+			"f32 pipeline holds 24 bits"
+		);
+		assert!(
+			!is_bit_perfect(24, SampleFormat::I32, 6, 2),
+			"surround channels dropped"
+		);
+	}
 }

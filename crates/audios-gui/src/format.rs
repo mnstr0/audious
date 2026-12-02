@@ -64,11 +64,19 @@ pub fn short_codec(long: &str) -> String {
 	short.to_string()
 }
 
-/// `bit-perfect`, `resampling 192 kHz → 48 kHz`, or `reduced precision`.
-pub fn output_path(output: &OutputFormat, resampling: Option<(u32, u32)>) -> String {
+/// `bit-perfect`, `lossless to PipeWire`, `resampling 192 kHz → 48 kHz`, or `reduced precision`.
+///
+/// Only exclusive mode is truly bit-perfect: in shared mode PipeWire may still resample and mix
+/// our (unchanged) samples.
+pub fn output_path(
+	output: &OutputFormat,
+	resampling: Option<(u32, u32)>,
+	exclusive: bool,
+) -> String {
 	match resampling {
 		Some((from, to)) => format!("resampling {} → {}", rate(from), rate(to)),
-		None if output.bit_perfect => "bit-perfect".into(),
+		None if output.bit_perfect && exclusive => "bit-perfect".into(),
+		None if output.bit_perfect => "lossless to PipeWire".into(),
 		None => "reduced precision".into(),
 	}
 }
@@ -93,5 +101,27 @@ mod tests {
 			"FLAC · 44.1 kHz · 16-bit · stereo"
 		);
 		assert_eq!(short_codec("MPEG Audio Layer 3"), "MP3");
+	}
+
+	#[test]
+	fn output_path_labels() {
+		let out = OutputFormat {
+			sample_rate: 44_100,
+			channels: 2,
+			sample_format: audios_core::output::SampleFormat::I32,
+			bit_perfect: true,
+			period_frames: None,
+		};
+		assert_eq!(output_path(&out, None, true), "bit-perfect");
+		assert_eq!(output_path(&out, None, false), "lossless to PipeWire");
+		assert_eq!(
+			output_path(&out, Some((44_100, 48_000)), true),
+			"resampling 44.1 kHz → 48 kHz"
+		);
+		let reduced = OutputFormat {
+			bit_perfect: false,
+			..out
+		};
+		assert_eq!(output_path(&reduced, None, true), "reduced precision");
 	}
 }
