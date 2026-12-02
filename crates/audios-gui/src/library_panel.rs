@@ -37,6 +37,9 @@ pub struct LibraryPanel {
 	/// The index the tree was built from (rebuilt when the library changes).
 	built_from: Option<Arc<Index>>,
 	tree: Vec<ArtistNode>,
+	/// Lower-case copies of the names, made once per library change so filtering doesn't
+	/// re-lowercase every name on each keystroke.
+	lower: LowerNames,
 	expanded_artists: HashSet<String>,
 	expanded_albums: HashSet<(String, String)>,
 	rows: Vec<Row>,
@@ -45,6 +48,34 @@ pub struct LibraryPanel {
 }
 
 const ROW_HEIGHT: f32 = 26.0;
+
+/// Lower-case names for case-insensitive filtering.
+#[derive(Default)]
+struct LowerNames {
+	/// `artists[ai]` is the name of `tree[ai]`.
+	artists: Vec<String>,
+	/// `albums[ai][bi]` is the title of `tree[ai].albums[bi]`.
+	albums: Vec<Vec<String>>,
+	/// `track_titles[i]` is the title of library track `i` (an index into `Index::tracks`).
+	track_titles: Vec<String>,
+}
+
+impl LowerNames {
+	fn new(tree: &[ArtistNode], index: &Index) -> Self {
+		Self {
+			artists: tree.iter().map(|a| a.name.to_lowercase()).collect(),
+			albums: tree
+				.iter()
+				.map(|a| a.albums.iter().map(|b| b.title.to_lowercase()).collect())
+				.collect(),
+			track_titles: index
+				.tracks
+				.iter()
+				.map(|t| t.display_title().to_lowercase())
+				.collect(),
+		}
+	}
+}
 
 impl LibraryPanel {
 	pub fn new(state: Entity<AppState>, window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -70,6 +101,7 @@ impl LibraryPanel {
 			query: String::new(),
 			built_from: None,
 			tree: Vec::new(),
+			lower: LowerNames::default(),
 			expanded_artists: HashSet::new(),
 			expanded_albums: HashSet::new(),
 			rows: Vec::new(),
@@ -91,6 +123,7 @@ impl LibraryPanel {
 			return false;
 		}
 		self.tree = library.tree();
+		self.lower = LowerNames::new(&self.tree, &library);
 		self.built_from = Some(library);
 		self.rebuild_rows();
 		true
@@ -105,32 +138,26 @@ impl LibraryPanel {
 	fn rebuild_rows(&mut self) {
 		let mut rows = Vec::new();
 		let q = self.query.as_str();
-		let Some(index) = self.built_from.clone() else {
-			self.rows = rows;
-			return;
-		};
+		let filtering = !q.is_empty();
 		for (ai, artist) in self.tree.iter().enumerate() {
-			let artist_match = q.is_empty() || artist.name.to_lowercase().contains(q);
+			let artist_match = !filtering || self.lower.artists[ai].contains(q);
 			let mut album_rows = Vec::new();
 			for (bi, album) in artist.albums.iter().enumerate() {
-				let album_match = artist_match || album.title.to_lowercase().contains(q);
+				let album_match = artist_match || self.lower.albums[ai][bi].contains(q);
 				let tracks: Vec<usize> = (0..album.tracks.len())
 					.filter(|&ti| {
-						album_match
-							|| index.tracks[album.tracks[ti]]
-								.display_title()
-								.to_lowercase()
-								.contains(q)
+						album_match || self.lower.track_titles[album.tracks[ti]].contains(q)
 					})
 					.collect();
 				if tracks.is_empty() {
 					continue;
 				}
 				album_rows.push(Row::Album(ai, bi));
-				let expanded = self
-					.expanded_albums
-					.contains(&(artist.name.clone(), album.title.clone()))
-					|| (!q.is_empty() && !album_match);
+				// Check the cheap condition first; the set lookup needs the names copied.
+				let expanded = (filtering && !album_match)
+					|| self
+						.expanded_albums
+						.contains(&(artist.name.clone(), album.title.clone()));
 				if expanded {
 					album_rows.extend(tracks.into_iter().map(|ti| Row::Track(ai, bi, ti)));
 				}
@@ -139,7 +166,7 @@ impl LibraryPanel {
 				continue;
 			}
 			rows.push(Row::Artist(ai));
-			if self.expanded_artists.contains(&artist.name) || (!q.is_empty() && !artist_match) {
+			if (filtering && !artist_match) || self.expanded_artists.contains(&artist.name) {
 				rows.extend(album_rows);
 			}
 		}
@@ -227,10 +254,7 @@ impl LibraryPanel {
 				}
 				// Track: append to the current playlist and play it.
 				Row::Track(..) => {
-					if s.session.playlists.is_empty() {
-						s.new_playlist("Library", Vec::new());
-					}
-					let p = s.session.active;
+					let p = s.active_or_new_playlist("Library");
 					let at = s.insert_tracks(p, None, paths);
 					s.play_playlist(p, at);
 				}
@@ -250,10 +274,7 @@ impl LibraryPanel {
 		};
 		let paths = self.paths(row);
 		self.state.update(cx, |s, cx| {
-			if s.session.playlists.is_empty() {
-				s.new_playlist("Library", Vec::new());
-			}
-			let p = s.session.active;
+			let p = s.active_or_new_playlist("Library");
 			s.insert_tracks(p, None, paths);
 			cx.notify();
 		});

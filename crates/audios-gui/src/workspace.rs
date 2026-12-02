@@ -124,7 +124,6 @@ impl Workspace {
 		})
 		.detach();
 
-		// Keep the sliders in step with playback (unless the user is dragging).
 		// Remember the window size (the restore size when maximized) for the next launch.
 		cx.observe_window_bounds(window, |this, window, cx| {
 			let size = window.window_bounds().get_bounds().size;
@@ -137,6 +136,7 @@ impl Workspace {
 		})
 		.detach();
 
+		// Keep the sliders in step with playback (unless the user is dragging).
 		cx.observe_in(&state, window, |this, state, window, cx| {
 			let s = state.read(cx);
 			let (position, duration, volume) = (s.position, s.duration, s.settings.volume * 100.0);
@@ -233,21 +233,10 @@ impl Workspace {
 		} else {
 			IconName::Play
 		};
-		let now_text: SharedString = match &s.now {
-			Some(n) => {
-				let track = s.track(&n.info.path);
-				let title = n
-					.info
-					.title
-					.clone()
-					.or_else(|| track.map(|t| t.display_title()))
-					.unwrap_or_default();
-				match n
-					.info
-					.artist
-					.clone()
-					.or_else(|| track.map(|t| t.display_artist().to_string()))
-				{
+		let now_text: SharedString = match s.now_labels() {
+			Some(labels) => {
+				let title = labels.title.unwrap_or_default();
+				match labels.artist {
 					Some(a) => format!("{title} — {a}").into(),
 					None => title.into(),
 				}
@@ -411,12 +400,7 @@ impl Workspace {
 			(t, if ok { theme.success } else { theme.warning })
 		});
 		let playlist_info = s.session.playlists.get(s.session.active).map(|p| {
-			let total: Duration = p
-				.tracks
-				.iter()
-				.filter_map(|t| s.track(t))
-				.map(|t| t.duration())
-				.sum();
+			let total = s.playlist_duration(s.session.active);
 			format!("{} tracks · {}", p.tracks.len(), format::time(total))
 		});
 		let left_visible = s.settings.left_dock.visible;
@@ -732,8 +716,7 @@ impl Render for Workspace {
 			// Playlists
 			.on_action(cx.listener(|this, _: &NewPlaylist, _, cx| {
 				this.update_state(cx, |s| {
-					let n = s.session.playlists.len() + 1;
-					s.new_playlist(format!("Playlist {n}"), Vec::new());
+					s.new_numbered_playlist();
 				})
 			}))
 			.on_action(cx.listener(|this, _: &ClosePlaylist, _, cx| {

@@ -52,17 +52,12 @@ impl Snapshot {
 	fn of(s: &AppState) -> Self {
 		let now = s.now.as_ref();
 		let lib = now.and_then(|n| s.track(&n.info.path));
+		let labels = s.now_labels();
 		Self {
 			track: now.map(|n| n.info.path.clone()),
-			title: now
-				.and_then(|n| n.info.title.clone())
-				.or_else(|| lib.map(|t| t.display_title())),
-			artist: now
-				.and_then(|n| n.info.artist.clone())
-				.or_else(|| lib.map(|t| t.display_artist().to_string())),
-			album: now
-				.and_then(|n| n.info.album.clone())
-				.or_else(|| lib.map(|t| t.display_album().to_string())),
+			title: labels.as_ref().and_then(|l| l.title.clone()),
+			artist: labels.as_ref().and_then(|l| l.artist.clone()),
+			album: labels.and_then(|l| l.album),
 			album_artist: lib.and_then(|t| t.album_artist.clone()),
 			track_no: lib.and_then(|t| t.track_no),
 			length: s.duration,
@@ -141,7 +136,18 @@ pub fn start(state: &Entity<AppState>, cx: &mut App) {
 			while let Ok(newer) = snap_rx.try_recv() {
 				snap = newer;
 			}
-			if let Err(e) = publish(&player, last.as_ref(), &snap).await {
+			// Finding the cover reads the disk (and may extract embedded art), so do it on a
+			// background thread instead of the UI thread, and only when the track changed.
+			let art = match &snap.track {
+				Some(path) if metadata_changed(last.as_ref(), &snap) => {
+					let path = path.clone();
+					cx.background_executor()
+						.spawn(async move { audios_library::cover_art_file(&path) })
+						.await
+				}
+				_ => None,
+			};
+			if let Err(e) = publish(&player, last.as_ref(), &snap, art).await {
 				log::warn!("MPRIS update: {e}");
 			}
 			last = Some(snap);
@@ -239,12 +245,13 @@ async fn publish(
 	player: &Player,
 	last: Option<&Snapshot>,
 	now: &Snapshot,
+	art: Option<PathBuf>,
 ) -> mpris_server::zbus::Result<()> {
 	// Position is polled by clients; setting it doesn't emit a signal.
 	player.set_position(to_time(now.position));
 
-	if last.is_none_or(|l| l.track != now.track || l.title != now.title || l.length != now.length) {
-		player.set_metadata(metadata(now)).await?;
+	if metadata_changed(last, now) {
+		player.set_metadata(metadata(now, art)).await?;
 	}
 	if last.is_none_or(|l| l.status != now.status) {
 		player.set_playback_status(status(now.status)).await?;
@@ -258,7 +265,13 @@ async fn publish(
 	Ok(())
 }
 
-fn metadata(s: &Snapshot) -> Metadata {
+/// True when the track details (not just position or status) differ from what was published.
+fn metadata_changed(last: Option<&Snapshot>, now: &Snapshot) -> bool {
+	last.is_none_or(|l| l.track != now.track || l.title != now.title || l.length != now.length)
+}
+
+/// MPRIS metadata for `s`. `art` is the cover image file, looked up beforehand off the UI thread.
+fn metadata(s: &Snapshot, art: Option<PathBuf>) -> Metadata {
 	let Some(path) = &s.track else {
 		return Metadata::new();
 	};
@@ -282,7 +295,7 @@ fn metadata(s: &Snapshot) -> Metadata {
 		m = m.length(to_time(len));
 	}
 	// Cover art as a file URL (cached on first use; the folder image needs no copy).
-	if let Some(art) = audios_library::cover_art_file(path) {
+	if let Some(art) = art {
 		m = m.art_url(format!("file://{}", art.display()));
 	}
 	m = m.url(format!("file://{}", path.display()));

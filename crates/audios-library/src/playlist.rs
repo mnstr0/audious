@@ -7,7 +7,6 @@
 //!   002-favourites.m3u8
 //! ```
 
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -30,13 +29,13 @@ impl Playlist {
 		}
 	}
 
-	/// Render as extended M3U (UTF-8). `info` supplies `#EXTINF` duration and title for known
-	/// tracks; others get a bare path.
-	pub fn to_m3u8(&self, info: &HashMap<&Path, &Track>) -> String {
+	/// Render as extended M3U (UTF-8). `info` looks up library details for a path; known
+	/// tracks get an `#EXTINF` duration and title, others a bare path.
+	pub fn to_m3u8<'t>(&self, info: impl Fn(&Path) -> Option<&'t Track>) -> String {
 		let mut out = String::from("#EXTM3U\n");
 		out.push_str(&format!("#PLAYLIST:{}\n", self.name));
 		for path in &self.tracks {
-			if let Some(t) = info.get(path.as_path()) {
+			if let Some(t) = info(path) {
 				out.push_str(&format!(
 					"#EXTINF:{},{} - {}\n",
 					t.duration().as_secs(),
@@ -179,7 +178,12 @@ impl PlaylistStore {
 
 	/// Save the session, writing one M3U8 per playlist. Playlist files from the previous
 	/// session that are no longer used are deleted (only files this store created).
-	pub fn save(&self, session: &Session, info: &HashMap<&Path, &Track>) -> Result<()> {
+	/// `info` looks up library details for a path (see [`Playlist::to_m3u8`]).
+	pub fn save<'t>(
+		&self,
+		session: &Session,
+		info: impl Fn(&Path) -> Option<&'t Track>,
+	) -> Result<()> {
 		let session_path = self.dir.join(SESSION_FILE);
 		let previous: Vec<String> = std::fs::read_to_string(&session_path)
 			.ok()
@@ -190,7 +194,7 @@ impl PlaylistStore {
 		let mut entries = Vec::new();
 		for (i, p) in session.playlists.iter().enumerate() {
 			let file = format!("{:03}-{}.m3u8", i + 1, slug(&p.name));
-			write_atomic(&self.dir.join(&file), p.to_m3u8(info).as_bytes())?;
+			write_atomic(&self.dir.join(&file), p.to_m3u8(&info).as_bytes())?;
 			entries.push(SessionEntry {
 				name: p.name.clone(),
 				file,
@@ -250,12 +254,12 @@ mod tests {
 			"SCC",
 			"Eight Easy Steps",
 		);
-		let info: HashMap<&Path, &Track> = [(t.path.as_path(), &t)].into();
+		let info = |p: &Path| (p == t.path).then_some(&t);
 		let p = Playlist::new(
 			"So‐Called Chaos",
 			vec![t.path.clone(), "/m/unknown.mp3".into()],
 		);
-		let text = p.to_m3u8(&info);
+		let text = p.to_m3u8(info);
 		assert!(text.starts_with("#EXTM3U\n#PLAYLIST:So‐Called Chaos\n"));
 		assert!(text.contains("#EXTINF:1,Alanis - Eight Easy Steps\n"));
 		assert_eq!(Playlist::from_m3u8(&text, Path::new("/"), "x"), p);
@@ -282,7 +286,7 @@ mod tests {
 		let store = PlaylistStore::new(dir.path());
 		assert_eq!(store.load().unwrap(), Session::default());
 
-		let info = HashMap::new();
+		let info = |_: &Path| None;
 		let session = Session {
 			playlists: vec![
 				Playlist::new(
@@ -293,7 +297,7 @@ mod tests {
 			],
 			active: 1,
 		};
-		store.save(&session, &info).unwrap();
+		store.save(&session, info).unwrap();
 		assert_eq!(store.load().unwrap(), session);
 		assert!(dir.path().join("002-favourites.m3u8").exists());
 
@@ -304,7 +308,7 @@ mod tests {
 			playlists: vec![session.playlists[1].clone()],
 			active: 0,
 		};
-		store.save(&session, &info).unwrap();
+		store.save(&session, info).unwrap();
 		assert_eq!(store.load().unwrap(), session);
 		let mut files: Vec<String> = std::fs::read_dir(dir.path())
 			.unwrap()

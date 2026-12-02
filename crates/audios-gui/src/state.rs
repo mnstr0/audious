@@ -3,6 +3,7 @@
 //! Plain data plus the engine handle; no GPUI types, so it can be unit-tested. Views read it and
 //! call its methods; engine events arrive through [`AppState::apply_event`] (see `bridge.rs`).
 
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -23,6 +24,15 @@ pub struct NowPlaying {
 	pub info: TrackInfo,
 	pub output: OutputFormat,
 	pub resampling: Option<(u32, u32)>,
+}
+
+/// Names to show for the playing track: the file's own tags (read by the engine) where
+/// present, otherwise the library's.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NowLabels {
+	pub title: Option<String>,
+	pub artist: Option<String>,
+	pub album: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -69,6 +79,11 @@ pub struct AppState {
 	/// What was last written to disk (settings without the resume point, and playlists), so
 	/// autosave only writes when something changed.
 	last_saved: Option<(Settings, Session)>,
+	/// Bumped whenever playlist contents or the library change; tells caches to recompute.
+	edits: u64,
+	/// Cached [`AppState::playlist_duration`]: `(playlist, edits)` it was computed for, and
+	/// the total. A `Cell` lets a `&self` method update it.
+	duration_cache: Cell<Option<((usize, u64), Duration)>>,
 }
 
 const MAX_ERRORS: usize = 20;
@@ -97,6 +112,8 @@ impl AppState {
 			theme_name,
 			player: None,
 			last_saved: None,
+			edits: 0,
+			duration_cache: Cell::new(None),
 		}
 	}
 
@@ -121,6 +138,32 @@ impl AppState {
 			.map(|(i, t)| (t.path.clone(), i))
 			.collect();
 		self.library = Arc::new(index);
+		self.edits += 1;
+	}
+
+	/// Total length of a playlist's known tracks. Cached, because the status bar asks on every
+	/// redraw (about ten times a second while playing) and big playlists take a while to add up.
+	pub fn playlist_duration(&self, playlist: usize) -> Duration {
+		let key = (playlist, self.edits);
+		if let Some((cached_key, total)) = self.duration_cache.get()
+			&& cached_key == key
+		{
+			return total;
+		}
+		let total = self
+			.session
+			.playlists
+			.get(playlist)
+			.map(|p| {
+				p.tracks
+					.iter()
+					.filter_map(|t| self.track(t))
+					.map(|t| t.duration())
+					.sum()
+			})
+			.unwrap_or_default();
+		self.duration_cache.set(Some((key, total)));
+		total
 	}
 
 	/// Library metadata for a file, if it's in the library.
@@ -128,6 +171,26 @@ impl AppState {
 		self.track_lookup
 			.get(path)
 			.map(|&i| &self.library.tracks[i])
+	}
+
+	/// Title, artist and album of the playing track, if something is playing.
+	pub fn now_labels(&self) -> Option<NowLabels> {
+		let info = &self.now.as_ref()?.info;
+		let lib = self.track(&info.path);
+		Some(NowLabels {
+			title: info
+				.title
+				.clone()
+				.or_else(|| lib.map(|t| t.display_title())),
+			artist: info
+				.artist
+				.clone()
+				.or_else(|| lib.map(|t| t.display_artist().to_string())),
+			album: info
+				.album
+				.clone()
+				.or_else(|| lib.map(|t| t.display_album().to_string())),
+		})
 	}
 
 	pub fn push_error(&mut self, message: impl Into<String>) {
@@ -310,11 +373,8 @@ impl AppState {
 		if files.is_empty() {
 			return 0;
 		}
-		if self.session.playlists.is_empty() {
-			self.new_playlist("Playlist 1", Vec::new());
-		}
 		let n = files.len();
-		let p = self.session.active;
+		let p = self.active_or_new_playlist("Playlist 1");
 		self.insert_tracks(p, None, files);
 		n
 	}
@@ -348,6 +408,7 @@ impl AppState {
 		}
 		let index = self.ensure_playlist("Now Playing");
 		self.session.playlists[index].tracks = files;
+		self.edits += 1;
 		self.session.active = index;
 		self.play_playlist(index, 0);
 	}
@@ -401,6 +462,7 @@ impl AppState {
 			return i;
 		}
 		self.session.playlists.push(Playlist::new(name, Vec::new()));
+		self.edits += 1;
 		self.session.playlists.len() - 1
 	}
 
@@ -411,6 +473,7 @@ impl AppState {
 			return;
 		};
 		p.tracks = tracks;
+		self.edits += 1;
 		if self.playing_playlist == Some(playlist) {
 			self.playing_playlist = None;
 		}
@@ -425,6 +488,7 @@ impl AppState {
 		};
 		let old_len = p.tracks.len();
 		p.tracks = tracks;
+		self.edits += 1;
 		if self.playing_playlist != Some(playlist) {
 			return;
 		}
@@ -466,7 +530,15 @@ impl AppState {
 		let Some(p) = self.session.playlists.get(playlist) else {
 			return;
 		};
-		let order: Vec<usize> = (0..p.tracks.len()).filter(|i| !rows.contains(i)).collect();
+		// One true/false flag per row, so checking a row is instant (instead of searching `rows`
+		// for every row, which is very slow when removing thousands of rows).
+		let mut keep = vec![true; p.tracks.len()];
+		for &row in rows {
+			if let Some(flag) = keep.get_mut(row) {
+				*flag = false;
+			}
+		}
+		let order: Vec<usize> = (0..keep.len()).filter(|&i| keep[i]).collect();
 		self.rearrange(playlist, &order);
 	}
 
@@ -497,7 +569,22 @@ impl AppState {
 	/// Add a new playlist tab and make it active. Returns its index.
 	pub fn new_playlist(&mut self, name: impl Into<String>, tracks: Vec<PathBuf>) -> usize {
 		self.session.playlists.push(Playlist::new(name, tracks));
+		self.edits += 1;
 		self.session.active = self.session.playlists.len() - 1;
+		self.session.active
+	}
+
+	/// Add an empty tab named "Playlist N" (N = the new tab count) and make it active.
+	pub fn new_numbered_playlist(&mut self) -> usize {
+		let n = self.session.playlists.len() + 1;
+		self.new_playlist(format!("Playlist {n}"), Vec::new())
+	}
+
+	/// The active playlist, or a new empty one named `name` if there are no playlists yet.
+	pub fn active_or_new_playlist(&mut self, name: &str) -> usize {
+		if self.session.playlists.is_empty() {
+			self.new_playlist(name, Vec::new());
+		}
 		self.session.active
 	}
 
@@ -507,6 +594,7 @@ impl AppState {
 			return;
 		}
 		self.session.playlists.remove(playlist);
+		self.edits += 1;
 		self.playing_playlist = match self.playing_playlist {
 			Some(p) if p == playlist => None,
 			Some(p) if p > playlist => Some(p - 1),
@@ -525,9 +613,22 @@ impl AppState {
 	/// so a crash loses at most a few seconds of edits. (The playback position alone doesn't
 	/// count as a change; it's saved on quit.)
 	pub fn autosave(&mut self) {
-		if self.last_saved.as_ref() != Some(&self.snapshot()) {
+		if !self.unchanged_since_save() {
 			self.save();
 		}
+	}
+
+	/// True if settings (ignoring the resume point) and playlists match the last save.
+	/// Compares in place rather than building a copy to compare against.
+	fn unchanged_since_save(&mut self) -> bool {
+		let Some((saved_settings, saved_session)) = &self.last_saved else {
+			return false;
+		};
+		// The saved copy has no resume point; set ours aside briefly so it isn't compared.
+		let resume = self.settings.resume.take();
+		let same = *saved_settings == self.settings && *saved_session == self.session;
+		self.settings.resume = resume;
+		same
 	}
 
 	fn snapshot(&self) -> (Settings, Session) {
@@ -568,13 +669,8 @@ impl AppState {
 		if let Err(e) = self.settings.save(&audios_library::paths::settings_file()) {
 			log::warn!("saving settings: {e}");
 		}
-		let info: HashMap<&Path, &Track> = self
-			.library
-			.tracks
-			.iter()
-			.map(|t| (t.path.as_path(), t))
-			.collect();
-		if let Err(e) = audios_library::PlaylistStore::default_location().save(&self.session, &info)
+		let info = |path: &Path| self.track(path);
+		if let Err(e) = audios_library::PlaylistStore::default_location().save(&self.session, info)
 		{
 			log::warn!("saving playlists: {e}");
 		}
@@ -854,8 +950,10 @@ mod tests {
 		});
 		s.insert_tracks(p, Some(0), vec!["/x".into(), "/y".into()]);
 		assert_eq!(s.playing_row(p), Some(4));
-		s.remove_rows(p, &[0, 1]);
+		// Rows out of order, duplicated, or past the end are handled.
+		s.remove_rows(p, &[1, 0, 1, 99]);
 		assert_eq!(s.playing_row(p), Some(2));
+		assert_eq!(s.session.playlists[p].tracks.len(), 4);
 		s.rearrange(p, &[3, 2, 1, 0]);
 		assert_eq!(s.playing_row(p), Some(1));
 		assert_eq!(s.session.playlists[p].tracks[1], PathBuf::from("/c"));
@@ -869,6 +967,57 @@ mod tests {
 		);
 		assert_eq!(s.session.active, 0);
 		assert_eq!(s.session.playlists[0].name, "B");
+	}
+
+	#[test]
+	fn playlist_duration_updates_after_edits() {
+		let track = |path: &str, secs: u64| Track {
+			path: path.into(),
+			mtime_ns: 0,
+			size: 0,
+			title: None,
+			artist: None,
+			album: None,
+			album_artist: None,
+			genre: None,
+			track_no: None,
+			disc_no: None,
+			year: None,
+			duration_ms: secs * 1000,
+			sample_rate: None,
+			bit_depth: None,
+			channels: None,
+			bitrate_kbps: None,
+		};
+		let mut s = AppState::new(Settings::default(), Session::default(), "x".into());
+		s.set_library(Index::new(vec![], vec![track("/a", 10), track("/b", 20)]));
+		let p = s.new_playlist("A", vec!["/a".into(), "/unknown".into()]);
+		assert_eq!(s.playlist_duration(p), Duration::from_secs(10));
+		// Asking again uses the cache and gives the same answer.
+		assert_eq!(s.playlist_duration(p), Duration::from_secs(10));
+		s.insert_tracks(p, None, vec!["/b".into()]);
+		assert_eq!(s.playlist_duration(p), Duration::from_secs(30));
+		s.remove_rows(p, &[0]);
+		assert_eq!(s.playlist_duration(p), Duration::from_secs(20));
+	}
+
+	#[test]
+	fn autosave_ignores_resume_point_only() {
+		let mut s = AppState::new(Settings::default(), Session::default(), "x".into());
+		assert!(!s.unchanged_since_save(), "never saved");
+		s.last_saved = Some(s.snapshot());
+		assert!(s.unchanged_since_save());
+		// A new resume point alone isn't worth a save...
+		s.settings.resume = Some(audios_library::settings::Resume {
+			playlist: 0,
+			track: 0,
+			position_ms: 1000,
+		});
+		assert!(s.unchanged_since_save());
+		assert!(s.settings.resume.is_some(), "resume point kept");
+		// ...but a playlist edit is.
+		s.new_playlist("A", vec![]);
+		assert!(!s.unchanged_since_save());
 	}
 
 	#[test]

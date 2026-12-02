@@ -525,13 +525,16 @@ impl Engine {
 		Some(a.base_pos + Duration::from_secs_f64(frames as f64 / rate))
 	}
 
-	/// Discard everything queued for output.
+	/// Discard everything queued for output, including audio held inside the resampler.
 	fn flush(&mut self) {
 		self.pending.clear();
 		self.pending_off = 0;
 		self.boundaries.clear();
-		if self.sink.is_none() {
+		let Some(sink) = self.sink.as_mut() else {
 			return;
+		};
+		if let Some(r) = sink.resampler.as_mut() {
+			r.reset();
 		}
 		let req = self.shared.flush_requested.fetch_add(1, Ordering::AcqRel) + 1;
 		let deadline = Instant::now() + Duration::from_millis(500);
@@ -541,24 +544,26 @@ impl Engine {
 		self.frames_pushed = self.frames_played();
 	}
 
-	fn stop(&mut self) {
-		self.flush();
+	/// Forget every track: the one playing, the one being decoded and any lined up next.
+	fn clear_tracks(&mut self) {
 		self.decoding = None;
 		self.waiting = None;
 		self.follow = None;
 		self.audible = None;
+	}
+
+	fn stop(&mut self) {
+		self.flush();
+		self.clear_tracks();
 		self.sink = None;
 	}
 
 	/// Start playing queue entry `index` (skipping unplayable files), optionally at `start`.
 	fn play_from(&mut self, mut index: usize, start: Option<Duration>) {
 		self.flush();
-		self.decoding = None;
-		self.waiting = None;
-		self.follow = None;
-		self.audible = None;
+		self.clear_tracks();
 		while index < self.queue.len() {
-			match self.open(index, start) {
+			match open_at(&self.queue[index], start) {
 				Ok((dec, pos)) => {
 					self.start_track(Some(index), dec, pos);
 					return;
@@ -571,11 +576,6 @@ impl Engine {
 		}
 		self.stop();
 		self.emit(Event::QueueFinished);
-	}
-
-	/// Open queue entry `index`, seeking to `start`. Returns the decoder and its start position.
-	fn open(&self, index: usize, start: Option<Duration>) -> Result<(Decoder, Duration)> {
-		open_at(&self.queue[index], start)
 	}
 
 	/// Begin decoding `dec` as a new track instance, reconfiguring the output if its format
@@ -642,9 +642,6 @@ impl Engine {
 				return;
 			}
 		};
-		if let Some(r) = self.sink.as_mut().and_then(|s| s.resampler.as_mut()) {
-			r.reset();
-		}
 		if !self.ensure_sink(dec.info()) {
 			return;
 		}
@@ -741,9 +738,6 @@ impl Engine {
 				return;
 			}
 		};
-		if let Some(r) = self.sink.as_mut().and_then(|s| s.resampler.as_mut()) {
-			r.reset();
-		}
 		match self.audible.as_mut() {
 			Some(a) => {
 				a.base_pos = actual;
@@ -870,7 +864,7 @@ impl Engine {
 		let wrap = self.repeat == RepeatMode::All;
 		let candidates = (from..len).chain(if wrap { 0..from.min(len) } else { 0..0 });
 		for from in candidates {
-			match self.open(from, None) {
+			match open_at(&self.queue[from], None) {
 				Ok((dec, _)) => {
 					let compatible = self
 						.sink
@@ -1038,6 +1032,7 @@ impl Engine {
 	}
 }
 
+/// Open `path`, seeking to `start`. Returns the decoder and the position it starts at.
 fn open_at(path: &std::path::Path, start: Option<Duration>) -> Result<(Decoder, Duration)> {
 	let mut dec = Decoder::open(path)?;
 	let pos = match start {

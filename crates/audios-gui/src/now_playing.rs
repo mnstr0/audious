@@ -97,7 +97,7 @@ impl Render for NowPlayingPanel {
 	fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
 		let theme = cx.theme().clone();
 		let s = self.state.read(cx);
-		let Some(now) = s.now.clone() else {
+		let (Some(now), Some(labels)) = (s.now.as_ref(), s.now_labels()) else {
 			return v_flex()
 				.size_full()
 				.items_center()
@@ -109,23 +109,10 @@ impl Render for NowPlayingPanel {
 				.child("Nothing playing")
 				.into_any_element();
 		};
-		let exclusive = s.exclusive.clone();
 		let info = &now.info;
-		let track = s.track(&info.path).cloned();
-		let title = info
-			.title
-			.clone()
-			.or_else(|| track.as_ref().map(|t| t.display_title()))
-			.unwrap_or_default();
-		let artist = info
-			.artist
-			.clone()
-			.or_else(|| track.as_ref().map(|t| t.display_artist().to_string()));
-		let album = info
-			.album
-			.clone()
-			.or_else(|| track.as_ref().map(|t| t.display_album().to_string()));
-		let year = track.as_ref().and_then(|t| t.year);
+		let year = s.track(&info.path).and_then(|t| t.year);
+		let title = labels.title.unwrap_or_default();
+		let (artist, album) = (labels.artist, labels.album);
 
 		let art = self
 			.art
@@ -164,7 +151,7 @@ impl Render for NowPlayingPanel {
 			format::rate(now.output.sample_rate),
 			now.output.sample_format
 		);
-		if let Some(x) = &exclusive {
+		if let Some(x) = &s.exclusive {
 			output.push_str(&format!(" · exclusive ({})", x.card));
 		}
 

@@ -20,7 +20,10 @@ use std::path::PathBuf;
 
 use audios_library::{PlaylistStore, Settings, paths};
 use gpui_kit::component::TitleBar;
-use gpui_kit::{App, AppContext, Bounds, WindowBounds, WindowDecorations, WindowOptions, px, size};
+use gpui_kit::{
+	App, AppContext, Bounds, Entity, GpuSpecs, Window, WindowBounds, WindowDecorations,
+	WindowOptions, px, size,
+};
 
 use crate::state::AppState;
 use crate::workspace::Workspace;
@@ -127,6 +130,7 @@ fn main() {
 				..TitleBar::window_options()
 			};
 			let opened = gpui_kit::open_window(options, cx, |window, cx| {
+				report_gpu(window, &state, cx);
 				cx.new(|cx| Workspace::new(state.clone(), window, cx))
 			});
 			if let Err(e) = opened {
@@ -134,4 +138,58 @@ fn main() {
 				cx.quit();
 			}
 		});
+}
+
+/// Logs which GPU the window renders on, and warns in the UI if it is a software
+/// (CPU-emulated) renderer such as llvmpipe, which makes the UI slow.
+fn report_gpu(window: &Window, state: &Entity<AppState>, cx: &mut App) {
+	let Some(specs) = window.gpu_specs() else {
+		log::debug!("GPU renderer: not reported on this platform");
+		return;
+	};
+	log::info!(
+		"GPU renderer: {} ({} {})",
+		specs.device_name,
+		specs.driver_name,
+		specs.driver_info
+	);
+	if let Some(message) = gpu_message(&specs) {
+		state.update(cx, |s, _| s.push_error(message));
+	}
+}
+
+/// The warning to show when `specs` is a software renderer; `None` for a real GPU.
+fn gpu_message(specs: &GpuSpecs) -> Option<String> {
+	if !specs.is_software_emulated {
+		return None;
+	}
+	Some(format!(
+		"Rendering on the CPU ({}): no working GPU driver was found, so the UI may be slow. \
+		 Check your Vulkan driver (vulkan-radeon, vulkan-intel or nvidia-utils).",
+		specs.device_name
+	))
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	fn specs(software: bool) -> GpuSpecs {
+		GpuSpecs {
+			is_software_emulated: software,
+			device_name: "llvmpipe".into(),
+			..Default::default()
+		}
+	}
+
+	#[test]
+	fn real_gpu_has_no_warning() {
+		assert_eq!(gpu_message(&specs(false)), None);
+	}
+
+	#[test]
+	fn software_renderer_warns_with_device_name() {
+		let message = gpu_message(&specs(true)).expect("software renderer should warn");
+		assert!(message.contains("llvmpipe"));
+	}
 }

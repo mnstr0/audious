@@ -1,7 +1,7 @@
 //! The library index: every known track, cached on disk, plus the Artist → Album tree.
 
 use std::cmp::Ordering;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -69,15 +69,6 @@ impl Index {
 			source,
 		})?;
 		write_atomic(path, &json)
-	}
-
-	/// Map from path to track index, for lookups by path.
-	pub fn by_path(&self) -> HashMap<&Path, usize> {
-		self.tracks
-			.iter()
-			.enumerate()
-			.map(|(i, t)| (t.path.as_path(), i))
-			.collect()
 	}
 
 	/// Group tracks into Artist → Album, sorted the way a library browser shows them:

@@ -50,6 +50,51 @@ struct RowText {
 	length: SharedString,
 }
 
+/// Display text for one playlist row: library tags if known, else the file and folder name.
+fn row_text(s: &AppState, path: &std::path::Path) -> RowText {
+	match s.track(path) {
+		Some(t) => RowText {
+			title: t.display_title().into(),
+			artist: t.display_artist().to_string().into(),
+			album: t.display_album().to_string().into(),
+			length: if t.duration_ms > 0 {
+				format::time(t.duration()).into()
+			} else {
+				"".into()
+			},
+		},
+		None => RowText {
+			title: path
+				.file_stem()
+				.map(|f| f.to_string_lossy().into_owned())
+				.unwrap_or_default()
+				.into(),
+			artist: "".into(),
+			album: path
+				.parent()
+				.and_then(|p| p.file_name())
+				.map(|f| f.to_string_lossy().into_owned())
+				.unwrap_or_default()
+				.into(),
+			length: "".into(),
+		},
+	}
+}
+
+/// Sort key for the text columns: the lower-cased text, then disc and track number so equal
+/// values keep album order. Files not in the library sort by their path.
+fn text_sort_key(s: &AppState, path: &std::path::Path, column: Column) -> (String, u32, u32) {
+	let Some(t) = s.track(path) else {
+		return (path.to_string_lossy().to_lowercase(), 0, 0);
+	};
+	let text = match column {
+		Column::Artist => t.display_artist().to_lowercase(),
+		Column::Album => t.display_album().to_lowercase(),
+		_ => t.display_title().to_lowercase(),
+	};
+	(text, t.disc_no.unwrap_or(0), t.track_no.unwrap_or(0))
+}
+
 impl PlaylistView {
 	pub fn new(state: Entity<AppState>, cx: &mut Context<Self>) -> Self {
 		cx.observe(&state, |this, state, cx| {
@@ -105,37 +150,6 @@ impl PlaylistView {
 		cx.notify();
 	}
 
-	fn row_text(&self, path: &std::path::Path, cx: &App) -> RowText {
-		let s = self.state.read(cx);
-		match s.track(path) {
-			Some(t) => RowText {
-				title: t.display_title().into(),
-				artist: t.display_artist().to_string().into(),
-				album: t.display_album().to_string().into(),
-				length: if t.duration_ms > 0 {
-					format::time(t.duration()).into()
-				} else {
-					"".into()
-				},
-			},
-			None => RowText {
-				title: path
-					.file_stem()
-					.map(|f| f.to_string_lossy().into_owned())
-					.unwrap_or_default()
-					.into(),
-				artist: "".into(),
-				album: path
-					.parent()
-					.and_then(|p| p.file_name())
-					.map(|f| f.to_string_lossy().into_owned())
-					.unwrap_or_default()
-					.into(),
-				length: "".into(),
-			},
-		}
-	}
-
 	// ----- Mouse -----
 
 	fn click_row(
@@ -188,40 +202,16 @@ impl PlaylistView {
 		let Some(p) = s.session.playlists.get(playlist) else {
 			return;
 		};
-		let key = |path: &PathBuf| -> (String, u32, u32, u64) {
-			match s.track(path) {
-				Some(t) => {
-					let text = match column {
-						Column::Title => t.display_title().to_lowercase(),
-						Column::Artist => t.display_artist().to_lowercase(),
-						Column::Album => t.display_album().to_lowercase(),
-						Column::Number | Column::Length => String::new(),
-					};
-					// Within equal keys keep album order (disc, track).
-					let length = if column == Column::Length {
-						t.duration_ms
-					} else {
-						0
-					};
-					(
-						text,
-						t.disc_no.unwrap_or(0),
-						t.track_no.unwrap_or(0),
-						length,
-					)
-				}
-				None => (path.to_string_lossy().to_lowercase(), 0, 0, 0),
-			}
-		};
 		let mut order: Vec<usize> = (0..p.tracks.len()).collect();
-		if column != Column::Number {
-			order.sort_by_cached_key(|&i| {
-				let (text, disc, track, length) = key(&p.tracks[i]);
-				match column {
-					Column::Length => (String::new(), 0, 0, length),
-					_ => (text, disc, track, 0),
-				}
-			});
+		match column {
+			// Rows are already in number order; only the direction changes below.
+			Column::Number => {}
+			Column::Length => {
+				order.sort_by_key(|&i| s.track(&p.tracks[i]).map_or(0, |t| t.duration_ms));
+			}
+			Column::Title | Column::Artist | Column::Album => {
+				order.sort_by_cached_key(|&i| text_sort_key(s, &p.tracks[i], column));
+			}
 		}
 		if !ascending {
 			order.reverse();
@@ -379,8 +369,7 @@ impl PlaylistView {
 					.tooltip("New playlist (Ctrl+T)")
 					.on_click(cx.listener(|this, _, _, cx| {
 						this.state.update(cx, |s, cx| {
-							let n = s.session.playlists.len() + 1;
-							s.new_playlist(format!("Playlist {n}"), Vec::new());
+							s.new_numbered_playlist();
 							cx.notify();
 						});
 					})),
@@ -451,21 +440,19 @@ impl PlaylistView {
 		let playlist = s.session.active;
 		let playing_row = s.playing_row(playlist);
 		let transport = s.transport;
-		let paths: Vec<PathBuf> = s
+		let paths: &[PathBuf] = s
 			.session
 			.playlists
 			.get(playlist)
-			.map(|p| {
-				p.tracks[range.start.min(p.tracks.len())..range.end.min(p.tracks.len())].to_vec()
-			})
+			.map(|p| &p.tracks[range.start.min(p.tracks.len())..range.end.min(p.tracks.len())])
 			.unwrap_or_default();
-		let theme = cx.theme().clone();
+		let theme = cx.theme();
 		paths
 			.iter()
 			.enumerate()
 			.map(|(offset, path)| {
 				let row = range.start + offset;
-				let text = self.row_text(path, cx);
+				let text = row_text(s, path);
 				let selected = self.selection.contains(&row);
 				let playing = playing_row == Some(row);
 				let number: gpui_kit::AnyElement = if playing {
