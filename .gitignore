@@ -1,2 +1,13 @@
-/target
-/test-audio
+# Rust build artifacts
+/target/
+
+# IDE files
+.idea/
+.vscode/
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# Environment files
+.env
