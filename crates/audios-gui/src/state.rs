@@ -805,6 +805,7 @@ mod tests {
 				bits_per_sample: Some(16),
 			},
 			duration: Some(Duration::from_secs(172)),
+			total_frames: Some(7_585_200),
 			title: Some("Eight Easy Steps".into()),
 			artist: Some("Alanis Morissette".into()),
 			album: None,

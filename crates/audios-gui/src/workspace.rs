@@ -26,7 +26,7 @@ use crate::bridge;
 use crate::format;
 use crate::layout::{self, LayoutClass};
 use crate::library_panel::LibraryPanel;
-use crate::now_playing::{NowPlayingPanel, PanelShape};
+use crate::now_playing::{NowPlayingPanel, PanelShape, audio_tooltip};
 use crate::palette::{Mode, Palette, PaletteEvent};
 use crate::playlist_view::PlaylistView;
 use crate::state::{AppState, Transport};
@@ -438,12 +438,17 @@ impl Workspace {
 				"● {}",
 				format::output_path(&n.output, n.resampling, s.exclusive.is_some())
 			);
-			// Portrait keeps it short; the "Exclusive: <card>" button already names the card.
-			if let Some(x) = s.exclusive.as_ref().filter(|_| !portrait) {
+			if portrait {
+				// Portrait hides the stream format column, so show the track's frequency and
+				// bit depth here instead. It skips the card name; the "Exclusive: <card>"
+				// button already shows it.
+				t.push_str(&format!(" · {}", format::rate_and_depth(&n.info.spec)));
+			} else if let Some(x) = &s.exclusive {
 				t.push_str(&format!(" · exclusive: {}", x.card));
 			}
 			let ok = n.resampling.is_none() && n.output.bit_perfect && s.settings.volume >= 1.0;
-			(t, if ok { theme.success } else { theme.warning })
+			let details = format::audio_details(n, s.exclusive.as_ref(), s.settings.volume);
+			(t, if ok { theme.success } else { theme.warning }, details)
 		});
 		let playlist_info = s.session.playlists.get(s.session.active).map(|p| {
 			let total = s.playlist_duration(s.session.active);
@@ -483,8 +488,19 @@ impl Workspace {
 			// Narrow portrait windows skip the stream format (it is in the now-playing strip),
 			// but always keep the green/orange signal-path indicator.
 			.when(!portrait, |d| d.child(format_text))
-			.when_some(output, |d, (text, color)| {
-				d.child(div().min_w_0().truncate().text_color(color).child(text))
+			.when_some(output, |d, (text, color, details)| {
+				d.child(
+					div()
+						.id("status-signal-path")
+						.min_w_0()
+						.truncate()
+						.text_color(color)
+						.child(text)
+						// Hover for every audio detail (codec, rates, device, buffer, ...).
+						.tooltip(move |window, cx| {
+							audio_tooltip(details.clone()).build(window, cx)
+						}),
+				)
 			})
 			.when(s.underruns > 0, |d| {
 				d.child(

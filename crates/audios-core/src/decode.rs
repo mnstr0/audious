@@ -26,6 +26,8 @@ pub struct TrackInfo {
 	pub codec: String,
 	pub spec: StreamSpec,
 	pub duration: Option<Duration>,
+	/// Total samples per channel (audio frames) in the track, if the file says.
+	pub total_frames: Option<u64>,
 	pub title: Option<String>,
 	pub artist: Option<String>,
 	pub album: Option<String>,
@@ -120,6 +122,8 @@ impl Decoder {
 			_ => None,
 		};
 
+		let total_frames = total_frames(track.num_frames, duration, params.sample_rate);
+
 		let format_info = reader.format_info();
 		let container = format_info.long_name.to_string();
 		let codec = decoder.codec_info().long_name.to_string();
@@ -145,6 +149,7 @@ impl Decoder {
 					bits_per_sample: params.bits_per_sample,
 				},
 				duration,
+				total_frames,
 				title,
 				artist,
 				album,
@@ -289,6 +294,19 @@ impl Decoder {
 	}
 }
 
+/// Samples per channel in the whole track: the container's exact count when it has one,
+/// otherwise worked out from the duration and sample rate.
+fn total_frames(
+	num_frames: Option<u64>,
+	duration: Option<Duration>,
+	sample_rate: Option<u32>,
+) -> Option<u64> {
+	num_frames.or_else(|| {
+		let (d, rate) = (duration?, sample_rate?);
+		Some((d.as_secs_f64() * rate as f64).round() as u64)
+	})
+}
+
 fn time_to_duration(t: Time) -> Duration {
 	Duration::from_secs_f64(t.as_secs_f64().max(0.0))
 }
@@ -318,4 +336,22 @@ fn read_tags(reader: &mut dyn FormatReader) -> Tags {
 		tags.push((tag.raw.key.clone(), tag.raw.value.to_string()));
 	}
 	(title, artist, album, tags)
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	#[test]
+	fn total_frames_prefers_exact_count() {
+		let d = Some(Duration::from_secs(172));
+		assert_eq!(
+			total_frames(Some(7_585_123), d, Some(44_100)),
+			Some(7_585_123)
+		);
+		// No exact count: worked out from duration × rate.
+		assert_eq!(total_frames(None, d, Some(44_100)), Some(7_585_200));
+		assert_eq!(total_frames(None, None, Some(44_100)), None);
+		assert_eq!(total_frames(None, d, None), None);
+	}
 }

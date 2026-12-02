@@ -4,11 +4,12 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use gpui_kit::assets::IconName;
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme, h_flex, v_flex};
 use gpui_kit::{
-	App, Context, Entity, FontWeight, Image, ImageFormat, ImageSource, IntoElement, ObjectFit,
-	ParentElement, Render, SharedString, Styled, StyledImage, Window, div, img,
-	prelude::FluentBuilder, px,
+	App, Context, Entity, FontWeight, Image, ImageFormat, ImageSource, InteractiveElement,
+	IntoElement, ObjectFit, ParentElement, Render, SharedString, StatefulInteractiveElement,
+	Styled, StyledImage, Window, div, img, prelude::FluentBuilder, px,
 };
 
 use crate::format;
@@ -113,6 +114,30 @@ fn label_value(label: &'static str, value: impl Into<SharedString>, cx: &App) ->
 		.child(div().min_w_0().truncate().child(value.into()))
 }
 
+/// Tooltip listing every audio detail (from [`format::audio_details`]) as label/value rows.
+/// Used on the green/orange signal-path text here and in the status bar.
+pub fn audio_tooltip(rows: Vec<(&'static str, String)>) -> Tooltip {
+	Tooltip::element(move |_, cx| {
+		let theme = cx.theme();
+		v_flex()
+			.gap_0p5()
+			.text_xs()
+			.children(rows.iter().map(|(label, value)| {
+				h_flex()
+					.gap_3()
+					.items_start()
+					.child(
+						div()
+							.w(px(72.))
+							.flex_shrink_0()
+							.text_color(theme.muted_foreground)
+							.child(*label),
+					)
+					.child(div().max_w(px(360.)).child(value.clone()))
+			}))
+	})
+}
+
 impl Render for NowPlayingPanel {
 	fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
 		let theme = cx.theme().clone();
@@ -206,7 +231,9 @@ impl Render for NowPlayingPanel {
 				)
 			});
 
-		// The green (bit-perfect / lossless) or orange (altered) signal-path line.
+		// The green (bit-perfect / lossless) or orange (altered) signal-path line; hovering it
+		// shows every audio detail.
+		let audio_info = format::audio_details(now, s.exclusive.as_ref(), s.settings.volume);
 		let path_row = h_flex()
 			.gap_2()
 			.text_xs()
@@ -219,13 +246,15 @@ impl Render for NowPlayingPanel {
 			)
 			.child(
 				div()
+					.id("now-playing-signal-path")
 					.min_w_0()
 					.truncate()
 					.text_color(path_color)
 					.child(format!(
 						"● {}",
 						format::output_path(&now.output, now.resampling, s.exclusive.is_some())
-					)),
+					))
+					.tooltip(move |window, cx| audio_tooltip(audio_info.clone()).build(window, cx)),
 			);
 		let stream_rows = v_flex()
 			.gap_1()

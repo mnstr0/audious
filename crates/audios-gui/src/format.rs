@@ -2,7 +2,9 @@
 
 use std::time::Duration;
 
-use audios_core::{OutputFormat, StreamSpec};
+use audios_core::{ExclusiveInfo, OutputFormat, StreamSpec};
+
+use crate::state::NowPlaying;
 
 /// `2:52`, or `1:02:03` past an hour.
 pub fn time(d: Duration) -> String {
@@ -39,6 +41,40 @@ pub fn stream(codec: &str, spec: &StreamSpec) -> String {
 	}
 	parts.push(channels(spec.channels));
 	parts.join(" · ")
+}
+
+/// `1,234,567`: a whole number with thousands separators.
+pub fn thousands(n: u64) -> String {
+	let digits = n.to_string();
+	let mut out = String::new();
+	for (i, c) in digits.chars().enumerate() {
+		if i > 0 && (digits.len() - i).is_multiple_of(3) {
+			out.push(',');
+		}
+		out.push(c);
+	}
+	out
+}
+
+/// `7,585,200 per channel (15,170,400 total)`; mono shows just the one number.
+pub fn samples(frames: u64, channels: u16) -> String {
+	if channels > 1 {
+		format!(
+			"{} per channel ({} total)",
+			thousands(frames),
+			thousands(frames * channels as u64)
+		)
+	} else {
+		thousands(frames)
+	}
+}
+
+/// `96 kHz · 24-bit`, or just `44.1 kHz` for lossy codecs (they have no bit depth).
+pub fn rate_and_depth(spec: &StreamSpec) -> String {
+	match spec.bits_per_sample {
+		Some(bits) => format!("{} · {bits}-bit", rate(spec.sample_rate)),
+		None => rate(spec.sample_rate),
+	}
 }
 
 /// Short display name for symphonia's long codec names.
@@ -81,6 +117,91 @@ pub fn output_path(
 	}
 }
 
+/// Every piece of audio information we know about the playing track and how it reaches the
+/// speakers, as `(label, value)` rows. Shown in the signal-path tooltip.
+pub fn audio_details(
+	now: &NowPlaying,
+	exclusive: Option<&ExclusiveInfo>,
+	volume: f32,
+) -> Vec<(&'static str, String)> {
+	let info = &now.info;
+	let out = &now.output;
+	let mut rows = vec![(
+		"Status",
+		output_path(out, now.resampling, exclusive.is_some()),
+	)];
+
+	let short = short_codec(&info.codec);
+	let codec = if short == info.codec {
+		short
+	} else {
+		format!("{short} ({})", info.codec)
+	};
+	rows.push(("Codec", codec));
+	rows.push(("Container", info.container.clone()));
+
+	let mut source = vec![rate(info.spec.sample_rate)];
+	if let Some(bits) = info.spec.bits_per_sample {
+		source.push(format!("{bits}-bit"));
+	}
+	source.push(channels(info.spec.channels));
+	rows.push(("Source", source.join(" · ")));
+	if let Some(d) = info.duration {
+		rows.push(("Duration", time(d)));
+	}
+	if let Some(frames) = info.total_frames {
+		rows.push(("Samples", samples(frames, info.spec.channels)));
+	}
+
+	rows.push((
+		"Output",
+		format!(
+			"{} · {} · {}",
+			rate(out.sample_rate),
+			out.sample_format,
+			channels(out.channels)
+		),
+	));
+	rows.push((
+		"Resampling",
+		match now.resampling {
+			Some((from, to)) => format!("{} → {}", rate(from), rate(to)),
+			None => "none".into(),
+		},
+	));
+	match exclusive {
+		Some(x) => {
+			rows.push(("Device", format!("exclusive: {}", x.card)));
+			if let Some(released) = &x.released {
+				rows.push(("Released", released.clone()));
+			}
+		}
+		None => rows.push(("Device", "shared (PipeWire)".into())),
+	}
+	rows.push((
+		"Buffer",
+		match out.period_frames {
+			Some(frames) if out.sample_rate > 0 => format!(
+				"{frames} frames ({:.1} ms)",
+				frames as f64 * 1000.0 / out.sample_rate as f64
+			),
+			Some(frames) => format!("{frames} frames"),
+			None => "driver default".into(),
+		},
+	));
+	let percent = (volume * 100.0).round() as u32;
+	rows.push((
+		"Volume",
+		if volume >= 1.0 {
+			format!("{percent}%")
+		} else {
+			format!("{percent}% (scales samples, not bit-perfect)")
+		},
+	));
+	rows.push(("File", info.path.display().to_string()));
+	rows
+}
+
 #[cfg(test)]
 mod tests {
 	use super::*;
@@ -101,6 +222,17 @@ mod tests {
 			"FLAC · 44.1 kHz · 16-bit · stereo"
 		);
 		assert_eq!(short_codec("MPEG Audio Layer 3"), "MP3");
+		assert_eq!(rate_and_depth(&spec), "44.1 kHz · 16-bit");
+		let lossy = StreamSpec {
+			bits_per_sample: None,
+			..spec
+		};
+		assert_eq!(rate_and_depth(&lossy), "44.1 kHz");
+		assert_eq!(thousands(0), "0");
+		assert_eq!(thousands(999), "999");
+		assert_eq!(thousands(1_000), "1,000");
+		assert_eq!(thousands(7_585_200), "7,585,200");
+		assert_eq!(samples(44_100, 1), "44,100");
 	}
 
 	#[test]
@@ -123,5 +255,81 @@ mod tests {
 			..out
 		};
 		assert_eq!(output_path(&reduced, None, true), "reduced precision");
+	}
+
+	fn flac_now(resampling: Option<(u32, u32)>, period_frames: Option<u32>) -> NowPlaying {
+		NowPlaying {
+			index: 0,
+			info: audios_core::TrackInfo {
+				path: "/music/a.flac".into(),
+				container: "FLAC".into(),
+				codec: "Free Lossless Audio Codec".into(),
+				spec: StreamSpec {
+					sample_rate: 44_100,
+					channels: 2,
+					bits_per_sample: Some(16),
+				},
+				duration: Some(Duration::from_secs(172)),
+				total_frames: Some(7_585_200),
+				title: None,
+				artist: None,
+				album: None,
+				tags: vec![],
+			},
+			output: OutputFormat {
+				sample_rate: 44_100,
+				channels: 2,
+				sample_format: audios_core::output::SampleFormat::I32,
+				bit_perfect: true,
+				period_frames,
+			},
+			resampling,
+		}
+	}
+
+	/// Looks up one row's value by its label.
+	fn row<'a>(rows: &'a [(&'static str, String)], label: &str) -> Option<&'a str> {
+		rows.iter()
+			.find(|(l, _)| *l == label)
+			.map(|(_, v)| v.as_str())
+	}
+
+	#[test]
+	fn audio_details_exclusive_bit_perfect() {
+		let card = ExclusiveInfo {
+			card: "USB DAC".into(),
+			released: None,
+		};
+		let rows = audio_details(&flac_now(None, Some(882)), Some(&card), 1.0);
+		assert_eq!(row(&rows, "Status"), Some("bit-perfect"));
+		assert_eq!(
+			row(&rows, "Codec"),
+			Some("FLAC (Free Lossless Audio Codec)")
+		);
+		assert_eq!(row(&rows, "Source"), Some("44.1 kHz · 16-bit · stereo"));
+		assert_eq!(row(&rows, "Duration"), Some("2:52"));
+		assert_eq!(
+			row(&rows, "Samples"),
+			Some("7,585,200 per channel (15,170,400 total)")
+		);
+		assert_eq!(row(&rows, "Resampling"), Some("none"));
+		assert_eq!(row(&rows, "Device"), Some("exclusive: USB DAC"));
+		assert_eq!(row(&rows, "Released"), None);
+		assert_eq!(row(&rows, "Buffer"), Some("882 frames (20.0 ms)"));
+		assert_eq!(row(&rows, "Volume"), Some("100%"));
+		assert_eq!(row(&rows, "File"), Some("/music/a.flac"));
+	}
+
+	#[test]
+	fn audio_details_shared_resampled_quiet() {
+		let rows = audio_details(&flac_now(Some((44_100, 48_000)), None), None, 0.5);
+		assert_eq!(row(&rows, "Status"), Some("resampling 44.1 kHz → 48 kHz"));
+		assert_eq!(row(&rows, "Resampling"), Some("44.1 kHz → 48 kHz"));
+		assert_eq!(row(&rows, "Device"), Some("shared (PipeWire)"));
+		assert_eq!(row(&rows, "Buffer"), Some("driver default"));
+		assert_eq!(
+			row(&rows, "Volume"),
+			Some("50% (scales samples, not bit-perfect)")
+		);
 	}
 }
