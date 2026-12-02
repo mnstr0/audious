@@ -222,7 +222,7 @@ impl LibraryPanel {
 				Row::Artist(_) | Row::Album(..) => {
 					let p = s.ensure_playlist(&name);
 					s.session.active = p;
-					s.edit_playlist(p, paths, None);
+					s.set_tracks(p, paths);
 					s.play_playlist(p, 0);
 				}
 				// Track: append to the current playlist and play it.

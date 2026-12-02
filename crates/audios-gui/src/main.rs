@@ -57,12 +57,30 @@ fn main() {
 			bridge::start_player(&state, cx);
 			bridge::start_library(&state, cx);
 			mpris::start(&state, cx);
-			if !files.is_empty() {
-				state.update(cx, |s, cx| {
+			// Files on the command line play now; otherwise pick up where the last session
+			// stopped (paused, so nothing starts playing unexpectedly).
+			state.update(cx, |s, cx| {
+				if files.is_empty() {
+					s.restore_last_session();
+				} else {
 					s.play_files(files);
-					cx.notify();
-				});
-			}
+				}
+				cx.notify();
+			});
+
+			// Autosave playlists and settings every 20 s when they changed.
+			let autosave_state = state.downgrade();
+			cx.spawn(async move |cx| {
+				loop {
+					cx.background_executor()
+						.timer(std::time::Duration::from_secs(20))
+						.await;
+					if autosave_state.update(cx, |s, _| s.autosave()).is_err() {
+						break;
+					}
+				}
+			})
+			.detach();
 
 			// Release the audio device (and restore PipeWire after exclusive mode) on quit.
 			let quit_state = state.clone();

@@ -6,7 +6,7 @@
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use audios_core::{Command, Event, Player, PlayerConfig, PlayingIndex};
+use audios_core::{Command, Event, Player, PlayerConfig, PlayingIndex, RepeatMode};
 
 // All test files are 5 s long.
 const WAV44: &str = "wav_16_44k.wav";
@@ -345,4 +345,68 @@ fn update_adds_tracks_after_fully_decoded_last_track() {
 	})
 	.unwrap();
 	assert_eq!(started(&p, 5.0), (1, file(MP3_44)));
+}
+
+/// "Repeat one" plays the same track again when it ends; Next still moves on.
+#[test]
+#[ignore = "needs an audio output device"]
+fn repeat_one_replays_track() {
+	if !have_files() {
+		return;
+	}
+	let p = player();
+	p.send(Command::SetRepeat(RepeatMode::One)).unwrap();
+	p.send(Command::SetQueue {
+		paths: vec![file(WAV44), file(FLAC44)],
+		start: 0,
+		position: None,
+	})
+	.unwrap();
+	assert_eq!(started(&p, 5.0), (0, file(WAV44)));
+	assert_eq!(started(&p, 7.0), (0, file(WAV44)), "replayed");
+	p.send(Command::Next).unwrap();
+	assert_eq!(started(&p, 5.0), (1, file(FLAC44)));
+}
+
+/// "Repeat all" wraps from the last track to the first, including after switching mode while
+/// the end of the queue is already lined up.
+#[test]
+#[ignore = "needs an audio output device"]
+fn repeat_all_wraps_around() {
+	if !have_files() {
+		return;
+	}
+	let p = player();
+	p.send(Command::SetQueue {
+		paths: vec![file(WAV44), file(FLAC44)],
+		start: 1,
+		position: None,
+	})
+	.unwrap();
+	assert_eq!(started(&p, 5.0).0, 1);
+	// Switch on during the last track, after its end may already be decoded.
+	wait_position(&p, 4.75);
+	p.send(Command::SetRepeat(RepeatMode::All)).unwrap();
+	assert_eq!(started(&p, 5.0), (0, file(WAV44)));
+}
+
+/// Starting paused at a position reports that position once (so a resumed session shows it).
+#[test]
+#[ignore = "needs an audio output device"]
+fn paused_start_reports_position() {
+	if !have_files() {
+		return;
+	}
+	let p = player();
+	p.send(Command::Pause).unwrap();
+	p.send(Command::SetQueue {
+		paths: vec![file(FLAC44)],
+		start: 0,
+		position: Some(Duration::from_secs(3)),
+	})
+	.unwrap();
+	assert_eq!(started(&p, 5.0).0, 0);
+	let pos = positions(&collect(&p, 1.0));
+	assert_eq!(pos.len(), 1, "one position while paused: {pos:?}");
+	assert!((2.9..3.2).contains(&pos[0]), "{pos:?}");
 }

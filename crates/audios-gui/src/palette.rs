@@ -13,14 +13,21 @@ use gpui_kit::{
 	prelude::FluentBuilder, px,
 };
 
-use crate::actions::palette_commands;
+use crate::actions::{ApplyOutputSettings, palette_commands};
 use crate::state::AppState;
+use crate::theme::{self, ZedSettings, ZedTheme};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
 	Commands,
 	Tracks,
-	Rename { playlist: usize },
+	Rename {
+		playlist: usize,
+	},
+	/// Pick the sound card for exclusive output.
+	ExclusiveCard,
+	/// Pick a Zed theme, previewing each as it's selected.
+	Theme,
 }
 
 /// What the workspace should do when the palette closes.
@@ -39,6 +46,10 @@ struct Item {
 enum ItemKind {
 	Command(usize),
 	Track(usize),
+	/// ALSA card id (e.g. `USB`).
+	Card(String),
+	/// Index into `Palette::themes`.
+	Theme(usize),
 }
 
 const MAX_RESULTS: usize = 50;
@@ -51,6 +62,12 @@ pub struct Palette {
 	selected: usize,
 	commands: Vec<(&'static str, Box<dyn Action>)>,
 	searcher: Option<(Arc<Index>, Searcher)>,
+	/// Theme mode: installed themes, Zed's font settings, the theme to restore on cancel, and
+	/// whether a choice was confirmed.
+	themes: Vec<ZedTheme>,
+	zed: ZedSettings,
+	original_theme: String,
+	confirmed: bool,
 }
 
 impl EventEmitter<DismissEvent> for Palette {}
@@ -67,6 +84,8 @@ impl Palette {
 			Mode::Commands => "Run a command…",
 			Mode::Tracks => "Find a track (Enter plays, Ctrl+Enter adds to playlist)",
 			Mode::Rename { .. } => "Playlist name",
+			Mode::ExclusiveCard => "Sound card for exclusive (bit-perfect) output",
+			Mode::Theme => "Select a theme (↑/↓ to preview)",
 		};
 		let initial = match mode {
 			Mode::Rename { playlist } => state
@@ -102,8 +121,26 @@ impl Palette {
 			selected: 0,
 			commands: palette_commands(),
 			searcher: None,
+			themes: Vec::new(),
+			zed: ZedSettings::default(),
+			original_theme: String::new(),
+			confirmed: false,
 		};
+		if mode == Mode::Theme {
+			this.themes = theme::installed_themes();
+			this.zed = theme::zed_settings(true);
+			this.original_theme = this.state.read(cx).theme_name.clone();
+		}
 		this.refresh(cx);
+		// Start on the current theme.
+		if mode == Mode::Theme {
+			let current = this.original_theme.clone();
+			if let Some(i) = this.items.iter().position(
+				|item| matches!(item.kind, ItemKind::Theme(t) if this.themes[t].name == current),
+			) {
+				this.selected = i;
+			}
+		}
 		this
 	}
 
@@ -159,11 +196,74 @@ impl Palette {
 					.collect()
 			}
 			Mode::Rename { .. } => Vec::new(),
+			Mode::Theme => {
+				let q = query.to_lowercase();
+				self.themes
+					.iter()
+					.enumerate()
+					.filter_map(|(i, t)| {
+						let highlights = subsequence(&t.name.to_lowercase(), &q)?;
+						Some(Item {
+							label: t.name.clone().into(),
+							highlights,
+							detail: Some(if t.dark { "dark" } else { "light" }.into()),
+							kind: ItemKind::Theme(i),
+						})
+					})
+					.collect()
+			}
+			Mode::ExclusiveCard => {
+				let q = query.to_lowercase();
+				sound_cards()
+					.into_iter()
+					.filter_map(|(id, name)| {
+						let label = format!("{name}  ({id})");
+						let highlights = subsequence(&label.to_lowercase(), &q)?;
+						Some(Item {
+							label: label.into(),
+							highlights,
+							detail: None,
+							kind: ItemKind::Card(id),
+						})
+					})
+					.collect()
+			}
 		};
 	}
 
 	fn confirm(&mut self, secondary: bool, cx: &mut Context<Self>) {
 		match self.mode {
+			Mode::Theme => {
+				if let Some(Item {
+					kind: ItemKind::Theme(t),
+					..
+				}) = self.items.get(self.selected)
+				{
+					let name = self.themes[*t].name.clone();
+					self.preview_theme(*t, cx);
+					self.confirmed = true;
+					self.state.update(cx, |s, cx| {
+						s.theme_name = name.clone();
+						s.settings.theme = Some(name);
+						cx.notify();
+					});
+				}
+			}
+			Mode::ExclusiveCard => {
+				if let Some(Item {
+					kind: ItemKind::Card(id),
+					..
+				}) = self.items.get(self.selected)
+				{
+					let id = id.clone();
+					self.state.update(cx, |s, _| {
+						s.settings.exclusive_card = Some(id);
+						s.settings.exclusive = true;
+					});
+					// The workspace rebuilds the engine with the new output.
+					cx.emit(PaletteEvent::Run(Box::new(ApplyOutputSettings)));
+				}
+			}
 			Mode::Rename { playlist } => {
 				let name = self.query(cx).trim().to_string();
 				if !name.is_empty() {
@@ -215,7 +315,48 @@ impl Palette {
 		}
 		let n = self.items.len() as isize;
 		self.selected = ((self.selected as isize + delta).rem_euclid(n)) as usize;
+		if let Some(ItemKind::Theme(t)) = self.items.get(self.selected).map(|i| &i.kind) {
+			let t = *t;
+			self.preview_theme(t, cx);
+		}
 		cx.notify();
+	}
+
+	/// Apply theme `index` to the whole app (a preview until confirmed).
+	fn preview_theme(&mut self, index: usize, cx: &mut Context<Self>) {
+		if let Some(t) = self.themes.get(index) {
+			theme::apply(t, &self.zed, cx);
+			cx.refresh_windows();
+		}
+	}
+
+	/// Called when the palette closes. In theme mode without a confirmed choice, the original
+	/// theme is restored.
+	pub fn cancel(&mut self, cx: &mut Context<Self>) {
+		if self.mode != Mode::Theme || self.confirmed {
+			return;
+		}
+		if let Some(t) = self
+			.themes
+			.iter()
+			.position(|t| t.name == self.original_theme)
+		{
+			self.preview_theme(t, cx);
+		}
+	}
+}
+
+/// Sound cards as `(id, name)`, e.g. `("USB", "Schiit Bifrost 2 Unison USB")`.
+fn sound_cards() -> Vec<(String, String)> {
+	#[cfg(target_os = "linux")]
+	{
+		audios_core::exclusive::cards()
+			.map(|cards| cards.into_iter().map(|c| (c.id, c.name)).collect())
+			.unwrap_or_default()
+	}
+	#[cfg(not(target_os = "linux"))]
+	{
+		Vec::new()
 	}
 }
 
@@ -296,7 +437,11 @@ impl Render for Palette {
 
 		let empty_hint = match self.mode {
 			Mode::Tracks if self.query(cx).trim().is_empty() => Some("Type to search the library"),
-			Mode::Tracks | Mode::Commands if self.items.is_empty() => Some("No matches"),
+			Mode::Tracks | Mode::Commands | Mode::ExclusiveCard | Mode::Theme
+				if self.items.is_empty() =>
+			{
+				Some("No matches")
+			}
 			_ => None,
 		};
 

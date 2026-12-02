@@ -95,7 +95,8 @@ fn track_id(path: &std::path::Path) -> TrackId {
 	use std::hash::{Hash, Hasher};
 	let mut h = std::collections::hash_map::DefaultHasher::new();
 	path.hash(&mut h);
-	TrackId::try_from(format!("/org/audios/track/t{:016x}", h.finish())).unwrap_or(TrackId::NO_TRACK)
+	TrackId::try_from(format!("/org/audios/track/t{:016x}", h.finish()))
+		.unwrap_or(TrackId::NO_TRACK)
 }
 
 /// Start the MPRIS server (bus name `org.mpris.MediaPlayer2.audios`).
@@ -130,7 +131,9 @@ pub fn start(state: &Entity<AppState>, cx: &mut App) {
 			}
 		};
 		let runner = player.clone();
-		cx.foreground_executor().spawn(async move { runner.run().await }).detach();
+		cx.foreground_executor()
+			.spawn(async move { runner.run().await })
+			.detach();
 
 		let mut last: Option<Snapshot> = None;
 		while let Some(mut snap) = snap_rx.next().await {
@@ -232,7 +235,11 @@ fn apply(state: &WeakEntity<AppState>, cmd: Remote, cx: &mut AsyncApp) -> anyhow
 	})
 }
 
-async fn publish(player: &Player, last: Option<&Snapshot>, now: &Snapshot) -> mpris_server::zbus::Result<()> {
+async fn publish(
+	player: &Player,
+	last: Option<&Snapshot>,
+	now: &Snapshot,
+) -> mpris_server::zbus::Result<()> {
 	// Position is polled by clients; setting it doesn't emit a signal.
 	player.set_position(to_time(now.position));
 

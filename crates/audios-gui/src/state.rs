@@ -8,13 +8,17 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use audios_core::{Command, Event, ExclusiveInfo, OutputFormat, Player, PlayingIndex, TrackInfo};
+use audios_core::{
+	Command, Event, ExclusiveInfo, OutputFormat, Player, PlayingIndex, RepeatMode, TrackInfo,
+};
+use audios_library::settings::Repeat;
 use audios_library::{Index, Playlist, ScanProgress, ScanStats, Session, Settings, Track};
 
 /// The track the engine is playing.
 #[derive(Debug, Clone)]
 pub struct NowPlaying {
-	/// Position in the engine queue (= in the playlist it was started from).
+	/// Position in the engine queue. The playlist row is `AppState::queue[index]` (they differ
+	/// when shuffling); use [`AppState::playing_row`].
 	pub index: usize,
 	pub info: TrackInfo,
 	pub output: OutputFormat,
@@ -33,6 +37,11 @@ pub struct AppState {
 	pub session: Session,
 	/// The playlist tab the engine queue came from.
 	pub playing_playlist: Option<usize>,
+	/// Play order sent to the engine: `queue[i]` is the playlist row of the engine's entry `i`.
+	/// In order when not shuffling.
+	queue: Vec<usize>,
+	/// State of the shuffle random number generator.
+	rng: u64,
 
 	pub library: Arc<Index>,
 	/// Path → index into `library.tracks`.
@@ -53,11 +62,13 @@ pub struct AppState {
 	pub errors: Vec<String>,
 	/// Total errors so far (views show a notification when it grows).
 	pub error_count: u64,
-	/// Active theme (shown by the theme picker, step 7).
-	#[allow(dead_code)]
+	/// Active theme name.
 	pub theme_name: String,
 
 	player: Option<Player>,
+	/// What was last written to disk (settings without the resume point, and playlists), so
+	/// autosave only writes when something changed.
+	last_saved: Option<(Settings, Session)>,
 }
 
 const MAX_ERRORS: usize = 20;
@@ -68,6 +79,8 @@ impl AppState {
 			settings,
 			session,
 			playing_playlist: None,
+			queue: Vec::new(),
+			rng: seed(),
 			library: Arc::new(Index::default()),
 			track_lookup: HashMap::new(),
 			scan: None,
@@ -83,16 +96,21 @@ impl AppState {
 			error_count: 0,
 			theme_name,
 			player: None,
+			last_saved: None,
 		}
 	}
 
 	/// Install a (new) engine. Dropping the old one stops it and releases its device.
 	pub fn set_player(&mut self, player: Option<Player>) {
 		self.exclusive = player.as_ref().and_then(|p| p.exclusive().cloned());
+		let has_player = player.is_some();
 		self.player = player;
 		self.now = None;
 		self.transport = Transport::Stopped;
 		self.position = Duration::ZERO;
+		if has_player && self.settings.repeat != Repeat::Off {
+			self.send(Command::SetRepeat(engine_repeat(self.settings.repeat)));
+		}
 	}
 
 	pub fn set_library(&mut self, index: Index) {
@@ -191,17 +209,98 @@ impl AppState {
 
 	/// Play track `track` of playlist `playlist`, starting at `position`.
 	pub fn play_playlist_at(&mut self, playlist: usize, track: usize, position: Option<Duration>) {
-		let Some(p) = self.session.playlists.get(playlist) else {
+		self.start_queue(playlist, track, position, false);
+	}
+
+	/// Send playlist `playlist` to the engine starting at `row` (in shuffled order if shuffle
+	/// is on, with `row` first), optionally at `position` and paused.
+	fn start_queue(
+		&mut self,
+		playlist: usize,
+		row: usize,
+		position: Option<Duration>,
+		paused: bool,
+	) {
+		let Some(len) = self.session.playlists.get(playlist).map(|p| p.tracks.len()) else {
 			return;
 		};
-		let paths = p.tracks.clone();
+		if row >= len {
+			return;
+		}
+		self.queue = self.play_order(len, row);
+		let start = self.queue.iter().position(|&r| r == row).unwrap_or(0);
+		let paths = self.queue_paths(playlist);
 		self.playing_playlist = Some(playlist);
+		if paused {
+			// Pause first so the stream comes up silent.
+			self.send(Command::Pause);
+		}
 		self.send(Command::SetQueue {
 			paths,
-			start: track,
+			start,
 			position,
 		});
-		self.send(Command::Play);
+		if !paused {
+			self.send(Command::Play);
+		}
+	}
+
+	/// The engine queue order for a playlist of `len` rows: in order, or shuffled with `first`
+	/// at the front.
+	fn play_order(&mut self, len: usize, first: usize) -> Vec<usize> {
+		if !self.settings.shuffle {
+			return (0..len).collect();
+		}
+		let mut rest: Vec<usize> = (0..len).filter(|&r| r != first).collect();
+		self.shuffle(&mut rest);
+		std::iter::once(first).chain(rest).collect()
+	}
+
+	/// The playlist's files in engine queue order.
+	fn queue_paths(&self, playlist: usize) -> Vec<PathBuf> {
+		let tracks = &self.session.playlists[playlist].tracks;
+		self.queue.iter().map(|&r| tracks[r].clone()).collect()
+	}
+
+	/// Fisher–Yates shuffle with a small xorshift generator (no extra dependency needed for
+	/// music shuffling).
+	fn shuffle(&mut self, items: &mut [usize]) {
+		for i in (1..items.len()).rev() {
+			self.rng ^= self.rng << 13;
+			self.rng ^= self.rng >> 7;
+			self.rng ^= self.rng << 17;
+			let j = (self.rng % (i as u64 + 1)) as usize;
+			items.swap(i, j);
+		}
+	}
+
+	pub fn set_shuffle(&mut self, on: bool) {
+		self.settings.shuffle = on;
+		// Re-order the rest of the queue around the playing track, without interrupting it.
+		let (Some(playlist), Some(row)) = (self.playing_playlist, self.current_row()) else {
+			return;
+		};
+		let len = self.session.playlists[playlist].tracks.len();
+		self.queue = self.play_order(len, row);
+		let index = self.queue.iter().position(|&r| r == row).unwrap_or(0);
+		let paths = self.queue_paths(playlist);
+		self.send(Command::UpdateQueue {
+			paths,
+			playing: PlayingIndex::At(index),
+		});
+		if let Some(now) = self.now.as_mut() {
+			now.index = index;
+		}
+	}
+
+	pub fn set_repeat(&mut self, repeat: Repeat) {
+		self.settings.repeat = repeat;
+		self.send(Command::SetRepeat(engine_repeat(repeat)));
+	}
+
+	/// The playlist row of the playing track (in the playing playlist).
+	fn current_row(&self) -> Option<usize> {
+		self.queue.get(self.now.as_ref()?.index).copied()
 	}
 
 	/// Append files (folders are expanded) to the current playlist, creating one if needed.
@@ -220,33 +319,26 @@ impl AppState {
 		n
 	}
 
-	/// Resume playback (after the engine was replaced): queue `playlist` from `row` at
-	/// `position`, staying paused if it was.
+	/// Resume playback (after the engine was replaced, or on launch): queue `playlist` from
+	/// `row` at `position`, staying paused if requested.
 	pub fn resume_at(&mut self, playlist: usize, row: usize, position: Duration, paused: bool) {
-		let Some(p) = self.session.playlists.get(playlist) else {
-			return;
-		};
-		let paths = p.tracks.clone();
-		self.playing_playlist = Some(playlist);
+		self.start_queue(playlist, row, Some(position), paused);
 		if paused {
-			// Pause first so the restarted stream comes up silent.
-			self.send(Command::Pause);
-		}
-		self.send(Command::SetQueue {
-			paths,
-			start: row,
-			position: Some(position),
-		});
-		if !paused {
-			self.send(Command::Play);
+			// Show where playback will continue before the engine reports in.
+			self.position = position;
 		}
 	}
 
 	/// What's playing, to resume after the engine is replaced: playlist, row, position, paused.
 	pub fn resume_target(&self) -> Option<(usize, usize, Duration, bool)> {
 		let playlist = self.playing_playlist?;
-		let row = self.now.as_ref()?.index;
-		Some((playlist, row, self.position, self.transport == Transport::Paused))
+		let row = self.current_row()?;
+		Some((
+			playlist,
+			row,
+			self.position,
+			self.transport == Transport::Paused,
+		))
 	}
 
 	/// Play files directly (e.g. from the command line), in a "Now Playing" playlist.
@@ -312,26 +404,41 @@ impl AppState {
 		self.session.playlists.len() - 1
 	}
 
-	/// Replace a playlist's tracks after an edit. If it's the one playing, the engine queue is
-	/// updated without interrupting the current track. `playing` says where the current track
-	/// went (the views know, since they performed the edit).
-	pub fn edit_playlist(
-		&mut self,
-		playlist: usize,
-		tracks: Vec<PathBuf>,
-		playing: Option<PlayingIndex>,
-	) {
+	/// Replace a playlist's contents outright (e.g. opening an album into a tab). If it was
+	/// the playing playlist, it no longer is: the engine keeps playing what it had.
+	pub fn set_tracks(&mut self, playlist: usize, tracks: Vec<PathBuf>) {
 		let Some(p) = self.session.playlists.get_mut(playlist) else {
 			return;
 		};
-		p.tracks = tracks.clone();
-		if self.playing_playlist == Some(playlist)
-			&& let Some(playing) = playing
-		{
-			self.send(Command::UpdateQueue {
-				paths: tracks,
-				playing,
-			});
+		p.tracks = tracks;
+		if self.playing_playlist == Some(playlist) {
+			self.playing_playlist = None;
+		}
+	}
+
+	/// Apply an edit to a playlist. `origin[new_row]` is the row each track came from (`None`
+	/// for newly added tracks). If this is the playing playlist, the engine queue is updated
+	/// so the current track keeps playing and the right track follows it.
+	fn apply_edit(&mut self, playlist: usize, tracks: Vec<PathBuf>, origin: Vec<Option<usize>>) {
+		let Some(p) = self.session.playlists.get_mut(playlist) else {
+			return;
+		};
+		let old_len = p.tracks.len();
+		p.tracks = tracks;
+		if self.playing_playlist != Some(playlist) {
+			return;
+		}
+		let (new_queue, playing) = remap_queue(
+			&self.queue,
+			self.now.as_ref().map(|n| n.index),
+			old_len,
+			&origin,
+			self.settings.shuffle,
+		);
+		self.queue = new_queue;
+		let paths = self.queue_paths(playlist);
+		if let Some(playing) = playing {
+			self.send(Command::UpdateQueue { paths, playing });
 			// Keep the highlighted row in step until the next TrackStarted.
 			if let (Some(now), PlayingIndex::At(i)) = (self.now.as_mut(), playing) {
 				now.index = i;
@@ -340,19 +447,18 @@ impl AppState {
 	}
 
 	/// Rearrange a playlist: `order[new_row] = old_row`; rows missing from `order` are removed.
-	/// Tells the engine where the playing track went, so playback isn't interrupted.
 	pub fn rearrange(&mut self, playlist: usize, order: &[usize]) {
 		let Some(p) = self.session.playlists.get(playlist) else {
 			return;
 		};
-		let tracks: Vec<PathBuf> = order
+		let order: Vec<usize> = order
 			.iter()
-			.filter_map(|&i| p.tracks.get(i).cloned())
+			.copied()
+			.filter(|&i| i < p.tracks.len())
 			.collect();
-		let playing = self
-			.playing_row(playlist)
-			.map(|row| playing_after(order, row));
-		self.edit_playlist(playlist, tracks, playing);
+		let tracks = order.iter().map(|&i| p.tracks[i].clone()).collect();
+		let origin = order.into_iter().map(Some).collect();
+		self.apply_edit(playlist, tracks, origin);
 	}
 
 	/// Remove rows from a playlist.
@@ -376,13 +482,15 @@ impl AppState {
 		};
 		let len = p.tracks.len();
 		let at = at.unwrap_or(len).min(len);
-		let mut tracks = p.tracks.clone();
 		let count = paths.len();
+		let mut tracks = p.tracks.clone();
 		tracks.splice(at..at, paths);
-		let playing = self
-			.playing_row(playlist)
-			.map(|row| PlayingIndex::At(if row >= at { row + count } else { row }));
-		self.edit_playlist(playlist, tracks, playing);
+		let origin = (0..at)
+			.map(Some)
+			.chain(std::iter::repeat_n(None, count))
+			.chain((at..len).map(Some))
+			.collect();
+		self.apply_edit(playlist, tracks, origin);
 		at
 	}
 
@@ -413,6 +521,45 @@ impl AppState {
 			.min(self.session.playlists.len().saturating_sub(1));
 	}
 
+	/// Save settings and playlists if they changed since the last save. Called periodically,
+	/// so a crash loses at most a few seconds of edits. (The playback position alone doesn't
+	/// count as a change; it's saved on quit.)
+	pub fn autosave(&mut self) {
+		if self.last_saved.as_ref() != Some(&self.snapshot()) {
+			self.save();
+		}
+	}
+
+	fn snapshot(&self) -> (Settings, Session) {
+		let settings = Settings {
+			resume: None,
+			..self.settings.clone()
+		};
+		(settings, self.session.clone())
+	}
+
+	/// Restore the playback saved by the last session (paused). Returns whether it did.
+	pub fn restore_last_session(&mut self) -> bool {
+		let Some(r) = self.settings.resume.clone() else {
+			return false;
+		};
+		let fits = self
+			.session
+			.playlists
+			.get(r.playlist)
+			.is_some_and(|p| r.track < p.tracks.len());
+		if !fits {
+			return false;
+		}
+		self.resume_at(
+			r.playlist,
+			r.track,
+			Duration::from_millis(r.position_ms),
+			true,
+		);
+		true
+	}
+
 	/// Save settings and playlists.
 	pub fn save(&mut self) {
 		if let Some(resume) = self.resume_point() {
@@ -431,11 +578,12 @@ impl AppState {
 		{
 			log::warn!("saving playlists: {e}");
 		}
+		self.last_saved = Some(self.snapshot());
 	}
 
 	fn resume_point(&self) -> Option<audios_library::settings::Resume> {
 		let playlist = self.playing_playlist?;
-		let track = self.now.as_ref()?.index;
+		let track = self.current_row()?;
 		Some(audios_library::settings::Resume {
 			playlist,
 			track,
@@ -446,24 +594,80 @@ impl AppState {
 	/// Which row of `playlist` is playing, if any.
 	pub fn playing_row(&self, playlist: usize) -> Option<usize> {
 		(self.playing_playlist == Some(playlist))
-			.then(|| self.now.as_ref().map(|n| n.index))
+			.then(|| self.current_row())
 			.flatten()
 	}
 }
 
-/// Where the playing row `row` ends up after `order` (`order[new] = old`): its new position,
-/// or, if it was removed, the row now holding the first surviving track that followed it.
-fn playing_after(order: &[usize], row: usize) -> PlayingIndex {
-	if let Some(new) = order.iter().position(|&old| old == row) {
-		return PlayingIndex::At(new);
+/// Translate the engine queue through a playlist edit.
+///
+/// `queue[i]` is the playlist row of engine entry `i`; `origin[new_row]` is the old row each
+/// track came from (`None` = newly added). Returns the new queue and, if something is playing
+/// (engine entry `playing`), where it went: its new position, or, if it was removed, the
+/// position of the first surviving track that would have followed it.
+///
+/// In order (not shuffled), the new queue is simply the new playlist order. Shuffled, the
+/// existing play order is kept and new tracks are appended to it.
+fn remap_queue(
+	queue: &[usize],
+	playing: Option<usize>,
+	old_len: usize,
+	origin: &[Option<usize>],
+	shuffle: bool,
+) -> (Vec<usize>, Option<PlayingIndex>) {
+	let mut old_to_new = vec![None; old_len];
+	for (new, old) in origin.iter().enumerate() {
+		if let Some(old) = *old
+			&& old < old_len
+		{
+			old_to_new[old] = Some(new);
+		}
 	}
-	let next = order
-		.iter()
-		.enumerate()
-		.filter(|(_, old)| **old > row)
-		.min_by_key(|(_, old)| **old)
-		.map_or(order.len(), |(new, _)| new);
-	PlayingIndex::Removed { next }
+	let moved = |old: usize| old_to_new.get(old).copied().flatten();
+	let new_queue: Vec<usize> = if shuffle {
+		let kept = queue.iter().filter_map(|&r| moved(r));
+		let added = origin
+			.iter()
+			.enumerate()
+			.filter(|(_, o)| o.is_none())
+			.map(|(new, _)| new);
+		kept.chain(added).collect()
+	} else {
+		(0..origin.len()).collect()
+	};
+	let position_of = |row: usize| new_queue.iter().position(|&r| r == row);
+
+	let playing =
+		playing
+			.filter(|&q| q < queue.len())
+			.map(|q| match moved(queue[q]).and_then(position_of) {
+				Some(i) => PlayingIndex::At(i),
+				None => {
+					let next = queue[q + 1..]
+						.iter()
+						.find_map(|&r| moved(r))
+						.and_then(position_of)
+						.unwrap_or(new_queue.len());
+					PlayingIndex::Removed { next }
+				}
+			});
+	(new_queue, playing)
+}
+
+/// A non-zero seed for the shuffle generator, from the clock.
+fn seed() -> u64 {
+	let nanos = std::time::SystemTime::now()
+		.duration_since(std::time::UNIX_EPOCH)
+		.map_or(0, |d| d.as_nanos() as u64);
+	nanos | 1
+}
+
+fn engine_repeat(repeat: Repeat) -> RepeatMode {
+	match repeat {
+		Repeat::Off => RepeatMode::Off,
+		Repeat::All => RepeatMode::All,
+		Repeat::One => RepeatMode::One,
+	}
 }
 
 #[cfg(test)]
@@ -506,7 +710,8 @@ mod tests {
 	#[test]
 	fn events_drive_transport_and_now_playing() {
 		let mut s = AppState::new(Settings::default(), Session::default(), "Dracula".into());
-		s.playing_playlist = Some(0);
+		let p = s.new_playlist("A", ["/a", "/b", "/m/a.flac"].map(PathBuf::from).to_vec());
+		s.start_queue(p, 2, None, false);
 		assert_eq!(s.transport, Transport::Stopped);
 
 		s.apply_event(Event::TrackStarted {
@@ -561,28 +766,86 @@ mod tests {
 	}
 
 	#[test]
-	fn playing_index_after_edits() {
+	fn remap_in_order() {
+		let identity = [0, 1, 2, 3];
+		let order = |o: &[usize]| o.iter().map(|&r| Some(r)).collect::<Vec<_>>();
 		// Reorder: row 1 moves to the front.
-		assert_eq!(playing_after(&[1, 0, 2], 1), PlayingIndex::At(0));
-		// Removing the playing row continues with the track that followed it.
-		assert_eq!(
-			playing_after(&[0, 2, 3], 1),
-			PlayingIndex::Removed { next: 1 }
-		);
+		let (q, p) = remap_queue(&identity, Some(1), 4, &order(&[1, 0, 2, 3]), false);
+		assert_eq!((q, p), (vec![0, 1, 2, 3], Some(PlayingIndex::At(0))));
+		// Removing the playing row continues with the track that followed it...
+		let (_, p) = remap_queue(&identity, Some(1), 4, &order(&[0, 2, 3]), false);
+		assert_eq!(p, Some(PlayingIndex::Removed { next: 1 }));
 		// ...even when that track was moved.
-		assert_eq!(
-			playing_after(&[3, 0, 2], 1),
-			PlayingIndex::Removed { next: 2 }
-		);
+		let (_, p) = remap_queue(&identity, Some(1), 4, &order(&[3, 0, 2]), false);
+		assert_eq!(p, Some(PlayingIndex::Removed { next: 2 }));
 		// Removing the last row: nothing follows.
-		assert_eq!(playing_after(&[0, 1], 2), PlayingIndex::Removed { next: 2 });
+		let (_, p) = remap_queue(&identity, Some(3), 4, &order(&[0, 1, 2]), false);
+		assert_eq!(p, Some(PlayingIndex::Removed { next: 3 }));
+		// Nothing playing.
+		assert_eq!(
+			remap_queue(&identity, None, 4, &order(&[0, 1]), false).1,
+			None
+		);
+	}
+
+	#[test]
+	fn remap_shuffled_keeps_play_order() {
+		// Engine plays rows 2, 0, 3, 1; row 0 (entry 1) is playing.
+		let queue = [2, 0, 3, 1];
+		// Remove row 3.
+		let origin = [Some(0), Some(1), Some(2)];
+		let (q, p) = remap_queue(&queue, Some(1), 4, &origin, true);
+		assert_eq!((q, p), (vec![2, 0, 1], Some(PlayingIndex::At(1))));
+		// Insert a new track at row 0: rows shift, the new one plays last.
+		let origin = [None, Some(0), Some(1), Some(2), Some(3)];
+		let (q, p) = remap_queue(&queue, Some(1), 4, &origin, true);
+		assert_eq!((q, p), (vec![3, 1, 4, 2, 0], Some(PlayingIndex::At(1))));
+		// Remove the playing row: continue with the next in play order (row 3 → now row 2).
+		let origin = [Some(1), Some(2), Some(3)];
+		let (q, p) = remap_queue(&queue, Some(1), 4, &origin, true);
+		assert_eq!(
+			(q, p),
+			(vec![1, 2, 0], Some(PlayingIndex::Removed { next: 1 }))
+		);
+	}
+
+	#[test]
+	fn shuffle_puts_chosen_track_first() {
+		let mut s = AppState::new(
+			Settings {
+				shuffle: true,
+				..Settings::default()
+			},
+			Session::default(),
+			"x".into(),
+		);
+		let paths: Vec<PathBuf> = (0..20).map(|i| PathBuf::from(format!("/{i}"))).collect();
+		let p = s.new_playlist("A", paths);
+		s.start_queue(p, 7, None, false);
+		assert_eq!(s.queue[0], 7);
+		let mut sorted = s.queue.clone();
+		sorted.sort();
+		assert_eq!(sorted, (0..20).collect::<Vec<_>>(), "a permutation");
+		assert_ne!(s.queue, (0..20).collect::<Vec<_>>(), "actually shuffled");
+
+		// Turning shuffle off while row 7 plays keeps it playing, now in order.
+		s.apply_event(Event::TrackStarted {
+			index: 0,
+			info: Box::new(info("/7")),
+			output: output(),
+			resampling: None,
+		});
+		s.set_shuffle(false);
+		assert_eq!(s.queue, (0..20).collect::<Vec<_>>());
+		assert_eq!(s.playing_row(p), Some(7));
+		assert_eq!(s.now.as_ref().map(|n| n.index), Some(7));
 	}
 
 	#[test]
 	fn playlist_edits_track_the_playing_row() {
 		let mut s = AppState::new(Settings::default(), Session::default(), "x".into());
 		let p = s.new_playlist("A", ["/a", "/b", "/c", "/d"].map(PathBuf::from).to_vec());
-		s.playing_playlist = Some(p);
+		s.start_queue(p, 2, None, false);
 		s.apply_event(Event::TrackStarted {
 			index: 2,
 			info: Box::new(info("/c")),
@@ -609,24 +872,36 @@ mod tests {
 	}
 
 	#[test]
-	fn editing_the_playing_playlist_moves_the_highlight() {
+	fn replacing_the_playing_playlist_detaches_it() {
 		let mut s = AppState::new(Settings::default(), Session::default(), "x".into());
-		s.session
-			.playlists
-			.push(Playlist::new("A", vec!["/a".into(), "/b".into()]));
-		s.playing_playlist = Some(0);
-		s.apply_event(Event::TrackStarted {
-			index: 1,
-			info: Box::new(info("/b")),
-			output: output(),
-			resampling: None,
-		});
-		s.edit_playlist(
-			0,
-			vec!["/c".into(), "/a".into(), "/b".into()],
-			Some(PlayingIndex::At(2)),
-		);
-		assert_eq!(s.playing_row(0), Some(2));
-		assert_eq!(s.session.playlists[0].tracks.len(), 3);
+		let p = s.new_playlist("A", vec!["/a".into(), "/b".into()]);
+		s.start_queue(p, 0, None, false);
+		s.set_tracks(p, vec!["/c".into()]);
+		assert_eq!(s.playing_playlist, None);
+		assert_eq!(s.session.playlists[p].tracks, [PathBuf::from("/c")]);
+	}
+
+	#[test]
+	fn restores_last_session_paused() {
+		let settings = Settings {
+			resume: Some(audios_library::settings::Resume {
+				playlist: 0,
+				track: 1,
+				position_ms: 47_000,
+			}),
+			..Settings::default()
+		};
+		let session = Session {
+			playlists: vec![Playlist::new("A", vec!["/a".into(), "/b".into()])],
+			active: 0,
+		};
+		let mut s = AppState::new(settings.clone(), session, "x".into());
+		assert!(s.restore_last_session());
+		assert_eq!(s.playing_playlist, Some(0));
+		assert_eq!(s.position, Duration::from_secs(47));
+
+		// A saved position in a playlist that no longer exists is ignored.
+		let mut s = AppState::new(settings, Session::default(), "x".into());
+		assert!(!s.restore_last_session());
 	}
 }

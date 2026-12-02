@@ -238,7 +238,9 @@ pub fn cover_art_file(track: &Path) -> Option<PathBuf> {
 		Some("image/webp") => "webp",
 		_ => "jpg",
 	};
-	let file = crate::paths::cache_dir().join("art").join(format!("{:016x}.{ext}", h.finish()));
+	let file = crate::paths::cache_dir()
+		.join("art")
+		.join(format!("{:016x}.{ext}", h.finish()));
 	if !file.exists() {
 		crate::paths::write_atomic(&file, &art.data).ok()?;
 	}

@@ -22,6 +22,8 @@ pub struct Settings {
 	/// ALSA card for exclusive mode (e.g. `USB`). Remembered even when exclusive mode is off.
 	pub exclusive_card: Option<String>,
 	pub exclusive: bool,
+	pub shuffle: bool,
+	pub repeat: Repeat,
 	pub left_dock: Dock,
 	pub right_dock: Dock,
 	pub window: Option<WindowSize>,
@@ -29,6 +31,16 @@ pub struct Settings {
 	pub columns: Vec<(String, f32)>,
 	/// Where playback was when the app last closed.
 	pub resume: Option<Resume>,
+}
+
+/// Repeat mode, saved as `"off"`, `"all"` or `"one"`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Repeat {
+	#[default]
+	Off,
+	All,
+	One,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -64,6 +76,8 @@ impl Default for Settings {
 			output_device: None,
 			exclusive_card: None,
 			exclusive: false,
+			shuffle: false,
+			repeat: Repeat::Off,
 			left_dock: Dock {
 				visible: true,
 				width: 260.0,
@@ -127,6 +141,7 @@ mod tests {
 		let s = Settings {
 			theme: Some("Dracula".into()),
 			exclusive_card: Some("USB".into()),
+			repeat: Repeat::All,
 			resume: Some(Resume {
 				playlist: 1,
 				track: 3,

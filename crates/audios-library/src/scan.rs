@@ -324,13 +324,20 @@ mod tests {
 	fn collects_audio_from_folders() {
 		let dir = tempfile::tempdir().unwrap();
 		let root = dir.path();
-		for f in ["b/2.flac", "b/1.mp3", "a/x.opus", "a/cover.jpg", "notes.txt"] {
+		for f in [
+			"b/2.flac",
+			"b/1.mp3",
+			"a/x.opus",
+			"a/cover.jpg",
+			"notes.txt",
+		] {
 			let p = root.join(f);
 			std::fs::create_dir_all(p.parent().unwrap()).unwrap();
 			std::fs::write(&p, b"").unwrap();
 		}
 		let single = root.join("b/2.flac");
-		let got = collect_audio_files(&[single.clone(), root.to_path_buf(), root.join("notes.txt")]);
+		let got =
+			collect_audio_files(&[single.clone(), root.to_path_buf(), root.join("notes.txt")]);
 		let rel: Vec<String> = got
 			.iter()
 			.map(|p| p.strip_prefix(root).unwrap().to_string_lossy().into_owned())

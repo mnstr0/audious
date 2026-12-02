@@ -49,6 +49,20 @@ pub enum Command {
 	Seek(Duration),
 	/// Linear gain in `0.0..=1.0`. Anything other than 1.0 disables bit-perfect output.
 	SetVolume(f32),
+	/// What happens when a track ends: stop at the end of the queue, wrap around, or repeat
+	/// the track. Both repeats are gapless.
+	SetRepeat(RepeatMode),
+}
+
+/// Repeat behavior (see [`Command::SetRepeat`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum RepeatMode {
+	#[default]
+	Off,
+	/// After the last track, start again from the first.
+	All,
+	/// Repeat the current track.
+	One,
 }
 
 /// Where the currently playing track is in an updated queue (see [`Command::UpdateQueue`]).
@@ -282,6 +296,9 @@ struct Engine {
 	/// Queue index to continue at after the current track, overriding "current + 1". Set when the
 	/// playing track was removed from the queue.
 	follow: Option<usize>,
+	repeat: RepeatMode,
+	/// The last position sent while paused (so a paused position is reported once, not 10×/s).
+	last_sent_position: Option<Duration>,
 	/// Converted samples not yet in the ring buffer.
 	pending: Vec<f32>,
 	pending_off: usize,
@@ -305,6 +322,8 @@ impl Engine {
 			decoding: None,
 			waiting: None,
 			follow: None,
+			repeat: RepeatMode::Off,
+			last_sent_position: None,
 			pending: Vec::new(),
 			pending_off: 0,
 			stage: Vec::new(),
@@ -386,7 +405,12 @@ impl Engine {
 				self.emit(Event::Stopped);
 			}
 			Command::Next => {
-				if let Some(next) = self.next_index() {
+				// With "repeat one" the lined-up track is the same one; Next still moves on.
+				let next = match self.repeat {
+					RepeatMode::One => self.current_index().and_then(|i| self.step_forward(i)),
+					_ => self.next_index(),
+				};
+				if let Some(next) = next {
 					self.play_from(next, None);
 				}
 			}
@@ -408,6 +432,36 @@ impl Engine {
 				let v = v.clamp(0.0, 1.0);
 				self.shared.volume.store(v.to_bits(), Ordering::Relaxed);
 			}
+			Command::SetRepeat(mode) => {
+				if mode == self.repeat {
+					return;
+				}
+				self.repeat = mode;
+				// The track lined up after the current one may now be wrong; re-run the queue
+				// logic, which replaces it if needed.
+				if let Some(i) = self.current_index() {
+					self.update_queue(self.queue.clone(), PlayingIndex::At(i));
+				}
+			}
+		}
+	}
+
+	/// The next queue entry after `index` when moving forward, wrapping with "repeat all".
+	fn step_forward(&self, index: usize) -> Option<usize> {
+		if index + 1 < self.queue.len() {
+			Some(index + 1)
+		} else if self.repeat == RepeatMode::All && !self.queue.is_empty() {
+			Some(0)
+		} else {
+			None
+		}
+	}
+
+	/// The entry that plays after `index` finishes, under the current repeat mode.
+	fn successor(&self, index: usize) -> Option<usize> {
+		match self.repeat {
+			RepeatMode::One => Some(index),
+			_ => self.step_forward(index),
 		}
 	}
 
@@ -457,7 +511,7 @@ impl Engine {
 		if let Some((i, _)) = &self.waiting {
 			return Some(*i);
 		}
-		self.current_index().map(|i| i + 1)
+		self.current_index().and_then(|i| self.successor(i))
 	}
 
 	fn frames_played(&self) -> u64 {
@@ -718,8 +772,12 @@ impl Engine {
 			self.waiting = None;
 			return;
 		};
+		let len = self.queue.len();
 		let (new_index, next) = match playing {
-			PlayingIndex::At(i) => (Some(i), i + 1),
+			PlayingIndex::At(i) => (Some(i), self.successor(i).unwrap_or(len)),
+			PlayingIndex::Removed { next } if next >= len && self.repeat == RepeatMode::All => {
+				(None, 0)
+			}
 			PlayingIndex::Removed { next } => (None, next),
 		};
 
@@ -806,8 +864,12 @@ impl Engine {
 
 	/// Line up queue entry `from` (skipping unplayable files) to follow the current track:
 	/// gaplessly if its format matches the open output, otherwise after the output drains.
-	fn open_next(&mut self, mut from: usize) {
-		while from < self.queue.len() {
+	fn open_next(&mut self, from: usize) {
+		// Try each entry at most once; with "repeat all", wrap past the end.
+		let len = self.queue.len();
+		let wrap = self.repeat == RepeatMode::All;
+		let candidates = (from..len).chain(if wrap { 0..from.min(len) } else { 0..0 });
+		for from in candidates {
 			match self.open(from, None) {
 				Ok((dec, _)) => {
 					let compatible = self
@@ -821,10 +883,7 @@ impl Engine {
 					}
 					return;
 				}
-				Err(e) => {
-					self.emit_error(Some(self.queue[from].clone()), e);
-					from += 1;
-				}
+				Err(e) => self.emit_error(Some(self.queue[from].clone()), e),
 			}
 		}
 	}
@@ -912,7 +971,11 @@ impl Engine {
 				self.emit_error(None, e);
 			}
 		}
-		if let Some(next) = self.follow.take().or(d.index.map(|i| i + 1)) {
+		let next = match self.follow.take() {
+			Some(next) => Some(next),
+			None => d.index.and_then(|i| self.successor(i)),
+		};
+		if let Some(next) = next {
 			self.open_next(next);
 		}
 	}
@@ -960,10 +1023,12 @@ impl Engine {
 		}
 
 		if self.last_position.elapsed() >= self.config.position_interval
-			&& !self.shared.paused.load(Ordering::Relaxed)
 			&& let Some(position) = self.position()
+			&& (!self.shared.paused.load(Ordering::Relaxed)
+				|| self.last_sent_position != Some(position))
 		{
 			self.last_position = Instant::now();
+			self.last_sent_position = Some(position);
 			self.emit(Event::Position {
 				position,
 				duration: self.audible.as_ref().and_then(|a| a.info.duration),

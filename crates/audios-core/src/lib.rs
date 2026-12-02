@@ -11,7 +11,7 @@ pub mod output;
 pub mod resample;
 
 pub use decode::{Decoder, TrackInfo};
-pub use engine::{Command, Event, ExclusiveInfo, Player, PlayerConfig, PlayingIndex};
+pub use engine::{Command, Event, ExclusiveInfo, Player, PlayerConfig, PlayingIndex, RepeatMode};
 pub use error::{Error, Result};
 pub use format::StreamSpec;
 pub use output::OutputFormat;

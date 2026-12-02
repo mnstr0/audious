@@ -11,12 +11,14 @@ use std::time::Duration;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::notification::Notification;
 use gpui_kit::component::slider::{Slider, SliderEvent, SliderState};
-use gpui_kit::component::{ActiveTheme, Sizable, TitleBar, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme, Sizable, TitleBar, WindowExt, h_flex, v_flex};
 use gpui_kit::{
-	App, AppContext, Context, DismissEvent, Entity, FocusHandle, Focusable, FontWeight,
-	InteractiveElement, IntoElement, ParentElement, Render, SharedString,
-	StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px,
+	App, AppContext, Context, CursorStyle, DismissEvent, DragMoveEvent, EmptyView, Entity,
+	ExternalPaths, FocusHandle, Focusable, FontWeight, InteractiveElement, IntoElement,
+	ParentElement, PathPromptOptions, Render, SharedString, StatefulInteractiveElement, Styled,
+	Window, div, prelude::FluentBuilder, px,
 };
 
 use crate::actions::*;
@@ -27,11 +29,39 @@ use crate::now_playing::NowPlayingPanel;
 use crate::palette::{Mode, Palette, PaletteEvent};
 use crate::playlist_view::PlaylistView;
 use crate::state::{AppState, Transport};
+use audios_library::settings::Repeat;
 
 /// Seek slider resolution (the slider works on 0..SEEK_STEPS of the track).
 const SEEK_STEPS: f32 = 1000.0;
 const SEEK_JUMP: Duration = Duration::from_secs(5);
 const VOLUME_STEP: f32 = 0.05;
+/// Dock width limits while resizing (pixels).
+const DOCK_MIN: f32 = 180.0;
+const DOCK_MAX: f32 = 600.0;
+
+/// Which dock a resize handle belongs to; carried by GPUI while the handle is dragged.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DockSide {
+	Left,
+	Right,
+}
+
+/// A thin draggable strip on a dock's inner edge.
+fn resize_handle(side: DockSide, cx: &App) -> impl IntoElement {
+	let id = match side {
+		DockSide::Left => "resize-left",
+		DockSide::Right => "resize-right",
+	};
+	div()
+		.id(id)
+		.w(px(4.))
+		.h_full()
+		.flex_shrink_0()
+		.cursor(CursorStyle::ResizeLeftRight)
+		.hover(|d| d.bg(cx.theme().border))
+		// Dragging shows nothing extra; the dock itself follows the mouse.
+		.on_drag(side, |_, _, _, cx| cx.new(|_| EmptyView))
+}
 
 pub struct Workspace {
 	state: Entity<AppState>,
@@ -46,6 +76,8 @@ pub struct Workspace {
 	volume: Entity<SliderState>,
 	/// Volume to restore when unmuting.
 	unmute_to: Option<f32>,
+	/// How many of the state's errors have been shown as notifications.
+	errors_shown: u64,
 }
 
 impl Workspace {
@@ -93,6 +125,18 @@ impl Workspace {
 		.detach();
 
 		// Keep the sliders in step with playback (unless the user is dragging).
+		// Remember the window size (the restore size when maximized) for the next launch.
+		cx.observe_window_bounds(window, |this, window, cx| {
+			let size = window.window_bounds().get_bounds().size;
+			this.state.update(cx, |s, _| {
+				s.settings.window = Some(audios_library::settings::WindowSize {
+					width: size.width.as_f32(),
+					height: size.height.as_f32(),
+				});
+			});
+		})
+		.detach();
+
 		cx.observe_in(&state, window, |this, state, window, cx| {
 			let s = state.read(cx);
 			let (position, duration, volume) = (s.position, s.duration, s.settings.volume * 100.0);
@@ -108,6 +152,17 @@ impl Workspace {
 			if (this.volume.read(cx).value().start() - volume).abs() > 0.5 {
 				this.volume
 					.update(cx, |slider, cx| slider.set_value(volume, window, cx));
+			}
+			// Show new errors (e.g. "device busy", unreadable files) as notifications.
+			let (count, last) = {
+				let s = state.read(cx);
+				(s.error_count, s.errors.last().cloned())
+			};
+			if count > this.errors_shown {
+				this.errors_shown = count;
+				if let Some(message) = last {
+					window.push_notification(Notification::error(message), cx);
+				}
 			}
 			cx.notify();
 		})
@@ -126,6 +181,7 @@ impl Workspace {
 			seek_preview: None,
 			volume,
 			unmute_to: None,
+			errors_shown: 0,
 		}
 	}
 
@@ -160,7 +216,9 @@ impl Workspace {
 	}
 
 	fn close_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-		self.palette = None;
+		if let Some(palette) = self.palette.take() {
+			palette.update(cx, |p, cx| p.cancel(cx));
+		}
 		window.focus(&self.playlist.focus_handle(cx), cx);
 		cx.notify();
 	}
@@ -234,6 +292,40 @@ impl Workspace {
 						cx.listener(|this, _, _, cx| this.update_state(cx, |s| s.next())),
 					),
 				)
+				.child({
+					let on = s.settings.shuffle;
+					Button::new("shuffle")
+						.icon(IconName::Shuffle)
+						.ghost()
+						.small()
+						.toggled(on)
+						.tooltip(if on {
+							"Shuffle: on (S)"
+						} else {
+							"Shuffle: off (S)"
+						})
+						.on_click(cx.listener(|this, _, _, cx| {
+							this.update_state(cx, |s| s.set_shuffle(!s.settings.shuffle))
+						}))
+				})
+				.child({
+					let repeat = s.settings.repeat;
+					Button::new("repeat")
+						.icon(if repeat == Repeat::One {
+							IconName::Repeat1
+						} else {
+							IconName::Repeat
+						})
+						.ghost()
+						.small()
+						.toggled(repeat != Repeat::Off)
+						.tooltip(match repeat {
+							Repeat::Off => "Repeat: off (R)",
+							Repeat::All => "Repeat: playlist (R)",
+							Repeat::One => "Repeat: track (R)",
+						})
+						.on_click(cx.listener(|this, _, _, cx| this.cycle_repeat(cx)))
+				})
 				.child(
 					div()
 						.id("now-title")
@@ -382,6 +474,22 @@ impl Workspace {
 			})
 			.when_some(playlist_info, |d, t| d.child(t))
 			.child(
+				Button::new("toggle-exclusive")
+					.label(match &s.exclusive {
+						Some(_) => format!(
+							"Exclusive: {}",
+							s.settings.exclusive_card.clone().unwrap_or_default()
+						),
+						None => "Shared output".to_string(),
+					})
+					.ghost()
+					.xsmall()
+					.tooltip("Toggle exclusive (bit-perfect) output")
+					.on_click(cx.listener(|this, _, window, cx| {
+						this.toggle_exclusive(&ToggleExclusive, window, cx)
+					})),
+			)
+			.child(
 				Button::new("toggle-now-playing")
 					.icon(if right_visible {
 						IconName::PanelRightClose
@@ -398,6 +506,113 @@ impl Workspace {
 	}
 
 	// ----- Actions -----
+
+	/// A dock's resize handle is being dragged: follow the mouse.
+	fn resize_dock(
+		&mut self,
+		event: &DragMoveEvent<DockSide>,
+		window: &mut Window,
+		cx: &mut Context<Self>,
+	) {
+		let x = event.event.position.x.as_f32();
+		let window_width = window.bounds().size.width.as_f32();
+		let side = *event.drag(cx);
+		self.update_state(cx, |s| match side {
+			DockSide::Left => s.settings.left_dock.width = x.clamp(DOCK_MIN, DOCK_MAX),
+			DockSide::Right => {
+				s.settings.right_dock.width = (window_width - x).clamp(DOCK_MIN, DOCK_MAX)
+			}
+		});
+	}
+
+	fn cycle_repeat(&mut self, cx: &mut Context<Self>) {
+		self.update_state(cx, |s| {
+			let next = match s.settings.repeat {
+				Repeat::Off => Repeat::All,
+				Repeat::All => Repeat::One,
+				Repeat::One => Repeat::Off,
+			};
+			s.set_repeat(next);
+		});
+	}
+
+	/// Ask for files/folders with the desktop's file picker and add them to the playlist.
+	fn open_files(&mut self, _: &OpenFiles, window: &mut Window, cx: &mut Context<Self>) {
+		let picked = cx.prompt_for_paths(PathPromptOptions {
+			files: true,
+			directories: true,
+			multiple: true,
+			prompt: Some("Add to playlist".into()),
+		});
+		// The picker runs asynchronously; this task waits for the answer without blocking the UI.
+		cx.spawn_in(window, async move |this, cx| {
+			let Ok(Ok(Some(paths))) = picked.await else {
+				return;
+			};
+			let _ = this.update_in(cx, |this, window, cx| this.add_paths(&paths, window, cx));
+		})
+		.detach();
+	}
+
+	/// Add files or folders (from the picker or a drop) to the current playlist.
+	fn add_paths(
+		&mut self,
+		paths: &[std::path::PathBuf],
+		window: &mut Window,
+		cx: &mut Context<Self>,
+	) {
+		let added = self.state.update(cx, |s, cx| {
+			let n = s.add_files(paths);
+			cx.notify();
+			n
+		});
+		let note = match added {
+			0 => Notification::warning("No playable audio files found"),
+			1 => Notification::info("Added 1 track"),
+			n => Notification::info(format!("Added {n} tracks")),
+		};
+		window.push_notification(note, cx);
+	}
+
+	/// Switch between shared (PipeWire) and exclusive output. The first time, ask which card.
+	fn toggle_exclusive(
+		&mut self,
+		_: &ToggleExclusive,
+		window: &mut Window,
+		cx: &mut Context<Self>,
+	) {
+		if self.state.read(cx).settings.exclusive_card.is_none() {
+			self.open_palette(Mode::ExclusiveCard, window, cx);
+			return;
+		}
+		self.update_state(cx, |s| s.settings.exclusive = !s.settings.exclusive);
+		self.restart_engine(window, cx);
+	}
+
+	/// Replace the audio engine after an output setting changed, resuming where playback was.
+	fn restart_engine(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+		let resume = self.state.read(cx).resume_target();
+		bridge::start_player(&self.state, cx);
+		if let Some((playlist, row, position, paused)) = resume {
+			self.update_state(cx, |s| s.resume_at(playlist, row, position, paused));
+		}
+		let s = self.state.read(cx);
+		let note = match (&s.exclusive, s.settings.exclusive) {
+			(Some(x), _) => {
+				let mut text = format!("Exclusive output: {}", x.card);
+				if let Some(how) = &x.released {
+					text.push_str(&format!(" ({how})"));
+				}
+				Some(Notification::success(text))
+			}
+			// Exclusive was requested but failed; the error notification explains why.
+			(None, true) => None,
+			(None, false) => Some(Notification::info("Shared output (through PipeWire)")),
+		};
+		if let Some(note) = note {
+			window.push_notification(note, cx);
+		}
+	}
 
 	fn toggle_mute(&mut self, _: &ToggleMute, _: &mut Window, cx: &mut Context<Self>) {
 		let current = self.state.read(cx).settings.volume;
@@ -482,6 +697,7 @@ impl Render for Workspace {
 		v_flex()
 			.id("workspace")
 			.key_context(CONTEXT)
+			.on_drag_move(cx.listener(Self::resize_dock))
 			.track_focus(&self.focus)
 			.relative()
 			.size_full()
@@ -555,6 +771,21 @@ impl Render for Workspace {
 				}),
 			)
 			.on_action(cx.listener(|_, _: &Quit, _, cx| cx.quit()))
+			.on_action(cx.listener(Self::open_files))
+			.on_action(cx.listener(|this, _: &ToggleShuffle, _, cx| {
+				this.update_state(cx, |s| s.set_shuffle(!s.settings.shuffle))
+			}))
+			.on_action(cx.listener(|this, _: &CycleRepeat, _, cx| this.cycle_repeat(cx)))
+			.on_action(cx.listener(|this, _: &SelectTheme, window, cx| {
+				this.open_palette(Mode::Theme, window, cx)
+			}))
+			.on_action(cx.listener(Self::toggle_exclusive))
+			.on_action(cx.listener(|this, _: &ChooseExclusiveCard, window, cx| {
+				this.open_palette(Mode::ExclusiveCard, window, cx)
+			}))
+			.on_action(cx.listener(|this, _: &ApplyOutputSettings, window, cx| {
+				this.restart_engine(window, cx)
+			}))
 			.child(self.render_title_bar(cx))
 			.child(
 				h_flex()
@@ -569,16 +800,25 @@ impl Render for Workspace {
 								.border_color(theme.sidebar_border)
 								.child(self.library.clone()),
 						)
+						.child(resize_handle(DockSide::Left, cx))
 					})
 					.child(
 						div()
+							.id("playlist-drop")
 							.flex_1()
 							.min_w_0()
 							.h_full()
+							// Files dragged in from Dolphin (or any file manager).
+							.drag_over::<ExternalPaths>(|style, _, _, cx| {
+								style.bg(cx.theme().drop_target)
+							})
+							.on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
+								this.add_paths(paths.paths(), window, cx)
+							}))
 							.child(self.playlist.clone()),
 					)
 					.when(right.visible, |d| {
-						d.child(
+						d.child(resize_handle(DockSide::Right, cx)).child(
 							dock("NOW PLAYING")
 								.w(px(right.width))
 								.border_l_1()
