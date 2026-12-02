@@ -12,10 +12,21 @@ use gpui_kit::{
 };
 
 use crate::format;
+use crate::layout;
 use crate::state::AppState;
+
+/// How the now-playing panel is laid out; chosen by the workspace from the window shape.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum PanelShape {
+	/// A side dock: cover on top (a square `cover` pixels wide), details below.
+	Column { cover: f32 },
+	/// A short strip above the playlist (portrait windows): cover on the left, details beside it.
+	Strip,
+}
 
 pub struct NowPlayingPanel {
 	state: Entity<AppState>,
+	shape: PanelShape,
 	/// Cover for this path (`None` image = the track has no art).
 	art: Option<(PathBuf, Option<Arc<Image>>)>,
 	loading: Option<PathBuf>,
@@ -30,8 +41,17 @@ impl NowPlayingPanel {
 		.detach();
 		Self {
 			state,
+			shape: PanelShape::Column { cover: 260.0 },
 			art: None,
 			loading: None,
+		}
+	}
+
+	/// Change the arrangement (the workspace calls this when the window or dock size changes).
+	pub fn set_shape(&mut self, shape: PanelShape, cx: &mut Context<Self>) {
+		if self.shape != shape {
+			self.shape = shape;
+			cx.notify();
 		}
 	}
 
@@ -119,9 +139,15 @@ impl Render for NowPlayingPanel {
 			.as_ref()
 			.filter(|(p, _)| *p == info.path)
 			.and_then(|(_, a)| a.clone());
+		let cover_side = match self.shape {
+			PanelShape::Column { cover } => cover,
+			// The strip's height minus its vertical padding (`py_3`).
+			PanelShape::Strip => layout::PORTRAIT_STRIP_HEIGHT - 24.0,
+		};
 		let cover = div()
-			.w_full()
-			.h(px(260.))
+			.w(px(cover_side))
+			.h(px(cover_side))
+			.flex_shrink_0()
 			.flex()
 			.items_center()
 			.justify_center()
@@ -156,77 +182,106 @@ impl Render for NowPlayingPanel {
 			output.push_str(&format!(" · exclusive ({})", x.card));
 		}
 
-		v_flex()
-			.size_full()
-			.px_3()
-			.gap_3()
-			.child(cover)
+		let details = v_flex()
+			.gap_0p5()
 			.child(
-				v_flex()
-					.gap_0p5()
-					.child(
-						div()
-							.text_lg()
-							.font_weight(FontWeight::SEMIBOLD)
-							.child(title),
-					)
-					.when_some(artist, |d, a| {
-						d.child(div().text_color(theme.foreground).child(a))
-					})
-					.when_some(album, |d, a| {
-						let text = match year {
-							Some(y) => format!("{a} ({y})"),
-							None => a,
-						};
-						d.child(
-							div()
-								.text_sm()
-								.text_color(theme.muted_foreground)
-								.child(text),
-						)
-					}),
+				div()
+					.text_lg()
+					.font_weight(FontWeight::SEMIBOLD)
+					.child(title),
+			)
+			.when_some(artist, |d, a| {
+				d.child(div().text_color(theme.foreground).child(a))
+			})
+			.when_some(album, |d, a| {
+				let text = match year {
+					Some(y) => format!("{a} ({y})"),
+					None => a,
+				};
+				d.child(
+					div()
+						.text_sm()
+						.text_color(theme.muted_foreground)
+						.child(text),
+				)
+			});
+
+		// The green (bit-perfect / lossless) or orange (altered) signal-path line.
+		let path_row = h_flex()
+			.gap_2()
+			.text_xs()
+			.child(
+				div()
+					.w(px(64.))
+					.flex_shrink_0()
+					.text_color(theme.muted_foreground)
+					.child("Path"),
 			)
 			.child(
-				v_flex()
-					.gap_1()
-					.pt_2()
-					.border_t_1()
-					.border_color(theme.border)
-					.child(label_value(
-						"Format",
-						format::stream(&info.codec, &info.spec),
-						cx,
-					))
-					.child(label_value("Container", info.container.clone(), cx))
-					.child(label_value("Output", output, cx))
-					.child(
-						h_flex()
-							.gap_2()
-							.text_xs()
-							.child(
-								div()
-									.w(px(64.))
-									.flex_shrink_0()
-									.text_color(theme.muted_foreground)
-									.child("Path"),
-							)
-							.child(div().text_color(path_color).child(format!(
-								"● {}",
-								format::output_path(
-									&now.output,
-									now.resampling,
-									s.exclusive.is_some()
-								)
-							))),
-					)
-					.when(s.settings.volume < 1.0, |d| {
-						d.child(label_value(
-							"Note",
-							"Volume below 100% scales samples (not bit-perfect)",
-							cx,
-						))
-					}),
+				div()
+					.min_w_0()
+					.truncate()
+					.text_color(path_color)
+					.child(format!(
+						"● {}",
+						format::output_path(&now.output, now.resampling, s.exclusive.is_some())
+					)),
+			);
+		let stream_rows = v_flex()
+			.gap_1()
+			.child(label_value(
+				"Format",
+				format::stream(&info.codec, &info.spec),
+				cx,
+			))
+			.child(label_value("Container", info.container.clone(), cx))
+			.child(label_value("Output", output, cx));
+		let volume_note = (s.settings.volume < 1.0).then(|| {
+			label_value(
+				"Note",
+				"Volume below 100% scales samples (not bit-perfect)",
+				cx,
 			)
-			.into_any_element()
+		});
+
+		match self.shape {
+			PanelShape::Column { .. } => v_flex()
+				.size_full()
+				.px_3()
+				.gap_3()
+				.child(cover)
+				.child(details)
+				.child(
+					v_flex()
+						.gap_1()
+						.pt_2()
+						.border_t_1()
+						.border_color(theme.border)
+						.child(stream_rows)
+						.child(path_row)
+						.children(volume_note),
+				)
+				.into_any_element(),
+			PanelShape::Strip => h_flex()
+				.size_full()
+				.px_3()
+				.py_3()
+				.gap_3()
+				.items_start()
+				.child(cover)
+				.child(
+					v_flex()
+						.flex_1()
+						.min_w_0()
+						.gap_2()
+						.overflow_hidden()
+						.child(details)
+						// First technical line, so the short strip never clips it.
+						.child(path_row)
+						.child(stream_rows)
+						.children(volume_note),
+				)
+				.into_any_element(),
+		}
 	}
 }

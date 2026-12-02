@@ -5,6 +5,7 @@
 mod actions;
 mod bridge;
 mod format;
+mod layout;
 mod library_panel;
 mod mpris;
 mod now_playing;
@@ -126,7 +127,7 @@ fn main() {
 					window_size,
 					cx,
 				))),
-				window_min_size: Some(size(px(720.), px(420.))),
+				window_min_size: Some(size(px(480.), px(420.))),
 				..TitleBar::window_options()
 			};
 			let opened = gpui_kit::open_window(options, cx, |window, cx| {

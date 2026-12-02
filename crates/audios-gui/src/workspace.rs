@@ -15,8 +15,8 @@ use gpui_kit::component::notification::Notification;
 use gpui_kit::component::slider::{Slider, SliderEvent, SliderState};
 use gpui_kit::component::{ActiveTheme, Sizable, TitleBar, WindowExt, h_flex, v_flex};
 use gpui_kit::{
-	App, AppContext, Context, CursorStyle, DismissEvent, DragMoveEvent, EmptyView, Entity,
-	ExternalPaths, FocusHandle, Focusable, FontWeight, InteractiveElement, IntoElement,
+	AnyElement, App, AppContext, Context, CursorStyle, DismissEvent, DragMoveEvent, EmptyView,
+	Entity, ExternalPaths, FocusHandle, Focusable, FontWeight, InteractiveElement, IntoElement,
 	ParentElement, PathPromptOptions, Render, SharedString, StatefulInteractiveElement, Styled,
 	Window, div, prelude::FluentBuilder, px,
 };
@@ -24,8 +24,9 @@ use gpui_kit::{
 use crate::actions::*;
 use crate::bridge;
 use crate::format;
+use crate::layout::{self, LayoutClass};
 use crate::library_panel::LibraryPanel;
-use crate::now_playing::NowPlayingPanel;
+use crate::now_playing::{NowPlayingPanel, PanelShape};
 use crate::palette::{Mode, Palette, PaletteEvent};
 use crate::playlist_view::PlaylistView;
 use crate::state::{AppState, Transport};
@@ -35,15 +36,37 @@ use audios_library::settings::Repeat;
 const SEEK_STEPS: f32 = 1000.0;
 const SEEK_JUMP: Duration = Duration::from_secs(5);
 const VOLUME_STEP: f32 = 0.05;
-/// Dock width limits while resizing (pixels).
-const DOCK_MIN: f32 = 180.0;
-const DOCK_MAX: f32 = 600.0;
 
 /// Which dock a resize handle belongs to; carried by GPUI while the handle is dragged.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum DockSide {
 	Left,
 	Right,
+}
+
+/// The layout class for the window's current size (not its restore size).
+fn current_layout(window: &Window) -> LayoutClass {
+	let size = window.bounds().size;
+	LayoutClass::from_size(size.width.as_f32(), size.height.as_f32())
+}
+
+/// An empty panel with a small heading (e.g. "LIBRARY"); the caller sets its size and content.
+fn dock(title: &'static str, cx: &App) -> gpui_kit::Div {
+	let theme = cx.theme();
+	v_flex()
+		.flex_shrink_0()
+		.overflow_hidden()
+		.bg(theme.sidebar)
+		.child(
+			div()
+				.px_3()
+				.pt_2()
+				.pb_1p5()
+				.text_xs()
+				.font_weight(FontWeight::SEMIBOLD)
+				.text_color(theme.muted_foreground)
+				.child(title),
+		)
 }
 
 /// A thin draggable strip on a dock's inner edge.
@@ -78,6 +101,11 @@ pub struct Workspace {
 	unmute_to: Option<f32>,
 	/// How many of the state's errors have been shown as notifications.
 	errors_shown: u64,
+	/// The window's current shape; decides where the docks go.
+	layout: LayoutClass,
+	/// Portrait windows only: whether the library strip is open. Not saved, so a tall window
+	/// never changes the side-dock preference used by normal windows.
+	portrait_library_open: bool,
 }
 
 impl Workspace {
@@ -124,8 +152,15 @@ impl Workspace {
 		})
 		.detach();
 
-		// Remember the window size (the restore size when maximized) for the next launch.
+		// On every resize: re-pick the layout from the window's current size, and remember the
+		// window size (the restore size when maximized) for the next launch.
 		cx.observe_window_bounds(window, |this, window, cx| {
+			let layout = current_layout(window);
+			if layout != this.layout {
+				log::info!("layout: {layout:?}");
+				this.layout = layout;
+				cx.notify();
+			}
 			let size = window.window_bounds().get_bounds().size;
 			this.state.update(cx, |s, _| {
 				s.settings.window = Some(audios_library::settings::WindowSize {
@@ -182,6 +217,8 @@ impl Workspace {
 			volume,
 			unmute_to: None,
 			errors_shown: 0,
+			layout: current_layout(window),
+			portrait_library_open: false,
 		}
 	}
 
@@ -343,7 +380,11 @@ impl Workspace {
 				)
 				.child(
 					div()
-						.w(px(110.))
+						.w(px(if self.layout == LayoutClass::Portrait {
+							70.
+						} else {
+							110.
+						}))
 						.child(Slider::new(&self.volume).horizontal()),
 				),
 		)
@@ -391,12 +432,14 @@ impl Workspace {
 			.as_ref()
 			.map(|n| format::stream(&n.info.codec, &n.info.spec))
 			.unwrap_or_default();
+		let portrait = self.layout == LayoutClass::Portrait;
 		let output = s.now.as_ref().map(|n| {
 			let mut t = format!(
 				"● {}",
 				format::output_path(&n.output, n.resampling, s.exclusive.is_some())
 			);
-			if let Some(x) = &s.exclusive {
+			// Portrait keeps it short; the "Exclusive: <card>" button already names the card.
+			if let Some(x) = s.exclusive.as_ref().filter(|_| !portrait) {
 				t.push_str(&format!(" · exclusive: {}", x.card));
 			}
 			let ok = n.resampling.is_none() && n.output.bit_perfect && s.settings.volume >= 1.0;
@@ -406,7 +449,11 @@ impl Workspace {
 			let total = s.playlist_duration(s.session.active);
 			format!("{} tracks · {}", p.tracks.len(), format::time(total))
 		});
-		let left_visible = s.settings.left_dock.visible;
+		let left_visible = if portrait {
+			self.portrait_library_open
+		} else {
+			s.settings.left_dock.visible
+		};
 		let right_visible = s.settings.right_dock.visible;
 
 		h_flex()
@@ -433,9 +480,11 @@ impl Workspace {
 						this.toggle_library(&ToggleLibrary, window, cx)
 					})),
 			)
-			.child(format_text)
+			// Narrow portrait windows skip the stream format (it is in the now-playing strip),
+			// but always keep the green/orange signal-path indicator.
+			.when(!portrait, |d| d.child(format_text))
 			.when_some(output, |d, (text, color)| {
-				d.child(div().text_color(color).child(text))
+				d.child(div().min_w_0().truncate().text_color(color).child(text))
 			})
 			.when(s.underruns > 0, |d| {
 				d.child(
@@ -492,6 +541,107 @@ impl Workspace {
 			)
 	}
 
+	/// The playlist, which also accepts files dragged in from Dolphin (or any file manager).
+	fn render_playlist_area(&self, cx: &mut Context<Self>) -> impl IntoElement {
+		div()
+			.id("playlist-drop")
+			.flex_1()
+			.min_w_0()
+			.min_h_0()
+			.size_full()
+			.drag_over::<ExternalPaths>(|style, _, _, cx| style.bg(cx.theme().drop_target))
+			.on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
+				this.add_paths(paths.paths(), window, cx)
+			}))
+			.child(self.playlist.clone())
+	}
+
+	/// Standard and ultrawide windows: library | playlist | now playing, side by side.
+	fn render_side_docks(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+		let theme = cx.theme().clone();
+		let s = self.state.read(cx);
+		let (left, right) = (s.settings.left_dock, s.settings.right_dock);
+		// A dock saved wide on an ultrawide screen is shown narrower here if it would not fit;
+		// the saved width is kept for when the window is wide again.
+		let max = layout::dock_max(self.layout, window.bounds().size.width.as_f32());
+		let left_width = left.width.clamp(layout::DOCK_MIN, max);
+		let right_width = right.width.clamp(layout::DOCK_MIN, max);
+
+		let cover = layout::cover_size(right_width);
+		self.now_playing.update(cx, |panel, cx| {
+			panel.set_shape(PanelShape::Column { cover }, cx)
+		});
+
+		h_flex()
+			.flex_1()
+			.min_h_0()
+			.overflow_hidden()
+			.when(left.visible, |d| {
+				d.child(
+					dock("LIBRARY", cx)
+						.h_full()
+						.w(px(left_width))
+						.border_r_1()
+						.border_color(theme.sidebar_border)
+						.child(self.library.clone()),
+				)
+				.child(resize_handle(DockSide::Left, cx))
+			})
+			.child(self.render_playlist_area(cx))
+			.when(right.visible, |d| {
+				d.child(resize_handle(DockSide::Right, cx)).child(
+					dock("NOW PLAYING", cx)
+						.h_full()
+						.w(px(right_width))
+						.border_l_1()
+						.border_color(theme.sidebar_border)
+						.child(self.now_playing.clone()),
+				)
+			})
+			.into_any_element()
+	}
+
+	/// Portrait windows: now-playing strip, then (if opened) the library, then the playlist,
+	/// stacked top to bottom so the playlist keeps the full width.
+	fn render_stacked(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+		let theme = cx.theme().clone();
+		let show_now_playing = self.state.read(cx).settings.right_dock.visible;
+		let library_height = window.bounds().size.height.as_f32() * 0.4;
+
+		self.now_playing
+			.update(cx, |panel, cx| panel.set_shape(PanelShape::Strip, cx));
+
+		v_flex()
+			.flex_1()
+			.min_h_0()
+			.overflow_hidden()
+			.when(show_now_playing, |d| {
+				d.child(
+					div()
+						.w_full()
+						.h(px(layout::PORTRAIT_STRIP_HEIGHT))
+						.flex_shrink_0()
+						.overflow_hidden()
+						.bg(theme.sidebar)
+						.border_b_1()
+						.border_color(theme.sidebar_border)
+						.child(self.now_playing.clone()),
+				)
+			})
+			.when(self.portrait_library_open, |d| {
+				d.child(
+					dock("LIBRARY", cx)
+						.w_full()
+						.h(px(library_height))
+						.border_b_1()
+						.border_color(theme.sidebar_border)
+						.child(self.library.clone()),
+				)
+			})
+			.child(self.render_playlist_area(cx))
+			.into_any_element()
+	}
+
 	// ----- Actions -----
 
 	/// A dock's resize handle is being dragged: follow the mouse.
@@ -504,10 +654,11 @@ impl Workspace {
 		let x = event.event.position.x.as_f32();
 		let window_width = window.bounds().size.width.as_f32();
 		let side = *event.drag(cx);
+		let max = layout::dock_max(self.layout, window_width);
 		self.update_state(cx, |s| match side {
-			DockSide::Left => s.settings.left_dock.width = x.clamp(DOCK_MIN, DOCK_MAX),
+			DockSide::Left => s.settings.left_dock.width = x.clamp(layout::DOCK_MIN, max),
 			DockSide::Right => {
-				s.settings.right_dock.width = (window_width - x).clamp(DOCK_MIN, DOCK_MAX)
+				s.settings.right_dock.width = (window_width - x).clamp(layout::DOCK_MIN, max)
 			}
 		});
 	}
@@ -615,6 +766,11 @@ impl Workspace {
 	}
 
 	fn toggle_library(&mut self, _: &ToggleLibrary, _: &mut Window, cx: &mut Context<Self>) {
+		if self.layout == LayoutClass::Portrait {
+			self.portrait_library_open = !self.portrait_library_open;
+			cx.notify();
+			return;
+		}
 		self.update_state(cx, |s| {
 			s.settings.left_dock.visible = !s.settings.left_dock.visible
 		});
@@ -657,28 +813,11 @@ impl Focusable for Workspace {
 }
 
 impl Render for Workspace {
-	fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+	fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
 		let theme = cx.theme().clone();
-		let s = self.state.read(cx);
-		let left = s.settings.left_dock;
-		let right = s.settings.right_dock;
-
-		let dock = |title: &'static str| {
-			v_flex()
-				.h_full()
-				.flex_shrink_0()
-				.overflow_hidden()
-				.bg(theme.sidebar)
-				.child(
-					div()
-						.px_3()
-						.pt_2()
-						.pb_1p5()
-						.text_xs()
-						.font_weight(FontWeight::SEMIBOLD)
-						.text_color(theme.muted_foreground)
-						.child(title),
-				)
+		let panels = match self.layout {
+			LayoutClass::Standard | LayoutClass::Ultrawide => self.render_side_docks(window, cx),
+			LayoutClass::Portrait => self.render_stacked(window, cx),
 		};
 
 		v_flex()
@@ -773,46 +912,7 @@ impl Render for Workspace {
 				this.restart_engine(window, cx)
 			}))
 			.child(self.render_title_bar(cx))
-			.child(
-				h_flex()
-					.flex_1()
-					.min_h_0()
-					.overflow_hidden()
-					.when(left.visible, |d| {
-						d.child(
-							dock("LIBRARY")
-								.w(px(left.width))
-								.border_r_1()
-								.border_color(theme.sidebar_border)
-								.child(self.library.clone()),
-						)
-						.child(resize_handle(DockSide::Left, cx))
-					})
-					.child(
-						div()
-							.id("playlist-drop")
-							.flex_1()
-							.min_w_0()
-							.h_full()
-							// Files dragged in from Dolphin (or any file manager).
-							.drag_over::<ExternalPaths>(|style, _, _, cx| {
-								style.bg(cx.theme().drop_target)
-							})
-							.on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
-								this.add_paths(paths.paths(), window, cx)
-							}))
-							.child(self.playlist.clone()),
-					)
-					.when(right.visible, |d| {
-						d.child(resize_handle(DockSide::Right, cx)).child(
-							dock("NOW PLAYING")
-								.w(px(right.width))
-								.border_l_1()
-								.border_color(theme.sidebar_border)
-								.child(self.now_playing.clone()),
-						)
-					}),
-			)
+			.child(panels)
 			.child(self.render_seek_bar(cx))
 			.child(self.render_status_bar(cx))
 			.when_some(self.palette.clone(), |d, palette| {
