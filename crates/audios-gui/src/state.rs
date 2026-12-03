@@ -635,10 +635,16 @@ impl AppState {
 		self.session.active
 	}
 
-	/// Close a playlist tab. Playback continues if it was playing (the queue is the engine's).
+	/// Close a playlist tab. Closing the playing tab stops playback; closing any other tab
+	/// leaves it alone.
 	pub fn close_playlist(&mut self, playlist: usize) {
 		if playlist >= self.session.playlists.len() {
 			return;
+		}
+		if self.playing_playlist == Some(playlist) {
+			// The engine answers with `Event::Stopped`, which clears the now-playing display.
+			self.stop();
+			self.queue.clear();
 		}
 		self.session.playlists.remove(playlist);
 		self.edits += 1;
@@ -1137,6 +1143,32 @@ mod tests {
 		);
 		assert_eq!(s.session.active, 0);
 		assert_eq!(s.session.playlists[0].name, "B");
+	}
+
+	#[test]
+	fn closing_the_playing_tab_stops_playback() {
+		// There's no engine in tests, so every command sent records an "audio engine" error.
+		// Counting errors tells us whether a command (here, Stop) was sent.
+		let mut s = AppState::new(Settings::default(), Session::default(), "x".into());
+		let a = s.new_playlist("A", ["/a", "/b"].map(PathBuf::from).to_vec());
+		let b = s.new_playlist("B", vec!["/c".into()]);
+		let c = s.new_playlist("C", vec!["/d".into()]);
+
+		// Closing a tab that isn't playing sends nothing and keeps the playing tab marked.
+		s.start_queue(b, 0, None, false);
+		let errors = s.error_count;
+		s.close_playlist(a);
+		assert_eq!(s.error_count, errors, "no Stop for an unrelated tab");
+		assert_eq!(s.playing_playlist, Some(b - 1), "playing tab index shifted");
+		s.close_playlist(c - 1);
+		assert_eq!(s.error_count, errors, "no Stop for an unrelated tab");
+		assert_eq!(s.playing_playlist, Some(b - 1));
+
+		// Closing the playing tab sends Stop and forgets the queue.
+		s.close_playlist(b - 1);
+		assert_eq!(s.error_count, errors + 1, "Stop was sent");
+		assert_eq!(s.playing_playlist, None);
+		assert!(s.queue.is_empty());
 	}
 
 	#[test]
