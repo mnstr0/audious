@@ -50,7 +50,7 @@ fn main() {
 	// Icons (window controls, transport buttons) are SVG assets; without an asset source they
 	// render as nothing.
 	gpui::application()
-		.with_assets(gpui::assets::AllAssets)
+		.with_assets(ui::assets::Assets)
 		.run(move |cx: &mut App| {
 			gpui::init(cx);
 			actions::bind_keys(cx);
