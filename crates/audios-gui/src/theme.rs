@@ -2,13 +2,16 @@
 //!
 //! Zed theme files (`{"themes": [{"name", "appearance", "style": {"background": "#rrggbbaa",
 //! ...}}]}`) are read from the user's Zed config and installed extensions, and their colors are
-//! mapped onto gpui-component's theme. The theme Zed itself is using is the default, so the
-//! player matches the editor.
+//! mapped onto our own theme (`crate::ui::Theme`). The theme Zed itself is using is the default,
+//! so the player matches the editor.
+//!
+//! Until all of gpui-kit's widgets are replaced, its own theme is filled in too, so those
+//! widgets keep matching.
 
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
-use crate::ui::{Theme, ThemeMode};
+use gpui::component::{Theme as KitTheme, ThemeMode};
 use gpui::{App, Hsla, Rgba, SharedString, px};
 use serde_json::{Map, Value};
 
@@ -247,7 +250,7 @@ fn fallback_theme() -> ZedTheme {
 
 /// Apply a Zed theme (and Zed's fonts) to the app.
 pub fn apply(theme: &ZedTheme, zed: &ZedSettings, cx: &mut App) {
-	Theme::change(
+	KitTheme::change(
 		if theme.dark {
 			ThemeMode::Dark
 		} else {
@@ -273,7 +276,7 @@ pub fn apply(theme: &ZedTheme, zed: &ZedSettings, cx: &mut App) {
 	let terminal = |name: &str| get(&[&format!("terminal.ansi.{name}")]);
 	let accents = theme.accents();
 
-	let t = Theme::global_mut(cx);
+	let t = KitTheme::global_mut(cx);
 	let c = &mut t.colors;
 	macro_rules! set {
 		($($field:ident = $value:expr),* $(,)?) => {
@@ -387,15 +390,46 @@ pub fn apply(theme: &ZedTheme, zed: &ZedSettings, cx: &mut App) {
 	let installed = installed_font_names(cx);
 	let ui = pick_font(&[&system.ui, &zed.ui_font_family], installed);
 	let mono = pick_font(&[&system.mono, &zed.buffer_font_family], installed);
-	let t = Theme::global_mut(cx);
+	let t = KitTheme::global_mut(cx);
+	if let Some(f) = &ui {
+		t.font_family = SharedString::from(f.clone());
+	}
+	if let Some(f) = &mono {
+		t.mono_font_family = SharedString::from(f.clone());
+	}
+	KitTheme::sync_base(cx);
+
+	// Our own theme, which the views read with `cx.theme()`.
+	let mut ours = crate::ui::Theme::from_zed_colors(theme.dark, |key| theme.color(key));
+	if let Some(size) = zed.ui_font_size {
+		ours.font_size = px(size);
+	}
 	if let Some(f) = ui {
-		t.font_family = SharedString::from(f);
+		ours.font_family = f.into();
 	}
-	if let Some(f) = mono {
-		t.mono_font_family = SharedString::from(f);
+	if let Some(f) = mono.or_else(|| first_installed(COMMON_MONO_FONTS, installed)) {
+		ours.mono_font_family = f.into();
 	}
-	Theme::sync_base(cx);
+	cx.set_global(ours);
 	log::info!("theme: {}", theme.name);
+}
+
+/// Monospace fonts found on most Linux desktops, tried when neither the desktop nor Zed
+/// names one.
+const COMMON_MONO_FONTS: &[&str] = &[
+	"DejaVu Sans Mono",
+	"Noto Sans Mono",
+	"Liberation Mono",
+	"Hack",
+	"Source Code Pro",
+];
+
+/// The first of `candidates` that is installed, without logging the ones that aren't.
+fn first_installed(candidates: &[&str], installed: &[String]) -> Option<String> {
+	candidates
+		.iter()
+		.find(|family| installed.iter().any(|name| name == *family))
+		.map(|family| family.to_string())
 }
 
 /// Every font family installed on the machine. Listing them is slow-ish, so it's done once.

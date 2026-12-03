@@ -7,15 +7,17 @@
 //! the views keep compiling.
 
 mod flex;
+mod theme;
 
 // Our own widgets.
 pub use flex::{h_flex, v_flex};
+pub use theme::{ActiveTheme, Theme};
 
 // Widgets still borrowed from gpui-kit, to be replaced step by step.
 // `Sizable` (`.small()`, `.xsmall()`) stays until Button and Input are ours, because it is the
 // gpui-kit widgets that implement it.
 pub use gpui::assets::IconName;
 pub use gpui::component::{
-	ActiveTheme, Icon, Selectable, Sizable, Theme, ThemeMode, TitleBar, WindowExt, button, input,
-	menu, notification, setting, slider, tab, tooltip,
+	Icon, Selectable, Sizable, TitleBar, WindowExt, button, input, menu, notification, setting,
+	slider, tab, tooltip,
 };
