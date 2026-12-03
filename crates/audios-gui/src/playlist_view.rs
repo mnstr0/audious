@@ -95,6 +95,28 @@ fn text_sort_key(s: &AppState, path: &std::path::Path, column: Column) -> (Strin
 	(text, t.disc_no.unwrap_or(0), t.track_no.unwrap_or(0))
 }
 
+/// Which marker a playlist tab shows in front of its name.
+#[derive(Debug)]
+enum TabMarker {
+	/// The playing playlist: an icon matching playback (play, pause or stop).
+	Icon(IconName),
+	/// Any other playlist: a small grey dot.
+	Dot,
+}
+
+/// The marker for tab `index`, given which playlist is playing and the transport state.
+fn tab_marker(index: usize, playing: Option<usize>, transport: Transport) -> TabMarker {
+	if playing != Some(index) {
+		return TabMarker::Dot;
+	}
+	let icon = match transport {
+		Transport::Playing => IconName::Play,
+		Transport::Paused => IconName::Pause,
+		Transport::Stopped => IconName::Square,
+	};
+	TabMarker::Icon(icon)
+}
+
 impl PlaylistView {
 	pub fn new(state: Entity<AppState>, cx: &mut Context<Self>) -> Self {
 		cx.observe(&state, |this, state, cx| {
@@ -322,6 +344,9 @@ impl PlaylistView {
 	fn render_tabs(&self, cx: &mut Context<Self>) -> impl IntoElement {
 		let s = self.state.read(cx);
 		let playing = s.playing_playlist;
+		let transport = s.transport;
+		let primary = cx.theme().primary;
+		let grey = cx.theme().muted_foreground;
 		let tabs: Vec<Tab> = s
 			.session
 			.playlists
@@ -339,16 +364,16 @@ impl PlaylistView {
 							cx.notify();
 						});
 					}));
-				let mut tab = Tab::new().label(p.name.clone()).suffix(close);
-				if playing == Some(i) {
-					tab = tab.prefix(
-						div()
-							.pl_2()
-							.text_color(cx.theme().primary)
-							.child(IconName::Play),
-					);
-				}
-				tab
+				// A fixed-size box, so the label doesn't shift when the marker changes.
+				let marker = h_flex().ml_2().size_4().justify_center();
+				let marker = match tab_marker(i, playing, transport) {
+					TabMarker::Icon(icon) => marker.text_color(primary).child(icon),
+					TabMarker::Dot => marker.child(div().size(px(6.)).rounded_full().bg(grey)),
+				};
+				Tab::new()
+					.label(p.name.clone())
+					.prefix(marker)
+					.suffix(close)
 			})
 			.collect();
 		TabBar::new("playlist-tabs")
@@ -587,5 +612,39 @@ impl Render for PlaylistView {
 			.when(has_playlists, |d| d.child(self.render_tabs(cx)))
 			.when(count > 0, |d| d.child(self.render_header(cx)))
 			.child(body)
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	#[test]
+	fn playing_tab_icon_follows_transport() {
+		let p = Some(0);
+		assert!(matches!(
+			tab_marker(0, p, Transport::Playing),
+			TabMarker::Icon(IconName::Play)
+		));
+		assert!(matches!(
+			tab_marker(0, p, Transport::Paused),
+			TabMarker::Icon(IconName::Pause)
+		));
+		assert!(matches!(
+			tab_marker(0, p, Transport::Stopped),
+			TabMarker::Icon(IconName::Square)
+		));
+	}
+
+	#[test]
+	fn other_tabs_show_a_dot() {
+		assert!(matches!(
+			tab_marker(1, Some(0), Transport::Playing),
+			TabMarker::Dot
+		));
+		assert!(matches!(
+			tab_marker(0, None, Transport::Stopped),
+			TabMarker::Dot
+		));
 	}
 }

@@ -8,14 +8,14 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use audios_library::{ArtistNode, Index, ScanPhase};
+use audios_library::{AlbumNode, ArtistNode, Index, ScanPhase};
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonRounded, ButtonVariants};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{ActiveTheme, Sizable, h_flex, v_flex};
 use gpui_kit::{
 	App, AppContext, ClickEvent, Context, Entity, FontWeight, InteractiveElement, IntoElement,
-	ParentElement, Render, SharedString, StatefulInteractiveElement, Styled,
+	ParentElement, Render, ScrollStrategy, SharedString, StatefulInteractiveElement, Styled,
 	UniformListScrollHandle, Window, div, prelude::FluentBuilder, px, uniform_list,
 };
 
@@ -30,8 +30,21 @@ enum Row {
 	Track(usize, usize, usize),
 }
 
+/// Which level of the library the list shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum ViewLevel {
+	/// The Artist → Album → Track tree.
+	#[default]
+	Artists,
+	/// Every album in one flat list; albums still expand to their tracks.
+	Albums,
+	/// Every track in one flat list.
+	Tracks,
+}
+
 pub struct LibraryPanel {
 	state: Entity<AppState>,
+	level: ViewLevel,
 	filter: Entity<InputState>,
 	query: String,
 	/// The index the tree was built from (rebuilt when the library changes).
@@ -97,6 +110,7 @@ impl LibraryPanel {
 		.detach();
 		let mut this = Self {
 			state,
+			level: ViewLevel::default(),
 			filter,
 			query: String::new(),
 			built_from: None,
@@ -133,44 +147,53 @@ impl LibraryPanel {
 		self.built_from.as_deref().expect("tree built")
 	}
 
-	/// Flatten the tree into visible rows, applying the filter. While filtering, matches are
-	/// expanded so they're visible.
+	/// Flatten the tree into visible rows for the current view level, applying the filter.
 	fn rebuild_rows(&mut self) {
-		let mut rows = Vec::new();
 		let q = self.query.as_str();
-		let filtering = !q.is_empty();
-		for (ai, artist) in self.tree.iter().enumerate() {
-			let artist_match = !filtering || self.lower.artists[ai].contains(q);
-			let mut album_rows = Vec::new();
-			for (bi, album) in artist.albums.iter().enumerate() {
-				let album_match = artist_match || self.lower.albums[ai][bi].contains(q);
-				let tracks: Vec<usize> = (0..album.tracks.len())
-					.filter(|&ti| {
-						album_match || self.lower.track_titles[album.tracks[ti]].contains(q)
-					})
-					.collect();
-				if tracks.is_empty() {
-					continue;
-				}
-				album_rows.push(Row::Album(ai, bi));
-				// Check the cheap condition first; the set lookup needs the names copied.
-				let expanded = (filtering && !album_match)
-					|| self
-						.expanded_albums
-						.contains(&(artist.name.clone(), album.title.clone()));
-				if expanded {
-					album_rows.extend(tracks.into_iter().map(|ti| Row::Track(ai, bi, ti)));
-				}
-			}
-			if album_rows.is_empty() {
-				continue;
-			}
-			rows.push(Row::Artist(ai));
-			if (filtering && !artist_match) || self.expanded_artists.contains(&artist.name) {
-				rows.extend(album_rows);
-			}
+		self.rows = match self.level {
+			ViewLevel::Artists => rows_artists(
+				&self.tree,
+				&self.lower,
+				q,
+				&self.expanded_artists,
+				&self.expanded_albums,
+			),
+			ViewLevel::Albums => rows_albums(&self.tree, &self.lower, q, &self.expanded_albums),
+			ViewLevel::Tracks => rows_tracks(&self.tree, &self.lower, q),
+		};
+	}
+
+	/// Switch between the artist tree, the flat album list and the flat track list.
+	fn set_level(&mut self, level: ViewLevel, cx: &mut Context<Self>) {
+		if self.level == level {
+			return;
 		}
-		self.rows = rows;
+		self.level = level;
+		self.selected = None;
+		self.rebuild_rows();
+		self.scroll.scroll_to_item(0, ScrollStrategy::Top);
+		cx.notify();
+	}
+
+	/// A rounded "N artists" / "N albums" / "N tracks" button that switches to `level`.
+	fn level_button(
+		&self,
+		level: ViewLevel,
+		count: usize,
+		noun: &str,
+		cx: &mut Context<Self>,
+	) -> Button {
+		let id = match level {
+			ViewLevel::Artists => "lib-level-artists",
+			ViewLevel::Albums => "lib-level-albums",
+			ViewLevel::Tracks => "lib-level-tracks",
+		};
+		Button::new(id)
+			.label(format!("{count} {noun}"))
+			.xsmall()
+			.rounded(ButtonRounded::Size(px(999.)))
+			.custom(level_button_style(self.level == level, cx))
+			.on_click(cx.listener(move |this, _, _, cx| this.set_level(level, cx)))
 	}
 
 	/// Library files under a row, in play order.
@@ -287,6 +310,7 @@ impl LibraryPanel {
 	) -> Vec<gpui_kit::AnyElement> {
 		let theme = cx.theme().clone();
 		let index = self.built_from.clone().expect("tree built");
+		let level = self.level;
 		range
 			.filter_map(|i| self.rows.get(i).map(|&row| (i, row)))
 			.map(|(i, row)| {
@@ -307,25 +331,49 @@ impl LibraryPanel {
 						(0.0, Some(open), a.name.clone().into(), None)
 					}
 					Row::Album(ai, bi) => {
-						let b = &self.tree[ai].albums[bi];
+						let artist = &self.tree[ai];
+						let b = &artist.albums[bi];
 						let open = self.rows.get(i + 1).is_some_and(
 							|r| matches!(r, Row::Track(x, y, _) if *x == ai && *y == bi),
 						);
+						let year = b.year.map(|y| y.to_string());
+						// In the flat album list there is no artist row above, so name it here.
+						let (indent, detail) = match level {
+							ViewLevel::Albums => (
+								0.0,
+								Some(match year {
+									Some(y) => format!("{} · {y}", artist.name),
+									None => artist.name.clone(),
+								}),
+							),
+							_ => (14.0, year),
+						};
 						(
-							14.0,
+							indent,
 							Some(open),
 							b.title.clone().into(),
-							b.year.map(|y| y.to_string().into()),
+							detail.map(Into::into),
 						)
 					}
 					Row::Track(ai, bi, ti) => {
-						let t = &index.tracks[self.tree[ai].albums[bi].tracks[ti]];
-						let title = match t.track_no {
-							Some(n) => format!("{n:02}  {}", t.display_title()),
-							None => t.display_title(),
+						let artist = &self.tree[ai];
+						let t = &index.tracks[artist.albums[bi].tracks[ti]];
+						let (indent, title) = match (level, t.track_no) {
+							// Flat track list: show the artist instead of the track number.
+							(ViewLevel::Tracks, _) => {
+								(0.0, format!("{} — {}", t.display_title(), artist.name))
+							}
+							(ViewLevel::Albums, Some(n)) => {
+								(18.0, format!("{n:02}  {}", t.display_title()))
+							}
+							(ViewLevel::Albums, None) => (18.0, t.display_title()),
+							(ViewLevel::Artists, Some(n)) => {
+								(32.0, format!("{n:02}  {}", t.display_title()))
+							}
+							(ViewLevel::Artists, None) => (32.0, t.display_title()),
 						};
 						let len = (t.duration_ms > 0).then(|| format::time(t.duration()).into());
-						(32.0, None, title.into(), len)
+						(indent, None, title.into(), len)
 					}
 				};
 				let is_track = chevron.is_none();
@@ -400,17 +448,133 @@ impl LibraryPanel {
 	}
 }
 
+/// Rows for the Artist → Album → Track tree. While filtering, matches are expanded so
+/// they're visible.
+fn rows_artists(
+	tree: &[ArtistNode],
+	lower: &LowerNames,
+	q: &str,
+	expanded_artists: &HashSet<String>,
+	expanded_albums: &HashSet<(String, String)>,
+) -> Vec<Row> {
+	let mut rows = Vec::new();
+	let filtering = !q.is_empty();
+	for (ai, artist) in tree.iter().enumerate() {
+		let artist_match = !filtering || lower.artists[ai].contains(q);
+		let mut album_rows = Vec::new();
+		for (bi, album) in artist.albums.iter().enumerate() {
+			let album_match = artist_match || lower.albums[ai][bi].contains(q);
+			let tracks = matching_tracks(lower, album, album_match, q);
+			if tracks.is_empty() {
+				continue;
+			}
+			album_rows.push(Row::Album(ai, bi));
+			// Check the cheap condition first; the set lookup needs the names copied.
+			let expanded = (filtering && !album_match)
+				|| expanded_albums.contains(&(artist.name.clone(), album.title.clone()));
+			if expanded {
+				album_rows.extend(tracks.into_iter().map(|ti| Row::Track(ai, bi, ti)));
+			}
+		}
+		if album_rows.is_empty() {
+			continue;
+		}
+		rows.push(Row::Artist(ai));
+		if (filtering && !artist_match) || expanded_artists.contains(&artist.name) {
+			rows.extend(album_rows);
+		}
+	}
+	rows
+}
+
+/// Rows for the flat album list. An album matches the filter by its title or its artist's
+/// name; if only some of its tracks match, it is shown expanded to those tracks.
+fn rows_albums(
+	tree: &[ArtistNode],
+	lower: &LowerNames,
+	q: &str,
+	expanded_albums: &HashSet<(String, String)>,
+) -> Vec<Row> {
+	let mut rows = Vec::new();
+	let filtering = !q.is_empty();
+	for (ai, artist) in tree.iter().enumerate() {
+		let artist_match = !filtering || lower.artists[ai].contains(q);
+		for (bi, album) in artist.albums.iter().enumerate() {
+			let album_match = artist_match || lower.albums[ai][bi].contains(q);
+			let tracks = matching_tracks(lower, album, album_match, q);
+			if tracks.is_empty() {
+				continue;
+			}
+			rows.push(Row::Album(ai, bi));
+			let expanded = (filtering && !album_match)
+				|| expanded_albums.contains(&(artist.name.clone(), album.title.clone()));
+			if expanded {
+				rows.extend(tracks.into_iter().map(|ti| Row::Track(ai, bi, ti)));
+			}
+		}
+	}
+	rows
+}
+
+/// Rows for the flat track list. A track matches by its title, its album or its artist.
+fn rows_tracks(tree: &[ArtistNode], lower: &LowerNames, q: &str) -> Vec<Row> {
+	let mut rows = Vec::new();
+	let filtering = !q.is_empty();
+	for (ai, artist) in tree.iter().enumerate() {
+		let artist_match = !filtering || lower.artists[ai].contains(q);
+		for (bi, album) in artist.albums.iter().enumerate() {
+			let album_match = artist_match || lower.albums[ai][bi].contains(q);
+			let tracks = matching_tracks(lower, album, album_match, q);
+			rows.extend(tracks.into_iter().map(|ti| Row::Track(ai, bi, ti)));
+		}
+	}
+	rows
+}
+
+/// Positions of the album's tracks that pass the filter (all of them if the album itself
+/// already matched).
+fn matching_tracks(
+	lower: &LowerNames,
+	album: &AlbumNode,
+	album_match: bool,
+	q: &str,
+) -> Vec<usize> {
+	(0..album.tracks.len())
+		.filter(|&ti| album_match || lower.track_titles[album.tracks[ti]].contains(q))
+		.collect()
+}
+
+/// Colours for a view-level button: a light tint of the theme's primary colour, stronger
+/// for the level that is currently shown. Using theme colours keeps it right for any theme.
+fn level_button_style(active: bool, cx: &App) -> ButtonCustomVariant {
+	let theme = cx.theme();
+	let style = ButtonCustomVariant::new(cx);
+	if active {
+		// `color` is painted at 20% opacity by the button, so pass a full-strength colour
+		// and paint hover/pressed explicitly for a clearly stronger fill.
+		style
+			.color(theme.primary)
+			.foreground(theme.foreground)
+			.hover(theme.primary.opacity(0.45))
+			.active(theme.primary.opacity(0.55))
+	} else {
+		style
+			.color(theme.primary.opacity(0.5))
+			.foreground(theme.muted_foreground)
+			.hover_foreground(theme.foreground)
+			.hover(theme.primary.opacity(0.25))
+			.active(theme.primary.opacity(0.35))
+	}
+}
+
 impl Render for LibraryPanel {
 	fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
 		self.sync_tree(cx);
 		let theme = cx.theme().clone();
 		let s = self.state.read(cx);
+		let artists = self.tree.len();
 		let albums: usize = self.tree.iter().map(|a| a.albums.len()).sum();
-		let summary = format!(
-			"{} artists · {albums} albums · {} tracks",
-			self.tree.len(),
-			s.library.tracks.len()
-		);
+		let tracks = s.library.tracks.len();
 		let scan = s.scan.as_ref().map(|p| match p.phase {
 			ScanPhase::Walking => format!("Scanning… {} files", p.done),
 			ScanPhase::Reading => format!("Reading tags {}/{}", p.done, p.total),
@@ -425,13 +589,21 @@ impl Render for LibraryPanel {
 					.pb_2()
 					.gap_1p5()
 					.child(Input::new(&self.filter).small().cleanable(true))
-					.child(
-						div()
+					.child(match scan {
+						// While scanning, show progress instead of the buttons.
+						Some(text) => div()
 							.px_1()
 							.text_xs()
 							.text_color(theme.muted_foreground)
-							.child(scan.unwrap_or(summary)),
-					),
+							.child(text)
+							.into_any_element(),
+						None => h_flex()
+							.gap_1()
+							.child(self.level_button(ViewLevel::Artists, artists, "artists", cx))
+							.child(self.level_button(ViewLevel::Albums, albums, "albums", cx))
+							.child(self.level_button(ViewLevel::Tracks, tracks, "tracks", cx))
+							.into_any_element(),
+					}),
 			)
 			.child(if count == 0 {
 				div()
@@ -454,5 +626,77 @@ impl Render for LibraryPanel {
 				.flex_1()
 				.into_any_element()
 			})
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	/// Two artists, three albums, five tracks (track indices 0..5).
+	fn sample() -> (Vec<ArtistNode>, LowerNames) {
+		let album = |title: &str, tracks: Vec<usize>| AlbumNode {
+			title: title.to_string(),
+			year: None,
+			tracks,
+		};
+		let tree = vec![
+			ArtistNode {
+				name: "Acid Eutron".to_string(),
+				albums: vec![album("First", vec![0, 1]), album("Second", vec![2])],
+			},
+			ArtistNode {
+				name: "Akeboshi".to_string(),
+				albums: vec![album("Faerie", vec![3, 4])],
+			},
+		];
+		let lower = LowerNames {
+			artists: vec!["acid eutron".into(), "akeboshi".into()],
+			albums: vec![vec!["first".into(), "second".into()], vec!["faerie".into()]],
+			track_titles: ["one", "two", "three", "wind", "rain"]
+				.iter()
+				.map(|s| s.to_string())
+				.collect(),
+		};
+		(tree, lower)
+	}
+
+	#[test]
+	fn albums_view_lists_every_album_without_artists() {
+		let (tree, lower) = sample();
+		let rows = rows_albums(&tree, &lower, "", &HashSet::new());
+		assert_eq!(
+			rows,
+			vec![Row::Album(0, 0), Row::Album(0, 1), Row::Album(1, 0)]
+		);
+	}
+
+	#[test]
+	fn tracks_view_lists_every_track() {
+		let (tree, lower) = sample();
+		let rows = rows_tracks(&tree, &lower, "");
+		assert_eq!(rows.len(), 5);
+		assert!(rows.iter().all(|r| matches!(r, Row::Track(..))));
+	}
+
+	#[test]
+	fn tracks_view_filters_by_artist() {
+		let (tree, lower) = sample();
+		let rows = rows_tracks(&tree, &lower, "akeboshi");
+		assert_eq!(rows, vec![Row::Track(1, 0, 0), Row::Track(1, 0, 1)]);
+	}
+
+	#[test]
+	fn albums_view_expands_album_when_only_a_track_matches() {
+		let (tree, lower) = sample();
+		let rows = rows_albums(&tree, &lower, "rain", &HashSet::new());
+		assert_eq!(rows, vec![Row::Album(1, 0), Row::Track(1, 0, 1)]);
+	}
+
+	#[test]
+	fn artists_view_is_collapsed_by_default() {
+		let (tree, lower) = sample();
+		let rows = rows_artists(&tree, &lower, "", &HashSet::new(), &HashSet::new());
+		assert_eq!(rows, vec![Row::Artist(0), Row::Artist(1)]);
 	}
 }
