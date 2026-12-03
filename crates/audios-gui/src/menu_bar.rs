@@ -22,7 +22,9 @@ use gpui_kit::{
 };
 
 use crate::actions::*;
+use crate::layout::LayoutClass;
 use crate::state::AppState;
+use crate::workspace::current_layout;
 use audios_library::settings::Repeat;
 
 /// The five menus, in the order they appear.
@@ -105,9 +107,9 @@ impl MenuBar {
 	fn show(&mut self, kind: MenuKind, window: &mut Window, cx: &mut Context<Self>) {
 		let state = self.state.clone();
 		let target = self.action_target.clone();
-		let popup = PopupMenu::build(window, cx, move |menu, _, cx| {
+		let popup = PopupMenu::build(window, cx, move |menu, window, cx| {
 			let menu = menu.action_context(target.clone());
-			build_menu(kind, menu, &state, cx)
+			build_menu(kind, menu, &state, window, cx)
 		});
 		// The popup closes itself (Esc, an entry clicked, a click elsewhere): forget it.
 		let dismiss = cx.subscribe_in(
@@ -188,12 +190,18 @@ impl Render for MenuBar {
 }
 
 /// Fills `menu` with the entries of `kind`.
-fn build_menu(kind: MenuKind, menu: PopupMenu, state: &Entity<AppState>, cx: &App) -> PopupMenu {
+fn build_menu(
+	kind: MenuKind,
+	menu: PopupMenu,
+	state: &Entity<AppState>,
+	window: &Window,
+	cx: &App,
+) -> PopupMenu {
 	match kind {
 		MenuKind::File => file_menu(menu),
 		MenuKind::Playlist => playlist_menu(menu),
 		MenuKind::Output => output_menu(menu, state, cx),
-		MenuKind::View => view_menu(menu, state, cx),
+		MenuKind::View => view_menu(menu, state, window, cx),
 		MenuKind::About => about_menu(menu),
 	}
 }
@@ -252,8 +260,11 @@ fn output_menu(menu: PopupMenu, state: &Entity<AppState>, cx: &App) -> PopupMenu
 	placeholder(menu, "Effects…")
 }
 
-fn view_menu(menu: PopupMenu, state: &Entity<AppState>, cx: &App) -> PopupMenu {
+/// The View menu. "Now Playing at Bottom" only appears in portrait windows, the only layout
+/// where the now-playing strip can move.
+fn view_menu(menu: PopupMenu, state: &Entity<AppState>, window: &Window, cx: &App) -> PopupMenu {
 	let s = &state.read(cx).settings;
+	let portrait = current_layout(window) == LayoutClass::Portrait;
 	menu.menu_with_check(
 		"Library Panel",
 		s.left_dock.visible,
@@ -264,6 +275,13 @@ fn view_menu(menu: PopupMenu, state: &Entity<AppState>, cx: &App) -> PopupMenu {
 		s.right_dock.visible,
 		Box::new(ToggleNowPlaying),
 	)
+	.when(portrait, |menu| {
+		menu.menu_with_check(
+			"Now Playing at Bottom",
+			s.now_playing_at_bottom,
+			Box::new(ToggleNowPlayingPosition),
+		)
+	})
 	.menu_with_check("Visualizer", s.visualizer, Box::new(ToggleVisualizer))
 	.separator()
 	.menu_with_check("Shuffle", s.shuffle, Box::new(ToggleShuffle))

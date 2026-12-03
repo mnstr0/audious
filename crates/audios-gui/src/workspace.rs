@@ -53,7 +53,7 @@ enum DockSide {
 struct VisualizerResize;
 
 /// The layout class for the window's current size (not its restore size).
-fn current_layout(window: &Window) -> LayoutClass {
+pub(crate) fn current_layout(window: &Window) -> LayoutClass {
 	let size = window.bounds().size;
 	LayoutClass::from_size(size.width.as_f32(), size.height.as_f32())
 }
@@ -774,11 +774,33 @@ impl Workspace {
 			.into_any_element()
 	}
 
-	/// Portrait windows: now-playing strip, then (if opened) the library, then the playlist,
-	/// stacked top to bottom so the playlist keeps the full width.
+	/// The now-playing strip for portrait windows. It sits either at the top (border below it)
+	/// or at the bottom just above the seek bar (border above it).
+	fn render_now_playing_strip(&self, at_bottom: bool, cx: &App) -> impl IntoElement {
+		let theme = cx.theme();
+		let strip = div()
+			.w_full()
+			.h(px(layout::PORTRAIT_STRIP_HEIGHT))
+			.flex_shrink_0()
+			.overflow_hidden()
+			.bg(theme.sidebar)
+			.border_color(theme.sidebar_border);
+		let strip = if at_bottom {
+			strip.border_t_1()
+		} else {
+			strip.border_b_1()
+		};
+		strip.child(cached_now_playing(&self.now_playing))
+	}
+
+	/// Portrait windows: (if opened) the library, then the playlist, stacked top to bottom so
+	/// the playlist keeps the full width. The now-playing strip goes above them, or below them
+	/// (just above the seek bar) when View > Now Playing at Bottom is checked.
 	fn render_stacked(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
 		let theme = cx.theme().clone();
-		let show_now_playing = self.state.read(cx).settings.right_dock.visible;
+		let settings = &self.state.read(cx).settings;
+		let show_now_playing = settings.right_dock.visible;
+		let at_bottom = settings.now_playing_at_bottom;
 		let library_height = window.bounds().size.height.as_f32() * 0.4;
 
 		self.now_playing
@@ -788,18 +810,8 @@ impl Workspace {
 			.flex_1()
 			.min_h_0()
 			.overflow_hidden()
-			.when(show_now_playing, |d| {
-				d.child(
-					div()
-						.w_full()
-						.h(px(layout::PORTRAIT_STRIP_HEIGHT))
-						.flex_shrink_0()
-						.overflow_hidden()
-						.bg(theme.sidebar)
-						.border_b_1()
-						.border_color(theme.sidebar_border)
-						.child(cached_now_playing(&self.now_playing)),
-				)
+			.when(show_now_playing && !at_bottom, |d| {
+				d.child(self.render_now_playing_strip(false, cx))
 			})
 			.when(self.portrait_library_open, |d| {
 				d.child(
@@ -812,6 +824,9 @@ impl Workspace {
 				)
 			})
 			.child(self.render_playlist_area(cx))
+			.when(show_now_playing && at_bottom, |d| {
+				d.child(self.render_now_playing_strip(true, cx))
+			})
 			.into_any_element()
 	}
 
@@ -978,6 +993,18 @@ impl Workspace {
 		});
 	}
 
+	/// Portrait windows: move the now-playing strip between the top and the bottom.
+	fn toggle_now_playing_position(
+		&mut self,
+		_: &ToggleNowPlayingPosition,
+		_: &mut Window,
+		cx: &mut Context<Self>,
+	) {
+		self.update_state(cx, |s| {
+			s.settings.now_playing_at_bottom = !s.settings.now_playing_at_bottom
+		});
+	}
+
 	fn toggle_visualizer(&mut self, _: &ToggleVisualizer, _: &mut Window, cx: &mut Context<Self>) {
 		self.update_state(cx, |s| s.settings.visualizer = !s.settings.visualizer);
 	}
@@ -1084,6 +1111,7 @@ impl Render for Workspace {
 			// Panels, palette, app
 			.on_action(cx.listener(Self::toggle_library))
 			.on_action(cx.listener(Self::toggle_now_playing))
+			.on_action(cx.listener(Self::toggle_now_playing_position))
 			.on_action(cx.listener(Self::toggle_visualizer))
 			.on_action(cx.listener(|this, _: &CommandPalette, window, cx| {
 				this.open_palette(Mode::Commands, window, cx)

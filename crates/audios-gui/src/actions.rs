@@ -21,6 +21,8 @@ actions!(
 		PreviousPlaylist,
 		ToggleLibrary,
 		ToggleNowPlaying,
+		/// Portrait windows: move the now-playing strip between the top and the bottom.
+		ToggleNowPlayingPosition,
 		/// Show or hide the visualizer band under the toolbar.
 		ToggleVisualizer,
 		CommandPalette,
@@ -122,6 +124,10 @@ pub fn palette_commands() -> Vec<(&'static str, Box<dyn gpui_kit::Action>)> {
 		("Remove Selected Tracks", Box::new(RemoveSelected)),
 		("Toggle Library Panel", Box::new(ToggleLibrary)),
 		("Toggle Now Playing Panel", Box::new(ToggleNowPlaying)),
+		(
+			"Move Now Playing Top / Bottom",
+			Box::new(ToggleNowPlayingPosition),
+		),
 		("Toggle Visualizer", Box::new(ToggleVisualizer)),
 		("Toggle Mute", Box::new(ToggleMute)),
 		("Rescan Library", Box::new(RescanLibrary)),
