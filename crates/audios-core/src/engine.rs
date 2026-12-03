@@ -19,6 +19,7 @@ use crate::error::{Error, Result};
 use crate::format::{StreamSpec, remap_channels};
 use crate::output::{self, DeviceCheck, Output, OutputFormat, Shared};
 use crate::resample::Resampler;
+use crate::scope::Scope;
 use crate::signal::SignalPath;
 
 /// Requests sent to the engine.
@@ -138,6 +139,8 @@ pub struct Player {
 	events: Receiver<Event>,
 	thread: Option<JoinHandle<()>>,
 	exclusive: Option<ExclusiveInfo>,
+	/// The audio being played, for visualizers.
+	scope: Arc<Scope>,
 }
 
 /// Details of an exclusive-mode session.
@@ -151,6 +154,10 @@ impl Player {
 	pub fn new(mut config: PlayerConfig) -> Result<Self> {
 		let (cmd_tx, cmd_rx) = crossbeam_channel::unbounded();
 		let (evt_tx, evt_rx) = crossbeam_channel::unbounded();
+		// `Arc` lets the engine thread (which writes the scope) and the UI (which reads it)
+		// share one scope; it is freed when both have let go of it.
+		let scope = Arc::new(Scope::new());
+		let engine_scope = scope.clone();
 
 		// Only work out which card is meant here; taking it from the sound server can block, so
 		// that happens on the engine thread.
@@ -203,7 +210,7 @@ impl Player {
 						return;
 					}
 				};
-				Engine::new(device, config, evt_tx).run(cmd_rx);
+				Engine::new(device, config, evt_tx, engine_scope).run(cmd_rx);
 			})
 			.map_err(|e| Error::Device(format!("failed to spawn engine thread: {e}")))?;
 		Ok(Self {
@@ -211,6 +218,7 @@ impl Player {
 			events: evt_rx,
 			thread: Some(thread),
 			exclusive,
+			scope,
 		})
 	}
 
@@ -225,6 +233,12 @@ impl Player {
 			.ok_or(Error::EngineGone)?
 			.send(cmd)
 			.map_err(|_| Error::EngineGone)
+	}
+
+	/// The most recent audio sent to the sound card, for visualizers. Stays valid across
+	/// tracks and output changes for the life of this player.
+	pub fn scope(&self) -> Arc<Scope> {
+		self.scope.clone()
 	}
 
 	pub fn events(&self) -> &Receiver<Event> {
@@ -310,10 +324,17 @@ struct Engine {
 }
 
 impl Engine {
-	fn new(device: cpal::Device, config: PlayerConfig, events: Sender<Event>) -> Self {
+	fn new(
+		device: cpal::Device,
+		config: PlayerConfig,
+		events: Sender<Event>,
+		scope: Arc<Scope>,
+	) -> Self {
+		let mut shared = Shared::new(config.volume);
+		shared.scope = scope;
 		Self {
 			device,
-			shared: Arc::new(Shared::new(config.volume)),
+			shared: Arc::new(shared),
 			config,
 			events,
 			queue: Vec::new(),

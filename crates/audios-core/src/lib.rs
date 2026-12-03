@@ -11,6 +11,7 @@ pub mod exclusive;
 pub mod format;
 pub mod output;
 pub mod resample;
+pub mod scope;
 pub mod signal;
 
 pub use decode::{Decoder, TrackInfo};
@@ -18,4 +19,5 @@ pub use engine::{Command, Event, ExclusiveInfo, Player, PlayerConfig, PlayingInd
 pub use error::{Error, Result};
 pub use format::StreamSpec;
 pub use output::{DeviceCheck, OutputFormat};
+pub use scope::Scope;
 pub use signal::SignalPath;

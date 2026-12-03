@@ -3,6 +3,7 @@
 //! ```text
 //!  menu bar    File  Playlist  Output  View                          _ □ ✕
 //!  toolbar     ⏮ ⏯ ⏹ ⏭  now playing                         🔊 ━━━━
+//!  visualizer  blur scope (optional, View → Visualizer)
 //!  library dock | playlist tabs + track table | now-playing dock
 //!  seek bar    0:47 ━━━━━━━━━●──────────────────────── 2:52
 //!  status bar  format · output path · playlist info · dock toggles
@@ -34,6 +35,7 @@ use crate::palette::{Mode, Palette, PaletteEvent};
 use crate::playlist_view::PlaylistView;
 use crate::settings_dialog;
 use crate::state::{AppState, SEEK_STEPS, Transport, seek_step};
+use crate::visualizer::VisualizerPanel;
 use audios_library::settings::Repeat;
 
 const SEEK_JUMP: Duration = Duration::from_secs(5);
@@ -135,6 +137,7 @@ pub struct Workspace {
 	menu_bar: Entity<MenuBar>,
 	library: Entity<LibraryPanel>,
 	now_playing: Entity<NowPlayingPanel>,
+	visualizer: Entity<VisualizerPanel>,
 	palette: Option<Entity<Palette>>,
 	seek: Entity<SliderState>,
 	/// While the seek slider is dragged: the previewed position.
@@ -156,6 +159,7 @@ impl Workspace {
 		let playlist = cx.new(|cx| PlaylistView::new(state.clone(), cx));
 		let library = cx.new(|cx| LibraryPanel::new(state.clone(), window, cx));
 		let now_playing = cx.new(|cx| NowPlayingPanel::new(state.clone(), cx));
+		let visualizer = cx.new(|cx| VisualizerPanel::new(state.clone(), cx));
 		let playlist_focus = playlist.focus_handle(cx);
 		let menu_bar = cx.new(|_| MenuBar::new(state.clone(), playlist_focus));
 
@@ -253,6 +257,7 @@ impl Workspace {
 			menu_bar,
 			library,
 			now_playing,
+			visualizer,
 			palette: None,
 			seek,
 			seek_preview: None,
@@ -665,6 +670,29 @@ impl Workspace {
 			)
 	}
 
+	/// The visualizer band under the toolbar, full width in every layout, if it is turned on.
+	/// Cached: it redraws itself each frame while music plays, not whenever the workspace does.
+	fn render_visualizer(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+		if !self.state.read(cx).settings.visualizer {
+			return None;
+		}
+		let theme = cx.theme();
+		Some(
+			div()
+				.w_full()
+				.h(px(layout::visualizer_height(self.layout)))
+				.flex_shrink_0()
+				.overflow_hidden()
+				.border_b_1()
+				.border_color(theme.sidebar_border)
+				.child(
+					self.visualizer
+						.clone()
+						.cached(StyleRefinement::default().size_full()),
+				),
+		)
+	}
+
 	/// Standard and ultrawide windows: library | playlist | now playing, side by side.
 	fn render_side_docks(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
 		let theme = cx.theme().clone();
@@ -900,6 +928,10 @@ impl Workspace {
 		});
 	}
 
+	fn toggle_visualizer(&mut self, _: &ToggleVisualizer, _: &mut Window, cx: &mut Context<Self>) {
+		self.update_state(cx, |s| s.settings.visualizer = !s.settings.visualizer);
+	}
+
 	fn seek_by(&mut self, forward: bool, cx: &mut Context<Self>) {
 		self.update_state(cx, |s| {
 			if s.now.is_none() {
@@ -1002,6 +1034,7 @@ impl Render for Workspace {
 			// Panels, palette, app
 			.on_action(cx.listener(Self::toggle_library))
 			.on_action(cx.listener(Self::toggle_now_playing))
+			.on_action(cx.listener(Self::toggle_visualizer))
 			.on_action(cx.listener(|this, _: &CommandPalette, window, cx| {
 				this.open_palette(Mode::Commands, window, cx)
 			}))
@@ -1037,6 +1070,7 @@ impl Render for Workspace {
 			.on_action(cx.listener(|_, _: &Placeholder, _, _| {}))
 			.child(self.render_menu_bar())
 			.child(self.render_toolbar(cx))
+			.children(self.render_visualizer(cx))
 			.child(panels)
 			.child(self.render_seek_bar(cx))
 			.child(self.render_status_bar(cx))

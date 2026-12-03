@@ -10,8 +10,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use audios_core::{
-	Command, Event, ExclusiveInfo, OutputFormat, Player, PlayingIndex, RepeatMode, SignalPath,
-	TrackInfo,
+	Command, Event, ExclusiveInfo, OutputFormat, Player, PlayingIndex, RepeatMode, Scope,
+	SignalPath, TrackInfo,
 };
 use audios_library::settings::Repeat;
 use audios_library::{Index, Playlist, ScanProgress, ScanStats, Session, Settings, Track};
@@ -136,6 +136,12 @@ impl AppState {
 			edits: 0,
 			duration_cache: Cell::new(None),
 		}
+	}
+
+	/// The audio the engine is playing, for the visualizer. `None` when there is no engine
+	/// (e.g. the audio device failed to open).
+	pub fn scope(&self) -> Option<Arc<Scope>> {
+		self.player.as_ref().map(Player::scope)
 	}
 
 	/// Install a (new) engine. Dropping the old one stops it and releases its device.

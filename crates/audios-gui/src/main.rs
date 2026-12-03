@@ -19,6 +19,7 @@ mod system_font;
 // Theme file metadata (`source`) is kept for a future theme picker.
 #[allow(dead_code)]
 mod theme;
+mod visualizer;
 mod workspace;
 
 use std::path::PathBuf;

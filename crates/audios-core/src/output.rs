@@ -10,6 +10,7 @@ use cpal::{FromSample, I24, SizedSample, StreamConfig};
 
 use crate::error::{Error, Result};
 use crate::format::StreamSpec;
+use crate::scope::Scope;
 
 /// A device and the configurations it supports.
 #[derive(Debug, Clone)]
@@ -324,6 +325,8 @@ pub struct Shared {
 	pub flush_done: AtomicU64,
 	/// Number of callbacks that ran out of samples part-way through a buffer.
 	pub underruns: AtomicU64,
+	/// The audio just played, for the visualizer. Shared with the UI through [`crate::Player::scope`].
+	pub scope: Arc<Scope>,
 }
 
 impl Shared {
@@ -490,6 +493,7 @@ pub(crate) fn fill_period<T>(
 			chunk.commit_all();
 		}
 		*flush_seen = flush;
+		shared.scope.clear();
 		shared.flush_done.store(flush, Ordering::Release);
 	}
 
@@ -499,6 +503,7 @@ pub(crate) fn fill_period<T>(
 	}
 
 	let want = data.len();
+	show_to_scope(consumer, &shared.scope, want, channels);
 	let n = read_into(consumer, data, channels, shared.volume());
 	if n < want {
 		data[n..].fill(silence);
@@ -511,6 +516,17 @@ pub(crate) fn fill_period<T>(
 	shared
 		.frames_played
 		.fetch_add((n / channels) as u64, Ordering::Relaxed);
+}
+
+/// Copy the frames about to be played (at most `want` samples) into the visualizer's scope.
+/// This only peeks: the chunk is dropped without `commit`, so the frames stay queued for
+/// [`read_into`], which plays them unchanged.
+fn show_to_scope(consumer: &mut rtrb::Consumer<f32>, scope: &Scope, want: usize, channels: usize) {
+	let n = (consumer.slots() / channels * channels).min(want);
+	if let Ok(chunk) = consumer.read_chunk(n) {
+		let (first, second) = chunk.as_slices();
+		scope.push(first.iter().chain(second).copied(), channels);
+	}
 }
 
 /// Move as many whole frames as fit from the ring buffer into the device buffer `data`,
@@ -702,6 +718,28 @@ mod tests {
 		assert_eq!(data, [0; 4]);
 		assert_eq!(shared.flush_done.load(Ordering::Acquire), 1);
 		assert_eq!(shared.frames_played.load(Ordering::Relaxed), 3);
+	}
+
+	/// Played frames reach the visualizer's scope (as mono), and a flush clears it.
+	#[test]
+	fn fill_period_feeds_the_scope() {
+		let (mut producer, mut consumer) = rtrb::RingBuffer::<f32>::new(16);
+		let shared = Shared::new(1.0);
+		let mut flush_seen = 0u64;
+		for v in [0.5, 0.25, -0.5, -0.25] {
+			producer.push(v).expect("room");
+		}
+		let mut data = [0.0f32; 4];
+		fill_period(&mut consumer, &shared, &mut flush_seen, &mut data, 2);
+		assert_eq!(data, [0.5, 0.25, -0.5, -0.25], "playback is unchanged");
+		let mut seen = [0.0; 2];
+		shared.scope.snapshot(&mut seen);
+		assert_eq!(seen, [0.375, -0.375]);
+
+		shared.flush_requested.store(1, Ordering::Release);
+		fill_period(&mut consumer, &shared, &mut flush_seen, &mut data, 2);
+		shared.scope.snapshot(&mut seen);
+		assert_eq!(seen, [0.0, 0.0]);
 	}
 
 	#[test]

@@ -264,6 +264,7 @@ fn view_menu(menu: PopupMenu, state: &Entity<AppState>, cx: &App) -> PopupMenu {
 		s.right_dock.visible,
 		Box::new(ToggleNowPlaying),
 	)
+	.menu_with_check("Visualizer", s.visualizer, Box::new(ToggleVisualizer))
 	.separator()
 	.menu_with_check("Shuffle", s.shuffle, Box::new(ToggleShuffle))
 	.menu(repeat_label(s.repeat), Box::new(CycleRepeat))

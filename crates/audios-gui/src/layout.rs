@@ -8,6 +8,11 @@
 pub const DOCK_MIN: f32 = 180.0;
 /// Height of the now-playing strip shown above the playlist in portrait windows (pixels).
 pub const PORTRAIT_STRIP_HEIGHT: f32 = 180.0;
+/// Height of the visualizer band under the toolbar in normal and ultrawide windows (pixels).
+pub const VISUALIZER_HEIGHT: f32 = 140.0;
+/// Height of the visualizer band in portrait windows, which have less height to spare
+/// alongside the now-playing strip (pixels).
+pub const PORTRAIT_VISUALIZER_HEIGHT: f32 = 110.0;
 /// Width the playlist always keeps when docks are dragged wider (pixels).
 pub const PLAYLIST_MIN_WIDTH: f32 = 400.0;
 
@@ -63,6 +68,14 @@ pub fn dock_max(class: LayoutClass, window_width: f32) -> f32 {
 	};
 	let room = (window_width - PLAYLIST_MIN_WIDTH) / 2.0;
 	class_max.min(room).max(DOCK_MIN)
+}
+
+/// Height of the visualizer band in this layout.
+pub fn visualizer_height(class: LayoutClass) -> f32 {
+	match class {
+		LayoutClass::Portrait => PORTRAIT_VISUALIZER_HEIGHT,
+		LayoutClass::Standard | LayoutClass::Ultrawide => VISUALIZER_HEIGHT,
+	}
 }
 
 /// Side length of the square album cover in a now-playing dock of this width.
@@ -126,6 +139,16 @@ mod tests {
 		assert_eq!(dock_max(LayoutClass::Standard, 1200.0), 400.0);
 		// Tiny windows still allow the minimum dock width.
 		assert_eq!(dock_max(LayoutClass::Standard, 500.0), DOCK_MIN);
+	}
+
+	#[test]
+	fn visualizer_is_shorter_in_portrait() {
+		assert_eq!(visualizer_height(LayoutClass::Standard), VISUALIZER_HEIGHT);
+		assert_eq!(visualizer_height(LayoutClass::Ultrawide), VISUALIZER_HEIGHT);
+		assert_eq!(
+			visualizer_height(LayoutClass::Portrait),
+			PORTRAIT_VISUALIZER_HEIGHT
+		);
 	}
 
 	#[test]
