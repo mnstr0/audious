@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use crate::ui::input::{Escape, Input, InputEvent, InputState, MoveDown, MoveUp};
+use crate::ui::text_input::{Escape, Input, InputEvent, InputState, MoveDown, MoveUp};
 use crate::ui::{ActiveTheme, h_flex, v_flex};
 use audios_library::{Index, Searcher};
 use gpui::{
@@ -108,7 +108,6 @@ impl Palette {
 				cx.notify();
 			}
 			InputEvent::PressEnter { secondary, .. } => this.confirm(*secondary, cx),
-			_ => {}
 		})
 		.detach();
 		input.update(cx, |i, cx| i.focus(window, cx));

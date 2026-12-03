@@ -11,9 +11,9 @@ use std::sync::Arc;
 
 use crate::ui::IconName;
 use crate::ui::button::{Button, ButtonCustomVariant};
-use crate::ui::input::{Input, InputEvent, InputState};
 use crate::ui::menu::{PopupMenu, PopupMenuItem};
-use crate::ui::{ActiveTheme, Sizable, h_flex, v_flex};
+use crate::ui::text_input::{Input, InputEvent, InputState};
+use crate::ui::{ActiveTheme, h_flex, v_flex};
 use audios_library::{AlbumNode, ArtistNode, Index, ScanPhase, ScanProgress};
 use gpui::{
 	Anchor, App, AppContext, ClickEvent, Context, Entity, FontWeight, InteractiveElement,

@@ -16,6 +16,8 @@ pub mod notification;
 pub mod overlay;
 pub mod slider;
 mod tabs;
+mod text_edit;
+pub mod text_input;
 mod theme;
 mod title_bar;
 pub mod tooltip;
@@ -32,6 +34,7 @@ pub(crate) fn focus(handle: &gpui::FocusHandle, window: &mut gpui::Window, cx: &
 pub fn init(cx: &mut gpui::App) {
 	overlay::init(cx);
 	menu::init(cx);
+	text_input::init(cx);
 }
 
 // Our own widgets.
@@ -43,7 +46,5 @@ pub use theme::{ActiveTheme, Theme};
 pub use title_bar::TitleBar;
 pub use tooltip::Tooltip;
 
-// Widgets still borrowed from gpui-kit, to be replaced step by step.
-// `Sizable` (`.small()`) stays until Input is ours, because it is gpui-kit's Input that
-// implements it.
-pub use gpui::component::{Sizable, input, setting};
+// Still borrowed from gpui-kit: the Settings form, to be replaced next.
+pub use gpui::component::setting;
