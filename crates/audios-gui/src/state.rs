@@ -81,6 +81,9 @@ pub struct AppState {
 	/// What was last written to disk (settings without the resume point, and playlists), so
 	/// autosave only writes when something changed.
 	last_saved: Option<(Settings, Session)>,
+	/// The library at the last save. Playlist files include track titles from the library, so
+	/// if it changed since, every playlist file is written again.
+	saved_library: Option<Arc<Index>>,
 	/// Bumped whenever playlist contents, playlist names or the library change; tells caches
 	/// to recompute.
 	edits: u64,
@@ -90,6 +93,20 @@ pub struct AppState {
 }
 
 const MAX_ERRORS: usize = 20;
+
+/// Seek slider resolution: the slider works on `0..SEEK_STEPS` of the track.
+pub const SEEK_STEPS: f32 = 1000.0;
+
+/// Which of the `SEEK_STEPS` slider steps `position` falls on (0 if the length is unknown).
+pub fn seek_step(position: Duration, duration: Option<Duration>) -> u32 {
+	match duration {
+		Some(d) if !d.is_zero() => {
+			let fraction = (position.as_secs_f32() / d.as_secs_f32()).min(1.0);
+			(fraction * SEEK_STEPS) as u32
+		}
+		_ => 0,
+	}
+}
 
 impl AppState {
 	pub fn new(settings: Settings, session: Session, theme_name: String) -> Self {
@@ -115,6 +132,7 @@ impl AppState {
 			theme_name,
 			player: None,
 			last_saved: None,
+			saved_library: None,
 			edits: 0,
 			duration_cache: Cell::new(None),
 		}
@@ -133,14 +151,16 @@ impl AppState {
 		}
 	}
 
-	pub fn set_library(&mut self, index: Index) {
+	/// Install a new library index. It arrives as an `Arc` (a shared pointer), so the same index
+	/// can be shared with the library panel without copying it.
+	pub fn set_library(&mut self, index: Arc<Index>) {
 		self.track_lookup = index
 			.tracks
 			.iter()
 			.enumerate()
 			.map(|(i, t)| (t.path.clone(), i))
 			.collect();
-		self.library = Arc::new(index);
+		self.library = index;
 		self.edits += 1;
 	}
 
@@ -216,8 +236,13 @@ impl AppState {
 		}
 	}
 
-	/// Fold an engine event into the state.
-	pub fn apply_event(&mut self, event: Event) {
+	/// Fold an engine event into the state. Returns whether anything visible changed, so the
+	/// caller only redraws the window when needed.
+	///
+	/// Position updates arrive ten times a second, but the time display only changes once a
+	/// second and the seek slider only when it reaches its next step. Skipping the other updates
+	/// saves the GPU drawing frames that look identical.
+	pub fn apply_event(&mut self, event: Event) -> bool {
 		match event {
 			Event::TrackStarted {
 				index,
@@ -247,9 +272,11 @@ impl AppState {
 				duration,
 				underruns,
 			} => {
+				let before = self.position_display();
 				self.position = position;
 				self.duration = duration.or(self.duration);
 				self.underruns = underruns;
+				return self.position_display() != before;
 			}
 			Event::Paused(paused) => {
 				self.transport = if paused {
@@ -269,6 +296,18 @@ impl AppState {
 				None => self.push_error(message),
 			},
 		}
+		true
+	}
+
+	/// What the window shows about the playback position: the elapsed whole seconds, the seek
+	/// slider step, the track length and the underrun count.
+	fn position_display(&self) -> (u64, u32, Option<Duration>, u64) {
+		(
+			self.position.as_secs(),
+			seek_step(self.position, self.duration),
+			self.duration,
+			self.underruns,
+		)
 	}
 
 	// ----- Playback -----
@@ -374,10 +413,10 @@ impl AppState {
 		self.queue.get(self.now.as_ref()?.index).copied()
 	}
 
-	/// Append files (folders are expanded) to the current playlist, creating one if needed.
-	/// Returns how many tracks were added.
-	pub fn add_files(&mut self, paths: &[PathBuf]) -> usize {
-		let files = audios_library::collect_audio_files(paths);
+	/// Append audio files to the current playlist, creating one if needed. Returns how many
+	/// tracks were added. Folders must already be expanded into files (see
+	/// `audios_library::collect_audio_files`), which the caller does off the UI thread.
+	pub fn add_collected(&mut self, files: Vec<PathBuf>) -> usize {
 		if files.is_empty() {
 			return 0;
 		}
@@ -677,12 +716,24 @@ impl AppState {
 		if let Err(e) = self.settings.save(&audios_library::paths::settings_file()) {
 			log::warn!("saving settings: {e}");
 		}
+		// Only playlists that changed since the last save are written, unless the library (and
+		// so the titles in the files) changed too.
+		let library_same = self
+			.saved_library
+			.as_ref()
+			.is_some_and(|l| Arc::ptr_eq(l, &self.library));
+		let unchanged_since = self
+			.last_saved
+			.as_ref()
+			.filter(|_| library_same)
+			.map(|(_, session)| session);
 		let info = |path: &Path| self.track(path);
-		if let Err(e) = audios_library::PlaylistStore::default_location().save(&self.session, info)
-		{
+		let store = audios_library::PlaylistStore::default_location();
+		if let Err(e) = store.save(&self.session, unchanged_since, info) {
 			log::warn!("saving playlists: {e}");
 		}
 		self.last_saved = Some(self.snapshot());
+		self.saved_library = Some(self.library.clone());
 	}
 
 	fn resume_point(&self) -> Option<audios_library::settings::Resume> {
@@ -883,6 +934,45 @@ mod tests {
 		audios_core::output::SampleFormat::I32
 	}
 
+	/// Position ticks only count as visible when the time display, the seek slider step, the
+	/// length or the underrun count changes.
+	#[test]
+	fn position_ticks_redraw_only_when_something_visible_changes() {
+		let mut s = AppState::new(Settings::default(), Session::default(), "x".into());
+		let tick = |ms: u64, underruns: u64| Event::Position {
+			position: Duration::from_millis(ms),
+			duration: Some(Duration::from_secs(1000)),
+			underruns,
+		};
+		// First tick: the length becomes known.
+		assert!(s.apply_event(tick(0, 0)));
+		// 1000 s track: one slider step is one second, so ticks within a second change nothing.
+		assert!(!s.apply_event(tick(100, 0)));
+		assert!(!s.apply_event(tick(900, 0)));
+		// The displayed second (and the slider step) moves.
+		assert!(s.apply_event(tick(1_000, 0)));
+		// An underrun shows in the status bar.
+		assert!(s.apply_event(tick(1_100, 1)));
+		assert!(!s.apply_event(tick(1_200, 1)));
+		// The state still keeps the exact position (for resuming and MPRIS).
+		assert_eq!(s.position, Duration::from_millis(1_200));
+		// Non-position events always count.
+		assert!(s.apply_event(Event::Paused(true)));
+	}
+
+	#[test]
+	fn seek_step_follows_position() {
+		let d = Some(Duration::from_secs(200));
+		assert_eq!(seek_step(Duration::ZERO, d), 0);
+		assert_eq!(seek_step(Duration::from_secs(100), d), 500);
+		assert_eq!(
+			seek_step(Duration::from_secs(300), d),
+			1000,
+			"clamped at the end"
+		);
+		assert_eq!(seek_step(Duration::from_secs(5), None), 0, "unknown length");
+	}
+
 	#[test]
 	fn events_drive_transport_and_now_playing() {
 		let mut s = AppState::new(Settings::default(), Session::default(), "Dracula".into());
@@ -1070,7 +1160,10 @@ mod tests {
 			bitrate_kbps: None,
 		};
 		let mut s = AppState::new(Settings::default(), Session::default(), "x".into());
-		s.set_library(Index::new(vec![], vec![track("/a", 10), track("/b", 20)]));
+		s.set_library(Arc::new(Index::new(
+			vec![],
+			vec![track("/a", 10), track("/b", 20)],
+		)));
 		let p = s.new_playlist("A", vec!["/a".into(), "/unknown".into()]);
 		assert_eq!(s.playlist_duration(p), Duration::from_secs(10));
 		// Asking again uses the cache and gives the same answer.

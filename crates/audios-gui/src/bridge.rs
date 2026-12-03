@@ -5,6 +5,7 @@
 //! on the UI thread, updating [`AppState`] and re-rendering.
 
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
@@ -74,8 +75,10 @@ pub fn start_player(state: &Entity<AppState>, cx: &mut App) {
 	cx.spawn(async move |cx| {
 		while let Some(event) = rx.next().await {
 			let alive = state.update(cx, |s, cx| {
-				s.apply_event(event);
-				cx.notify();
+				// Redraw only if something visible changed (most position ticks change nothing).
+				if s.apply_event(event) {
+					cx.notify();
+				}
 			});
 			if alive.is_err() {
 				break;
@@ -89,7 +92,9 @@ pub fn start_player(state: &Entity<AppState>, cx: &mut App) {
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(200);
 
 enum LibraryMsg {
-	Cached(Index),
+	/// The library loaded from the cache file. Shared (`Arc`), because the scan keeps reading
+	/// it while the UI shows it.
+	Cached(Arc<Index>),
 	Progress(ScanProgress),
 	Done(Index, ScanStats),
 	Failed(String),
@@ -114,6 +119,7 @@ pub fn start_library(state: &Entity<AppState>, cx: &mut App) {
 		} else {
 			Index::default()
 		};
+		let previous = Arc::new(previous);
 		let _ = tx.unbounded_send(LibraryMsg::Cached(previous.clone()));
 
 		let cancel = AtomicBool::new(false);
@@ -153,7 +159,7 @@ pub fn start_library(state: &Entity<AppState>, cx: &mut App) {
 						for (path, err) in &stats.failed {
 							log::warn!("unreadable: {}: {err}", path.display());
 						}
-						s.set_library(index);
+						s.set_library(Arc::new(index));
 						s.scan = None;
 						s.last_scan = Some(stats);
 					}

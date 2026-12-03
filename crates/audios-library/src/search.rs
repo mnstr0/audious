@@ -74,14 +74,22 @@ impl Searcher {
 			})
 			.collect();
 		// Higher score first; ties go to the shorter (more specific) text.
-		hits.sort_by(|a, b| {
-			b.score.cmp(&a.score).then_with(|| {
-				self.haystacks[a.track]
-					.len()
-					.cmp(&self.haystacks[b.track].len())
-			})
-		});
-		hits.truncate(limit);
+		let haystacks = &self.haystacks;
+		let order = |a: &SearchHit, b: &SearchHit| {
+			b.score
+				.cmp(&a.score)
+				.then_with(|| haystacks[a.track].len().cmp(&haystacks[b.track].len()))
+		};
+		// Only the best `limit` hits are shown, so there's no need to sort all of them: first move
+		// the best `limit` to the front (fast, no full sort), drop the rest, then sort just those.
+		if limit < hits.len() {
+			if limit == 0 {
+				return Vec::new();
+			}
+			hits.select_nth_unstable_by(limit - 1, order);
+			hits.truncate(limit);
+		}
+		hits.sort_by(order);
 		// Highlight positions only for the results that will be shown.
 		for hit in &mut hits {
 			let h = &self.haystacks[hit.track];
@@ -177,6 +185,20 @@ mod tests {
 		let hay: Vec<char> = s.haystack(hits[0].track).chars().collect();
 		let matched: String = hits[0].indices.iter().map(|&i| hay[i as usize]).collect();
 		assert_eq!(matched.to_lowercase(), "n95");
+	}
+
+	/// Keeping only the best few must give the same results, in the same order, as ranking
+	/// everything and taking the first few.
+	#[test]
+	fn limited_results_match_the_top_of_the_full_ranking() {
+		let index = index();
+		let mut s = Searcher::new(&index);
+		let all = s.search("e", usize::MAX);
+		for limit in 0..=all.len() {
+			let top: Vec<usize> = s.search("e", limit).iter().map(|h| h.track).collect();
+			let expected: Vec<usize> = all.iter().take(limit).map(|h| h.track).collect();
+			assert_eq!(top, expected, "limit {limit}");
+		}
 	}
 
 	#[test]

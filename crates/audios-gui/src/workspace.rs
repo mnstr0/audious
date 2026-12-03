@@ -32,11 +32,9 @@ use crate::now_playing::{NowPlayingPanel, PanelShape, audio_tooltip};
 use crate::palette::{Mode, Palette, PaletteEvent};
 use crate::playlist_view::PlaylistView;
 use crate::settings_dialog;
-use crate::state::{AppState, Transport};
+use crate::state::{AppState, SEEK_STEPS, Transport, seek_step};
 use audios_library::settings::Repeat;
 
-/// Seek slider resolution (the slider works on 0..SEEK_STEPS of the track).
-const SEEK_STEPS: f32 = 1000.0;
 const SEEK_JUMP: Duration = Duration::from_secs(5);
 const VOLUME_STEP: f32 = 0.05;
 
@@ -78,6 +76,12 @@ fn cached_library(library: &Entity<LibraryPanel>) -> impl IntoElement {
 	library
 		.clone()
 		.cached(StyleRefinement::default().flex_1().min_h_0().w_full())
+}
+
+/// The now-playing panel, cached so it is only redrawn when it changes itself (not on every
+/// playback position tick that redraws the seek bar).
+fn cached_now_playing(panel: &Entity<NowPlayingPanel>) -> impl IntoElement {
+	panel.clone().cached(StyleRefinement::default().size_full())
 }
 
 /// A thin draggable strip on a dock's inner edge.
@@ -190,11 +194,7 @@ impl Workspace {
 			let s = state.read(cx);
 			let (position, duration, volume) = (s.position, s.duration, s.settings.volume * 100.0);
 			if this.seek_preview.is_none() {
-				let fraction = match duration {
-					Some(d) if !d.is_zero() => (position.as_secs_f32() / d.as_secs_f32()).min(1.0),
-					_ => 0.0,
-				};
-				let value = fraction * SEEK_STEPS;
+				let value = seek_step(position, duration) as f32;
 				this.seek
 					.update(cx, |slider, cx| slider.set_value(value, window, cx));
 			}
@@ -485,7 +485,8 @@ impl Workspace {
 				t.push_str(&format!(" · exclusive: {}", x.card));
 			}
 			let ok = n.path.is_unaltered();
-			let details = format::audio_details(n, s.exclusive.as_ref(), s.settings.volume);
+			// Inputs for the hover tooltip; its rows are only built when it opens.
+			let details = (n.clone(), s.exclusive.clone(), s.settings.volume);
 			(t, if ok { theme.success } else { theme.warning }, details)
 		});
 		let playlist_info = s.session.playlists.get(s.session.active).map(|p| {
@@ -536,7 +537,9 @@ impl Workspace {
 						.child(text)
 						// Hover for every audio detail (codec, rates, device, buffer, ...).
 						.tooltip(move |window, cx| {
-							audio_tooltip(details.clone()).build(window, cx)
+							let (now, exclusive, volume) = &details;
+							let rows = format::audio_details(now, exclusive.as_ref(), *volume);
+							audio_tooltip(rows).build(window, cx)
 						}),
 				)
 			})
@@ -664,7 +667,7 @@ impl Workspace {
 						.w(px(right_width))
 						.border_l_1()
 						.border_color(theme.sidebar_border)
-						.child(self.now_playing.clone()),
+						.child(cached_now_playing(&self.now_playing)),
 				)
 			})
 			.into_any_element()
@@ -694,7 +697,7 @@ impl Workspace {
 						.bg(theme.sidebar)
 						.border_b_1()
 						.border_color(theme.sidebar_border)
-						.child(self.now_playing.clone()),
+						.child(cached_now_playing(&self.now_playing)),
 				)
 			})
 			.when(self.portrait_library_open, |d| {
@@ -768,17 +771,29 @@ impl Workspace {
 		window: &mut Window,
 		cx: &mut Context<Self>,
 	) {
-		let added = self.state.update(cx, |s, cx| {
-			let n = s.add_files(paths);
-			cx.notify();
-			n
-		});
-		let note = match added {
-			0 => Notification::warning("No playable audio files found"),
-			1 => Notification::info("Added 1 track"),
-			n => Notification::info(format!("Added {n} tracks")),
-		};
-		window.push_notification(note, cx);
+		// Searching folders for audio files reads the disk (maybe a slow network share), so do
+		// it on a background thread and add the tracks when it's done.
+		let paths = paths.to_vec();
+		let collect = cx
+			.background_executor()
+			.spawn(async move { audios_library::collect_audio_files(&paths) });
+		cx.spawn_in(window, async move |this, cx| {
+			let files = collect.await;
+			let _ = this.update_in(cx, |this, window, cx| {
+				let added = this.state.update(cx, |s, cx| {
+					let n = s.add_collected(files);
+					cx.notify();
+					n
+				});
+				let note = match added {
+					0 => Notification::warning("No playable audio files found"),
+					1 => Notification::info("Added 1 track"),
+					n => Notification::info(format!("Added {n} tracks")),
+				};
+				window.push_notification(note, cx);
+			});
+		})
+		.detach();
 	}
 
 	/// Switch between shared (PipeWire) and exclusive output. The first time, ask which card.

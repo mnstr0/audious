@@ -300,6 +300,9 @@ struct Engine {
 	pending_off: usize,
 	stage: Vec<f32>,
 	frames_pushed: u64,
+	/// True when the last `fill` stopped because the ring buffer was full. The engine can then
+	/// wait a little longer before topping it up again (fewer wake-ups while paused or playing).
+	ring_full: bool,
 	boundaries: VecDeque<Boundary>,
 	audible: Option<Audible>,
 	next_id: u64,
@@ -324,6 +327,7 @@ impl Engine {
 			pending_off: 0,
 			stage: Vec::new(),
 			frames_pushed: 0,
+			ring_full: false,
 			boundaries: VecDeque::new(),
 			audible: None,
 			next_id: 0,
@@ -333,8 +337,7 @@ impl Engine {
 
 	fn run(mut self, commands: Receiver<Command>) {
 		loop {
-			let active = self.sink.is_some();
-			let timeout = Duration::from_millis(if active { 5 } else { 200 });
+			let timeout = self.wait_time();
 			match commands.recv_timeout(timeout) {
 				Ok(cmd) => {
 					self.handle(cmd);
@@ -348,6 +351,21 @@ impl Engine {
 			self.pump();
 			self.tick();
 		}
+	}
+
+	/// How long to wait for a command before doing housekeeping again. Commands always wake the
+	/// engine at once; this only paces refilling the ring buffer.
+	fn wait_time(&self) -> Duration {
+		let ms = if self.sink.is_none() {
+			200 // nothing playing
+		} else if self.ring_full {
+			// Buffer full (or paused). Waiting at most a quarter of the buffer length leaves plenty
+			// of audio queued, so the output never runs dry.
+			20.min(self.config.buffer_ms.max(50) as u64 / 4)
+		} else {
+			5 // buffer has room: keep decoding
+		};
+		Duration::from_millis(ms)
 	}
 
 	fn emit(&self, event: Event) {
@@ -981,6 +999,7 @@ impl Engine {
 	}
 
 	fn fill(&mut self) {
+		self.ring_full = false;
 		loop {
 			let Some(sink) = self.sink.as_mut() else {
 				return;
@@ -994,7 +1013,8 @@ impl Engine {
 				self.pending_off += pushed.len();
 				self.frames_pushed += (pushed.len() / ch) as u64;
 				if !rest.is_empty() {
-					return; // ring full
+					self.ring_full = true;
+					return;
 				}
 			}
 			self.pending.clear();

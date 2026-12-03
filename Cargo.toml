@@ -35,3 +35,8 @@ thiserror = "2"
 anyhow = "1"
 log = "0.4"
 env_logger = "0.11"
+
+# Optimise dependencies (decoder, resampler, GPUI) even in debug builds, so `cargo run` plays and
+# draws smoothly. Our own crates stay unoptimised, so stepping through them in lldb still works.
+[profile.dev.package."*"]
+opt-level = 2

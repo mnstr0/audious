@@ -1,6 +1,7 @@
 //! Right dock: album art, track details and the technical signal path.
 
-use std::path::PathBuf;
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use gpui_kit::assets::IconName;
@@ -8,9 +9,13 @@ use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme, h_flex, v_flex};
 use gpui_kit::{
 	App, Context, Entity, FontWeight, Image, ImageFormat, ImageSource, InteractiveElement,
-	IntoElement, ObjectFit, ParentElement, Render, SharedString, StatefulInteractiveElement,
-	Styled, StyledImage, Window, div, img, prelude::FluentBuilder, px,
+	IntoElement, ObjectFit, ParentElement, Render, RenderImage, SharedString,
+	StatefulInteractiveElement, Styled, StyledImage, SvgRenderer, Window, div, img,
+	prelude::FluentBuilder, px,
 };
+
+use audios_core::SignalPath;
+use audios_core::output::SampleFormat;
 
 use crate::format;
 use crate::layout;
@@ -28,19 +33,69 @@ pub enum PanelShape {
 pub struct NowPlayingPanel {
 	state: Entity<AppState>,
 	shape: PanelShape,
-	/// Cover for this path (`None` image = the track has no art).
-	art: Option<(PathBuf, Option<Arc<Image>>)>,
+	/// Cover for this path (`None` = the track has no art).
+	art: Option<(PathBuf, Option<Cover>)>,
 	loading: Option<PathBuf>,
+	/// What the panel last drew from the app state; used to skip redraws when only the playback
+	/// position changed (about ten times a second while playing).
+	drawn: NowDrawn,
+}
+
+/// A decoded cover, ready for the GPU.
+///
+/// We decode covers ourselves instead of handing GPUI the file bytes (`ImageSource::Image`),
+/// because GPUI keeps every image decoded that way, in memory and on the graphics card, until
+/// the app quits. Owning the decoded image lets us free the old cover when the track changes.
+#[derive(Clone)]
+struct Cover {
+	/// Hash of the image file's bytes. Tracks of one album usually share a cover; the same hash
+	/// means it can be reused instead of decoded and uploaded again.
+	hash: u64,
+	image: Arc<RenderImage>,
+}
+
+/// The parts of the app state this panel shows. If none of these changed, it doesn't need to
+/// redraw.
+#[derive(Debug, Clone, PartialEq)]
+struct NowDrawn {
+	track: Option<PathBuf>,
+	signal: Option<SignalPath>,
+	/// Output rate and sample format (they can change when the output device changes).
+	output: Option<(u32, SampleFormat)>,
+	/// The volume's bits, so it can be compared exactly (it decides the "Note" row and details).
+	volume_bits: u32,
+	exclusive: bool,
+	/// Library and playlist edits (track labels and year come from the library).
+	edits: u64,
+}
+
+impl NowDrawn {
+	fn of(s: &AppState) -> Self {
+		let now = s.now.as_ref();
+		Self {
+			track: now.map(|n| n.info.path.clone()),
+			signal: now.map(|n| n.path),
+			output: now.map(|n| (n.output.sample_rate, n.output.sample_format)),
+			volume_bits: s.settings.volume.to_bits(),
+			exclusive: s.exclusive.is_some(),
+			edits: s.edits(),
+		}
+	}
 }
 
 impl NowPlayingPanel {
 	pub fn new(state: Entity<AppState>, cx: &mut Context<Self>) -> Self {
-		cx.observe(&state, |this, _, cx| {
+		cx.observe(&state, |this, state, cx| {
 			this.load_art(cx);
-			cx.notify();
+			let drawn = NowDrawn::of(state.read(cx));
+			if drawn != this.drawn {
+				this.drawn = drawn;
+				cx.notify();
+			}
 		})
 		.detach();
 		Self {
+			drawn: NowDrawn::of(state.read(cx)),
 			state,
 			shape: PanelShape::Column { cover: 260.0 },
 			art: None,
@@ -73,29 +128,58 @@ impl NowPlayingPanel {
 		}
 		self.loading = Some(path.clone());
 		let task_path = path.clone();
-		let load = cx.background_executor().spawn(async move {
-			audios_library::cover_art(&task_path).map(|art| {
-				let format = match art.mime.as_deref() {
-					Some("image/png") => ImageFormat::Png,
-					Some("image/webp") => ImageFormat::Webp,
-					Some("image/gif") => ImageFormat::Gif,
-					Some("image/bmp") => ImageFormat::Bmp,
-					_ => ImageFormat::Jpeg,
-				};
-				Arc::new(Image::from_bytes(format, art.data))
-			})
-		});
+		let previous = self.art.as_ref().and_then(|(_, cover)| cover.clone());
+		let renderer = cx.svg_renderer();
+		let load = cx
+			.background_executor()
+			.spawn(async move { load_cover(&task_path, previous, renderer) });
 		cx.spawn(async move |this, cx| {
-			let image = load.await;
+			let cover = load.await;
 			let _ = this.update(cx, |this, cx| {
-				if this.loading.as_ref() == Some(&path) {
-					this.loading = None;
-					this.art = Some((path, image));
-					cx.notify();
+				if this.loading.as_ref() != Some(&path) {
+					return; // another track started meanwhile; its own load takes over
 				}
+				this.loading = None;
+				let old = this.art.replace((path, cover.clone())).and_then(|(_, c)| c);
+				// Free the old cover's texture on the graphics card, unless it is the same image
+				// (same album).
+				if let Some(old) = old
+					&& !cover
+						.as_ref()
+						.is_some_and(|new| Arc::ptr_eq(&new.image, &old.image))
+				{
+					cx.drop_image(old.image, None);
+				}
+				cx.notify();
 			});
 		})
 		.detach();
+	}
+}
+
+/// Read and decode the cover of the track at `path`. Runs on a background thread. Returns
+/// `previous` again if the track has the same cover image (as tracks of one album usually do).
+fn load_cover(path: &Path, previous: Option<Cover>, renderer: SvgRenderer) -> Option<Cover> {
+	let art = audios_library::cover_art(path)?;
+	let mut hasher = DefaultHasher::new();
+	art.data.hash(&mut hasher);
+	let hash = hasher.finish();
+	if let Some(previous) = previous.filter(|p| p.hash == hash) {
+		return Some(previous);
+	}
+	let format = match art.mime.as_deref() {
+		Some("image/png") => ImageFormat::Png,
+		Some("image/webp") => ImageFormat::Webp,
+		Some("image/gif") => ImageFormat::Gif,
+		Some("image/bmp") => ImageFormat::Bmp,
+		_ => ImageFormat::Jpeg,
+	};
+	match Image::from_bytes(format, art.data).to_image_data(renderer) {
+		Ok(image) => Some(Cover { hash, image }),
+		Err(e) => {
+			log::warn!("cover art for {}: {e}", path.display());
+			None
+		}
 	}
 }
 
@@ -159,11 +243,14 @@ impl Render for NowPlayingPanel {
 		let title = labels.title.unwrap_or_default();
 		let (artist, album) = (labels.artist, labels.album);
 
+		// While the new track's cover is still loading, keep showing the previous one rather than
+		// flashing the placeholder (tracks of one album usually have the same cover anyway).
+		let still_loading = self.loading.as_ref() == Some(&info.path);
 		let art = self
 			.art
 			.as_ref()
-			.filter(|(p, _)| *p == info.path)
-			.and_then(|(_, a)| a.clone());
+			.filter(|(p, _)| *p == info.path || still_loading)
+			.and_then(|(_, cover)| cover.as_ref().map(|c| c.image.clone()));
 		let cover_side = match self.shape {
 			PanelShape::Column { cover } => cover,
 			// The strip's height minus its vertical padding (`py_3`).
@@ -181,7 +268,7 @@ impl Render for NowPlayingPanel {
 			.bg(theme.muted)
 			.map(|d| match art {
 				Some(image) => d.child(
-					img(ImageSource::Image(image))
+					img(ImageSource::Render(image))
 						.size_full()
 						.object_fit(ObjectFit::Contain),
 				),
@@ -231,7 +318,10 @@ impl Render for NowPlayingPanel {
 
 		// The green (bit-perfect / lossless) or orange (altered) signal-path line; hovering it
 		// shows every audio detail.
-		let audio_info = format::audio_details(now, s.exclusive.as_ref(), s.settings.volume);
+		// The tooltip rows are only built when the tooltip opens, not on every redraw.
+		let tooltip_now = now.clone();
+		let tooltip_exclusive = s.exclusive.clone();
+		let tooltip_volume = s.settings.volume;
 		let path_row = h_flex()
 			.gap_2()
 			.text_xs()
@@ -249,7 +339,14 @@ impl Render for NowPlayingPanel {
 					.truncate()
 					.text_color(path_color)
 					.child(format!("● {}", now.path))
-					.tooltip(move |window, cx| audio_tooltip(audio_info.clone()).build(window, cx)),
+					.tooltip(move |window, cx| {
+						let rows = format::audio_details(
+							&tooltip_now,
+							tooltip_exclusive.as_ref(),
+							tooltip_volume,
+						);
+						audio_tooltip(rows).build(window, cx)
+					}),
 			);
 		let stream_rows = v_flex()
 			.gap_1()

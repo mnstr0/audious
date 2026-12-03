@@ -179,22 +179,35 @@ impl PlaylistStore {
 	/// Save the session, writing one M3U8 per playlist. Playlist files from the previous
 	/// session that are no longer used are deleted (only files this store created).
 	/// `info` looks up library details for a path (see [`Playlist::to_m3u8`]).
+	///
+	/// `unchanged_since` is the session as it was last saved, if the library details haven't
+	/// changed since then. Playlists identical to their saved version are not written again, so
+	/// an autosave after (say) a volume change touches no playlist files. Pass `None` to write
+	/// everything.
 	pub fn save<'t>(
 		&self,
 		session: &Session,
+		unchanged_since: Option<&Session>,
 		info: impl Fn(&Path) -> Option<&'t Track>,
 	) -> Result<()> {
 		let session_path = self.dir.join(SESSION_FILE);
-		let previous: Vec<String> = std::fs::read_to_string(&session_path)
-			.ok()
-			.and_then(|t| serde_json::from_str::<SessionFile>(&t).ok())
+		let old_text = std::fs::read_to_string(&session_path).ok();
+		let previous: Vec<String> = old_text
+			.as_deref()
+			.and_then(|t| serde_json::from_str::<SessionFile>(t).ok())
 			.map(|f| f.playlists.into_iter().map(|e| e.file).collect())
 			.unwrap_or_default();
 
 		let mut entries = Vec::new();
 		for (i, p) in session.playlists.iter().enumerate() {
 			let file = format!("{:03}-{}.m3u8", i + 1, slug(&p.name));
-			write_atomic(&self.dir.join(&file), p.to_m3u8(&info).as_bytes())?;
+			let path = self.dir.join(&file);
+			// Same name and tracks at the same position means the same file name and contents.
+			let unchanged =
+				unchanged_since.and_then(|s| s.playlists.get(i)) == Some(p) && path.exists();
+			if !unchanged {
+				write_atomic(&path, p.to_m3u8(&info).as_bytes())?;
+			}
 			entries.push(SessionEntry {
 				name: p.name.clone(),
 				file,
@@ -213,6 +226,9 @@ impl PlaylistStore {
 			path: session_path.clone(),
 			source,
 		})?;
+		if old_text.as_deref().map(str::as_bytes) == Some(json.as_slice()) {
+			return Ok(()); // the tab list and active tab haven't changed
+		}
 		write_atomic(&session_path, &json)
 	}
 }
@@ -297,7 +313,7 @@ mod tests {
 			],
 			active: 1,
 		};
-		store.save(&session, info).unwrap();
+		store.save(&session, None, info).unwrap();
 		assert_eq!(store.load().unwrap(), session);
 		assert!(dir.path().join("002-favourites.m3u8").exists());
 
@@ -308,7 +324,7 @@ mod tests {
 			playlists: vec![session.playlists[1].clone()],
 			active: 0,
 		};
-		store.save(&session, info).unwrap();
+		store.save(&session, None, info).unwrap();
 		assert_eq!(store.load().unwrap(), session);
 		let mut files: Vec<String> = std::fs::read_dir(dir.path())
 			.unwrap()
@@ -316,6 +332,47 @@ mod tests {
 			.collect();
 		files.sort();
 		assert_eq!(files, ["001-favourites.m3u8", "mine.m3u8", "session.json"]);
+	}
+
+	/// Saving with the last-saved session only rewrites the playlists that changed.
+	#[test]
+	fn save_skips_unchanged_playlists() {
+		let dir = tempfile::tempdir().unwrap();
+		let store = PlaylistStore::new(dir.path());
+		let info = |_: &Path| None;
+		let mut session = Session {
+			playlists: vec![
+				Playlist::new("A", vec!["/m/a.flac".into()]),
+				Playlist::new("B", vec!["/m/b.flac".into()]),
+			],
+			active: 0,
+		};
+		store.save(&session, None, info).unwrap();
+		let a = dir.path().join("001-a.m3u8");
+		let b = dir.path().join("002-b.m3u8");
+		let json = dir.path().join(SESSION_FILE);
+		// Mark the files so we can tell whether they get rewritten.
+		for f in [&a, &b, &json] {
+			let text = std::fs::read_to_string(f).unwrap();
+			std::fs::write(f, format!("{text}\n")).unwrap();
+		}
+		let marked = |f: &Path| std::fs::read_to_string(f).unwrap().ends_with("\n\n");
+
+		// Nothing changed: nothing is written.
+		let saved = session.clone();
+		store.save(&session, Some(&saved), info).unwrap();
+		assert!(marked(&a) && marked(&b));
+
+		// Only playlist B changed: only its file is written.
+		session.playlists[1].tracks.push("/m/c.flac".into());
+		store.save(&session, Some(&saved), info).unwrap();
+		assert!(marked(&a), "A is untouched");
+		assert!(!marked(&b), "B is rewritten");
+		assert_eq!(store.load().unwrap(), session);
+
+		// Without a saved session, everything is written.
+		store.save(&session, None, info).unwrap();
+		assert!(!marked(&a));
 	}
 
 	#[test]
