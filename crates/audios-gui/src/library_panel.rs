@@ -10,7 +10,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use crate::ui::IconName;
-use crate::ui::button::{Button, ButtonCustomVariant, ButtonRounded, ButtonVariants};
+use crate::ui::button::{Button, ButtonCustomVariant};
 use crate::ui::input::{Input, InputEvent, InputState};
 use crate::ui::menu::{DropdownMenu, PopupMenu, PopupMenuItem};
 use crate::ui::{ActiveTheme, Sizable, h_flex, v_flex};
@@ -20,6 +20,9 @@ use gpui::{
 	IntoElement, ParentElement, Render, ScrollStrategy, SharedString, StatefulInteractiveElement,
 	Styled, UniformListScrollHandle, Window, div, prelude::FluentBuilder, px, uniform_list,
 };
+
+// Temporary: the sort button stays a gpui-kit button until our own drop-down menu exists.
+use gpui::component::button::{Button as KitButton, ButtonRounded, ButtonVariants as _};
 
 use crate::format;
 use crate::state::AppState;
@@ -408,12 +411,12 @@ impl LibraryPanel {
 			SortOrder::NameDesc => IconName::SortDescending,
 			_ => IconName::SortAscending,
 		};
-		Button::new("lib-sort")
+		KitButton::new("lib-sort")
 			.icon(icon)
 			.label(current.button_label())
 			.xsmall()
 			.rounded(ButtonRounded::Size(px(999.)))
-			.custom(level_button_style(current != SortOrder::Library, cx))
+			.custom(level_button_style(current != SortOrder::Library, cx).into_kit(cx))
 			.tooltip("Sort")
 			.dropdown_menu_with_anchor(Anchor::TopRight, move |menu: PopupMenu, _, _| {
 				SortOrder::ALL.into_iter().fold(menu, |menu, choice| {
@@ -446,7 +449,7 @@ impl LibraryPanel {
 		Button::new(id)
 			.label(format!("{count} {noun}"))
 			.xsmall()
-			.rounded(ButtonRounded::Size(px(999.)))
+			.rounded(px(999.))
 			.custom(level_button_style(self.level == level, cx))
 			.on_click(cx.listener(move |this, _, _, cx| this.set_level(level, cx)))
 	}
@@ -881,7 +884,7 @@ fn matching_tracks(
 /// for the level that is currently shown. Using theme colours keeps it right for any theme.
 fn level_button_style(active: bool, cx: &App) -> ButtonCustomVariant {
 	let theme = cx.theme();
-	let style = ButtonCustomVariant::new(cx);
+	let style = ButtonCustomVariant::new();
 	if active {
 		// `color` is painted at 20% opacity by the button, so pass a full-strength colour
 		// and paint hover/pressed explicitly for a clearly stronger fill.

@@ -4,9 +4,9 @@ use std::collections::BTreeSet;
 use std::path::PathBuf;
 
 use crate::ui::IconName;
-use crate::ui::button::{Button, ButtonVariants};
+use crate::ui::button::Button;
 use crate::ui::tab::{Tab, TabBar};
-use crate::ui::{ActiveTheme, Sizable, h_flex, v_flex};
+use crate::ui::{ActiveTheme, h_flex, v_flex};
 use gpui::{
 	App, ClickEvent, Context, Entity, FocusHandle, Focusable, FontWeight, InteractiveElement,
 	IntoElement, ParentElement, Render, ScrollStrategy, SharedString, StatefulInteractiveElement,

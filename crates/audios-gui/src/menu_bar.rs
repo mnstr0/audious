@@ -11,9 +11,9 @@
 //! Entries for features that don't exist yet are greyed out and run the do-nothing
 //! `Placeholder` action.
 
-use crate::ui::button::{Button, ButtonVariants};
+use crate::ui::button::Button;
+use crate::ui::h_flex;
 use crate::ui::menu::PopupMenu;
-use crate::ui::{Selectable, Sizable, h_flex};
 use gpui::{
 	Anchor, AnyElement, App, Context, DismissEvent, Entity, FocusHandle, Focusable,
 	InteractiveElement, IntoElement, MouseButton, ParentElement, Render,

@@ -12,10 +12,10 @@
 use std::time::Duration;
 
 use crate::ui::IconName;
-use crate::ui::button::{Button, ButtonVariants};
+use crate::ui::button::Button;
 use crate::ui::notification::Notification;
 use crate::ui::slider::{Slider, SliderEvent, SliderState};
-use crate::ui::{ActiveTheme, Sizable, TitleBar, WindowExt, h_flex, v_flex};
+use crate::ui::{ActiveTheme, TitleBar, WindowExt, h_flex, v_flex};
 use gpui::{
 	AnyElement, App, AppContext, Context, CursorStyle, DismissEvent, DragMoveEvent, EmptyView,
 	Entity, ExternalPaths, FocusHandle, Focusable, FontWeight, InteractiveElement, IntoElement,
@@ -451,8 +451,6 @@ impl Workspace {
 			})
 			.ghost()
 			.small()
-			// `toggled` only tells screen readers the button is pressed; it draws nothing.
-			.toggled(repeat != Repeat::Off)
 			.tooltip(match repeat {
 				Repeat::Off => "Repeat: off (R)",
 				Repeat::All => "Repeat: playlist (R)",
@@ -468,8 +466,6 @@ impl Workspace {
 			.icon(IconName::Shuffle)
 			.ghost()
 			.small()
-			// `toggled` only tells screen readers the button is pressed; it draws nothing.
-			.toggled(on)
 			.tooltip(if on {
 				"Shuffle: on (S)"
 			} else {

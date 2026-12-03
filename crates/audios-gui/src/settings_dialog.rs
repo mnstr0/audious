@@ -10,11 +10,11 @@ use std::rc::Rc;
 
 use crate::ui::IconName;
 use crate::ui::WindowExt;
-use crate::ui::button::{Button, ButtonVariants};
+use crate::ui::button::Button;
 use crate::ui::setting::{
 	NumberFieldOptions, SettingField, SettingGroup, SettingItem, SettingPage, Settings,
 };
-use crate::ui::{ActiveTheme, Icon, Sizable, h_flex, v_flex};
+use crate::ui::{ActiveTheme, Icon, h_flex, v_flex};
 use gpui::{
 	AnyElement, AnyWindowHandle, App, AppContext, Context, Entity, InteractiveElement, IntoElement,
 	ParentElement, PathPromptOptions, SharedString, StatefulInteractiveElement, Styled, WeakEntity,
