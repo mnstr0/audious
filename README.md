@@ -63,7 +63,7 @@ The project is a Cargo workspace with four crates:
 | Decoding | `symphonia` |
 | Resampling | `rubato` |
 | Tags and cover art | `lofty` |
-| GUI framework | `gpui-kit` |
+| GUI framework | `gpui` (Zed's official GPUI), with our own widgets |
 | MPRIS / Plasma controls | `mpris-server` |
 | CLI argument parsing | `clap` |
 | File walking | `walkdir` |
@@ -139,7 +139,7 @@ While the GUI runs it registers with MPRIS, so the Plasma media widget, lock scr
 
 ### Rendering (GPU)
 
-The GUI is drawn entirely on the GPU: GPUI renders every frame through wgpu (Vulkan, falling back to OpenGL). You need a working Vulkan driver for your GPU (`vulkan-radeon`, `vulkan-intel`, or `nvidia-utils` on Arch). If only a software renderer such as llvmpipe is available, the app still runs but shows a warning, and the UI may be slow.
+The GUI is drawn entirely on the GPU: on Linux GPUI renders every frame through Vulkan (via Blade); there is no OpenGL fallback. You need a working Vulkan driver for your GPU (`vulkan-radeon`, `vulkan-intel`, or `nvidia-utils` on Arch). With only a software Vulkan driver (`vulkan-swrast`, llvmpipe) the app still runs but shows a warning, and the UI may be slow.
 
 ```bash
 RUST_LOG=info cargo run -p audios-gui --release   # logs "GPU renderer: <device> (<driver>)"
