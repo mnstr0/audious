@@ -268,9 +268,7 @@ impl Palette {
 				let name = self.query(cx).trim().to_string();
 				if !name.is_empty() {
 					self.state.update(cx, |s, cx| {
-						if let Some(p) = s.session.playlists.get_mut(playlist) {
-							p.name = name;
-						}
+						s.rename_playlist(playlist, name);
 						cx.notify();
 					});
 				}

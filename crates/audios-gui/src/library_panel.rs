@@ -8,7 +8,7 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use audios_library::{AlbumNode, ArtistNode, Index, ScanPhase};
+use audios_library::{AlbumNode, ArtistNode, Index, ScanPhase, ScanProgress};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonRounded, ButtonVariants};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -58,6 +58,12 @@ pub struct LibraryPanel {
 	rows: Vec<Row>,
 	selected: Option<usize>,
 	scroll: UniformListScrollHandle,
+	/// The scan progress line last shown (`None` when not scanning). Kept so the panel only
+	/// redraws when this text actually changes, not on every playback tick.
+	scan_text: Option<String>,
+	/// The row under the mouse. Only this row builds its "+" button, which keeps drawing
+	/// (and so scrolling) cheap.
+	hovered: Option<usize>,
 }
 
 const ROW_HEIGHT: f32 = 26.0;
@@ -102,8 +108,12 @@ impl LibraryPanel {
 			}
 		})
 		.detach();
+		// The app state changes about ten times a second while music plays (the playback
+		// position). Only redraw when something this panel shows has changed.
 		cx.observe(&state, |this, _, cx| {
-			if this.sync_tree(cx) {
+			let tree_changed = this.sync_tree(cx);
+			let scan_changed = this.sync_scan_text(cx);
+			if tree_changed || scan_changed {
 				cx.notify();
 			}
 		})
@@ -121,8 +131,11 @@ impl LibraryPanel {
 			rows: Vec::new(),
 			selected: None,
 			scroll: UniformListScrollHandle::new(),
+			scan_text: None,
+			hovered: None,
 		};
 		this.sync_tree(cx);
+		this.sync_scan_text(cx);
 		this
 	}
 
@@ -143,12 +156,24 @@ impl LibraryPanel {
 		true
 	}
 
+	/// Update the scan progress line from the app state. Returns whether it changed.
+	fn sync_scan_text(&mut self, cx: &App) -> bool {
+		let text = scan_text(self.state.read(cx).scan.as_ref());
+		if text == self.scan_text {
+			return false;
+		}
+		self.scan_text = text;
+		true
+	}
+
 	fn index(&self) -> &Index {
 		self.built_from.as_deref().expect("tree built")
 	}
 
 	/// Flatten the tree into visible rows for the current view level, applying the filter.
 	fn rebuild_rows(&mut self) {
+		// Row numbers are about to change, so the hovered number would point at another row.
+		self.hovered = None;
 		let q = self.query.as_str();
 		self.rows = match self.level {
 			ViewLevel::Artists => rows_artists(
@@ -291,6 +316,22 @@ impl LibraryPanel {
 		cx.notify();
 	}
 
+	/// The mouse entered or left row `index`.
+	fn set_hovered(&mut self, index: usize, is_hovered: bool, cx: &mut Context<Self>) {
+		let hovered = if is_hovered {
+			Some(index)
+		} else if self.hovered == Some(index) {
+			None
+		} else {
+			// Leaving a row that is no longer the hovered one: nothing to change.
+			return;
+		};
+		if hovered != self.hovered {
+			self.hovered = hovered;
+			cx.notify();
+		}
+	}
+
 	fn append(&mut self, index: usize, cx: &mut Context<Self>) {
 		let Some(&row) = self.rows.get(index) else {
 			return;
@@ -308,7 +349,12 @@ impl LibraryPanel {
 		range: std::ops::Range<usize>,
 		cx: &mut Context<Self>,
 	) -> Vec<gpui_kit::AnyElement> {
-		let theme = cx.theme().clone();
+		// Copy just the colours and font the rows use (not the whole theme), so `cx` is free
+		// for the click handlers below.
+		let theme = cx.theme();
+		let (list_active, list_hover, muted) =
+			(theme.list_active, theme.list_hover, theme.muted_foreground);
+		let mono_font = theme.mono_font_family.clone();
 		let index = self.built_from.clone().expect("tree built");
 		let level = self.level;
 		range
@@ -377,23 +423,23 @@ impl LibraryPanel {
 					}
 				};
 				let is_track = chevron.is_none();
+				let hovered = self.hovered == Some(i);
 				h_flex()
 					.id(("lib-row", i))
 					.w_full()
-					.group("lib-row")
 					.h(px(ROW_HEIGHT))
 					.pl(px(8.0 + indent))
 					.pr_2()
 					.gap_1()
 					.text_sm()
 					.cursor_default()
-					.when(selected, |d| d.bg(theme.list_active))
-					.when(!selected, |d| d.hover(|d| d.bg(theme.list_hover)))
+					.when(selected, |d| d.bg(list_active))
+					.when(!selected, |d| d.hover(|d| d.bg(list_hover)))
 					.child(
 						div()
 							.w(px(16.))
 							.flex_shrink_0()
-							.text_color(theme.muted_foreground)
+							.text_color(muted)
 							.when_some(chevron, |d, open| {
 								d.child(if open {
 									IconName::ChevronDown
@@ -410,7 +456,7 @@ impl LibraryPanel {
 							.when(matches!(row, Row::Artist(_)), |d| {
 								d.font_weight(FontWeight::MEDIUM)
 							})
-							.when(is_track, |d| d.text_color(theme.muted_foreground))
+							.when(is_track, |d| d.text_color(muted))
 							.child(label),
 					)
 					.when_some(detail, |d, text| {
@@ -418,27 +464,28 @@ impl LibraryPanel {
 							div()
 								.flex_shrink_0()
 								.text_xs()
-								.font_family(theme.mono_font_family.clone())
-								.text_color(theme.muted_foreground)
+								.font_family(mono_font.clone())
+								.text_color(muted)
 								.child(text),
 						)
 					})
-					.child(
-						div()
-							.invisible()
-							.group_hover("lib-row", |d| d.visible())
-							.child(
-								Button::new(("lib-add", i))
-									.icon(IconName::Plus)
-									.ghost()
-									.xsmall()
-									.tooltip("Add to current playlist")
-									.on_click(cx.listener(move |this, _, _, cx| {
-										cx.stop_propagation();
-										this.append(i, cx);
-									})),
-							),
-					)
+					// A fixed-size slot, so the text doesn't move when the button appears.
+					.child(div().size_5().flex_shrink_0().when(hovered, |d| {
+						d.child(
+							Button::new(("lib-add", i))
+								.icon(IconName::Plus)
+								.ghost()
+								.xsmall()
+								.tooltip("Add to current playlist")
+								.on_click(cx.listener(move |this, _, _, cx| {
+									cx.stop_propagation();
+									this.append(i, cx);
+								})),
+						)
+					}))
+					.on_hover(cx.listener(move |this, is_hovered: &bool, _, cx| {
+						this.set_hovered(i, *is_hovered, cx)
+					}))
 					.on_click(
 						cx.listener(move |this, ev: &ClickEvent, _, cx| this.click(i, ev, cx)),
 					)
@@ -446,6 +493,14 @@ impl LibraryPanel {
 			})
 			.collect()
 	}
+}
+
+/// The progress line shown while the library is being scanned.
+fn scan_text(progress: Option<&ScanProgress>) -> Option<String> {
+	progress.map(|p| match p.phase {
+		ScanPhase::Walking => format!("Scanning… {} files", p.done),
+		ScanPhase::Reading => format!("Reading tags {}/{}", p.done, p.total),
+	})
 }
 
 /// Rows for the Artist → Album → Track tree. While filtering, matches are expanded so
@@ -571,14 +626,10 @@ impl Render for LibraryPanel {
 	fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
 		self.sync_tree(cx);
 		let theme = cx.theme().clone();
-		let s = self.state.read(cx);
 		let artists = self.tree.len();
 		let albums: usize = self.tree.iter().map(|a| a.albums.len()).sum();
-		let tracks = s.library.tracks.len();
-		let scan = s.scan.as_ref().map(|p| match p.phase {
-			ScanPhase::Walking => format!("Scanning… {} files", p.done),
-			ScanPhase::Reading => format!("Reading tags {}/{}", p.done, p.total),
-		});
+		let tracks = self.index().tracks.len();
+		let scan = self.scan_text.clone();
 		let count = self.rows.len();
 
 		v_flex()
@@ -691,6 +742,29 @@ mod tests {
 		let (tree, lower) = sample();
 		let rows = rows_albums(&tree, &lower, "rain", &HashSet::new());
 		assert_eq!(rows, vec![Row::Album(1, 0), Row::Track(1, 0, 1)]);
+	}
+
+	#[test]
+	fn scan_text_follows_phase() {
+		assert_eq!(scan_text(None), None);
+		let walking = ScanProgress {
+			phase: ScanPhase::Walking,
+			done: 500,
+			total: 0,
+		};
+		assert_eq!(
+			scan_text(Some(&walking)).as_deref(),
+			Some("Scanning… 500 files")
+		);
+		let reading = ScanProgress {
+			phase: ScanPhase::Reading,
+			done: 3,
+			total: 10,
+		};
+		assert_eq!(
+			scan_text(Some(&reading)).as_deref(),
+			Some("Reading tags 3/10")
+		);
 	}
 
 	#[test]

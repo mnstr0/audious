@@ -6,6 +6,7 @@
 
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
+use std::time::{Duration, Instant};
 
 use audios_core::{Player, PlayerConfig};
 use audios_library::{Index, ScanProgress, ScanStats, paths, scan};
@@ -84,6 +85,9 @@ pub fn start_player(state: &Entity<AppState>, cx: &mut App) {
 	.detach();
 }
 
+/// Shortest gap between two library scan progress updates sent to the UI.
+const PROGRESS_INTERVAL: Duration = Duration::from_millis(200);
+
 enum LibraryMsg {
 	Cached(Index),
 	Progress(ScanProgress),
@@ -114,7 +118,13 @@ pub fn start_library(state: &Entity<AppState>, cx: &mut App) {
 
 		let cancel = AtomicBool::new(false);
 		let progress_tx = tx.clone();
+		// Each progress message redraws the window, so send at most a few per second.
+		let mut last_sent: Option<Instant> = None;
 		let result = scan(&roots, &previous, &cancel, |p| {
+			if last_sent.is_some_and(|t| t.elapsed() < PROGRESS_INTERVAL) {
+				return;
+			}
+			last_sent = Some(Instant::now());
 			let _ = progress_tx.unbounded_send(LibraryMsg::Progress(p));
 		});
 		if let Some((index, stats)) = result {

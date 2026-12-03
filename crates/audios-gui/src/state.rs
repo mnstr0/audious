@@ -81,7 +81,8 @@ pub struct AppState {
 	/// What was last written to disk (settings without the resume point, and playlists), so
 	/// autosave only writes when something changed.
 	last_saved: Option<(Settings, Session)>,
-	/// Bumped whenever playlist contents or the library change; tells caches to recompute.
+	/// Bumped whenever playlist contents, playlist names or the library change; tells caches
+	/// to recompute.
 	edits: u64,
 	/// Cached [`AppState::playlist_duration`]: `(playlist, edits)` it was computed for, and
 	/// the total. A `Cell` lets a `&self` method update it.
@@ -695,6 +696,20 @@ impl AppState {
 	}
 
 	/// Which row of `playlist` is playing, if any.
+	/// A counter that goes up whenever playlist contents, playlist names or the library change.
+	/// Views compare it with the value they last drew to skip needless redraws.
+	pub fn edits(&self) -> u64 {
+		self.edits
+	}
+
+	/// Rename a playlist.
+	pub fn rename_playlist(&mut self, playlist: usize, name: String) {
+		if let Some(p) = self.session.playlists.get_mut(playlist) {
+			p.name = name;
+			self.edits += 1;
+		}
+	}
+
 	pub fn playing_row(&self, playlist: usize) -> Option<usize> {
 		(self.playing_playlist == Some(playlist))
 			.then(|| self.current_row())

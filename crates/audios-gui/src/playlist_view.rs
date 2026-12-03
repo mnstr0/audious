@@ -40,6 +40,34 @@ pub struct PlaylistView {
 	/// The playlist the selection belongs to; cleared on tab switch.
 	shown: usize,
 	sort: Option<(Column, bool)>,
+	/// What the view last drew from the app state; used to skip redraws when only the
+	/// playback position changed.
+	drawn: DrawnState,
+}
+
+/// The parts of the app state the playlist view shows. If none of these changed, the view
+/// doesn't need to redraw.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct DrawnState {
+	active: usize,
+	playlist_count: usize,
+	edits: u64,
+	playing_playlist: Option<usize>,
+	playing_row: Option<usize>,
+	transport: Transport,
+}
+
+impl DrawnState {
+	fn of(s: &AppState) -> Self {
+		Self {
+			active: s.session.active,
+			playlist_count: s.session.playlists.len(),
+			edits: s.edits(),
+			playing_playlist: s.playing_playlist,
+			playing_row: s.playing_row(s.session.active),
+			transport: s.transport,
+		}
+	}
 }
 
 /// One row's display text.
@@ -119,17 +147,24 @@ fn tab_marker(index: usize, playing: Option<usize>, transport: Transport) -> Tab
 
 impl PlaylistView {
 	pub fn new(state: Entity<AppState>, cx: &mut Context<Self>) -> Self {
+		// The app state changes about ten times a second while music plays (the playback
+		// position), which this view doesn't show. Only redraw when something it shows changed.
 		cx.observe(&state, |this, state, cx| {
 			let active = state.read(cx).session.active;
 			if active != this.shown {
 				this.shown = active;
 				this.clear_selection();
 			}
-			cx.notify();
+			let drawn = DrawnState::of(state.read(cx));
+			if drawn != this.drawn {
+				this.drawn = drawn;
+				cx.notify();
+			}
 		})
 		.detach();
 		Self {
 			shown: state.read(cx).session.active,
+			drawn: DrawnState::of(state.read(cx)),
 			state,
 			focus: cx.focus_handle(),
 			scroll: UniformListScrollHandle::new(),

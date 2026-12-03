@@ -18,8 +18,8 @@ use gpui_kit::component::{ActiveTheme, Sizable, TitleBar, WindowExt, h_flex, v_f
 use gpui_kit::{
 	AnyElement, App, AppContext, Context, CursorStyle, DismissEvent, DragMoveEvent, EmptyView,
 	Entity, ExternalPaths, FocusHandle, Focusable, FontWeight, InteractiveElement, IntoElement,
-	ParentElement, PathPromptOptions, Render, SharedString, StatefulInteractiveElement, Styled,
-	Window, div, prelude::FluentBuilder, px,
+	ParentElement, PathPromptOptions, Render, SharedString, StatefulInteractiveElement,
+	StyleRefinement, Styled, Window, div, prelude::FluentBuilder, px,
 };
 
 use crate::actions::*;
@@ -70,6 +70,14 @@ fn dock(title: &'static str, cx: &App) -> gpui_kit::Div {
 				.text_color(theme.muted_foreground)
 				.child(title),
 		)
+}
+
+/// The library panel, cached so it is only redrawn when it changes itself. It fills the rest
+/// of its dock below the dock title.
+fn cached_library(library: &Entity<LibraryPanel>) -> impl IntoElement {
+	library
+		.clone()
+		.cached(StyleRefinement::default().flex_1().min_h_0().w_full())
 }
 
 /// A thin draggable strip on a dock's inner edge.
@@ -608,7 +616,13 @@ impl Workspace {
 			.on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
 				this.add_paths(paths.paths(), window, cx)
 			}))
-			.child(self.playlist.clone())
+			// Cached: redrawn only when the playlist view itself is notified, not on every
+			// position tick that redraws the seek bar.
+			.child(
+				self.playlist
+					.clone()
+					.cached(StyleRefinement::default().size_full()),
+			)
 	}
 
 	/// Standard and ultrawide windows: library | playlist | now playing, side by side.
@@ -638,7 +652,7 @@ impl Workspace {
 						.w(px(left_width))
 						.border_r_1()
 						.border_color(theme.sidebar_border)
-						.child(self.library.clone()),
+						.child(cached_library(&self.library)),
 				)
 				.child(resize_handle(DockSide::Left, cx))
 			})
@@ -690,7 +704,7 @@ impl Workspace {
 						.h(px(library_height))
 						.border_b_1()
 						.border_color(theme.sidebar_border)
-						.child(self.library.clone()),
+						.child(cached_library(&self.library)),
 				)
 			})
 			.child(self.render_playlist_area(cx))
