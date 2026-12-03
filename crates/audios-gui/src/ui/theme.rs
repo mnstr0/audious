@@ -34,6 +34,10 @@ pub struct Theme {
 	pub list_hover: Hsla,
 	/// The selected list row.
 	pub list_active: Hsla,
+	/// Background of the playlist tab strip.
+	pub tab_bar: Hsla,
+	/// Background of the selected tab, joined to the content below it.
+	pub tab_active: Hsla,
 	/// Background of table headers (playlist column titles).
 	pub table_head: Hsla,
 	/// Text of table headers.
@@ -141,6 +145,8 @@ impl Theme {
 			sidebar_border: border,
 			list_hover: hover,
 			list_active: selected,
+			tab_bar: pick(&["tab_bar.background"], panel_bg),
+			tab_active: pick(&["tab.active_background"], editor_bg),
 			table_head: pick(&["tab_bar.background"], panel_bg),
 			table_head_foreground: muted_text,
 			table_hover: hover,

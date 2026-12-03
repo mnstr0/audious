@@ -10,12 +10,14 @@ pub mod assets;
 pub mod button;
 mod flex;
 mod icon;
+mod tabs;
 mod theme;
 pub mod tooltip;
 
 // Our own widgets.
 pub use flex::{h_flex, v_flex};
 pub use icon::{Icon, IconName};
+pub use tabs::{Tab, TabBar};
 pub use theme::{ActiveTheme, Theme};
 pub use tooltip::Tooltip;
 
@@ -23,5 +25,5 @@ pub use tooltip::Tooltip;
 // `Sizable` (`.small()`) stays until Input is ours, because it is gpui-kit's Input that
 // implements it.
 pub use gpui::component::{
-	Sizable, TitleBar, WindowExt, input, menu, notification, setting, slider, tab,
+	Sizable, TitleBar, WindowExt, input, menu, notification, setting, slider,
 };
