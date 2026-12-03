@@ -42,6 +42,10 @@ pub const ICON_FILES: &[(&str, &[u8])] = &[
 	icon!("volume-1.svg"),
 	icon!("volume-2.svg"),
 	icon!("volume-x.svg"),
+	icon!("window-close.svg"),
+	icon!("window-maximize.svg"),
+	icon!("window-minimize.svg"),
+	icon!("window-restore.svg"),
 ];
 
 /// The app's asset source: our own icons first.

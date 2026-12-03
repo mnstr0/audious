@@ -16,6 +16,7 @@ pub mod overlay;
 pub mod slider;
 mod tabs;
 mod theme;
+mod title_bar;
 pub mod tooltip;
 
 /// Set up our widgets (key bindings). Call once at startup, after `gpui::init`.
@@ -29,9 +30,10 @@ pub use icon::{Icon, IconName};
 pub use overlay::{Overlay, WindowExt};
 pub use tabs::{Tab, TabBar};
 pub use theme::{ActiveTheme, Theme};
+pub use title_bar::TitleBar;
 pub use tooltip::Tooltip;
 
 // Widgets still borrowed from gpui-kit, to be replaced step by step.
 // `Sizable` (`.small()`) stays until Input is ours, because it is gpui-kit's Input that
 // implements it.
-pub use gpui::component::{Sizable, TitleBar, input, menu, setting};
+pub use gpui::component::{Sizable, input, menu, setting};

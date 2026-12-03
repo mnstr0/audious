@@ -1,7 +1,7 @@
 //! The app's icons: a name for each one, and an element that draws it.
 //!
-//! The icons are SVG files from the Lucide set (ISC licence, see
-//! `crates/audios-gui/assets/icons/LICENSE-LUCIDE`), built into the program by
+//! The icons are SVG files, mostly from the Lucide set (see
+//! `crates/audios-gui/assets/icons/README.md`), built into the program by
 //! [`super::assets::Assets`]. GPUI draws SVGs on the GPU and tints them with the text colour,
 //! so an icon picks up whatever colour the text around it has.
 
@@ -33,12 +33,16 @@ pub enum IconName {
 	Volume1,
 	Volume2,
 	VolumeX,
+	WindowClose,
+	WindowMaximize,
+	WindowMinimize,
+	WindowRestore,
 }
 
 impl IconName {
 	/// Every icon, for tests.
 	#[cfg(test)]
-	pub const ALL: [IconName; 22] = [
+	pub const ALL: [IconName; 26] = [
 		Self::ChevronDown,
 		Self::ChevronRight,
 		Self::Close,
@@ -61,6 +65,10 @@ impl IconName {
 		Self::Volume1,
 		Self::Volume2,
 		Self::VolumeX,
+		Self::WindowClose,
+		Self::WindowMaximize,
+		Self::WindowMinimize,
+		Self::WindowRestore,
 	];
 
 	/// The SVG file's name inside `assets/icons/`.
@@ -88,6 +96,10 @@ impl IconName {
 			Self::Volume1 => "volume-1.svg",
 			Self::Volume2 => "volume-2.svg",
 			Self::VolumeX => "volume-x.svg",
+			Self::WindowClose => "window-close.svg",
+			Self::WindowMaximize => "window-maximize.svg",
+			Self::WindowMinimize => "window-minimize.svg",
+			Self::WindowRestore => "window-restore.svg",
 		}
 	}
 
