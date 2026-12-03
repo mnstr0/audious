@@ -2,6 +2,7 @@
 //!
 //! `audios-gui [FILES...]` opens the player; files given on the command line start playing.
 
+mod about_dialog;
 mod actions;
 mod bridge;
 mod format;

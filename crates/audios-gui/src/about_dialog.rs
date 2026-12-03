@@ -1,0 +1,118 @@
+//! The About popup (About → About Audios…): what the app is, that it's vibecoded, and the two
+//! projects it's built on (Audacious and Zed).
+//!
+//! The text lives in the constants below so it's easy to edit.
+
+use gpui_kit::component::{ActiveTheme, WindowExt, v_flex};
+use gpui_kit::{App, FontWeight, IntoElement, ParentElement, Styled, Window, div, px};
+
+/// Width of the popup, in pixels.
+const ABOUT_WIDTH: f32 = 520.0;
+
+/// The big line at the top of the popup.
+const VIBECODED_TITLE: &str = "This app is vibecoded.";
+const VIBECODED_DETAIL: &str = "Every line of code was written by an AI (Claude Code), with a \
+	human describing what they wanted and testing the result.";
+
+const SUMMARY: &str = "A music player for Linux that plays your local audio files, shows track \
+	info and album art, and works with KDE's media controls.";
+
+const BUILT_ON_HEADING: &str = "Built on two projects";
+
+const AUDACIOUS_TITLE: &str = "Audacious (music player)";
+const AUDACIOUS_TEXT: &str = "Audios borrows how a music player should work from Audacious: the \
+	classic menu bar (File, Playlist, Output, View), playlists in tabs, the Settings window \
+	layout, and playback features such as shuffle, repeat and bit-perfect output.";
+
+const ZED_TITLE: &str = "Zed (code editor)";
+const ZED_TEXT: &str = "Audios is built with GPUI, the GPU-powered UI toolkit made for Zed, so \
+	the whole window is drawn on your graphics card. It also takes Zed's look and feel: side \
+	panels that dock, a command palette (Ctrl+Shift+P), quick search, and Zed's colour themes.";
+
+/// Opens the About popup, centred over `window`. Esc or a click outside closes it.
+pub fn open(window: &mut Window, cx: &mut App) {
+	window.open_dialog(cx, |dialog, _, cx| {
+		dialog
+			.title("About Audios")
+			.centered()
+			.w(px(ABOUT_WIDTH))
+			.max_w(px(ABOUT_WIDTH))
+			.child(body(cx))
+	});
+}
+
+/// Everything inside the popup, top to bottom.
+fn body(cx: &App) -> impl IntoElement {
+	let theme = cx.theme();
+	v_flex()
+		.gap_4()
+		.child(vibecoded_banner(cx))
+		.child(
+			v_flex()
+				.gap_1()
+				.child(
+					div()
+						.text_lg()
+						.font_weight(FontWeight::SEMIBOLD)
+						.child(format!("Audios {}", env!("CARGO_PKG_VERSION"))),
+				)
+				.child(div().text_sm().child(SUMMARY)),
+		)
+		.child(
+			v_flex()
+				.gap_3()
+				.child(
+					div()
+						.text_sm()
+						.font_weight(FontWeight::SEMIBOLD)
+						.text_color(theme.muted_foreground)
+						.child(BUILT_ON_HEADING),
+				)
+				.child(project_section(AUDACIOUS_TITLE, AUDACIOUS_TEXT))
+				.child(project_section(ZED_TITLE, ZED_TEXT)),
+		)
+}
+
+/// The tinted box at the top that says the app is vibecoded. It uses the theme's warning
+/// colour so it stands out in any theme.
+fn vibecoded_banner(cx: &App) -> impl IntoElement {
+	let theme = cx.theme();
+	v_flex()
+		.gap_1()
+		.p_4()
+		.rounded_md()
+		.border_1()
+		.border_color(theme.warning)
+		.bg(theme.warning.opacity(0.15))
+		.child(
+			div()
+				.text_xl()
+				.font_weight(FontWeight::BOLD)
+				.child(VIBECODED_TITLE),
+		)
+		.child(div().text_sm().child(VIBECODED_DETAIL))
+}
+
+/// A bold title with a paragraph under it.
+fn project_section(title: &'static str, text: &'static str) -> impl IntoElement {
+	v_flex()
+		.gap_0p5()
+		.child(div().font_weight(FontWeight::MEDIUM).child(title))
+		.child(div().text_sm().child(text))
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	#[test]
+	fn top_line_says_vibecoded() {
+		assert!(VIBECODED_TITLE.to_lowercase().contains("vibecoded"));
+	}
+
+	#[test]
+	fn mentions_both_projects() {
+		assert!(AUDACIOUS_TITLE.contains("Audacious") && AUDACIOUS_TEXT.contains("Audacious"));
+		assert!(ZED_TITLE.contains("Zed") && ZED_TEXT.contains("Zed"));
+	}
+}

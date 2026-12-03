@@ -1,4 +1,5 @@
-//! The menu row at the top of the window: File, Playlist, Output, View (Audacious-style).
+//! The menu row at the top of the window: File, Playlist, Output, View, About
+//! (Audacious-style).
 //!
 //! It behaves like a desktop menu bar:
 //! - Clicking a menu title opens that menu; clicking it again (or Esc, or clicking elsewhere)
@@ -24,21 +25,23 @@ use crate::actions::*;
 use crate::state::AppState;
 use audios_library::settings::Repeat;
 
-/// The four menus, in the order they appear.
+/// The five menus, in the order they appear.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum MenuKind {
 	File,
 	Playlist,
 	Output,
 	View,
+	About,
 }
 
 impl MenuKind {
-	const ALL: [MenuKind; 4] = [
+	const ALL: [MenuKind; 5] = [
 		MenuKind::File,
 		MenuKind::Playlist,
 		MenuKind::Output,
 		MenuKind::View,
+		MenuKind::About,
 	];
 
 	fn label(self) -> &'static str {
@@ -47,6 +50,7 @@ impl MenuKind {
 			MenuKind::Playlist => "Playlist",
 			MenuKind::Output => "Output",
 			MenuKind::View => "View",
+			MenuKind::About => "About",
 		}
 	}
 }
@@ -190,6 +194,7 @@ fn build_menu(kind: MenuKind, menu: PopupMenu, state: &Entity<AppState>, cx: &Ap
 		MenuKind::Playlist => playlist_menu(menu),
 		MenuKind::Output => output_menu(menu, state, cx),
 		MenuKind::View => view_menu(menu, state, cx),
+		MenuKind::About => about_menu(menu),
 	}
 }
 
@@ -265,6 +270,10 @@ fn view_menu(menu: PopupMenu, state: &Entity<AppState>, cx: &App) -> PopupMenu {
 	.separator()
 	.menu("Select Theme…", Box::new(SelectTheme))
 	.menu("Command Palette…", Box::new(CommandPalette))
+}
+
+fn about_menu(menu: PopupMenu) -> PopupMenu {
+	menu.menu("About Audios…", Box::new(OpenAbout))
 }
 
 /// The Repeat entry shows the current mode, e.g. "Repeat: Playlist".

@@ -22,6 +22,7 @@ use gpui_kit::{
 	StyleRefinement, Styled, Window, div, prelude::FluentBuilder, px,
 };
 
+use crate::about_dialog;
 use crate::actions::*;
 use crate::bridge;
 use crate::format;
@@ -1032,6 +1033,7 @@ impl Render for Workspace {
 				let workspace = cx.entity().downgrade();
 				settings_dialog::open(this.state.clone(), workspace, window, cx)
 			}))
+			.on_action(cx.listener(|_, _: &OpenAbout, window, cx| about_dialog::open(window, cx)))
 			.on_action(cx.listener(|_, _: &Placeholder, _, _| {}))
 			.child(self.render_menu_bar())
 			.child(self.render_toolbar(cx))

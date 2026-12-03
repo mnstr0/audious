@@ -42,6 +42,8 @@ actions!(
 		ApplyOutputSettings,
 		/// Open the Settings popup.
 		OpenSettings,
+		/// Open the About popup.
+		OpenAbout,
 		/// Does nothing; used by menu entries for features that don't exist yet.
 		Placeholder,
 		Quit,
@@ -119,6 +121,7 @@ pub fn palette_commands() -> Vec<(&'static str, Box<dyn gpui_kit::Action>)> {
 		("Toggle Now Playing Panel", Box::new(ToggleNowPlaying)),
 		("Toggle Mute", Box::new(ToggleMute)),
 		("Rescan Library", Box::new(RescanLibrary)),
+		("About Audios…", Box::new(OpenAbout)),
 		("Quit", Box::new(Quit)),
 	]
 }
