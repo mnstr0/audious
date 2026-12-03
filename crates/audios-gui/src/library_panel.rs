@@ -12,7 +12,7 @@ use std::sync::Arc;
 use crate::ui::IconName;
 use crate::ui::button::{Button, ButtonCustomVariant};
 use crate::ui::input::{Input, InputEvent, InputState};
-use crate::ui::menu::{DropdownMenu, PopupMenu, PopupMenuItem};
+use crate::ui::menu::{PopupMenu, PopupMenuItem};
 use crate::ui::{ActiveTheme, Sizable, h_flex, v_flex};
 use audios_library::{AlbumNode, ArtistNode, Index, ScanPhase, ScanProgress};
 use gpui::{
@@ -20,9 +20,6 @@ use gpui::{
 	IntoElement, ParentElement, Render, ScrollStrategy, SharedString, StatefulInteractiveElement,
 	Styled, UniformListScrollHandle, Window, div, prelude::FluentBuilder, px, uniform_list,
 };
-
-// Temporary: the sort button stays a gpui-kit button until our own drop-down menu exists.
-use gpui::component::button::{Button as KitButton, ButtonRounded, ButtonVariants as _};
 
 use crate::format;
 use crate::state::AppState;
@@ -411,12 +408,12 @@ impl LibraryPanel {
 			SortOrder::NameDesc => IconName::SortDescending,
 			_ => IconName::SortAscending,
 		};
-		KitButton::new("lib-sort")
+		Button::new("lib-sort")
 			.icon(icon)
 			.label(current.button_label())
 			.xsmall()
-			.rounded(ButtonRounded::Size(px(999.)))
-			.custom(level_button_style(current != SortOrder::Library, cx).into_kit(cx))
+			.rounded(px(999.))
+			.custom(level_button_style(current != SortOrder::Library, cx))
 			.tooltip("Sort")
 			.dropdown_menu_with_anchor(Anchor::TopRight, move |menu: PopupMenu, _, _| {
 				SortOrder::ALL.into_iter().fold(menu, |menu, choice| {
@@ -424,7 +421,7 @@ impl LibraryPanel {
 					menu.item(
 						PopupMenuItem::new(choice.label())
 							.checked(current == choice)
-							.on_click(move |_, _, cx| {
+							.on_click(move |_, cx| {
 								// Fails only if the panel was closed; then there is nothing to sort.
 								let _ = panel.update(cx, |this, cx| this.set_sort(choice, cx));
 							}),

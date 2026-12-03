@@ -17,7 +17,7 @@ use gpui::{
 use super::button::Button;
 use super::dialog::{CloseHandler, Dialog};
 use super::notification::{Notification, NotificationKind, NotificationQueue};
-use super::{ActiveTheme, IconName, Theme, h_flex, v_flex};
+use super::{ActiveTheme, IconName, Theme, focus, h_flex, v_flex};
 
 actions!(audios_ui, [CloseDialog]);
 
@@ -246,14 +246,6 @@ impl Render for Overlay {
 				d.child(self.render_notifications(&theme, cx))
 			})
 	}
-}
-
-/// Give keyboard focus to `handle`.
-///
-/// Temporary: gpui-kit's engine wants `cx` here; official gpui's `focus` takes only the window.
-/// Keeping it in one place means one line to change when we switch.
-fn focus(handle: &FocusHandle, window: &mut Window, cx: &mut App) {
-	window.focus(handle, cx);
 }
 
 /// Which overlay belongs to which window. A *global* is a value the app keeps once, readable

@@ -20,6 +20,7 @@ macro_rules! icon {
 
 /// Each icon file and its contents, embedded at compile time.
 pub const ICON_FILES: &[(&str, &[u8])] = &[
+	icon!("check.svg"),
 	icon!("chevron-down.svg"),
 	icon!("chevron-right.svg"),
 	icon!("close.svg"),

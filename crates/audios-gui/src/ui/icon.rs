@@ -11,6 +11,7 @@ use gpui::{App, Hsla, IntoElement, Pixels, RenderOnce, SharedString, Styled, Win
 /// add it here, in [`IconName::file`] and in [`super::assets::ICON_FILES`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, IntoElement)]
 pub enum IconName {
+	Check,
 	ChevronDown,
 	ChevronRight,
 	Close,
@@ -42,7 +43,8 @@ pub enum IconName {
 impl IconName {
 	/// Every icon, for tests.
 	#[cfg(test)]
-	pub const ALL: [IconName; 26] = [
+	pub const ALL: [IconName; 27] = [
+		Self::Check,
 		Self::ChevronDown,
 		Self::ChevronRight,
 		Self::Close,
@@ -74,6 +76,7 @@ impl IconName {
 	/// The SVG file's name inside `assets/icons/`.
 	pub fn file(self) -> &'static str {
 		match self {
+			Self::Check => "check.svg",
 			Self::ChevronDown => "chevron-down.svg",
 			Self::ChevronRight => "chevron-right.svg",
 			Self::Close => "close.svg",
@@ -114,14 +117,6 @@ impl IconName {
 impl RenderOnce for IconName {
 	fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
 		Icon::new(self).render(window, cx)
-	}
-}
-
-/// Temporary: lets gpui-kit's widgets (e.g. `Button::icon`) accept our icon names until those
-/// widgets are replaced too.
-impl gpui::component::IconNamed for IconName {
-	fn path(self) -> SharedString {
-		IconName::path(self)
 	}
 }
 

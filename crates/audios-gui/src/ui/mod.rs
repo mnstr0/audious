@@ -11,6 +11,7 @@ pub mod button;
 mod dialog;
 mod flex;
 mod icon;
+pub mod menu;
 pub mod notification;
 pub mod overlay;
 pub mod slider;
@@ -19,9 +20,18 @@ mod theme;
 mod title_bar;
 pub mod tooltip;
 
+/// Give keyboard focus to `handle`.
+///
+/// Temporary: gpui-kit's engine wants `cx` here; official gpui's `focus` takes only the window.
+/// Keeping it in one place means one line to change when we switch.
+pub(crate) fn focus(handle: &gpui::FocusHandle, window: &mut gpui::Window, cx: &mut gpui::App) {
+	window.focus(handle, cx);
+}
+
 /// Set up our widgets (key bindings). Call once at startup, after `gpui::init`.
 pub fn init(cx: &mut gpui::App) {
 	overlay::init(cx);
+	menu::init(cx);
 }
 
 // Our own widgets.
@@ -36,4 +46,4 @@ pub use tooltip::Tooltip;
 // Widgets still borrowed from gpui-kit, to be replaced step by step.
 // `Sizable` (`.small()`) stays until Input is ours, because it is gpui-kit's Input that
 // implements it.
-pub use gpui::component::{Sizable, input, menu, setting};
+pub use gpui::component::{Sizable, input, setting};

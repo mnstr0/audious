@@ -160,20 +160,6 @@ impl ButtonCustomVariant {
 		self.hover_foreground = Some(color);
 		self
 	}
-
-	/// Temporary: the same colours for gpui-kit's Button, for the library's sort button, which
-	/// stays a gpui-kit button until our own drop-down menu exists.
-	pub fn into_kit(self, cx: &App) -> gpui::component::button::ButtonCustomVariant {
-		let kit = gpui::component::button::ButtonCustomVariant::new(cx)
-			.color(self.color)
-			.foreground(self.foreground)
-			.hover(self.hover)
-			.active(self.active);
-		match self.hover_foreground {
-			Some(color) => kit.hover_foreground(color),
-			None => kit,
-		}
-	}
 }
 
 /// What runs when a button is clicked.
@@ -185,6 +171,8 @@ pub struct Button {
 	/// The element underneath. Keeping it here lets callers attach extra mouse handlers
 	/// (`on_mouse_down`, ...) through [`InteractiveElement`].
 	base: Stateful<gpui::Div>,
+	/// The id given to [`Button::new`]; drop-downs use it to remember their open menu.
+	pub(super) id: ElementId,
 	icon: Option<IconName>,
 	label: Option<SharedString>,
 	tooltip: Option<SharedString>,
@@ -199,8 +187,10 @@ impl Button {
 	/// A new button. `id` must be unique among its siblings; GPUI uses it to track hover and
 	/// clicks between frames. Ghost-style and medium-sized until told otherwise.
 	pub fn new(id: impl Into<ElementId>) -> Self {
+		let id = id.into();
 		Self {
-			base: div().id(id),
+			base: div().id(id.clone()),
+			id,
 			icon: None,
 			label: None,
 			tooltip: None,
