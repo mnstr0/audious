@@ -6,9 +6,16 @@
 //! on Zed's official `gpui` crate. When a widget is replaced, only the line below changes and
 //! the views keep compiling.
 
+mod flex;
+
+// Our own widgets.
+pub use flex::{h_flex, v_flex};
+
 // Widgets still borrowed from gpui-kit, to be replaced step by step.
+// `Sizable` (`.small()`, `.xsmall()`) stays until Button and Input are ours, because it is the
+// gpui-kit widgets that implement it.
 pub use gpui::assets::IconName;
 pub use gpui::component::{
-	ActiveTheme, Icon, Selectable, Sizable, Theme, ThemeMode, TitleBar, WindowExt, button, h_flex,
-	input, menu, notification, setting, slider, tab, tooltip, v_flex,
+	ActiveTheme, Icon, Selectable, Sizable, Theme, ThemeMode, TitleBar, WindowExt, button, input,
+	menu, notification, setting, slider, tab, tooltip,
 };
