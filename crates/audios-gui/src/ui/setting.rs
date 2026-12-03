@@ -1,0 +1,604 @@
+//! A settings form: pages listed in a sidebar, each page made of titled groups of rows.
+//!
+//! ```ignore
+//! Settings::new("settings")
+//! .sidebar_width(px(180.))
+//! .page(
+//! SettingPage::new("Playlist").group(
+//! SettingGroup::new()
+//! .title("Playback order")
+//! .item(SettingItem::new("Shuffle", SettingField::switch(get, set))),
+//! ),
+//! )
+//! ```
+//!
+//! A row shows a title (and optional description) on the left and a *field* on the right: a
+//! switch, a drop-down, a number, or anything custom. Fields read their value from the app each
+//! time they are drawn (`get`) and write changes back straight away (`set`), so there is no
+//! "Save" button.
+
+use std::rc::Rc;
+
+use gpui::{
+	Anchor, AnyElement, App, ElementId, FontWeight, InteractiveElement, IntoElement, ParentElement,
+	Pixels, RenderOnce, SharedString, StatefulInteractiveElement, Styled, Window, div,
+	prelude::FluentBuilder, px,
+};
+
+use super::button::Button;
+use super::menu::PopupMenuItem;
+use super::switch::Switch;
+use super::{ActiveTheme, IconName, Theme, h_flex, v_flex};
+
+/// The tallest a drop-down's list gets before it scrolls (for long device lists).
+const DROPDOWN_MAX_HEIGHT: f32 = 300.0;
+
+/// Reads a field's current value from the app.
+type Getter<T> = Rc<dyn Fn(&App) -> T>;
+/// Writes a new value back.
+type Setter<T> = Rc<dyn Fn(T, &mut App)>;
+/// Draws custom content.
+type RenderFn = Rc<dyn Fn(&mut Window, &mut App) -> AnyElement>;
+/// A drop-down's choices as `(id, label)`.
+type Options = Rc<Vec<(SharedString, SharedString)>>;
+
+/// Limits for [`SettingField::number_input`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct NumberFieldOptions {
+	pub min: f64,
+	pub max: f64,
+	pub step: f64,
+}
+
+/// The control on the right of a settings row.
+pub enum SettingField {
+	Switch {
+		get: Getter<bool>,
+		set: Setter<bool>,
+	},
+	Dropdown {
+		options: Options,
+		get: Getter<SharedString>,
+		set: Setter<SharedString>,
+		/// Limit the list's height and let it scroll.
+		scrollable: bool,
+	},
+	Number {
+		options: NumberFieldOptions,
+		get: Getter<f64>,
+		set: Setter<f64>,
+	},
+	Custom(RenderFn),
+}
+
+impl SettingField {
+	/// An on/off switch.
+	pub fn switch(
+		get: impl Fn(&App) -> bool + 'static,
+		set: impl Fn(bool, &mut App) + 'static,
+	) -> Self {
+		Self::Switch {
+			get: Rc::new(get),
+			set: Rc::new(set),
+		}
+	}
+
+	/// A drop-down of `(id, label)` choices; `get` and `set` work with the ids.
+	pub fn dropdown(
+		options: Vec<(SharedString, SharedString)>,
+		get: impl Fn(&App) -> SharedString + 'static,
+		set: impl Fn(SharedString, &mut App) + 'static,
+	) -> Self {
+		Self::Dropdown {
+			options: Rc::new(options),
+			get: Rc::new(get),
+			set: Rc::new(set),
+			scrollable: false,
+		}
+	}
+
+	/// Like [`Self::dropdown`], for long lists: the list scrolls.
+	pub fn scrollable_dropdown(
+		options: Vec<(SharedString, SharedString)>,
+		get: impl Fn(&App) -> SharedString + 'static,
+		set: impl Fn(SharedString, &mut App) + 'static,
+	) -> Self {
+		match Self::dropdown(options, get, set) {
+			Self::Dropdown {
+				options, get, set, ..
+			} => Self::Dropdown {
+				options,
+				get,
+				set,
+				scrollable: true,
+			},
+			other => other,
+		}
+	}
+
+	/// A number with − and + buttons, kept within `options`.
+	pub fn number_input(
+		options: NumberFieldOptions,
+		get: impl Fn(&App) -> f64 + 'static,
+		set: impl Fn(f64, &mut App) + 'static,
+	) -> Self {
+		Self::Number {
+			options,
+			get: Rc::new(get),
+			set: Rc::new(set),
+		}
+	}
+
+	/// Anything else, drawn by `render` (e.g. a button).
+	pub fn render<E: IntoElement>(render: impl Fn(&mut Window, &mut App) -> E + 'static) -> Self {
+		Self::Custom(Rc::new(move |window, cx| {
+			render(window, cx).into_any_element()
+		}))
+	}
+}
+
+/// What a row contains.
+enum ItemKind {
+	/// A title on the left and a field on the right.
+	Row {
+		title: SharedString,
+		field: SettingField,
+	},
+	/// Custom content across the whole row.
+	Custom(RenderFn),
+}
+
+/// One row of a settings group.
+pub struct SettingItem {
+	kind: ItemKind,
+	description: Option<SharedString>,
+	disabled: bool,
+}
+
+impl SettingItem {
+	/// A row with `title` on the left and `field` on the right.
+	pub fn new(title: impl Into<SharedString>, field: SettingField) -> Self {
+		Self {
+			kind: ItemKind::Row {
+				title: title.into(),
+				field,
+			},
+			description: None,
+			disabled: false,
+		}
+	}
+
+	/// A row filled with custom content, drawn by `render`.
+	pub fn render<E: IntoElement>(render: impl Fn(&mut Window, &mut App) -> E + 'static) -> Self {
+		Self {
+			kind: ItemKind::Custom(Rc::new(move |window, cx| {
+				render(window, cx).into_any_element()
+			})),
+			description: None,
+			disabled: false,
+		}
+	}
+
+	/// A line of grey text under the title.
+	pub fn description(mut self, text: impl Into<SharedString>) -> Self {
+		self.description = Some(text.into());
+		self
+	}
+
+	/// Fade the row and ignore its field (for features that aren't built yet).
+	pub fn disabled(mut self, disabled: bool) -> Self {
+		self.disabled = disabled;
+		self
+	}
+}
+
+/// A titled box of rows.
+#[derive(Default)]
+pub struct SettingGroup {
+	title: Option<SharedString>,
+	description: Option<SharedString>,
+	items: Vec<SettingItem>,
+}
+
+impl SettingGroup {
+	/// An empty group.
+	pub fn new() -> Self {
+		Self::default()
+	}
+
+	/// The heading above the box.
+	pub fn title(mut self, title: impl Into<SharedString>) -> Self {
+		self.title = Some(title.into());
+		self
+	}
+
+	/// Grey text under the heading.
+	pub fn description(mut self, text: impl Into<SharedString>) -> Self {
+		self.description = Some(text.into());
+		self
+	}
+
+	/// Add a row.
+	pub fn item(mut self, item: SettingItem) -> Self {
+		self.items.push(item);
+		self
+	}
+}
+
+/// One page, listed in the sidebar.
+pub struct SettingPage {
+	title: SharedString,
+	groups: Vec<SettingGroup>,
+}
+
+impl SettingPage {
+	/// An empty page called `title`.
+	pub fn new(title: impl Into<SharedString>) -> Self {
+		Self {
+			title: title.into(),
+			groups: Vec::new(),
+		}
+	}
+
+	/// Add a group.
+	pub fn group(mut self, group: SettingGroup) -> Self {
+		self.groups.push(group);
+		self
+	}
+}
+
+/// The whole form: a sidebar of pages and the selected page.
+#[derive(IntoElement)]
+pub struct Settings {
+	id: ElementId,
+	sidebar_width: Pixels,
+	pages: Vec<SettingPage>,
+}
+
+impl Settings {
+	/// An empty form. `id` must be unique; it is also how the form remembers the open page.
+	pub fn new(id: impl Into<ElementId>) -> Self {
+		Self {
+			id: id.into(),
+			sidebar_width: px(180.),
+			pages: Vec::new(),
+		}
+	}
+
+	/// Width of the page list on the left.
+	pub fn sidebar_width(mut self, width: Pixels) -> Self {
+		self.sidebar_width = width;
+		self
+	}
+
+	/// Add a page.
+	pub fn page(mut self, page: SettingPage) -> Self {
+		self.pages.push(page);
+		self
+	}
+}
+
+/// Which page is open. Kept in per-window state, so it survives redraws.
+struct OpenPage(usize);
+
+impl RenderOnce for Settings {
+	fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+		let theme = cx.theme().clone();
+		let open = window.use_keyed_state(self.id.clone(), cx, |_, _| OpenPage(0));
+		let selected = open.read(cx).0.min(self.pages.len().saturating_sub(1));
+
+		let sidebar = v_flex()
+			.w(self.sidebar_width)
+			.h_full()
+			.flex_shrink_0()
+			.pr_2()
+			.gap_0p5()
+			.border_r_1()
+			.border_color(theme.border)
+			.children(self.pages.iter().enumerate().map(|(index, page)| {
+				let open = open.clone();
+				div()
+					.id(("settings-page-tab", index))
+					.px_2()
+					.py_1()
+					.rounded_sm()
+					.text_sm()
+					.cursor_pointer()
+					.map(|tab| {
+						if index == selected {
+							tab.bg(theme.list_active)
+						} else {
+							tab.hover(|s| s.bg(theme.list_hover))
+						}
+					})
+					.on_click(move |_, window, cx| {
+						open.update(cx, |open, _| open.0 = index);
+						window.refresh();
+					})
+					.child(page.title.clone())
+			}));
+
+		let page = self.pages.into_iter().nth(selected);
+		let content =
+			v_flex()
+				.id("settings-content")
+				.flex_1()
+				.min_w_0()
+				.h_full()
+				.overflow_y_scroll()
+				.pl_4()
+				.pr_2()
+				.gap_5()
+				.when_some(page, |content, page| {
+					content
+						.child(
+							div()
+								.text_lg()
+								.font_weight(FontWeight::SEMIBOLD)
+								.child(page.title),
+						)
+						.children(page.groups.into_iter().enumerate().map(
+							|(group_index, group)| {
+								render_group(group, selected, group_index, &theme, window, cx)
+							},
+						))
+				});
+
+		h_flex()
+			.size_full()
+			.items_start()
+			.child(sidebar)
+			.child(content)
+	}
+}
+
+/// A group: heading, description and the box of rows.
+fn render_group(
+	group: SettingGroup,
+	page_index: usize,
+	group_index: usize,
+	theme: &Theme,
+	window: &mut Window,
+	cx: &mut App,
+) -> AnyElement {
+	let rows: Vec<AnyElement> = group
+		.items
+		.into_iter()
+		.enumerate()
+		.map(|(item_index, item)| {
+			// A number unique within the form, for the ids of the row's controls.
+			let key = page_index * 10_000 + group_index * 100 + item_index;
+			render_item(item, key, item_index == 0, theme, window, cx)
+		})
+		.collect();
+	v_flex()
+		.gap_2()
+		.when_some(group.title, |g, title| {
+			g.child(
+				div()
+					.text_sm()
+					.font_weight(FontWeight::SEMIBOLD)
+					.child(title),
+			)
+		})
+		.when_some(group.description, |g, text| {
+			g.child(
+				div()
+					.text_xs()
+					.text_color(theme.muted_foreground)
+					.child(text),
+			)
+		})
+		.child(
+			v_flex()
+				.rounded_md()
+				.border_1()
+				.border_color(theme.border)
+				.children(rows),
+		)
+		.into_any_element()
+}
+
+/// One row: title and description on the left, the field on the right.
+fn render_item(
+	item: SettingItem,
+	key: usize,
+	first: bool,
+	theme: &Theme,
+	window: &mut Window,
+	cx: &mut App,
+) -> AnyElement {
+	let row = div()
+		.when(!first, |r| r.border_t_1().border_color(theme.border))
+		.when(item.disabled, |r| r.opacity(0.5));
+	match item.kind {
+		ItemKind::Custom(render) => row.p_3().child(render(window, cx)).into_any_element(),
+		ItemKind::Row { title, field } => row
+			.child(
+				h_flex()
+					.px_3()
+					.py_2()
+					.gap_4()
+					.justify_between()
+					.child(
+						v_flex()
+							.flex_1()
+							.min_w_0()
+							.gap_0p5()
+							.child(div().text_sm().child(title))
+							.when_some(item.description, |d, text| {
+								d.child(
+									div()
+										.text_xs()
+										.text_color(theme.muted_foreground)
+										.child(text),
+								)
+							}),
+					)
+					.child(render_field(field, key, item.disabled, theme, window, cx)),
+			)
+			.into_any_element(),
+	}
+}
+
+/// The control for a field, showing the app's current value.
+fn render_field(
+	field: SettingField,
+	key: usize,
+	disabled: bool,
+	theme: &Theme,
+	window: &mut Window,
+	cx: &mut App,
+) -> AnyElement {
+	match field {
+		SettingField::Switch { get, set } => Switch::new(("setting-switch", key))
+			.checked(get(cx))
+			.disabled(disabled)
+			.on_click(move |on, _, cx| set(on, cx))
+			.into_any_element(),
+		SettingField::Dropdown {
+			options,
+			get,
+			set,
+			scrollable,
+		} => {
+			let current = get(cx);
+			let label = options
+				.iter()
+				.find(|(id, _)| *id == current)
+				.map_or_else(|| SharedString::from("Choose…"), |(_, label)| label.clone());
+			let button = Button::new(("setting-dropdown", key))
+				.label(label)
+				.trailing_icon(IconName::ChevronDown)
+				.outline()
+				.small();
+			if disabled {
+				return button.into_any_element();
+			}
+			button
+				.dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+					let menu = menu.when(scrollable, |m| m.max_height(px(DROPDOWN_MAX_HEIGHT)));
+					options.iter().fold(menu, |menu, (id, label)| {
+						let (id, set) = (id.clone(), set.clone());
+						menu.item(
+							PopupMenuItem::new(label.clone())
+								.checked(id == current)
+								.on_click(move |_, cx| set(id.clone(), cx)),
+						)
+					})
+				})
+				.into_any_element()
+		}
+		SettingField::Number { options, get, set } => {
+			let value = get(cx);
+			let (down, up) = (set.clone(), set);
+			h_flex()
+				.gap_1()
+				.child(number_button(
+					("setting-number-down", key),
+					"−",
+					disabled,
+					move |cx| down(step_value(value, options, false), cx),
+				))
+				.child(
+					div()
+						.min_w(px(48.))
+						.text_center()
+						.text_sm()
+						.font_family(theme.mono_font_family.clone())
+						.child(format_number(value)),
+				)
+				.child(number_button(
+					("setting-number-up", key),
+					"+",
+					disabled,
+					move |cx| up(step_value(value, options, true), cx),
+				))
+				.into_any_element()
+		}
+		SettingField::Custom(render) => render(window, cx),
+	}
+}
+
+/// A − or + button for a number field.
+fn number_button(
+	id: impl Into<ElementId>,
+	label: &'static str,
+	disabled: bool,
+	on_click: impl Fn(&mut App) + 'static,
+) -> Button {
+	let button = Button::new(id).label(label).outline().xsmall();
+	if disabled {
+		button
+	} else {
+		button.on_click(move |_, _, cx| on_click(cx))
+	}
+}
+
+/// `value` one step up or down, kept within the limits.
+fn step_value(value: f64, options: NumberFieldOptions, up: bool) -> f64 {
+	let next = if up {
+		value + options.step
+	} else {
+		value - options.step
+	};
+	next.clamp(options.min, options.max)
+}
+
+/// A number for display: no decimals for whole numbers.
+fn format_number(value: f64) -> String {
+	if value.fract() == 0.0 {
+		format!("{value:.0}")
+	} else {
+		format!("{value}")
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	const BUFFER: NumberFieldOptions = NumberFieldOptions {
+		min: 50.0,
+		max: 2000.0,
+		step: 50.0,
+	};
+
+	#[test]
+	fn steps_move_by_the_step_size() {
+		assert_eq!(step_value(500.0, BUFFER, true), 550.0);
+		assert_eq!(step_value(500.0, BUFFER, false), 450.0);
+	}
+
+	#[test]
+	fn steps_stop_at_the_limits() {
+		assert_eq!(step_value(2000.0, BUFFER, true), 2000.0);
+		assert_eq!(step_value(50.0, BUFFER, false), 50.0);
+	}
+
+	#[test]
+	fn whole_numbers_show_without_decimals() {
+		assert_eq!(format_number(500.0), "500");
+		assert_eq!(format_number(0.5), "0.5");
+	}
+
+	#[test]
+	fn scrollable_dropdown_is_a_scrolling_dropdown() {
+		let field = SettingField::scrollable_dropdown(Vec::new(), |_| "".into(), |_, _| {});
+		assert!(matches!(
+			field,
+			SettingField::Dropdown {
+				scrollable: true,
+				..
+			}
+		));
+		let field = SettingField::dropdown(Vec::new(), |_| "".into(), |_, _| {});
+		assert!(matches!(
+			field,
+			SettingField::Dropdown {
+				scrollable: false,
+				..
+			}
+		));
+	}
+}

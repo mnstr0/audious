@@ -189,7 +189,7 @@ const THEME_LIST_HEIGHT: f32 = 260.0;
 /// (A dropdown can't do this: its menu doesn't say which entry the mouse is over.)
 fn theme_item(ctx: &Ctx) -> SettingItem {
 	let ctx = ctx.clone();
-	SettingItem::render(move |_, _, cx| theme_list(&ctx, cx))
+	SettingItem::render(move |_, cx| theme_list(&ctx, cx))
 }
 
 fn theme_list(ctx: &Ctx, cx: &App) -> AnyElement {
@@ -534,12 +534,12 @@ fn library_page(ctx: &Ctx) -> SettingPage {
 					"Audios looks for music in these folders and everything inside them. \
 					 Changes rescan your library straight away.",
 				)
-				.item(SettingItem::render(move |_, _, cx| {
+				.item(SettingItem::render(move |_, cx| {
 					music_folder_list(&folders, cx)
 				}))
 				.item(SettingItem::new(
 					"Add a music folder",
-					SettingField::render(move |_, _, _| {
+					SettingField::render(move |_, _| {
 						let state = add.clone();
 						Button::new("add-music-folder")
 							.icon(IconName::Plus)
@@ -552,7 +552,7 @@ fn library_page(ctx: &Ctx) -> SettingPage {
 		)
 		.group(SettingGroup::new().title("Scanning").item(SettingItem::new(
 			"Rescan music library",
-			SettingField::render(move |_, _, _| {
+			SettingField::render(move |_, _| {
 				let state = rescan.clone();
 				Button::new("rescan-library")
 					.label("Rescan")

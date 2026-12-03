@@ -57,9 +57,8 @@ actions!(
 /// The workspace key context. Shortcuts that would clash with typing are disabled while a
 /// text input has focus.
 pub const CONTEXT: &str = "Workspace";
-/// Single-key shortcuts (Space, M, S, ...) are off while typing in a text field: ours
-/// (`AudiosInput`) or one of gpui-kit's still used by the Settings form (`Input`).
-const NOT_TYPING: &str = "Workspace && !Input && !AudiosInput";
+/// Single-key shortcuts (Space, M, S, ...) are off while typing in a text field.
+const NOT_TYPING: &str = "Workspace && !AudiosInput";
 
 pub fn bind_keys(cx: &mut App) {
 	cx.bind_keys([

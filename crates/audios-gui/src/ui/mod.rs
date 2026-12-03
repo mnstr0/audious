@@ -1,10 +1,8 @@
 //! Our widget kit: the buttons, menus, inputs and other pieces the views are built from.
 //!
 //! Every view imports widgets from here (`crate::ui::...`), never from a UI library directly.
-//! Today some of these are still re-exported from Longbridge's `gpui-kit`. We are replacing
-//! them one at a time with our own code in this folder, so the app can end up depending only
-//! on Zed's official `gpui` crate. When a widget is replaced, only the lines below change and
-//! the views keep compiling.
+//! All of them are our own code in this folder, built only on GPUI itself, so the app doesn't
+//! depend on any third-party widget library.
 
 pub mod assets;
 pub mod button;
@@ -14,7 +12,9 @@ mod icon;
 pub mod menu;
 pub mod notification;
 pub mod overlay;
+pub mod setting;
 pub mod slider;
+mod switch;
 mod tabs;
 mod text_edit;
 pub mod text_input;
@@ -45,6 +45,3 @@ pub use tabs::{Tab, TabBar};
 pub use theme::{ActiveTheme, Theme};
 pub use title_bar::TitleBar;
 pub use tooltip::Tooltip;
-
-// Still borrowed from gpui-kit: the Settings form, to be replaced next.
-pub use gpui::component::setting;

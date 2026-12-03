@@ -113,6 +113,8 @@ pub struct PopupMenu {
 	focus: FocusHandle,
 	/// Where actions are sent, and where keyboard shortcuts are looked up for display.
 	action_context: Option<FocusHandle>,
+	/// The tallest the menu may get before it scrolls, if limited.
+	max_height: Option<gpui::Pixels>,
 }
 
 impl EventEmitter<DismissEvent> for PopupMenu {}
@@ -139,6 +141,7 @@ impl PopupMenu {
 				selected: None,
 				focus: cx.focus_handle(),
 				action_context: None,
+				max_height: None,
 			};
 			build(menu, window, cx)
 		})
@@ -204,6 +207,12 @@ impl PopupMenu {
 			checked: item.checked,
 			disabled: false,
 		});
+		self
+	}
+
+	/// Scroll the entries once the menu reaches `height` (for long lists).
+	pub fn max_height(mut self, height: gpui::Pixels) -> Self {
+		self.max_height = Some(height);
 		self
 	}
 
@@ -430,6 +439,9 @@ impl Render for PopupMenu {
 			.border_color(theme.border)
 			.rounded_md()
 			.shadow_lg()
+			.when_some(self.max_height, |menu, height| {
+				menu.max_h(height).overflow_y_scroll()
+			})
 			.children(rows)
 	}
 }

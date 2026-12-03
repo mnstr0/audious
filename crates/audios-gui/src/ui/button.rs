@@ -174,6 +174,8 @@ pub struct Button {
 	/// The id given to [`Button::new`]; drop-downs use it to remember their open menu.
 	pub(super) id: ElementId,
 	icon: Option<IconName>,
+	/// An icon after the label, e.g. the arrow on a drop-down.
+	trailing_icon: Option<IconName>,
 	label: Option<SharedString>,
 	tooltip: Option<SharedString>,
 	variant: Variant,
@@ -192,6 +194,7 @@ impl Button {
 			base: div().id(id.clone()),
 			id,
 			icon: None,
+			trailing_icon: None,
 			label: None,
 			tooltip: None,
 			variant: Variant::Ghost,
@@ -200,6 +203,12 @@ impl Button {
 			selected: false,
 			on_click: None,
 		}
+	}
+
+	/// Show an icon after the label, e.g. a down arrow on a drop-down.
+	pub fn trailing_icon(mut self, icon: IconName) -> Self {
+		self.trailing_icon = Some(icon);
+		self
 	}
 
 	/// Show an icon (before the label, if there is one).
@@ -328,6 +337,9 @@ impl RenderOnce for Button {
 				b.child(Icon::new(icon).size(size.icon()))
 			})
 			.when_some(self.label, |b, label| b.child(label))
+			.when_some(self.trailing_icon, |b, icon| {
+				b.child(Icon::new(icon).size(size.icon()))
+			})
 	}
 }
 
