@@ -48,6 +48,10 @@ enum DockSide {
 	Right,
 }
 
+/// Carried by GPUI while the visualizer band's bottom edge is being dragged.
+#[derive(Clone, Copy)]
+struct VisualizerResize;
+
 /// The layout class for the window's current size (not its restore size).
 fn current_layout(window: &Window) -> LayoutClass {
 	let size = window.bounds().size;
@@ -111,6 +115,21 @@ fn cached_library(library: &Entity<LibraryPanel>) -> impl IntoElement {
 /// playback position tick that redraws the seek bar).
 fn cached_now_playing(panel: &Entity<NowPlayingPanel>) -> impl IntoElement {
 	panel.clone().cached(StyleRefinement::default().size_full())
+}
+
+/// A thin draggable strip along the bottom edge of the visualizer band, drawn over it.
+fn visualizer_resize_handle(cx: &App) -> impl IntoElement {
+	div()
+		.id("resize-visualizer")
+		.absolute()
+		.bottom_0()
+		.left_0()
+		.w_full()
+		.h(px(4.))
+		.cursor(CursorStyle::ResizeUpDown)
+		.hover(|d| d.bg(cx.theme().border))
+		// Dragging shows nothing extra; the band itself follows the mouse.
+		.on_drag(VisualizerResize, |_, _, _, cx| cx.new(|_| EmptyView))
 }
 
 /// A thin draggable strip on a dock's inner edge.
@@ -672,24 +691,41 @@ impl Workspace {
 
 	/// The visualizer band under the toolbar, full width in every layout, if it is turned on.
 	/// Cached: it redraws itself each frame while music plays, not whenever the workspace does.
-	fn render_visualizer(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
-		if !self.state.read(cx).settings.visualizer {
+	/// Its bottom edge can be dragged to change its height.
+	fn render_visualizer(
+		&self,
+		window: &Window,
+		cx: &mut Context<Self>,
+	) -> Option<impl IntoElement> {
+		let settings = &self.state.read(cx).settings;
+		if !settings.visualizer {
 			return None;
 		}
+		let height = layout::visualizer_height(
+			self.layout,
+			settings.visualizer_height,
+			window.bounds().size.height.as_f32(),
+		);
 		let theme = cx.theme();
 		Some(
 			div()
+				.id("visualizer")
+				.relative()
 				.w_full()
-				.h(px(layout::visualizer_height(self.layout)))
+				.h(px(height))
 				.flex_shrink_0()
 				.overflow_hidden()
 				.border_b_1()
 				.border_color(theme.sidebar_border)
+				// Listened for here so the event carries this band's position (see
+				// `resize_visualizer`).
+				.on_drag_move(cx.listener(Self::resize_visualizer))
 				.child(
 					self.visualizer
 						.clone()
 						.cached(StyleRefinement::default().size_full()),
-				),
+				)
+				.child(visualizer_resize_handle(cx)),
 		)
 	}
 
@@ -798,6 +834,20 @@ impl Workspace {
 				s.settings.right_dock.width = (window_width - x).clamp(layout::DOCK_MIN, max)
 			}
 		});
+	}
+
+	/// The visualizer's bottom edge is being dragged: make the band reach the mouse. The event's
+	/// `bounds` are the band's own, so its top edge is `bounds.origin.y`.
+	fn resize_visualizer(
+		&mut self,
+		event: &DragMoveEvent<VisualizerResize>,
+		window: &mut Window,
+		cx: &mut Context<Self>,
+	) {
+		let wanted = (event.event.position.y - event.bounds.origin.y).as_f32();
+		let window_height = window.bounds().size.height.as_f32();
+		let height = layout::visualizer_height(self.layout, Some(wanted), window_height);
+		self.update_state(cx, |s| s.settings.visualizer_height = Some(height));
 	}
 
 	fn cycle_repeat(&mut self, cx: &mut Context<Self>) {
@@ -1070,7 +1120,7 @@ impl Render for Workspace {
 			.on_action(cx.listener(|_, _: &Placeholder, _, _| {}))
 			.child(self.render_menu_bar())
 			.child(self.render_toolbar(cx))
-			.children(self.render_visualizer(cx))
+			.children(self.render_visualizer(window, cx))
 			.child(panels)
 			.child(self.render_seek_bar(cx))
 			.child(self.render_status_bar(cx))

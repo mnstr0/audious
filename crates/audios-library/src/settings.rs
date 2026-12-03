@@ -28,6 +28,9 @@ pub struct Settings {
 	pub right_dock: Dock,
 	/// Whether the visualizer band under the toolbar is shown.
 	pub visualizer: bool,
+	/// Visualizer band height in pixels, once the user has dragged it. `None` uses the
+	/// layout's default height.
+	pub visualizer_height: Option<f32>,
 	pub window: Option<WindowSize>,
 	/// Playlist column widths in pixels, by column id.
 	pub columns: Vec<(String, f32)>,
@@ -89,6 +92,7 @@ impl Default for Settings {
 				width: 300.0,
 			},
 			visualizer: false,
+			visualizer_height: None,
 			window: None,
 			columns: Vec::new(),
 			resume: None,
@@ -185,6 +189,7 @@ mod tests {
 		assert_eq!(s.volume, 0.5);
 		assert_eq!(s.left_dock, Settings::default().left_dock);
 		assert!(!s.visualizer, "visualizer is off unless turned on");
+		assert_eq!(s.visualizer_height, None, "never resized: default height");
 	}
 
 	#[test]

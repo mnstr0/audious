@@ -13,6 +13,11 @@ pub const VISUALIZER_HEIGHT: f32 = 140.0;
 /// Height of the visualizer band in portrait windows, which have less height to spare
 /// alongside the now-playing strip (pixels).
 pub const PORTRAIT_VISUALIZER_HEIGHT: f32 = 110.0;
+/// Shortest the visualizer band may be dragged (pixels).
+pub const VISUALIZER_MIN: f32 = 60.0;
+/// Tallest the visualizer band may be dragged, as a share of the window height, so the
+/// playlist always keeps room.
+const VISUALIZER_MAX_SHARE: f32 = 0.5;
 /// Width the playlist always keeps when docks are dragged wider (pixels).
 pub const PLAYLIST_MIN_WIDTH: f32 = 400.0;
 
@@ -70,12 +75,16 @@ pub fn dock_max(class: LayoutClass, window_width: f32) -> f32 {
 	class_max.min(room).max(DOCK_MIN)
 }
 
-/// Height of the visualizer band in this layout.
-pub fn visualizer_height(class: LayoutClass) -> f32 {
-	match class {
+/// Height of the visualizer band: the user's dragged height (`saved`) if there is one,
+/// otherwise this layout's default, kept between [`VISUALIZER_MIN`] and half the window.
+/// A height saved in a tall window is shown shorter in a short one, but is not forgotten.
+pub fn visualizer_height(class: LayoutClass, saved: Option<f32>, window_height: f32) -> f32 {
+	let default = match class {
 		LayoutClass::Portrait => PORTRAIT_VISUALIZER_HEIGHT,
 		LayoutClass::Standard | LayoutClass::Ultrawide => VISUALIZER_HEIGHT,
-	}
+	};
+	let max = (window_height * VISUALIZER_MAX_SHARE).max(VISUALIZER_MIN);
+	saved.unwrap_or(default).clamp(VISUALIZER_MIN, max)
 }
 
 /// Side length of the square album cover in a now-playing dock of this width.
@@ -142,12 +151,50 @@ mod tests {
 	}
 
 	#[test]
-	fn visualizer_is_shorter_in_portrait() {
-		assert_eq!(visualizer_height(LayoutClass::Standard), VISUALIZER_HEIGHT);
-		assert_eq!(visualizer_height(LayoutClass::Ultrawide), VISUALIZER_HEIGHT);
+	fn visualizer_default_is_shorter_in_portrait() {
+		let h = 1000.0;
 		assert_eq!(
-			visualizer_height(LayoutClass::Portrait),
+			visualizer_height(LayoutClass::Standard, None, h),
+			VISUALIZER_HEIGHT
+		);
+		assert_eq!(
+			visualizer_height(LayoutClass::Ultrawide, None, h),
+			VISUALIZER_HEIGHT
+		);
+		assert_eq!(
+			visualizer_height(LayoutClass::Portrait, None, h),
 			PORTRAIT_VISUALIZER_HEIGHT
+		);
+	}
+
+	#[test]
+	fn dragged_visualizer_height_is_used_in_every_layout() {
+		assert_eq!(
+			visualizer_height(LayoutClass::Standard, Some(250.0), 1000.0),
+			250.0
+		);
+		assert_eq!(
+			visualizer_height(LayoutClass::Portrait, Some(250.0), 1000.0),
+			250.0
+		);
+	}
+
+	#[test]
+	fn visualizer_height_stays_within_limits() {
+		// Too short: the minimum.
+		assert_eq!(
+			visualizer_height(LayoutClass::Standard, Some(10.0), 1000.0),
+			VISUALIZER_MIN
+		);
+		// Too tall: half the window.
+		assert_eq!(
+			visualizer_height(LayoutClass::Standard, Some(900.0), 1000.0),
+			500.0
+		);
+		// A tiny window still allows the minimum.
+		assert_eq!(
+			visualizer_height(LayoutClass::Standard, None, 80.0),
+			VISUALIZER_MIN
 		);
 	}
 
