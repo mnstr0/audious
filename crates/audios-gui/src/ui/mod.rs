@@ -10,6 +10,7 @@ pub mod assets;
 pub mod button;
 mod flex;
 mod icon;
+pub mod slider;
 mod tabs;
 mod theme;
 pub mod tooltip;
@@ -24,6 +25,4 @@ pub use tooltip::Tooltip;
 // Widgets still borrowed from gpui-kit, to be replaced step by step.
 // `Sizable` (`.small()`) stays until Input is ours, because it is gpui-kit's Input that
 // implements it.
-pub use gpui::component::{
-	Sizable, TitleBar, WindowExt, input, menu, notification, setting, slider,
-};
+pub use gpui::component::{Sizable, TitleBar, WindowExt, input, menu, notification, setting};

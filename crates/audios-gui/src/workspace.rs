@@ -187,11 +187,11 @@ impl Workspace {
 			let duration = this.state.read(cx).duration.unwrap_or_default();
 			match event {
 				SliderEvent::Change(v) => {
-					this.seek_preview = Some(duration.mul_f32(v.start() / SEEK_STEPS));
+					this.seek_preview = Some(duration.mul_f32(*v / SEEK_STEPS));
 				}
 				SliderEvent::Release(v) => {
 					this.seek_preview = None;
-					let to = duration.mul_f32(v.start() / SEEK_STEPS);
+					let to = duration.mul_f32(*v / SEEK_STEPS);
 					this.state.update(cx, |s, cx| {
 						s.seek(to);
 						cx.notify();
@@ -214,7 +214,7 @@ impl Workspace {
 			let (SliderEvent::Change(v) | SliderEvent::Release(v)) = event;
 			this.unmute_to = None;
 			this.state.update(cx, |s, cx| {
-				s.set_volume(v.start() / 100.0);
+				s.set_volume(*v / 100.0);
 				cx.notify();
 			});
 		})
@@ -246,11 +246,11 @@ impl Workspace {
 			if this.seek_preview.is_none() {
 				let value = seek_step(position, duration) as f32;
 				this.seek
-					.update(cx, |slider, cx| slider.set_value(value, window, cx));
+					.update(cx, |slider, cx| slider.set_value(value, cx));
 			}
-			if (this.volume.read(cx).value().start() - volume).abs() > 0.5 {
+			if (this.volume.read(cx).value() - volume).abs() > 0.5 {
 				this.volume
-					.update(cx, |slider, cx| slider.set_value(volume, window, cx));
+					.update(cx, |slider, cx| slider.set_value(volume, cx));
 			}
 			// Show new errors (e.g. "device busy", unreadable files) as notifications.
 			let (count, last) = {
@@ -434,7 +434,7 @@ impl Workspace {
 							} else {
 								110.
 							}))
-							.child(Slider::new(&self.volume).horizontal()),
+							.child(Slider::new(&self.volume)),
 					),
 			)
 	}
@@ -502,7 +502,7 @@ impl Workspace {
 			.child(
 				div()
 					.flex_1()
-					.child(Slider::new(&self.seek).horizontal().disabled(!enabled)),
+					.child(Slider::new(&self.seek).disabled(!enabled)),
 			)
 			.child(
 				div()
