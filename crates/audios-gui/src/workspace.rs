@@ -11,12 +11,12 @@
 
 use std::time::Duration;
 
-use gpui_kit::assets::IconName;
-use gpui_kit::component::button::{Button, ButtonVariants};
-use gpui_kit::component::notification::Notification;
-use gpui_kit::component::slider::{Slider, SliderEvent, SliderState};
-use gpui_kit::component::{ActiveTheme, Sizable, TitleBar, WindowExt, h_flex, v_flex};
-use gpui_kit::{
+use crate::ui::IconName;
+use crate::ui::button::{Button, ButtonVariants};
+use crate::ui::notification::Notification;
+use crate::ui::slider::{Slider, SliderEvent, SliderState};
+use crate::ui::{ActiveTheme, Sizable, TitleBar, WindowExt, h_flex, v_flex};
+use gpui::{
 	AnyElement, App, AppContext, Context, CursorStyle, DismissEvent, DragMoveEvent, EmptyView,
 	Entity, ExternalPaths, FocusHandle, Focusable, FontWeight, InteractiveElement, IntoElement,
 	ParentElement, PathPromptOptions, Render, SharedString, StatefulInteractiveElement,
@@ -85,7 +85,7 @@ fn with_active_dot(button: Button, active: bool, cx: &App) -> impl IntoElement {
 }
 
 /// An empty panel with a small heading (e.g. "LIBRARY"); the caller sets its size and content.
-fn dock(title: &'static str, cx: &App) -> gpui_kit::Div {
+fn dock(title: &'static str, cx: &App) -> gpui::Div {
 	let theme = cx.theme();
 	v_flex()
 		.flex_shrink_0()

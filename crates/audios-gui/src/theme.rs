@@ -8,8 +8,8 @@
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
-use gpui_kit::component::{Theme, ThemeMode};
-use gpui_kit::{App, Hsla, Rgba, SharedString, px};
+use crate::ui::{Theme, ThemeMode};
+use gpui::{App, Hsla, Rgba, SharedString, px};
 use serde_json::{Map, Value};
 
 use crate::system_font;

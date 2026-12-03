@@ -11,10 +11,10 @@
 //! Entries for features that don't exist yet are greyed out and run the do-nothing
 //! `Placeholder` action.
 
-use gpui_kit::component::button::{Button, ButtonVariants};
-use gpui_kit::component::menu::PopupMenu;
-use gpui_kit::component::{Selectable, Sizable, h_flex};
-use gpui_kit::{
+use crate::ui::button::{Button, ButtonVariants};
+use crate::ui::menu::PopupMenu;
+use crate::ui::{Selectable, Sizable, h_flex};
+use gpui::{
 	Anchor, AnyElement, App, Context, DismissEvent, Entity, FocusHandle, Focusable,
 	InteractiveElement, IntoElement, MouseButton, ParentElement, Render,
 	StatefulInteractiveElement, Styled, Subscription, Window, anchored, deferred, div,

@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use futures::StreamExt;
 use futures::channel::mpsc::{UnboundedSender, unbounded};
-use gpui_kit::{App, AsyncApp, Entity, WeakEntity};
+use gpui::{App, AsyncApp, Entity, WeakEntity};
 use mpris_server::{LoopStatus, Metadata, PlaybackStatus, Player, Time, TrackId};
 
 use crate::state::{AppState, Transport};

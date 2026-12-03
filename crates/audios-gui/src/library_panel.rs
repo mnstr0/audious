@@ -9,13 +9,13 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use crate::ui::IconName;
+use crate::ui::button::{Button, ButtonCustomVariant, ButtonRounded, ButtonVariants};
+use crate::ui::input::{Input, InputEvent, InputState};
+use crate::ui::menu::{DropdownMenu, PopupMenu, PopupMenuItem};
+use crate::ui::{ActiveTheme, Sizable, h_flex, v_flex};
 use audios_library::{AlbumNode, ArtistNode, Index, ScanPhase, ScanProgress};
-use gpui_kit::assets::IconName;
-use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonRounded, ButtonVariants};
-use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::menu::{DropdownMenu, PopupMenu, PopupMenuItem};
-use gpui_kit::component::{ActiveTheme, Sizable, h_flex, v_flex};
-use gpui_kit::{
+use gpui::{
 	Anchor, App, AppContext, ClickEvent, Context, Entity, FontWeight, InteractiveElement,
 	IntoElement, ParentElement, Render, ScrollStrategy, SharedString, StatefulInteractiveElement,
 	Styled, UniformListScrollHandle, Window, div, prelude::FluentBuilder, px, uniform_list,
@@ -578,7 +578,7 @@ impl LibraryPanel {
 		&mut self,
 		range: std::ops::Range<usize>,
 		cx: &mut Context<Self>,
-	) -> Vec<gpui_kit::AnyElement> {
+	) -> Vec<gpui::AnyElement> {
 		// Copy just the colours and font the rows use (not the whole theme), so `cx` is free
 		// for the click handlers below.
 		let theme = cx.theme();

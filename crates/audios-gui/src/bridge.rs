@@ -13,7 +13,7 @@ use audios_core::{Player, PlayerConfig};
 use audios_library::{Index, ScanProgress, ScanStats, paths, scan};
 use futures::StreamExt;
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
-use gpui_kit::{App, Entity};
+use gpui::{App, Entity};
 
 use crate::state::AppState;
 

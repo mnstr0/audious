@@ -3,11 +3,11 @@
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 
-use gpui_kit::assets::IconName;
-use gpui_kit::component::button::{Button, ButtonVariants};
-use gpui_kit::component::tab::{Tab, TabBar};
-use gpui_kit::component::{ActiveTheme, Sizable, h_flex, v_flex};
-use gpui_kit::{
+use crate::ui::IconName;
+use crate::ui::button::{Button, ButtonVariants};
+use crate::ui::tab::{Tab, TabBar};
+use crate::ui::{ActiveTheme, Sizable, h_flex, v_flex};
+use gpui::{
 	App, ClickEvent, Context, Entity, FocusHandle, Focusable, FontWeight, InteractiveElement,
 	IntoElement, ParentElement, Render, ScrollStrategy, SharedString, StatefulInteractiveElement,
 	Styled, UniformListScrollHandle, Window, div, prelude::FluentBuilder, px, relative,
@@ -495,7 +495,7 @@ impl PlaylistView {
 		&mut self,
 		range: std::ops::Range<usize>,
 		cx: &mut Context<Self>,
-	) -> Vec<gpui_kit::AnyElement> {
+	) -> Vec<gpui::AnyElement> {
 		let s = self.state.read(cx);
 		let playlist = s.session.active;
 		let playing_row = s.playing_row(playlist);
@@ -515,7 +515,7 @@ impl PlaylistView {
 				let text = row_text(s, path);
 				let selected = self.selection.contains(&row);
 				let playing = playing_row == Some(row);
-				let number: gpui_kit::AnyElement = if playing {
+				let number: gpui::AnyElement = if playing {
 					let icon = if transport == Transport::Paused {
 						IconName::Pause
 					} else {
@@ -601,7 +601,7 @@ impl Render for PlaylistView {
 		let count = self.len(cx);
 		let has_playlists = !self.state.read(cx).session.playlists.is_empty();
 
-		let body: gpui_kit::AnyElement = if count == 0 {
+		let body: gpui::AnyElement = if count == 0 {
 			let hint = if has_playlists {
 				"Empty playlist. Double-click an album or track in the library to add it."
 			} else {

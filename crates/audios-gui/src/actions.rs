@@ -1,6 +1,6 @@
 //! Actions (everything the keyboard, menus and command palette can do) and default keys.
 
-use gpui_kit::{App, KeyBinding, actions};
+use gpui::{App, KeyBinding, actions};
 
 actions!(
 	audios,
@@ -98,7 +98,7 @@ pub fn bind_keys(cx: &mut App) {
 }
 
 /// Entries for the command palette: label and the action it runs.
-pub fn palette_commands() -> Vec<(&'static str, Box<dyn gpui_kit::Action>)> {
+pub fn palette_commands() -> Vec<(&'static str, Box<dyn gpui::Action>)> {
 	vec![
 		("Play / Pause", Box::new(PlayPause)),
 		("Stop", Box::new(Stop)),

@@ -23,7 +23,9 @@ nucleo-matcher = "0.3"
 serde = { version = "1", features = ["derive"] }
 dirs = "6"
 tempfile = "3"
-gpui-kit = "0.12"
+# Named `gpui` in code. For now this is Longbridge's gpui-kit; it becomes Zed's official
+# `gpui` crate at the end of the migration (see crates/audios-gui/src/ui/mod.rs).
+gpui = { package = "gpui-kit", version = "0.12" }
 futures = "0.3"
 json5 = "0.4"
 mpris-server = "0.11"

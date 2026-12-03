@@ -1,0 +1,14 @@
+//! Our widget kit: the buttons, menus, inputs and other pieces the views are built from.
+//!
+//! Every view imports widgets from here (`crate::ui::...`), never from a UI library directly.
+//! Today most of these are simply re-exported from Longbridge's `gpui-kit`. We are replacing
+//! them one at a time with our own code in this folder, so the app can end up depending only
+//! on Zed's official `gpui` crate. When a widget is replaced, only the line below changes and
+//! the views keep compiling.
+
+// Widgets still borrowed from gpui-kit, to be replaced step by step.
+pub use gpui::assets::IconName;
+pub use gpui::component::{
+	ActiveTheme, Icon, Selectable, Sizable, Theme, ThemeMode, TitleBar, WindowExt, button, h_flex,
+	input, menu, notification, setting, slider, tab, tooltip, v_flex,
+};

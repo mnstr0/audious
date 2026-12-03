@@ -3,10 +3,10 @@
 
 use std::sync::Arc;
 
+use crate::ui::input::{Escape, Input, InputEvent, InputState, MoveDown, MoveUp};
+use crate::ui::{ActiveTheme, h_flex, v_flex};
 use audios_library::{Index, Searcher};
-use gpui_kit::component::input::{Escape, Input, InputEvent, InputState, MoveDown, MoveUp};
-use gpui_kit::component::{ActiveTheme, h_flex, v_flex};
-use gpui_kit::{
+use gpui::{
 	Action, App, AppContext, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable,
 	FontWeight, HighlightStyle, InteractiveElement, IntoElement, ParentElement, Render,
 	SharedString, StatefulInteractiveElement, Styled, StyledText, Window, div,
@@ -386,7 +386,7 @@ fn subsequence(haystack: &str, needle: &str) -> Option<Vec<u32>> {
 }
 
 /// Text with the given char positions highlighted.
-fn highlighted(text: &SharedString, positions: &[u32], color: gpui_kit::Hsla) -> StyledText {
+fn highlighted(text: &SharedString, positions: &[u32], color: gpui::Hsla) -> StyledText {
 	let style = HighlightStyle {
 		color: Some(color),
 		font_weight: Some(FontWeight::BOLD),

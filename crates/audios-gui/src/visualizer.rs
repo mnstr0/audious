@@ -9,8 +9,8 @@
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
-use gpui_kit::component::ActiveTheme;
-use gpui_kit::{
+use crate::ui::ActiveTheme;
+use gpui::{
 	Bounds, Context, Entity, Hsla, IntoElement, ParentElement, PathBuilder, Pixels, Render, Styled,
 	Window, canvas, div, point, px,
 };

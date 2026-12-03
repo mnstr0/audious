@@ -19,14 +19,15 @@ mod system_font;
 // Theme file metadata (`source`) is kept for a future theme picker.
 #[allow(dead_code)]
 mod theme;
+mod ui;
 mod visualizer;
 mod workspace;
 
 use std::path::PathBuf;
 
+use crate::ui::TitleBar;
 use audios_library::{PlaylistStore, Settings, paths};
-use gpui_kit::component::TitleBar;
-use gpui_kit::{
+use gpui::{
 	App, AppContext, Bounds, Entity, GpuSpecs, Window, WindowBounds, WindowDecorations,
 	WindowOptions, px, size,
 };
@@ -48,10 +49,10 @@ fn main() {
 
 	// Icons (window controls, transport buttons) are SVG assets; without an asset source they
 	// render as nothing.
-	gpui_kit::application()
-		.with_assets(gpui_kit::assets::AllAssets)
+	gpui::application()
+		.with_assets(gpui::assets::AllAssets)
 		.run(move |cx: &mut App| {
-			gpui_kit::init(cx);
+			gpui::init(cx);
 			actions::bind_keys(cx);
 
 			let zed = theme::zed_settings(true);
@@ -135,7 +136,7 @@ fn main() {
 				window_min_size: Some(size(px(480.), px(420.))),
 				..TitleBar::window_options()
 			};
-			let opened = gpui_kit::open_window(options, cx, |window, cx| {
+			let opened = gpui::open_window(options, cx, |window, cx| {
 				report_gpu(window, &state, cx);
 				cx.new(|cx| Workspace::new(state.clone(), window, cx))
 			});

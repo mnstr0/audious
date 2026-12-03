@@ -3,8 +3,8 @@
 //!
 //! The text lives in the constants below so it's easy to edit.
 
-use gpui_kit::component::{ActiveTheme, WindowExt, v_flex};
-use gpui_kit::{App, FontWeight, IntoElement, ParentElement, Styled, Window, div, px};
+use crate::ui::{ActiveTheme, WindowExt, v_flex};
+use gpui::{App, FontWeight, IntoElement, ParentElement, Styled, Window, div, px};
 
 /// Width of the popup, in pixels.
 const ABOUT_WIDTH: f32 = 520.0;

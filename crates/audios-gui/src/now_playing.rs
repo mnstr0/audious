@@ -4,10 +4,10 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use gpui_kit::assets::IconName;
-use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{ActiveTheme, h_flex, v_flex};
-use gpui_kit::{
+use crate::ui::IconName;
+use crate::ui::tooltip::Tooltip;
+use crate::ui::{ActiveTheme, h_flex, v_flex};
+use gpui::{
 	App, Context, Entity, FontWeight, Image, ImageFormat, ImageSource, InteractiveElement,
 	IntoElement, ObjectFit, ParentElement, Render, RenderImage, SharedString,
 	StatefulInteractiveElement, Styled, StyledImage, SvgRenderer, Window, div, img,

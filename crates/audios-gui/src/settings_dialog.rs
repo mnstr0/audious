@@ -8,14 +8,14 @@
 use std::path::PathBuf;
 use std::rc::Rc;
 
-use gpui_kit::assets::IconName;
-use gpui_kit::component::WindowExt;
-use gpui_kit::component::button::{Button, ButtonVariants};
-use gpui_kit::component::setting::{
+use crate::ui::IconName;
+use crate::ui::WindowExt;
+use crate::ui::button::{Button, ButtonVariants};
+use crate::ui::setting::{
 	NumberFieldOptions, SettingField, SettingGroup, SettingItem, SettingPage, Settings,
 };
-use gpui_kit::component::{ActiveTheme, Icon, Sizable, h_flex, v_flex};
-use gpui_kit::{
+use crate::ui::{ActiveTheme, Icon, Sizable, h_flex, v_flex};
+use gpui::{
 	AnyElement, AnyWindowHandle, App, AppContext, Context, Entity, InteractiveElement, IntoElement,
 	ParentElement, PathPromptOptions, SharedString, StatefulInteractiveElement, Styled, WeakEntity,
 	Window, div, prelude::FluentBuilder, px,
@@ -565,7 +565,7 @@ fn library_page(ctx: &Ctx) -> SettingPage {
 }
 
 /// One row per music folder, each with a button to remove it.
-fn music_folder_list(state: &Entity<AppState>, cx: &App) -> gpui_kit::Div {
+fn music_folder_list(state: &Entity<AppState>, cx: &App) -> gpui::Div {
 	let theme = cx.theme().clone();
 	let roots = state.read(cx).settings.music_roots.clone();
 	if roots.is_empty() {
