@@ -215,7 +215,7 @@ impl PlaylistView {
 		window: &mut Window,
 		cx: &mut Context<Self>,
 	) {
-		window.focus(&self.focus, cx);
+		window.focus(&self.focus);
 		let clicks = match event {
 			ClickEvent::Mouse(m) => m.down.click_count,
 			_ => 1,
@@ -298,7 +298,7 @@ impl PlaylistView {
 			self.anchor = Some(row);
 		}
 		self.cursor = Some(row);
-		self.scroll.scroll_to_item(row, ScrollStrategy::Nearest);
+		self.scroll.scroll_to_item(row, follow_strategy(delta < 0));
 		cx.notify();
 	}
 
@@ -369,7 +369,7 @@ impl PlaylistView {
 		self.cursor = self.cursor.map(shift);
 		self.anchor = self.anchor.map(shift);
 		if let Some(c) = self.cursor {
-			self.scroll.scroll_to_item(c, ScrollStrategy::Nearest);
+			self.scroll.scroll_to_item(c, follow_strategy(up));
 		}
 	}
 
@@ -620,7 +620,7 @@ impl Render for PlaylistView {
 				count,
 				cx.processor(|this, range, _window, cx| this.render_rows(range, cx)),
 			)
-			.track_scroll(&self.scroll)
+			.track_scroll(self.scroll.clone())
 			.flex_1()
 			.into_any_element()
 		};
@@ -646,6 +646,17 @@ impl Render for PlaylistView {
 			.when(has_playlists, |d| d.child(self.render_tabs(cx)))
 			.when(count > 0, |d| d.child(self.render_header(cx)))
 			.child(body)
+	}
+}
+
+/// How to scroll so a row the keyboard moved to stays in view. GPUI only scrolls when the row
+/// is off screen; then moving up puts it at the top edge and moving down at the bottom edge,
+/// so the list moves one row at a time instead of jumping.
+fn follow_strategy(moving_up: bool) -> ScrollStrategy {
+	if moving_up {
+		ScrollStrategy::Top
+	} else {
+		ScrollStrategy::Bottom
 	}
 }
 

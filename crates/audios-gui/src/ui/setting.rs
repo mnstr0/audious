@@ -20,7 +20,7 @@
 use std::rc::Rc;
 
 use gpui::{
-	Anchor, AnyElement, App, ElementId, FontWeight, InteractiveElement, IntoElement, ParentElement,
+	AnyElement, App, Corner, ElementId, FontWeight, InteractiveElement, IntoElement, ParentElement,
 	Pixels, RenderOnce, SharedString, StatefulInteractiveElement, Styled, Window, div,
 	prelude::FluentBuilder, px,
 };
@@ -476,7 +476,7 @@ fn render_field(
 				return button.into_any_element();
 			}
 			button
-				.dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+				.dropdown_menu_with_anchor(Corner::TopRight, move |menu, _, _| {
 					let menu = menu.when(scrollable, |m| m.max_height(px(DROPDOWN_MAX_HEIGHT)));
 					options.iter().fold(menu, |menu, (id, label)| {
 						let (id, set) = (id.clone(), set.clone());

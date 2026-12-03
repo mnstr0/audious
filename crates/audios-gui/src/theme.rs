@@ -4,15 +4,11 @@
 //! ...}}]}`) are read from the user's Zed config and installed extensions, and their colors are
 //! mapped onto our own theme (`crate::ui::Theme`). The theme Zed itself is using is the default,
 //! so the player matches the editor.
-//!
-//! Until all of gpui-kit's widgets are replaced, its own theme is filled in too, so those
-//! widgets keep matching.
 
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
-use gpui::component::{Theme as KitTheme, ThemeMode};
-use gpui::{App, Hsla, Rgba, SharedString, px};
+use gpui::{App, Hsla, Rgba, px};
 use serde_json::{Map, Value};
 
 use crate::system_font;
@@ -30,30 +26,6 @@ impl ZedTheme {
 	/// A color from the theme's style, e.g. `"panel.background"`.
 	pub fn color(&self, key: &str) -> Option<Hsla> {
 		self.style.get(key)?.as_str().and_then(parse_hex)
-	}
-
-	/// Accent colors (`accents`), used for charts and highlights.
-	pub fn accents(&self) -> Vec<Hsla> {
-		self.style
-			.get("accents")
-			.and_then(Value::as_array)
-			.map(|a| {
-				a.iter()
-					.filter_map(|v| v.as_str().and_then(parse_hex))
-					.collect()
-			})
-			.unwrap_or_default()
-	}
-
-	/// The first player's colors (cursor, selection), as Zed uses for the local user.
-	fn player(&self, key: &str) -> Option<Hsla> {
-		self.style
-			.get("players")?
-			.as_array()?
-			.first()?
-			.get(key)?
-			.as_str()
-			.and_then(parse_hex)
 	}
 }
 
@@ -250,164 +222,20 @@ fn fallback_theme() -> ZedTheme {
 
 /// Apply a Zed theme (and Zed's fonts) to the app.
 pub fn apply(theme: &ZedTheme, zed: &ZedSettings, cx: &mut App) {
-	KitTheme::change(
-		if theme.dark {
-			ThemeMode::Dark
-		} else {
-			ThemeMode::Light
-		},
-		None,
-		cx,
-	);
-
-	// Zed color name(s) to try, in order, for each gpui-component color.
-	let get = |keys: &[&str]| keys.iter().find_map(|k| theme.color(k));
-	let text = get(&["text"]);
-	let muted_text = get(&["text.muted"]);
-	let accent_text = get(&["text.accent"]);
-	let editor_bg = get(&["editor.background", "background"]);
-	let panel_bg = get(&["panel.background", "surface.background", "background"]);
-	let border = get(&["border"]);
-	let border_variant = get(&["border.variant", "border"]);
-	let focused = get(&["border.focused", "text.accent"]);
-	let hover = get(&["ghost_element.hover", "element.hover"]);
-	let selected = get(&["ghost_element.selected", "element.selected"]);
-	let element = get(&["element.background"]);
-	let terminal = |name: &str| get(&[&format!("terminal.ansi.{name}")]);
-	let accents = theme.accents();
-
-	let t = KitTheme::global_mut(cx);
-	let c = &mut t.colors;
-	macro_rules! set {
-		($($field:ident = $value:expr),* $(,)?) => {
-			$( if let Some(v) = $value { c.$field = v; } )*
-		};
-	}
-	set! {
-		background = editor_bg,
-		foreground = text,
-		border = border,
-		input = border,
-		ring = focused,
-		window_border = border,
-		muted = element,
-		muted_foreground = muted_text,
-		accent = hover,
-		accent_foreground = text,
-		caret = theme.player("cursor").or(accent_text),
-		selection = theme.player("selection").or(get(&["search.match_background"])),
-		link = accent_text,
-		link_hover = accent_text,
-		drop_target = get(&["drop_target.background"]),
-
-		primary = accent_text,
-		primary_hover = accent_text.map(|c| c.opacity(0.85)),
-		primary_active = accent_text.map(|c| c.opacity(0.7)),
-		primary_foreground = editor_bg,
-		secondary = element,
-		secondary_hover = get(&["element.hover"]),
-		secondary_active = get(&["element.active"]),
-		secondary_foreground = text,
-
-		popover = get(&["elevated_surface.background", "surface.background"]),
-		popover_foreground = text,
-
-		list = panel_bg,
-		list_even = panel_bg,
-		list_head = panel_bg,
-		list_hover = hover,
-		list_active = selected,
-		list_active_border = focused,
-		list_highlight_foreground = accent_text,
-
-		table = editor_bg,
-		table_even = editor_bg,
-		table_head = get(&["tab_bar.background", "panel.background"]),
-		table_head_foreground = muted_text,
-		table_hover = hover,
-		table_active = selected,
-		table_active_border = focused,
-		table_row_border = border_variant,
-
-		sidebar = panel_bg,
-		sidebar_foreground = text,
-		sidebar_border = border,
-		sidebar_accent = hover,
-		sidebar_accent_foreground = text,
-		sidebar_primary = accent_text,
-		sidebar_primary_foreground = editor_bg,
-
-		tab = get(&["tab.inactive_background"]),
-		tab_active = get(&["tab.active_background", "editor.background"]),
-		tab_foreground = muted_text,
-		tab_active_foreground = text,
-		tab_bar = get(&["tab_bar.background"]),
-
-		title_bar = get(&["title_bar.background", "background"]),
-		title_bar_border = border,
-		status_bar = get(&["status_bar.background", "background"]),
-		status_bar_border = border,
-
-		scrollbar_thumb = get(&["scrollbar.thumb.background"]),
-		scrollbar_thumb_hover = get(&["scrollbar.thumb.hover_background"]),
-		slider_bar = accent_text,
-		slider_thumb = text,
-		progress_bar = accent_text,
-		switch = element,
-		skeleton = element,
-
-		danger = get(&["error"]),
-		warning = get(&["warning"]),
-		success = get(&["success"]),
-		info = get(&["info"]),
-
-		red = terminal("red"),
-		red_light = terminal("bright_red"),
-		green = terminal("green"),
-		green_light = terminal("bright_green"),
-		blue = terminal("blue"),
-		blue_light = terminal("bright_blue"),
-		yellow = terminal("yellow"),
-		yellow_light = terminal("bright_yellow"),
-		magenta = terminal("magenta"),
-		magenta_light = terminal("bright_magenta"),
-		cyan = terminal("cyan"),
-		cyan_light = terminal("bright_cyan"),
-
-		chart_1 = accents.first().copied(),
-		chart_2 = accents.get(1).copied(),
-		chart_3 = accents.get(2).copied(),
-		chart_4 = accents.get(3).copied(),
-		chart_5 = accents.get(4).copied(),
-	}
-
-	if let Some(size) = zed.ui_font_size {
-		t.font_size = px(size);
-	}
-	// Fonts: the desktop's choice first, then Zed's, else gpui's default. A family that isn't
-	// installed is skipped, because GPUI crashes when asked to draw text in a missing font.
-	let system = system_font::detect();
-	let installed = installed_font_names(cx);
-	let ui = pick_font(&[&system.ui, &zed.ui_font_family], installed);
-	let mono = pick_font(&[&system.mono, &zed.buffer_font_family], installed);
-	let t = KitTheme::global_mut(cx);
-	if let Some(f) = &ui {
-		t.font_family = SharedString::from(f.clone());
-	}
-	if let Some(f) = &mono {
-		t.mono_font_family = SharedString::from(f.clone());
-	}
-	KitTheme::sync_base(cx);
-
-	// Our own theme, which the views read with `cx.theme()`.
 	let mut ours = crate::ui::Theme::from_zed_colors(theme.dark, |key| theme.color(key));
 	if let Some(size) = zed.ui_font_size {
 		ours.font_size = px(size);
 	}
-	if let Some(f) = ui {
+	// Fonts: the desktop's choice first, then Zed's, else a default. A family that isn't
+	// installed is skipped, because GPUI crashes when asked to draw text in a missing font.
+	let system = system_font::detect();
+	let installed = installed_font_names(cx);
+	if let Some(f) = pick_font(&[&system.ui, &zed.ui_font_family], installed) {
 		ours.font_family = f.into();
 	}
-	if let Some(f) = mono.or_else(|| first_installed(COMMON_MONO_FONTS, installed)) {
+	let mono = pick_font(&[&system.mono, &zed.buffer_font_family], installed)
+		.or_else(|| first_installed(COMMON_MONO_FONTS, installed));
+	if let Some(f) = mono {
 		ours.mono_font_family = f.into();
 	}
 	cx.set_global(ours);

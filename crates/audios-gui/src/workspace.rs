@@ -17,10 +17,10 @@ use crate::ui::notification::Notification;
 use crate::ui::slider::{Slider, SliderEvent, SliderState};
 use crate::ui::{ActiveTheme, Overlay, TitleBar, WindowExt, h_flex, v_flex};
 use gpui::{
-	AnyElement, App, AppContext, Context, CursorStyle, DismissEvent, DragMoveEvent, EmptyView,
-	Entity, ExternalPaths, FocusHandle, Focusable, FontWeight, InteractiveElement, IntoElement,
-	ParentElement, PathPromptOptions, Render, SharedString, StatefulInteractiveElement,
-	StyleRefinement, Styled, Window, div, prelude::FluentBuilder, px,
+	AnyElement, AnyView, App, AppContext, Context, CursorStyle, DismissEvent, DragMoveEvent,
+	EmptyView, Entity, ExternalPaths, FocusHandle, Focusable, FontWeight, InteractiveElement,
+	IntoElement, ParentElement, PathPromptOptions, Render, SharedString,
+	StatefulInteractiveElement, StyleRefinement, Styled, Window, div, prelude::FluentBuilder, px,
 };
 
 use crate::about_dialog;
@@ -55,7 +55,7 @@ struct VisualizerResize;
 /// The layout class for the window's current size (not its restore size).
 pub(crate) fn current_layout(window: &Window) -> LayoutClass {
 	let size = window.bounds().size;
-	LayoutClass::from_size(size.width.as_f32(), size.height.as_f32())
+	LayoutClass::from_size(f32::from(size.width), f32::from(size.height))
 }
 
 /// Wraps a toolbar button and, when `active` is true, draws a small grey dot
@@ -106,15 +106,13 @@ fn dock(title: &'static str, cx: &App) -> gpui::Div {
 /// The library panel, cached so it is only redrawn when it changes itself. It fills the rest
 /// of its dock below the dock title.
 fn cached_library(library: &Entity<LibraryPanel>) -> impl IntoElement {
-	library
-		.clone()
-		.cached(StyleRefinement::default().flex_1().min_h_0().w_full())
+	AnyView::from(library.clone()).cached(StyleRefinement::default().flex_1().min_h_0().w_full())
 }
 
 /// The now-playing panel, cached so it is only redrawn when it changes itself (not on every
 /// playback position tick that redraws the seek bar).
 fn cached_now_playing(panel: &Entity<NowPlayingPanel>) -> impl IntoElement {
-	panel.clone().cached(StyleRefinement::default().size_full())
+	AnyView::from(panel.clone()).cached(StyleRefinement::default().size_full())
 }
 
 /// A thin draggable strip along the bottom edge of the visualizer band, drawn over it.
@@ -236,8 +234,8 @@ impl Workspace {
 			let size = window.window_bounds().get_bounds().size;
 			this.state.update(cx, |s, _| {
 				s.settings.window = Some(audios_library::settings::WindowSize {
-					width: size.width.as_f32(),
-					height: size.height.as_f32(),
+					width: f32::from(size.width),
+					height: f32::from(size.height),
 				});
 			});
 		})
@@ -272,7 +270,7 @@ impl Workspace {
 		.detach();
 
 		let focus = cx.focus_handle();
-		window.focus(&playlist.focus_handle(cx), cx);
+		window.focus(&playlist.focus_handle(cx));
 		Self {
 			state,
 			focus,
@@ -327,7 +325,7 @@ impl Workspace {
 		if let Some(palette) = self.palette.take() {
 			palette.update(cx, |p, cx| p.cancel(cx));
 		}
-		window.focus(&self.playlist.focus_handle(cx), cx);
+		window.focus(&self.playlist.focus_handle(cx));
 		cx.notify();
 	}
 
@@ -684,9 +682,7 @@ impl Workspace {
 			// Cached: redrawn only when the playlist view itself is notified, not on every
 			// position tick that redraws the seek bar.
 			.child(
-				self.playlist
-					.clone()
-					.cached(StyleRefinement::default().size_full()),
+				AnyView::from(self.playlist.clone()).cached(StyleRefinement::default().size_full()),
 			)
 	}
 
@@ -705,7 +701,7 @@ impl Workspace {
 		let height = layout::visualizer_height(
 			self.layout,
 			settings.visualizer_height,
-			window.bounds().size.height.as_f32(),
+			f32::from(window.bounds().size.height),
 		);
 		let theme = cx.theme();
 		Some(
@@ -722,8 +718,7 @@ impl Workspace {
 				// `resize_visualizer`).
 				.on_drag_move(cx.listener(Self::resize_visualizer))
 				.child(
-					self.visualizer
-						.clone()
+					AnyView::from(self.visualizer.clone())
 						.cached(StyleRefinement::default().size_full()),
 				)
 				.child(visualizer_resize_handle(cx)),
@@ -737,7 +732,7 @@ impl Workspace {
 		let (left, right) = (s.settings.left_dock, s.settings.right_dock);
 		// A dock saved wide on an ultrawide screen is shown narrower here if it would not fit;
 		// the saved width is kept for when the window is wide again.
-		let max = layout::dock_max(self.layout, window.bounds().size.width.as_f32());
+		let max = layout::dock_max(self.layout, f32::from(window.bounds().size.width));
 		let left_width = left.width.clamp(layout::DOCK_MIN, max);
 		let right_width = right.width.clamp(layout::DOCK_MIN, max);
 
@@ -802,7 +797,7 @@ impl Workspace {
 		let settings = &self.state.read(cx).settings;
 		let show_now_playing = settings.right_dock.visible;
 		let at_bottom = settings.now_playing_at_bottom;
-		let library_height = window.bounds().size.height.as_f32() * 0.4;
+		let library_height = f32::from(window.bounds().size.height) * 0.4;
 
 		self.now_playing
 			.update(cx, |panel, cx| panel.set_shape(PanelShape::Strip, cx));
@@ -840,8 +835,8 @@ impl Workspace {
 		window: &mut Window,
 		cx: &mut Context<Self>,
 	) {
-		let x = event.event.position.x.as_f32();
-		let window_width = window.bounds().size.width.as_f32();
+		let x = f32::from(event.event.position.x);
+		let window_width = f32::from(window.bounds().size.width);
 		let side = *event.drag(cx);
 		let max = layout::dock_max(self.layout, window_width);
 		self.update_state(cx, |s| match side {
@@ -860,8 +855,8 @@ impl Workspace {
 		window: &mut Window,
 		cx: &mut Context<Self>,
 	) {
-		let wanted = (event.event.position.y - event.bounds.origin.y).as_f32();
-		let window_height = window.bounds().size.height.as_f32();
+		let wanted = f32::from(event.event.position.y - event.bounds.origin.y);
+		let window_height = f32::from(window.bounds().size.height);
 		let height = layout::visualizer_height(self.layout, Some(wanted), window_height);
 		self.update_state(cx, |s| s.settings.visualizer_height = Some(height));
 	}

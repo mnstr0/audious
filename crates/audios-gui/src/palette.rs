@@ -110,7 +110,7 @@ impl Palette {
 			InputEvent::PressEnter { secondary, .. } => this.confirm(*secondary, cx),
 		})
 		.detach();
-		input.update(cx, |i, cx| i.focus(window, cx));
+		input.update(cx, |i, _| i.focus(window));
 
 		let mut this = Self {
 			state,

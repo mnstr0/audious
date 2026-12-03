@@ -49,11 +49,7 @@ pub const ICON_FILES: &[(&str, &[u8])] = &[
 	icon!("window-restore.svg"),
 ];
 
-/// The app's asset source: our own icons first.
-///
-/// Temporary: anything we don't have is passed on to gpui-kit's asset bundle, because
-/// gpui-kit's remaining widgets (title bar buttons, menus, inputs) still draw their own icons.
-/// That fallback goes when the last of those widgets is replaced.
+/// The app's asset source: our embedded icons.
 pub struct Assets;
 
 /// Our embedded icon at `path` (e.g. `"icons/play.svg"`), if we have one.
@@ -69,23 +65,17 @@ impl AssetSource for Assets {
 	fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
 		match our_icon(path) {
 			Some(bytes) => Ok(Some(Cow::Borrowed(bytes))),
-			None => gpui::assets::AllAssets.load(path),
+			None => Ok(None),
 		}
 	}
 
 	fn list(&self, path: &str) -> Result<Vec<SharedString>> {
-		let mut names: Vec<SharedString> = ICON_FILES
+		Ok(ICON_FILES
 			.iter()
 			.map(|(name, _)| format!("icons/{name}"))
 			.filter(|full| full.starts_with(path))
 			.map(SharedString::from)
-			.collect();
-		for name in gpui::assets::AllAssets.list(path)? {
-			if !names.contains(&name) {
-				names.push(name);
-			}
-		}
-		Ok(names)
+			.collect())
 	}
 }
 

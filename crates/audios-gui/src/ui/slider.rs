@@ -101,9 +101,9 @@ impl SliderState {
 
 	/// Set the value from the mouse's x position, and report it if it changed.
 	fn drag_to(&mut self, x: Pixels, cx: &mut Context<Self>) {
-		let left = self.bounds.origin.x.as_f32();
-		let width = self.bounds.size.width.as_f32();
-		let value = value_at(x.as_f32(), left, width, self.min, self.max, self.step);
+		let left = f32::from(self.bounds.origin.x);
+		let width = f32::from(self.bounds.size.width);
+		let value = value_at(f32::from(x), left, width, self.min, self.max, self.step);
 		if value != self.value {
 			self.value = value;
 			cx.emit(SliderEvent::Change(value));

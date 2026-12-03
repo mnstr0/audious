@@ -113,7 +113,7 @@ pub fn open(
 /// Builds and shows the popup.
 fn show(ctx: Ctx, window: &mut Window, cx: &mut App) {
 	let bounds = window.bounds().size;
-	let (width, height) = dialog_size(bounds.width.as_f32(), bounds.height.as_f32());
+	let (width, height) = dialog_size(f32::from(bounds.width), f32::from(bounds.height));
 	let content_height = (height - DIALOG_CHROME_HEIGHT).max(120.0);
 
 	window.open_dialog(cx, move |dialog, _, _| {
@@ -624,7 +624,8 @@ fn pick_music_folders(state: Entity<AppState>, cx: &mut App) {
 		let Ok(Ok(Some(folders))) = picked.await else {
 			return;
 		};
-		cx.update(|cx| add_music_folders(&state, folders, cx));
+		// Fails only if the app closed while the picker was open; then there is nothing to add to.
+		let _ = cx.update(|cx| add_music_folders(&state, folders, cx));
 	})
 	.detach();
 }

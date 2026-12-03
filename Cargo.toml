@@ -1,6 +1,8 @@
 [workspace]
 resolver = "3"
 members = ["crates/audios-core", "crates/audios-library", "crates/audios-cli", "crates/audios-gui"]
+# Patched third-party crates (see vendor/README.md); not part of our own code.
+exclude = ["vendor"]
 
 [workspace.package]
 version = "0.1.0"
@@ -23,9 +25,9 @@ nucleo-matcher = "0.3"
 serde = { version = "1", features = ["derive"] }
 dirs = "6"
 tempfile = "3"
-# Named `gpui` in code. For now this is Longbridge's gpui-kit; it becomes Zed's official
-# `gpui` crate at the end of the migration (see crates/audios-gui/src/ui/mod.rs).
-gpui = { package = "gpui-kit", version = "0.12" }
+# Zed's official GPUI. Pinned exactly: it is pre-1.0 and its API changes between releases.
+# The widgets (buttons, menus, inputs, ...) are our own, in crates/audios-gui/src/ui/.
+gpui = "=0.2.2"
 futures = "0.3"
 json5 = "0.4"
 mpris-server = "0.11"
@@ -42,3 +44,7 @@ env_logger = "0.11"
 # draws smoothly. Our own crates stay unoptimised, so stepping through them in lldb still works.
 [profile.dev.package."*"]
 opt-level = 2
+
+# Third-party crates fixed locally until upstream catches up; see vendor/README.md.
+[patch.crates-io]
+xattr = { path = "vendor/xattr" }

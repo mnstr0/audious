@@ -10,8 +10,7 @@ use crate::ui::{ActiveTheme, h_flex, v_flex};
 use gpui::{
 	App, Context, Entity, FontWeight, Image, ImageFormat, ImageSource, InteractiveElement,
 	IntoElement, ObjectFit, ParentElement, Render, RenderImage, SharedString,
-	StatefulInteractiveElement, Styled, StyledImage, SvgRenderer, Window, div, img,
-	prelude::FluentBuilder, px,
+	StatefulInteractiveElement, Styled, StyledImage, Window, div, img, prelude::FluentBuilder, px,
 };
 
 use audios_core::SignalPath;
@@ -129,10 +128,13 @@ impl NowPlayingPanel {
 		self.loading = Some(path.clone());
 		let task_path = path.clone();
 		let previous = self.art.as_ref().and_then(|(_, cover)| cover.clone());
+		// GPUI decodes images with its SVG renderer, which it lends us but doesn't let us name;
+		// a closure carries it to the background thread.
 		let renderer = cx.svg_renderer();
+		let decode = move |image: Image| image.to_image_data(renderer);
 		let load = cx
 			.background_executor()
-			.spawn(async move { load_cover(&task_path, previous, renderer) });
+			.spawn(async move { load_cover(&task_path, previous, decode) });
 		cx.spawn(async move |this, cx| {
 			let cover = load.await;
 			let _ = this.update(cx, |this, cx| {
@@ -159,7 +161,11 @@ impl NowPlayingPanel {
 
 /// Read and decode the cover of the track at `path`. Runs on a background thread. Returns
 /// `previous` again if the track has the same cover image (as tracks of one album usually do).
-fn load_cover(path: &Path, previous: Option<Cover>, renderer: SvgRenderer) -> Option<Cover> {
+fn load_cover(
+	path: &Path,
+	previous: Option<Cover>,
+	decode: impl FnOnce(Image) -> anyhow::Result<Arc<RenderImage>>,
+) -> Option<Cover> {
 	let art = audios_library::cover_art(path)?;
 	let mut hasher = DefaultHasher::new();
 	art.data.hash(&mut hasher);
@@ -174,7 +180,7 @@ fn load_cover(path: &Path, previous: Option<Cover>, renderer: SvgRenderer) -> Op
 		Some("image/bmp") => ImageFormat::Bmp,
 		_ => ImageFormat::Jpeg,
 	};
-	match Image::from_bytes(format, art.data).to_image_data(renderer) {
+	match decode(Image::from_bytes(format, art.data)) {
 		Ok(image) => Some(Cover { hash, image }),
 		Err(e) => {
 			log::warn!("cover art for {}: {e}", path.display());

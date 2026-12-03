@@ -21,14 +21,7 @@ pub mod text_input;
 mod theme;
 mod title_bar;
 pub mod tooltip;
-
-/// Give keyboard focus to `handle`.
-///
-/// Temporary: gpui-kit's engine wants `cx` here; official gpui's `focus` takes only the window.
-/// Keeping it in one place means one line to change when we switch.
-pub(crate) fn focus(handle: &gpui::FocusHandle, window: &mut gpui::Window, cx: &mut gpui::App) {
-	window.focus(handle, cx);
-}
+mod window_frame;
 
 /// Set up our widgets (key bindings). Call once at startup, after `gpui::init`.
 pub fn init(cx: &mut gpui::App) {
@@ -45,3 +38,4 @@ pub use tabs::{Tab, TabBar};
 pub use theme::{ActiveTheme, Theme};
 pub use title_bar::TitleBar;
 pub use tooltip::Tooltip;
+pub use window_frame::WindowFrame;

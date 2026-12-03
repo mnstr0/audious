@@ -15,7 +15,7 @@ use crate::ui::button::Button;
 use crate::ui::h_flex;
 use crate::ui::menu::PopupMenu;
 use gpui::{
-	Anchor, AnyElement, App, Context, DismissEvent, Entity, FocusHandle, Focusable,
+	AnyElement, App, Context, Corner, DismissEvent, Entity, FocusHandle, Focusable,
 	InteractiveElement, IntoElement, MouseButton, ParentElement, Render,
 	StatefulInteractiveElement, Styled, Subscription, Window, anchored, deferred, div,
 	prelude::FluentBuilder, px,
@@ -122,7 +122,7 @@ impl MenuBar {
 				}
 			},
 		);
-		popup.focus_handle(cx).focus(window, cx);
+		popup.focus_handle(cx).focus(window);
 		self.open = Some(OpenMenu {
 			kind,
 			popup,
@@ -137,7 +137,7 @@ impl MenuBar {
 		// playlist so keyboard shortcuts keep working. (If an entry opened something that took
 		// focus, such as the command palette, leave it there.)
 		if window.focused(cx).is_none() {
-			window.focus(&self.action_target, cx);
+			window.focus(&self.action_target);
 		}
 		cx.notify();
 	}
@@ -172,7 +172,7 @@ impl MenuBar {
 				// Drawn on top of everything, just below the title.
 				d.child(deferred(
 					anchored()
-						.anchor(Anchor::TopLeft)
+						.anchor(Corner::TopLeft)
 						.snap_to_window_with_margin(px(8.))
 						.child(div().occlude().top_1().child(open.popup.clone())),
 				))

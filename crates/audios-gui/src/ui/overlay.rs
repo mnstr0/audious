@@ -17,7 +17,7 @@ use gpui::{
 use super::button::Button;
 use super::dialog::{CloseHandler, Dialog};
 use super::notification::{Notification, NotificationKind, NotificationQueue};
-use super::{ActiveTheme, IconName, Theme, focus, h_flex, v_flex};
+use super::{ActiveTheme, IconName, Theme, h_flex, v_flex};
 
 actions!(audios_ui, [CloseDialog]);
 
@@ -68,7 +68,7 @@ impl Overlay {
 		self.close_dialog(window, cx);
 		self.restore_focus = window.focused(cx);
 		self.dialog = Some(build);
-		focus(&self.focus, window, cx);
+		window.focus(&self.focus);
 		cx.notify();
 	}
 
@@ -81,7 +81,7 @@ impl Overlay {
 			on_close(window, cx);
 		}
 		if let Some(previous) = self.restore_focus.take() {
-			focus(&previous, window, cx);
+			window.focus(&previous);
 		}
 		cx.notify();
 	}

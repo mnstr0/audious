@@ -114,8 +114,8 @@ impl Render for VisualizerPanel {
 
 /// Draw the waveforms oldest first, so the newest ends up on top.
 fn paint_trail(bounds: Bounds<Pixels>, waves: &[Vec<f32>], colour: Hsla, window: &mut Window) {
-	let width = bounds.size.width.as_f32();
-	let height = bounds.size.height.as_f32();
+	let width = f32::from(bounds.size.width);
+	let height = f32::from(bounds.size.height);
 	let newest = waves.len().saturating_sub(1);
 	for (i, wave) in waves.iter().enumerate() {
 		let (alpha, stroke) = trail_style(newest - i);

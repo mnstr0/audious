@@ -10,14 +10,14 @@
 use std::rc::Rc;
 
 use gpui::{
-	Action, Anchor, App, AppContext, Context, DismissEvent, ElementId, Entity, EventEmitter,
+	Action, App, AppContext, Context, Corner, DismissEvent, ElementId, Entity, EventEmitter,
 	FocusHandle, Focusable, InteractiveElement, IntoElement, KeyBinding, Keystroke, ParentElement,
 	Render, RenderOnce, SharedString, StatefulInteractiveElement, Styled, Subscription, Window,
 	actions, anchored, deferred, div, prelude::FluentBuilder, px, relative,
 };
 
 use super::button::Button;
-use super::{ActiveTheme, Icon, IconName, focus, h_flex, v_flex};
+use super::{ActiveTheme, Icon, IconName, h_flex, v_flex};
 
 actions!(audios_menu, [SelectPrevious, SelectNext, Confirm, Dismiss]);
 
@@ -245,7 +245,7 @@ impl PopupMenu {
 		cx.emit(DismissEvent);
 		// Focus the target first, so the action travels from there up to its handler.
 		if let Some(target) = &self.action_context {
-			focus(target, window, cx);
+			window.focus(target);
 		}
 		if let Some(action) = action {
 			window.dispatch_action(action, cx);
@@ -460,16 +460,16 @@ type BuildMenu = Rc<dyn Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> P
 #[derive(IntoElement)]
 pub struct DropdownMenu {
 	trigger: Button,
-	anchor: Anchor,
+	anchor: Corner,
 	build: BuildMenu,
 }
 
 impl Button {
 	/// Make this button open a menu when clicked. `anchor` says which corner of the menu lines
-	/// up with the button: `Anchor::TopRight` keeps the menu's right edge under the button's.
+	/// up with the button: `Corner::TopRight` keeps the menu's right edge under the button's.
 	pub fn dropdown_menu_with_anchor(
 		self,
-		anchor: Anchor,
+		anchor: Corner,
 		build: impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static,
 	) -> DropdownMenu {
 		DropdownMenu {
@@ -505,7 +505,7 @@ impl RenderOnce for DropdownMenu {
 						cx.notify();
 					});
 				});
-				focus(&menu.focus_handle(cx), window, cx);
+				window.focus(&menu.focus_handle(cx));
 				opener.update(cx, |s, cx| {
 					s.menu = Some(menu);
 					s._dismiss = Some(dismiss);
@@ -515,7 +515,7 @@ impl RenderOnce for DropdownMenu {
 
 		// The menu hangs from a zero-size point at the button's bottom edge: its left corner
 		// for a TopLeft anchor, its right corner for TopRight.
-		let right_aligned = matches!(self.anchor, Anchor::TopRight | Anchor::BottomRight);
+		let right_aligned = matches!(self.anchor, Corner::TopRight | Corner::BottomRight);
 		div()
 			.relative()
 			.child(trigger)

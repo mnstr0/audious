@@ -25,11 +25,11 @@ mod workspace;
 
 use std::path::PathBuf;
 
-use crate::ui::TitleBar;
+use crate::ui::{TitleBar, WindowFrame};
 use audios_library::{PlaylistStore, Settings, paths};
 use gpui::{
-	App, AppContext, Bounds, Entity, GpuSpecs, Window, WindowBounds, WindowDecorations,
-	WindowOptions, px, size,
+	App, AppContext, Application, Bounds, Entity, GpuSpecs, Window, WindowBackgroundAppearance,
+	WindowBounds, WindowDecorations, WindowOptions, px, size,
 };
 
 use crate::state::AppState;
@@ -49,10 +49,9 @@ fn main() {
 
 	// Icons (window controls, transport buttons) are SVG assets; without an asset source they
 	// render as nothing.
-	gpui::application()
+	Application::new()
 		.with_assets(ui::assets::Assets)
 		.run(move |cx: &mut App| {
-			gpui::init(cx);
 			ui::init(cx);
 			actions::bind_keys(cx);
 
@@ -115,11 +114,12 @@ fn main() {
 			cx.spawn(async move |cx| {
 				use futures::StreamExt;
 				if quit_rx.next().await.is_some() {
-					cx.update(|cx| cx.quit());
+					// Fails only if the app is already shutting down, which is what we want anyway.
+					let _ = cx.update(|cx| cx.quit());
 				}
 			})
 			.detach();
-			cx.on_window_closed(|cx, _| {
+			cx.on_window_closed(|cx| {
 				if cx.windows().is_empty() {
 					cx.quit();
 				}
@@ -129,6 +129,8 @@ fn main() {
 			let options = WindowOptions {
 				app_id: Some("audios".into()),
 				window_decorations: Some(WindowDecorations::Client),
+				// See-through outside the window frame, so its shadow shows.
+				window_background: WindowBackgroundAppearance::Transparent,
 				window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
 					None,
 					window_size,
@@ -137,9 +139,11 @@ fn main() {
 				window_min_size: Some(size(px(480.), px(420.))),
 				..TitleBar::window_options()
 			};
-			let opened = gpui::open_window(options, cx, |window, cx| {
+			let opened = cx.open_window(options, |window, cx| {
 				report_gpu(window, &state, cx);
-				cx.new(|cx| Workspace::new(state.clone(), window, cx))
+				let workspace = cx.new(|cx| Workspace::new(state.clone(), window, cx));
+				// The frame draws the window's border, shadow and resize edges around it.
+				cx.new(|_| WindowFrame::new(workspace))
 			});
 			if let Err(e) = opened {
 				eprintln!("failed to open window: {e}");

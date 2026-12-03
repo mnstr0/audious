@@ -24,7 +24,7 @@ use gpui::{
 
 use super::button::Button;
 use super::text_edit::TextEdit;
-use super::{ActiveTheme, IconName, focus, h_flex};
+use super::{ActiveTheme, IconName, h_flex};
 
 actions!(
 	audios_input,
@@ -162,8 +162,8 @@ impl InputState {
 	}
 
 	/// Give the field keyboard focus.
-	pub fn focus(&self, window: &mut Window, cx: &mut App) {
-		focus(&self.focus, window, cx);
+	pub fn focus(&self, window: &mut Window) {
+		window.focus(&self.focus);
 	}
 
 	/// Apply `change`, then redraw and report a text change if there was one.
@@ -193,7 +193,7 @@ impl InputState {
 		window: &mut Window,
 		cx: &mut Context<Self>,
 	) {
-		focus(&self.focus, window, cx);
+		window.focus(&self.focus);
 		self.selecting = true;
 		let index = self.index_for_mouse(event.position);
 		if event.click_count >= 2 {
@@ -358,11 +358,7 @@ fn scroll_to_show(cursor_x: f32, scroll: f32, width: f32) -> f32 {
 	}
 }
 
-/// Paint a shaped line at `origin`.
-///
-/// Temporary: gpui-kit's engine also wants alignment arguments here; official gpui takes
-/// `paint(origin, line_height, window, cx)`. Keeping it in one place means one line to change
-/// when we switch.
+/// Paint a shaped line at `origin`, logging (rather than crashing) if it fails.
 fn paint_line(
 	line: &ShapedLine,
 	origin: Point<Pixels>,
@@ -370,7 +366,7 @@ fn paint_line(
 	window: &mut Window,
 	cx: &mut App,
 ) {
-	if let Err(err) = line.paint(origin, line_height, gpui::TextAlign::Left, None, window, cx) {
+	if let Err(err) = line.paint(origin, line_height, window, cx) {
 		log::warn!("could not draw text field: {err}");
 	}
 }
@@ -389,8 +385,14 @@ struct PrepaintState {
 	scroll_x: Pixels,
 }
 
-// gpui-kit's engine makes every element an `IntoElement` automatically. Official gpui doesn't,
-// so when we switch, this needs `impl IntoElement for TextElement { type Element = Self; ... }`.
+/// Lets the text element be used as a child like any other element.
+impl IntoElement for TextElement {
+	type Element = Self;
+
+	fn into_element(self) -> Self::Element {
+		self
+	}
+}
 
 impl gpui::Element for TextElement {
 	type RequestLayoutState = ();
@@ -488,9 +490,9 @@ impl gpui::Element for TextElement {
 			line.x_for_index(cursor)
 		};
 		let scroll_x = px(scroll_to_show(
-			cursor_x.as_f32(),
-			input.scroll_x.as_f32(),
-			bounds.size.width.as_f32() - 2.0,
+			f32::from(cursor_x),
+			f32::from(input.scroll_x),
+			f32::from(bounds.size.width) - 2.0,
 		));
 		let left = bounds.left() - scroll_x;
 		let (selection, cursor) = if selection.is_empty() {
@@ -732,7 +734,7 @@ impl RenderOnce for Input {
 						.on_click(move |_, window, cx| {
 							clear.update(cx, |s, cx| {
 								s.edit_and_report(cx, |e| e.set_text(""));
-								s.focus(window, cx);
+								s.focus(window);
 							});
 						}),
 				)

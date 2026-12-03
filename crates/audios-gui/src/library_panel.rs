@@ -16,7 +16,7 @@ use crate::ui::text_input::{Input, InputEvent, InputState};
 use crate::ui::{ActiveTheme, h_flex, v_flex};
 use audios_library::{AlbumNode, ArtistNode, Index, ScanPhase, ScanProgress};
 use gpui::{
-	Anchor, App, AppContext, ClickEvent, Context, Entity, FontWeight, InteractiveElement,
+	App, AppContext, ClickEvent, Context, Corner, Entity, FontWeight, InteractiveElement,
 	IntoElement, ParentElement, Render, ScrollStrategy, SharedString, StatefulInteractiveElement,
 	Styled, UniformListScrollHandle, Window, div, prelude::FluentBuilder, px, uniform_list,
 };
@@ -415,7 +415,7 @@ impl LibraryPanel {
 			.rounded(px(999.))
 			.custom(level_button_style(current != SortOrder::Library, cx))
 			.tooltip("Sort")
-			.dropdown_menu_with_anchor(Anchor::TopRight, move |menu: PopupMenu, _, _| {
+			.dropdown_menu_with_anchor(Corner::TopRight, move |menu: PopupMenu, _, _| {
 				SortOrder::ALL.into_iter().fold(menu, |menu, choice| {
 					let panel = panel.clone();
 					menu.item(
@@ -953,7 +953,7 @@ impl Render for LibraryPanel {
 					count,
 					cx.processor(|this, range, _window, cx| this.render_rows(range, cx)),
 				)
-				.track_scroll(&self.scroll)
+				.track_scroll(self.scroll.clone())
 				.flex_1()
 				.into_any_element()
 			})
