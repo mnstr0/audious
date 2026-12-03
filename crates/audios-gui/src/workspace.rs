@@ -51,6 +51,32 @@ fn current_layout(window: &Window) -> LayoutClass {
 	LayoutClass::from_size(size.width.as_f32(), size.height.as_f32())
 }
 
+/// Wraps a toolbar button and, when `active` is true, draws a small grey dot
+/// centred under its icon. Used by toggle buttons (shuffle, repeat) whose icon
+/// alone doesn't show whether they are on.
+fn with_active_dot(button: Button, active: bool, cx: &App) -> impl IntoElement {
+	// `relative` makes the wrapper the anchor for the `absolute` dot below.
+	div().relative().child(button).when(active, |wrapper| {
+		wrapper.child(
+			// A full-width strip pinned to the bottom edge, centring the dot.
+			// It has no id or click handler, so clicks fall through to the button.
+			div()
+				.absolute()
+				.bottom(px(1.))
+				.left_0()
+				.right_0()
+				.flex()
+				.justify_center()
+				.child(
+					div()
+						.size(px(4.))
+						.rounded_full()
+						.bg(cx.theme().muted_foreground),
+				),
+		)
+	})
+}
+
 /// An empty panel with a small heading (e.g. "LIBRARY"); the caller sets its size and content.
 fn dock(title: &'static str, cx: &App) -> gpui_kit::Div {
 	let theme = cx.theme();
@@ -348,22 +374,7 @@ impl Workspace {
 							cx.listener(|this, _, _, cx| this.update_state(cx, |s| s.next())),
 						),
 					)
-					.child({
-						let on = s.settings.shuffle;
-						Button::new("shuffle")
-							.icon(IconName::Shuffle)
-							.ghost()
-							.small()
-							.toggled(on)
-							.tooltip(if on {
-								"Shuffle: on (S)"
-							} else {
-								"Shuffle: off (S)"
-							})
-							.on_click(cx.listener(|this, _, _, cx| {
-								this.update_state(cx, |s| s.set_shuffle(!s.settings.shuffle))
-							}))
-					})
+					.child(self.render_shuffle_button(s.settings.shuffle, cx))
 					.child(self.render_repeat_button(s.settings.repeat, cx))
 					.child(
 						div()
@@ -423,30 +434,26 @@ impl Workspace {
 				Repeat::One => "Repeat: track (R)",
 			})
 			.on_click(cx.listener(|this, _, _, cx| this.cycle_repeat(cx)));
+		with_active_dot(button, repeat == Repeat::All, cx)
+	}
 
-		// `relative` makes the wrapper the anchor for the `absolute` dot below.
-		div()
-			.relative()
-			.child(button)
-			.when(repeat == Repeat::All, |wrapper| {
-				wrapper.child(
-					// A full-width strip pinned to the bottom edge, centring the dot.
-					// It has no id or click handler, so clicks fall through to the button.
-					div()
-						.absolute()
-						.bottom(px(1.))
-						.left_0()
-						.right_0()
-						.flex()
-						.justify_center()
-						.child(
-							div()
-								.size(px(4.))
-								.rounded_full()
-								.bg(cx.theme().muted_foreground),
-						),
-				)
+	/// The toolbar's shuffle button, with a small grey dot under it while shuffle is on.
+	fn render_shuffle_button(&self, on: bool, cx: &Context<Self>) -> impl IntoElement {
+		let button = Button::new("shuffle")
+			.icon(IconName::Shuffle)
+			.ghost()
+			.small()
+			// `toggled` only tells screen readers the button is pressed; it draws nothing.
+			.toggled(on)
+			.tooltip(if on {
+				"Shuffle: on (S)"
+			} else {
+				"Shuffle: off (S)"
 			})
+			.on_click(cx.listener(|this, _, _, cx| {
+				this.update_state(cx, |s| s.set_shuffle(!s.settings.shuffle))
+			}));
+		with_active_dot(button, on, cx)
 	}
 
 	fn render_seek_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
