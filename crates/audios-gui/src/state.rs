@@ -109,6 +109,8 @@ pub fn seek_step(position: Duration, duration: Option<Duration>) -> u32 {
 }
 
 impl AppState {
+	/// Create the app state from saved settings and session, with an empty library and no
+	/// audio engine yet (call [`AppState::set_player`] to install one).
 	pub fn new(settings: Settings, session: Session, theme_name: String) -> Self {
 		Self {
 			settings,
