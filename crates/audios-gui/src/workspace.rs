@@ -364,24 +364,7 @@ impl Workspace {
 								this.update_state(cx, |s| s.set_shuffle(!s.settings.shuffle))
 							}))
 					})
-					.child({
-						let repeat = s.settings.repeat;
-						Button::new("repeat")
-							.icon(if repeat == Repeat::One {
-								IconName::Repeat1
-							} else {
-								IconName::Repeat
-							})
-							.ghost()
-							.small()
-							.toggled(repeat != Repeat::Off)
-							.tooltip(match repeat {
-								Repeat::Off => "Repeat: off (R)",
-								Repeat::All => "Repeat: playlist (R)",
-								Repeat::One => "Repeat: track (R)",
-							})
-							.on_click(cx.listener(|this, _, _, cx| this.cycle_repeat(cx)))
-					})
+					.child(self.render_repeat_button(s.settings.repeat, cx))
 					.child(
 						div()
 							.id("now-title")
@@ -418,6 +401,52 @@ impl Workspace {
 							.child(Slider::new(&self.volume).horizontal()),
 					),
 			)
+	}
+
+	/// The toolbar's repeat button. `Repeat::One` swaps to the "repeat 1" icon;
+	/// `Repeat::All` keeps the plain icon but adds a small grey dot under it, so it
+	/// doesn't look the same as `Repeat::Off`.
+	fn render_repeat_button(&self, repeat: Repeat, cx: &Context<Self>) -> impl IntoElement {
+		let button = Button::new("repeat")
+			.icon(if repeat == Repeat::One {
+				IconName::Repeat1
+			} else {
+				IconName::Repeat
+			})
+			.ghost()
+			.small()
+			// `toggled` only tells screen readers the button is pressed; it draws nothing.
+			.toggled(repeat != Repeat::Off)
+			.tooltip(match repeat {
+				Repeat::Off => "Repeat: off (R)",
+				Repeat::All => "Repeat: playlist (R)",
+				Repeat::One => "Repeat: track (R)",
+			})
+			.on_click(cx.listener(|this, _, _, cx| this.cycle_repeat(cx)));
+
+		// `relative` makes the wrapper the anchor for the `absolute` dot below.
+		div()
+			.relative()
+			.child(button)
+			.when(repeat == Repeat::All, |wrapper| {
+				wrapper.child(
+					// A full-width strip pinned to the bottom edge, centring the dot.
+					// It has no id or click handler, so clicks fall through to the button.
+					div()
+						.absolute()
+						.bottom(px(1.))
+						.left_0()
+						.right_0()
+						.flex()
+						.justify_center()
+						.child(
+							div()
+								.size(px(4.))
+								.rounded_full()
+								.bg(cx.theme().muted_foreground),
+						),
+				)
+			})
 	}
 
 	fn render_seek_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
