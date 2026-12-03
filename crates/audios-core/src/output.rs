@@ -150,6 +150,9 @@ pub struct OutputFormat {
 	/// Whether the kernel confirmed that the sound card really runs with these settings. Filled
 	/// in by the engine after the stream is opened.
 	pub check: DeviceCheck,
+	/// True when 24-bit samples are packed into 3 bytes each (ALSA's `S24_3LE`) instead of being
+	/// stored in 4. Only the direct ALSA output (exclusive mode) uses this.
+	pub packed: bool,
 }
 
 /// The result of asking the kernel what a sound card was actually set to (exclusive mode).
@@ -197,7 +200,11 @@ impl fmt::Display for OutputFormat {
 			f,
 			"{} Hz / {} ch / {}",
 			self.sample_rate, self.channels, self.sample_format
-		)
+		)?;
+		if self.packed {
+			f.write_str(" (packed)")?;
+		}
+		Ok(())
 	}
 }
 
@@ -269,6 +276,7 @@ pub fn choose_format(device: &cpal::Device, spec: &StreamSpec) -> Result<OutputF
 			sample_format: c.sample_format(),
 			period_frames: period_for(spec.sample_rate, c.buffer_size()),
 			check: DeviceCheck::Unverified,
+			packed: false,
 		});
 	}
 
@@ -298,6 +306,7 @@ pub fn choose_format(device: &cpal::Device, spec: &StreamSpec) -> Result<OutputF
 		sample_format,
 		period_frames: period_for(rate, &buffer_range),
 		check: DeviceCheck::Unverified,
+		packed: false,
 	})
 }
 
@@ -329,10 +338,19 @@ impl Shared {
 	}
 }
 
+/// The two ways of reaching a sound card.
+enum Backend {
+	/// Through cpal (shared mode, and every non-Linux system).
+	Cpal(cpal::Stream),
+	/// Straight to ALSA (exclusive mode).
+	#[cfg(target_os = "linux")]
+	Alsa(crate::alsa_out::AlsaStream),
+}
+
 /// An output stream. Created stopped; call [`Output::start`] once the ring buffer is primed.
 /// Dropping it stops playback.
 pub struct Output {
-	stream: cpal::Stream,
+	backend: Backend,
 	started: bool,
 	pub format: OutputFormat,
 }
@@ -366,16 +384,36 @@ impl Output {
 			other => return Err(Error::Device(format!("unsupported sample format {other}"))),
 		}?;
 		Ok(Output {
-			stream,
+			backend: Backend::Cpal(stream),
 			started: false,
 			format,
 		})
 	}
 
+	/// Wrap an ALSA device that [`crate::alsa_out::configure`] has already set up for `format`.
+	#[cfg(target_os = "linux")]
+	pub fn from_alsa(
+		pcm: alsa::pcm::PCM,
+		format: OutputFormat,
+		consumer: rtrb::Consumer<f32>,
+		shared: Arc<Shared>,
+	) -> Self {
+		let stream = crate::alsa_out::AlsaStream::new(pcm, format, consumer, shared);
+		Output {
+			backend: Backend::Alsa(stream),
+			started: false,
+			format,
+		}
+	}
+
 	/// Start the device pulling audio (no-op if already running).
 	pub fn start(&mut self) -> Result<()> {
 		if !self.started {
-			self.stream.play().map_err(device_err)?;
+			match &mut self.backend {
+				Backend::Cpal(stream) => stream.play().map_err(device_err)?,
+				#[cfg(target_os = "linux")]
+				Backend::Alsa(stream) => stream.start()?,
+			}
 			self.started = true;
 		}
 		Ok(())
@@ -411,46 +449,68 @@ fn build<T>(
 where
 	T: SizedSample + FromSample<f32> + Send + 'static,
 {
-	let channels = config.channels as u64;
-	let silence = T::from_sample(0.0f32);
+	let channels = config.channels as usize;
 	let mut flush_seen = 0u64;
 
 	let callback = move |data: &mut [T], _: &cpal::OutputCallbackInfo| {
-		// Discard queued audio if the engine asked for it (seek / stop).
-		let flush = shared.flush_requested.load(Ordering::Acquire);
-		if flush != flush_seen {
-			let n = consumer.slots();
-			if let Ok(chunk) = consumer.read_chunk(n) {
-				chunk.commit_all();
-			}
-			flush_seen = flush;
-			shared.flush_done.store(flush, Ordering::Release);
-		}
-
-		if shared.paused.load(Ordering::Relaxed) {
-			data.fill(silence);
-			return;
-		}
-
-		let want = data.len();
-		let n = read_into(&mut consumer, data, channels as usize, shared.volume());
-		if n < want {
-			data[n..].fill(silence);
-			// A partially filled buffer means the decoder fell behind mid-stream (an empty one
-			// is just idle / end of queue).
-			if n > 0 {
-				shared.underruns.fetch_add(1, Ordering::Relaxed);
-			}
-		}
-		shared
-			.frames_played
-			.fetch_add(n as u64 / channels, Ordering::Relaxed);
+		fill_period(&mut consumer, &shared, &mut flush_seen, data, channels);
 	};
 
 	let err_fn = |e: cpal::Error| log::warn!("output stream: {e}");
 	device
 		.build_output_stream(*config, callback, err_fn, None)
 		.map_err(device_err)
+}
+
+/// Fill one device buffer. Both outputs (the cpal callback and the ALSA writer thread) call
+/// this, so they behave the same:
+///
+/// 1. if the engine asked for a flush (seek / stop), throw away everything queued;
+/// 2. if paused, output silence;
+/// 3. otherwise copy as many whole frames as are ready, pad the rest with silence, and count
+///    an underrun if the buffer was only partly filled.
+///
+/// `flush_seen` is the caller's memory of the last flush request it handled.
+pub(crate) fn fill_period<T>(
+	consumer: &mut rtrb::Consumer<f32>,
+	shared: &Shared,
+	flush_seen: &mut u64,
+	data: &mut [T],
+	channels: usize,
+) where
+	T: SizedSample + FromSample<f32>,
+{
+	let silence = T::from_sample(0.0f32);
+
+	// Discard queued audio if the engine asked for it (seek / stop).
+	let flush = shared.flush_requested.load(Ordering::Acquire);
+	if flush != *flush_seen {
+		let n = consumer.slots();
+		if let Ok(chunk) = consumer.read_chunk(n) {
+			chunk.commit_all();
+		}
+		*flush_seen = flush;
+		shared.flush_done.store(flush, Ordering::Release);
+	}
+
+	if shared.paused.load(Ordering::Relaxed) {
+		data.fill(silence);
+		return;
+	}
+
+	let want = data.len();
+	let n = read_into(consumer, data, channels, shared.volume());
+	if n < want {
+		data[n..].fill(silence);
+		// A partially filled buffer means the decoder fell behind mid-stream (an empty one
+		// is just idle / end of queue).
+		if n > 0 {
+			shared.underruns.fetch_add(1, Ordering::Relaxed);
+		}
+	}
+	shared
+		.frames_played
+		.fetch_add((n / channels) as u64, Ordering::Relaxed);
 }
 
 /// Move as many whole frames as fit from the ring buffer into the device buffer `data`,
@@ -594,6 +654,54 @@ mod tests {
 		assert_eq!(read_into(&mut consumer, &mut data, 2, 1.0), 4);
 		assert_eq!(data, [1, 2, 3, 4]);
 		assert_eq!(consumer.slots(), 2, "the rest stays queued");
+	}
+
+	/// The steps every output shares: silence while paused, silence padding with an underrun
+	/// counted when the decoder falls behind, and discarding queued audio on a flush.
+	#[test]
+	fn fill_period_pauses_pads_and_flushes() {
+		let (mut producer, mut consumer) = rtrb::RingBuffer::<f32>::new(16);
+		let shared = Shared::new(1.0);
+		let mut flush_seen = 0u64;
+		for v in [1, 2, 3, 4, 5, 6] {
+			producer.push(sample(v)).expect("room");
+		}
+
+		// Paused: silence, and nothing is taken from the queue.
+		shared.paused.store(true, Ordering::Relaxed);
+		let mut data = [9i16; 4];
+		fill_period(&mut consumer, &shared, &mut flush_seen, &mut data, 2);
+		assert_eq!(data, [0; 4]);
+		assert_eq!(consumer.slots(), 6);
+		assert_eq!(shared.frames_played.load(Ordering::Relaxed), 0);
+
+		// Playing: a full buffer, counted as two stereo frames.
+		shared.paused.store(false, Ordering::Relaxed);
+		fill_period(&mut consumer, &shared, &mut flush_seen, &mut data, 2);
+		assert_eq!(data, [1, 2, 3, 4]);
+		assert_eq!(shared.frames_played.load(Ordering::Relaxed), 2);
+		assert_eq!(shared.underruns.load(Ordering::Relaxed), 0);
+
+		// Only one frame left: the rest is silence and counts as an underrun.
+		fill_period(&mut consumer, &shared, &mut flush_seen, &mut data, 2);
+		assert_eq!(data, [5, 6, 0, 0]);
+		assert_eq!(shared.frames_played.load(Ordering::Relaxed), 3);
+		assert_eq!(shared.underruns.load(Ordering::Relaxed), 1);
+
+		// Nothing queued at all is just idle, not an underrun.
+		fill_period(&mut consumer, &shared, &mut flush_seen, &mut data, 2);
+		assert_eq!(data, [0; 4]);
+		assert_eq!(shared.underruns.load(Ordering::Relaxed), 1);
+
+		// A flush request discards what's queued and is acknowledged.
+		for v in [7, 8] {
+			producer.push(sample(v)).expect("room");
+		}
+		shared.flush_requested.store(1, Ordering::Release);
+		fill_period(&mut consumer, &shared, &mut flush_seen, &mut data, 2);
+		assert_eq!(data, [0; 4]);
+		assert_eq!(shared.flush_done.load(Ordering::Acquire), 1);
+		assert_eq!(shared.frames_played.load(Ordering::Relaxed), 3);
 	}
 
 	#[test]

@@ -685,9 +685,9 @@ dependencies = [
  "opusic-sys",
  "rtrb",
  "rubato",
- "serde_json",
  "symphonia",
  "thiserror 2.0.21",
+ "zbus 6.6.0",
 ]
 
 [[package]]

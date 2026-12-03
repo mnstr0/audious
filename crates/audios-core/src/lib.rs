@@ -1,5 +1,7 @@
 //! `audios-core`: decoding and playback engine for the `audios` player.
 
+#[cfg(target_os = "linux")]
+pub mod alsa_out;
 pub mod codecs;
 pub mod decode;
 pub mod engine;

@@ -138,10 +138,6 @@ pub struct Player {
 	events: Receiver<Event>,
 	thread: Option<JoinHandle<()>>,
 	exclusive: Option<ExclusiveInfo>,
-	/// Keeps the sound server off the card. Declared after `thread` and dropped after the engine
-	/// has closed its stream (see `Drop`), so the server only gets the card back once we're done.
-	#[cfg(target_os = "linux")]
-	_release: Option<crate::exclusive::PipewireRelease>,
 }
 
 /// Details of an exclusive-mode session.
@@ -149,9 +145,6 @@ pub struct Player {
 pub struct ExclusiveInfo {
 	/// Human-readable card description.
 	pub card: String,
-	/// What was done to free the card from the sound server, in words. `None` if nothing
-	/// needed doing.
-	pub released: Option<String>,
 }
 
 impl Player {
@@ -159,31 +152,17 @@ impl Player {
 		let (cmd_tx, cmd_rx) = crossbeam_channel::unbounded();
 		let (evt_tx, evt_rx) = crossbeam_channel::unbounded();
 
+		// Only work out which card is meant here; taking it from the sound server can block, so
+		// that happens on the engine thread.
 		#[cfg(target_os = "linux")]
-		let (exclusive, release) = match config.exclusive.as_deref() {
+		let (exclusive, card) = match config.exclusive.as_deref() {
 			Some(sel) => {
 				let card = crate::exclusive::resolve_card(sel)?;
-				let release = crate::exclusive::PipewireRelease::acquire(&card);
 				config.device = Some(card.hw_device_id());
-				let released = release.as_ref().map(|r| match r.method() {
-					crate::exclusive::ReleaseMethod::SinkSuspended { .. } => {
-						"PipeWire sink suspended".to_string()
-					}
-					crate::exclusive::ReleaseMethod::ProfileOff { .. } => {
-						let moved = r
-							.current_default_sink()
-							.map(|s| format!("; other apps moved to {s}"))
-							.unwrap_or_default();
-						format!(
-							"other apps were using it, so its PipeWire profile is off until exit{moved}"
-						)
-					}
-				});
 				let info = ExclusiveInfo {
 					card: card.to_string(),
-					released,
 				};
-				(Some(info), release)
+				(Some(info), Some(card))
 			}
 			None => (None, None),
 		};
@@ -198,6 +177,21 @@ impl Player {
 		let thread = std::thread::Builder::new()
 			.name("audios-engine".into())
 			.spawn(move || {
+				// Exclusive mode: take the card from the sound server before touching it. The
+				// reservation is declared before the engine, so it is dropped after the engine
+				// has closed its stream, and the server only gets the card back once we're done.
+				#[cfg(target_os = "linux")]
+				let _reservation = match card.as_ref().map(crate::exclusive::Reservation::acquire) {
+					Some(Ok(reservation)) => Some(reservation),
+					Some(Err(e)) => {
+						let _ = evt_tx.send(Event::Error {
+							path: None,
+							message: format!("{e}; trying to open the card anyway"),
+						});
+						None
+					}
+					None => None,
+				};
 				// cpal devices/streams aren't Send on every platform, so they live on this thread.
 				let device = match output::find_device(config.device.as_deref()) {
 					Ok(d) => d,
@@ -217,8 +211,6 @@ impl Player {
 			events: evt_rx,
 			thread: Some(thread),
 			exclusive,
-			#[cfg(target_os = "linux")]
-			_release: release,
 		})
 	}
 
@@ -741,16 +733,12 @@ impl Engine {
 	}
 
 	fn try_open_sink(&mut self, spec: StreamSpec) -> Result<Sink> {
-		let format = output::choose_format(&self.device, &spec)?;
-		let capacity = (format.sample_rate as usize * format.channels as usize)
-			* self.config.buffer_ms.max(50) as usize
-			/ 1000;
-		let (producer, consumer) = rtrb::RingBuffer::new(capacity);
 		// Fresh counters for the new stream.
 		self.shared.frames_played.store(0, Ordering::Relaxed);
 		self.shared.underruns.store(0, Ordering::Relaxed);
 		self.frames_pushed = 0;
-		let mut output = Output::open(&self.device, format, consumer, self.shared.clone())?;
+		let (mut output, producer) = self.open_output(&spec)?;
+		let format = output.format;
 		output.format.check = self.verify_device(&output.format);
 		let resampler = if format.sample_rate != spec.sample_rate {
 			log::warn!(
@@ -772,6 +760,39 @@ impl Engine {
 			source: spec,
 			resampler,
 		})
+	}
+
+	/// Open the device and the ring buffer that feeds it. Exclusive mode talks to ALSA directly
+	/// (so packed 24-bit works); everything else goes through cpal.
+	fn open_output(&self, spec: &StreamSpec) -> Result<(Output, rtrb::Producer<f32>)> {
+		#[cfg(target_os = "linux")]
+		if let Some(name) = self.exclusive_pcm_name() {
+			let (pcm, format) = crate::alsa_out::configure(name, spec)?;
+			let (producer, consumer) = self.ring_buffer(&format);
+			let output = Output::from_alsa(pcm, format, consumer, self.shared.clone());
+			return Ok((output, producer));
+		}
+		let format = output::choose_format(&self.device, spec)?;
+		let (producer, consumer) = self.ring_buffer(&format);
+		let output = Output::open(&self.device, format, consumer, self.shared.clone())?;
+		Ok((output, producer))
+	}
+
+	/// The queue between the engine and the output, sized from `buffer_ms`.
+	fn ring_buffer(&self, format: &OutputFormat) -> (rtrb::Producer<f32>, rtrb::Consumer<f32>) {
+		let capacity = (format.sample_rate as usize * format.channels as usize)
+			* self.config.buffer_ms.max(50) as usize
+			/ 1000;
+		rtrb::RingBuffer::new(capacity)
+	}
+
+	/// In exclusive mode, the ALSA name of the raw card (`hw:CARD=<n>,DEV=0`): the device id set
+	/// by `Player::new`, without its `alsa:` prefix.
+	#[cfg(target_os = "linux")]
+	fn exclusive_pcm_name(&self) -> Option<&str> {
+		self.config.exclusive.as_ref()?;
+		let name = self.config.device.as_deref()?.strip_prefix("alsa:")?;
+		name.starts_with("hw:").then_some(name)
 	}
 
 	fn seek(&mut self, pos: Duration) {

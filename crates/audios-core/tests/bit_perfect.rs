@@ -219,6 +219,7 @@ fn lossless_files_reach_the_device_bit_for_bit() {
 				sample_format: format,
 				period_frames: None,
 				check: DeviceCheck::Confirmed,
+				packed: false,
 			};
 			let signal = SignalPath::new(&spec, lossless, &out, 1.0, true);
 			let got = card_samples(&samples, spec.channels as usize, format);
@@ -247,6 +248,52 @@ fn lossless_files_reach_the_device_bit_for_bit() {
 			}
 		}
 		assert!(proven >= 3, "{name}: only {proven} device formats checked");
+	}
+}
+
+/// Exclusive mode on a DAC that only takes packed 24-bit (`S24_3LE`): the bytes written to the
+/// card must hold exactly the file's samples, three bytes each.
+#[cfg(target_os = "linux")]
+#[test]
+fn packed_24_bit_bytes_match_the_file() {
+	for (name, reference) in [
+		("flac_24_96k.flac", "wav_24_96k.wav"),
+		("alac_24_96k.m4a", "wav_24_96k.wav"),
+		("flac_24_192k.flac", "wav_24_192k.wav"),
+	] {
+		let (Some(path), Some(wav_path)) = (test_file(name), test_file(reference)) else {
+			continue;
+		};
+		let wav = read_wav(&wav_path);
+		assert_eq!(wav.bits, 24, "{reference}");
+		let (spec, _, samples) = decode(&path);
+		assert_eq!(spec.channels, wav.channels, "{name}: channels");
+
+		let device = through_output::<I24>(&samples, spec.channels as usize);
+		let mut bytes = Vec::new();
+		audios_core::alsa_out::encode_i24(&device, true, &mut bytes);
+		assert_eq!(
+			bytes.len(),
+			device.len() * 3,
+			"{name}: three bytes per sample"
+		);
+
+		// Unpack by hand: the three little-endian bytes become the top three bytes of an
+		// `i32`, which left-justifies the sample (zeros in the lowest byte).
+		let (triples, leftover) = bytes.as_chunks::<3>();
+		assert!(leftover.is_empty(), "{name}: a sample was cut short");
+		let got: Vec<i32> = triples
+			.iter()
+			.map(|b| i32::from_le_bytes([0, b[0], b[1], b[2]]))
+			.collect();
+		let expected: Vec<i32> = wav.samples.iter().map(|&v| v << 8).collect();
+		assert_eq!(got.len(), expected.len(), "{name}: number of samples");
+		if let Some(i) = first_difference(&got, &expected) {
+			panic!(
+				"{name}: sample {i} is {:#010x} but the file has {:#010x}",
+				got[i], expected[i]
+			);
+		}
 	}
 }
 

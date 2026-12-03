@@ -791,13 +791,10 @@ impl Workspace {
 		}
 		let s = self.state.read(cx);
 		let note = match (&s.exclusive, s.settings.exclusive) {
-			(Some(x), _) => {
-				let mut text = format!("Exclusive output: {}", x.card);
-				if let Some(how) = &x.released {
-					text.push_str(&format!(" ({how})"));
-				}
-				Some(Notification::success(text))
-			}
+			(Some(x), _) => Some(Notification::success(format!(
+				"Exclusive output: {}",
+				x.card
+			))),
 			// Exclusive was requested but failed; the error notification explains why.
 			(None, true) => None,
 			(None, false) => Some(Notification::info("Shared output (through PipeWire)")),

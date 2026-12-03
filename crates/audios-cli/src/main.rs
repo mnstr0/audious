@@ -121,10 +121,7 @@ fn info(files: &[PathBuf]) -> Result<()> {
 fn play(config: PlayerConfig, files: Vec<PathBuf>) -> Result<()> {
 	let player = Player::new(config)?;
 	if let Some(x) = player.exclusive() {
-		match &x.released {
-			Some(how) => eprintln!("exclusive: {} ({how})", x.card),
-			None => eprintln!("exclusive: {}", x.card),
-		}
+		eprintln!("exclusive: {}", x.card);
 	}
 	player.send(Command::Enqueue(files))?;
 
@@ -140,8 +137,8 @@ fn play(config: PlayerConfig, files: Vec<PathBuf>) -> Result<()> {
 		}
 	});
 
-	// Quit cleanly on Ctrl+C, so the player is dropped and anything changed for exclusive mode
-	// (PipeWire sink/profile) is restored.
+	// Quit cleanly on Ctrl+C, so the player is dropped and the sound card is handed back to
+	// PipeWire straight away after exclusive mode.
 	let (stop_tx, stop_rx) = crossbeam_channel::bounded::<()>(1);
 	ctrlc::set_handler(move || {
 		let _ = stop_tx.try_send(());

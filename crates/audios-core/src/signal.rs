@@ -137,6 +137,7 @@ mod tests {
 			sample_format,
 			period_frames: None,
 			check: DeviceCheck::Unverified,
+			packed: false,
 		}
 	}
 

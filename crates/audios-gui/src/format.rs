@@ -151,9 +151,11 @@ pub fn audio_details(
 	rows.push((
 		"Output",
 		format!(
-			"{} · {} · {}",
+			"{} · {}{} · {}",
 			rate(out.sample_rate),
 			out.sample_format,
+			// 24-bit samples sent as 3 bytes each instead of 4 (some DACs only take that).
+			if out.packed { " packed" } else { "" },
 			channels(out.channels)
 		),
 	));
@@ -167,9 +169,6 @@ pub fn audio_details(
 	match exclusive {
 		Some(x) => {
 			rows.push(("Device", format!("exclusive: {}", x.card)));
-			if let Some(released) = &x.released {
-				rows.push(("Released", released.clone()));
-			}
 			// Whether the kernel agrees the card runs at the rate and format shown under Output.
 			rows.push(("Device check", now.path.device.to_string()));
 		}
@@ -284,6 +283,7 @@ mod tests {
 				sample_format: audios_core::output::SampleFormat::I32,
 				period_frames,
 				check: path.device,
+				packed: false,
 			},
 			path,
 		}
@@ -300,7 +300,6 @@ mod tests {
 	fn audio_details_exclusive_bit_perfect() {
 		let card = ExclusiveInfo {
 			card: "USB DAC".into(),
-			released: None,
 		};
 		let rows = audio_details(&flac_now(clean_path(true), Some(882)), Some(&card), 1.0);
 		assert_eq!(row(&rows, "Status"), Some("bit-perfect"));
@@ -317,7 +316,6 @@ mod tests {
 		);
 		assert_eq!(row(&rows, "Resampling"), Some("none"));
 		assert_eq!(row(&rows, "Device"), Some("exclusive: USB DAC"));
-		assert_eq!(row(&rows, "Released"), None);
 		assert_eq!(row(&rows, "Device check"), Some("confirmed by ALSA"));
 		assert_eq!(row(&rows, "Buffer"), Some("882 frames (20.0 ms)"));
 		assert_eq!(row(&rows, "Volume"), Some("100%"));
@@ -349,7 +347,6 @@ mod tests {
 	fn audio_details_exclusive_quiet_is_not_bit_perfect() {
 		let card = ExclusiveInfo {
 			card: "USB DAC".into(),
-			released: None,
 		};
 		let path = SignalPath {
 			volume_scaled: true,
@@ -368,7 +365,6 @@ mod tests {
 	fn audio_details_device_mismatch() {
 		let card = ExclusiveInfo {
 			card: "USB DAC".into(),
-			released: None,
 		};
 		let path = SignalPath {
 			device: DeviceCheck::Mismatch,

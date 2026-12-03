@@ -829,6 +829,7 @@ mod tests {
 			sample_format: cpal_format(),
 			period_frames: None,
 			check: audios_core::DeviceCheck::Unverified,
+			packed: false,
 		}
 	}
 
