@@ -15,7 +15,7 @@ use crate::ui::IconName;
 use crate::ui::button::Button;
 use crate::ui::notification::Notification;
 use crate::ui::slider::{Slider, SliderEvent, SliderState};
-use crate::ui::{ActiveTheme, TitleBar, WindowExt, h_flex, v_flex};
+use crate::ui::{ActiveTheme, Overlay, TitleBar, WindowExt, h_flex, v_flex};
 use gpui::{
 	AnyElement, App, AppContext, Context, CursorStyle, DismissEvent, DragMoveEvent, EmptyView,
 	Entity, ExternalPaths, FocusHandle, Focusable, FontWeight, InteractiveElement, IntoElement,
@@ -158,6 +158,8 @@ pub struct Workspace {
 	now_playing: Entity<NowPlayingPanel>,
 	visualizer: Entity<VisualizerPanel>,
 	palette: Option<Entity<Palette>>,
+	/// Dialogs and notifications, drawn on top of everything else.
+	overlay: Entity<Overlay>,
 	seek: Entity<SliderState>,
 	/// While the seek slider is dragged: the previewed position.
 	seek_preview: Option<Duration>,
@@ -181,6 +183,8 @@ impl Workspace {
 		let visualizer = cx.new(|cx| VisualizerPanel::new(state.clone(), cx));
 		let playlist_focus = playlist.focus_handle(cx);
 		let menu_bar = cx.new(|_| MenuBar::new(state.clone(), playlist_focus));
+		let overlay = cx.new(Overlay::new);
+		crate::ui::overlay::register(window, &overlay, cx);
 
 		let seek = cx.new(|_| SliderState::new().min(0.0).max(SEEK_STEPS).step(1.0));
 		cx.subscribe(&seek, |this, _, event: &SliderEvent, cx| {
@@ -278,6 +282,7 @@ impl Workspace {
 			now_playing,
 			visualizer,
 			palette: None,
+			overlay,
 			seek,
 			seek_preview: None,
 			volume,
@@ -1171,5 +1176,7 @@ impl Render for Workspace {
 						),
 				)
 			})
+			// Last, so dialogs and notifications sit above everything, the palette included.
+			.child(self.overlay.clone())
 	}
 }

@@ -53,6 +53,7 @@ fn main() {
 		.with_assets(ui::assets::Assets)
 		.run(move |cx: &mut App| {
 			gpui::init(cx);
+			ui::init(cx);
 			actions::bind_keys(cx);
 
 			let zed = theme::zed_settings(true);

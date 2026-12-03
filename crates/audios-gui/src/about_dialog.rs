@@ -34,7 +34,6 @@ pub fn open(window: &mut Window, cx: &mut App) {
 	window.open_dialog(cx, |dialog, _, cx| {
 		dialog
 			.title("About Audios")
-			.centered()
 			.w(px(ABOUT_WIDTH))
 			.max_w(px(ABOUT_WIDTH))
 			.child(body(cx))

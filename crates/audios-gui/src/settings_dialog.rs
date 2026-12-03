@@ -121,8 +121,7 @@ fn show(ctx: Ctx, window: &mut Window, cx: &mut App) {
 		dialog
 			.title("Settings")
 			// If the popup closes mid-preview (e.g. Esc while hovering a theme), undo it.
-			.on_close(move |_, _, cx| restore_theme(&on_close, cx))
-			.centered()
+			.on_close(move |_, cx| restore_theme(&on_close, cx))
 			.w(px(width))
 			.max_w(px(width))
 			.child(
