@@ -4,6 +4,7 @@
 //! play it; double-click a track to add it to the current playlist and play it. The `+` button
 //! on hover appends to the current playlist without playing.
 
+use std::cmp::Ordering;
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -12,11 +13,12 @@ use audios_library::{AlbumNode, ArtistNode, Index, ScanPhase, ScanProgress};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonRounded, ButtonVariants};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::menu::{DropdownMenu, PopupMenu, PopupMenuItem};
 use gpui_kit::component::{ActiveTheme, Sizable, h_flex, v_flex};
 use gpui_kit::{
-	App, AppContext, ClickEvent, Context, Entity, FontWeight, InteractiveElement, IntoElement,
-	ParentElement, Render, ScrollStrategy, SharedString, StatefulInteractiveElement, Styled,
-	UniformListScrollHandle, Window, div, prelude::FluentBuilder, px, uniform_list,
+	Anchor, App, AppContext, ClickEvent, Context, Entity, FontWeight, InteractiveElement,
+	IntoElement, ParentElement, Render, ScrollStrategy, SharedString, StatefulInteractiveElement,
+	Styled, UniformListScrollHandle, Window, div, prelude::FluentBuilder, px, uniform_list,
 };
 
 use crate::format;
@@ -42,17 +44,68 @@ enum ViewLevel {
 	Tracks,
 }
 
+/// The order the list is shown in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum SortOrder {
+	/// The library's own order: by artist, then album year, then track number.
+	#[default]
+	Library,
+	/// A to Z by the name of whatever the current level shows (artist, album or track).
+	NameAsc,
+	/// Z to A by name.
+	NameDesc,
+}
+
+impl SortOrder {
+	/// Every choice, in the order the sort menu lists them.
+	const ALL: [SortOrder; 3] = [SortOrder::Library, SortOrder::NameAsc, SortOrder::NameDesc];
+
+	/// The text shown in the sort menu.
+	fn label(self) -> &'static str {
+		match self {
+			SortOrder::Library => "Library order",
+			SortOrder::NameAsc => "Name (A–Z)",
+			SortOrder::NameDesc => "Name (Z–A)",
+		}
+	}
+
+	/// The short text on the sort button itself.
+	fn button_label(self) -> &'static str {
+		match self {
+			SortOrder::Library => "Sort",
+			SortOrder::NameAsc => "A–Z",
+			SortOrder::NameDesc => "Z–A",
+		}
+	}
+
+	/// How two lower-case names compare in this order. `Equal` for library order, so a
+	/// stable sort leaves everything where it was.
+	fn compare(self, a: &str, b: &str) -> Ordering {
+		match self {
+			SortOrder::Library => Ordering::Equal,
+			SortOrder::NameAsc => a.cmp(b),
+			SortOrder::NameDesc => b.cmp(a),
+		}
+	}
+}
+
 pub struct LibraryPanel {
 	state: Entity<AppState>,
 	level: ViewLevel,
+	sort: SortOrder,
 	filter: Entity<InputState>,
 	query: String,
 	/// The index the tree was built from (rebuilt when the library changes).
 	built_from: Option<Arc<Index>>,
+	/// A newer index whose tree is being built on a background thread.
+	building: Option<Arc<Index>>,
 	tree: Vec<ArtistNode>,
 	/// Lower-case copies of the names, made once per library change so filtering doesn't
 	/// re-lowercase every name on each keystroke.
 	lower: LowerNames,
+	/// Albums and tracks in name order, sorted once per library change so the sort button
+	/// doesn't re-sort the whole library on every keystroke.
+	sorted: SortedOrders,
 	expanded_artists: HashSet<String>,
 	expanded_albums: HashSet<(String, String)>,
 	rows: Vec<Row>,
@@ -96,6 +149,96 @@ impl LowerNames {
 	}
 }
 
+/// Every album and every track, in A–Z and Z–A name order.
+///
+/// Filtering keeps rows in the order it finds them, so filtering these ready-sorted lists gives
+/// sorted results without sorting again. Ties (equal names) stay in library order.
+#[derive(Default)]
+struct SortedOrders {
+	/// `(artist, album)` positions in the tree.
+	albums_asc: Vec<(usize, usize)>,
+	albums_desc: Vec<(usize, usize)>,
+	/// `(artist, album, position in the album)`.
+	tracks_asc: Vec<(usize, usize, usize)>,
+	tracks_desc: Vec<(usize, usize, usize)>,
+}
+
+impl SortedOrders {
+	fn new(tree: &[ArtistNode], lower: &LowerNames) -> Self {
+		let albums: Vec<(usize, usize)> = tree
+			.iter()
+			.enumerate()
+			.flat_map(|(ai, a)| (0..a.albums.len()).map(move |bi| (ai, bi)))
+			.collect();
+		let tracks: Vec<(usize, usize, usize)> = albums
+			.iter()
+			.flat_map(|&(ai, bi)| (0..tree[ai].albums[bi].tracks.len()).map(move |ti| (ai, bi, ti)))
+			.collect();
+		let album_name = |&(ai, bi): &(usize, usize)| lower.albums[ai][bi].as_str();
+		let track_title = |&(ai, bi, ti): &(usize, usize, usize)| {
+			lower.track_titles[tree[ai].albums[bi].tracks[ti]].as_str()
+		};
+		// `sort_by` is stable, so equal names keep their library order.
+		let sorted_albums = |order: SortOrder| {
+			let mut v = albums.clone();
+			v.sort_by(|a, b| order.compare(album_name(a), album_name(b)));
+			v
+		};
+		let sorted_tracks = |order: SortOrder| {
+			let mut v = tracks.clone();
+			v.sort_by(|a, b| order.compare(track_title(a), track_title(b)));
+			v
+		};
+		Self {
+			albums_asc: sorted_albums(SortOrder::NameAsc),
+			albums_desc: sorted_albums(SortOrder::NameDesc),
+			tracks_asc: sorted_tracks(SortOrder::NameAsc),
+			tracks_desc: sorted_tracks(SortOrder::NameDesc),
+		}
+	}
+
+	/// Albums in `sort` order, or `None` for library order (walk the tree instead).
+	fn albums(&self, sort: SortOrder) -> Option<&[(usize, usize)]> {
+		match sort {
+			SortOrder::Library => None,
+			SortOrder::NameAsc => Some(&self.albums_asc),
+			SortOrder::NameDesc => Some(&self.albums_desc),
+		}
+	}
+
+	/// Tracks in `sort` order, or `None` for library order.
+	fn tracks(&self, sort: SortOrder) -> Option<&[(usize, usize, usize)]> {
+		match sort {
+			SortOrder::Library => None,
+			SortOrder::NameAsc => Some(&self.tracks_asc),
+			SortOrder::NameDesc => Some(&self.tracks_desc),
+		}
+	}
+}
+
+/// Everything the panel derives from a library index. Built on a background thread, because
+/// grouping, lower-casing and sorting a big library takes long enough to freeze the window.
+struct LibraryData {
+	index: Arc<Index>,
+	tree: Vec<ArtistNode>,
+	lower: LowerNames,
+	sorted: SortedOrders,
+}
+
+impl LibraryData {
+	fn build(index: Arc<Index>) -> Self {
+		let tree = index.tree();
+		let lower = LowerNames::new(&tree, &index);
+		let sorted = SortedOrders::new(&tree, &lower);
+		Self {
+			index,
+			tree,
+			lower,
+			sorted,
+		}
+	}
+}
+
 impl LibraryPanel {
 	pub fn new(state: Entity<AppState>, window: &mut Window, cx: &mut Context<Self>) -> Self {
 		let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter library…"));
@@ -111,21 +254,26 @@ impl LibraryPanel {
 		// The app state changes about ten times a second while music plays (the playback
 		// position). Only redraw when something this panel shows has changed.
 		cx.observe(&state, |this, _, cx| {
-			let tree_changed = this.sync_tree(cx);
-			let scan_changed = this.sync_scan_text(cx);
-			if tree_changed || scan_changed {
+			// A new tree is built in the background; the panel redraws when it's ready.
+			this.sync_tree(cx);
+			if this.sync_scan_text(cx) {
 				cx.notify();
 			}
 		})
 		.detach();
+		// The library at startup is the empty placeholder, so building it here is instant.
+		let initial = LibraryData::build(state.read(cx).library.clone());
 		let mut this = Self {
 			state,
 			level: ViewLevel::default(),
+			sort: SortOrder::default(),
 			filter,
 			query: String::new(),
 			built_from: None,
+			building: None,
 			tree: Vec::new(),
 			lower: LowerNames::default(),
+			sorted: SortedOrders::default(),
 			expanded_artists: HashSet::new(),
 			expanded_albums: HashSet::new(),
 			rows: Vec::new(),
@@ -134,26 +282,55 @@ impl LibraryPanel {
 			scan_text: None,
 			hovered: None,
 		};
-		this.sync_tree(cx);
+		this.apply(initial);
 		this.sync_scan_text(cx);
 		this
 	}
 
-	/// Rebuild the tree if the library changed. Returns whether it did.
-	fn sync_tree(&mut self, cx: &App) -> bool {
+	/// If the library changed, start building its tree on a background thread. The panel keeps
+	/// showing the old tree until the new one is ready.
+	fn sync_tree(&mut self, cx: &mut Context<Self>) {
 		let library = self.state.read(cx).library.clone();
-		if self
-			.built_from
-			.as_ref()
-			.is_some_and(|b| Arc::ptr_eq(b, &library))
-		{
-			return false;
+		let is_library =
+			|b: &Option<Arc<Index>>| b.as_ref().is_some_and(|b| Arc::ptr_eq(b, &library));
+		if is_library(&self.built_from) {
+			// Already showing it (forget any older build still running).
+			self.building = None;
+			return;
 		}
-		self.tree = library.tree();
-		self.lower = LowerNames::new(&self.tree, &library);
-		self.built_from = Some(library);
+		if is_library(&self.building) {
+			return; // already being built
+		}
+		self.building = Some(library.clone());
+		let build = cx
+			.background_executor()
+			.spawn(async move { LibraryData::build(library) });
+		cx.spawn(async move |this, cx| {
+			let data = build.await;
+			let _ = this.update(cx, |this, cx| {
+				// Only use it if no newer library arrived while it was being built.
+				if this
+					.building
+					.as_ref()
+					.is_some_and(|b| Arc::ptr_eq(b, &data.index))
+				{
+					this.building = None;
+					this.apply(data);
+					cx.notify();
+				}
+			});
+		})
+		.detach();
+	}
+
+	/// Show a newly built library.
+	fn apply(&mut self, data: LibraryData) {
+		self.tree = data.tree;
+		self.lower = data.lower;
+		self.sorted = data.sorted;
+		self.built_from = Some(data.index);
+		self.selected = None;
 		self.rebuild_rows();
-		true
 	}
 
 	/// Update the scan progress line from the app state. Returns whether it changed.
@@ -182,9 +359,18 @@ impl LibraryPanel {
 				q,
 				&self.expanded_artists,
 				&self.expanded_albums,
+				self.sort,
 			),
-			ViewLevel::Albums => rows_albums(&self.tree, &self.lower, q, &self.expanded_albums),
-			ViewLevel::Tracks => rows_tracks(&self.tree, &self.lower, q),
+			ViewLevel::Albums => rows_albums(
+				&self.tree,
+				&self.lower,
+				q,
+				&self.expanded_albums,
+				self.sorted.albums(self.sort),
+			),
+			ViewLevel::Tracks => {
+				rows_tracks(&self.tree, &self.lower, q, self.sorted.tracks(self.sort))
+			}
 		};
 	}
 
@@ -198,6 +384,50 @@ impl LibraryPanel {
 		self.rebuild_rows();
 		self.scroll.scroll_to_item(0, ScrollStrategy::Top);
 		cx.notify();
+	}
+
+	/// Change the order the list is shown in.
+	fn set_sort(&mut self, sort: SortOrder, cx: &mut Context<Self>) {
+		if self.sort == sort {
+			return;
+		}
+		self.sort = sort;
+		self.selected = None;
+		self.rebuild_rows();
+		self.scroll.scroll_to_item(0, ScrollStrategy::Top);
+		cx.notify();
+	}
+
+	/// The pill at the end of the level-button row that opens the sort menu. Styled like the
+	/// level buttons, and highlighted while a sort other than library order is active.
+	fn sort_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
+		// A weak handle: it lets the menu reach this panel without keeping the panel alive.
+		let panel = cx.entity().downgrade();
+		let current = self.sort;
+		let icon = match current {
+			SortOrder::NameDesc => IconName::SortDescending,
+			_ => IconName::SortAscending,
+		};
+		Button::new("lib-sort")
+			.icon(icon)
+			.label(current.button_label())
+			.xsmall()
+			.rounded(ButtonRounded::Size(px(999.)))
+			.custom(level_button_style(current != SortOrder::Library, cx))
+			.tooltip("Sort")
+			.dropdown_menu_with_anchor(Anchor::TopRight, move |menu: PopupMenu, _, _| {
+				SortOrder::ALL.into_iter().fold(menu, |menu, choice| {
+					let panel = panel.clone();
+					menu.item(
+						PopupMenuItem::new(choice.label())
+							.checked(current == choice)
+							.on_click(move |_, _, cx| {
+								// Fails only if the panel was closed; then there is nothing to sort.
+								let _ = panel.update(cx, |this, cx| this.set_sort(choice, cx));
+							}),
+					)
+				})
+			})
 	}
 
 	/// A rounded "N artists" / "N albums" / "N tracks" button that switches to `level`.
@@ -511,10 +741,17 @@ fn rows_artists(
 	q: &str,
 	expanded_artists: &HashSet<String>,
 	expanded_albums: &HashSet<(String, String)>,
+	sort: SortOrder,
 ) -> Vec<Row> {
 	let mut rows = Vec::new();
 	let filtering = !q.is_empty();
-	for (ai, artist) in tree.iter().enumerate() {
+	// The tree is already A to Z by artist, so Z to A just walks it backwards.
+	let order: Vec<usize> = match sort {
+		SortOrder::NameDesc => (0..tree.len()).rev().collect(),
+		_ => (0..tree.len()).collect(),
+	};
+	for ai in order {
+		let artist = &tree[ai];
 		let artist_match = !filtering || lower.artists[ai].contains(q);
 		let mut album_rows = Vec::new();
 		for (bi, album) in artist.albums.iter().enumerate() {
@@ -544,27 +781,36 @@ fn rows_artists(
 
 /// Rows for the flat album list. An album matches the filter by its title or its artist's
 /// name; if only some of its tracks match, it is shown expanded to those tracks.
+///
+/// `order` is the albums in sort order (from [`SortedOrders`]), or `None` for library order.
 fn rows_albums(
 	tree: &[ArtistNode],
 	lower: &LowerNames,
 	q: &str,
 	expanded_albums: &HashSet<(String, String)>,
+	order: Option<&[(usize, usize)]>,
 ) -> Vec<Row> {
+	let matches = album_matches(tree, lower, q);
 	let mut rows = Vec::new();
-	let filtering = !q.is_empty();
-	for (ai, artist) in tree.iter().enumerate() {
-		let artist_match = !filtering || lower.artists[ai].contains(q);
-		for (bi, album) in artist.albums.iter().enumerate() {
-			let album_match = artist_match || lower.albums[ai][bi].contains(q);
-			let tracks = matching_tracks(lower, album, album_match, q);
-			if tracks.is_empty() {
-				continue;
-			}
-			rows.push(Row::Album(ai, bi));
-			let expanded = (filtering && !album_match)
-				|| expanded_albums.contains(&(artist.name.clone(), album.title.clone()));
-			if expanded {
-				rows.extend(tracks.into_iter().map(|ti| Row::Track(ai, bi, ti)));
+	let mut add_album = |ai: usize, bi: usize| {
+		let (artist, album) = (&tree[ai], &tree[ai].albums[bi]);
+		let album_match = matches[ai][bi];
+		let tracks = matching_tracks(lower, album, album_match, q);
+		if tracks.is_empty() {
+			return;
+		}
+		rows.push(Row::Album(ai, bi));
+		let expanded = (!q.is_empty() && !album_match)
+			|| expanded_albums.contains(&(artist.name.clone(), album.title.clone()));
+		if expanded {
+			rows.extend(tracks.into_iter().map(|ti| Row::Track(ai, bi, ti)));
+		}
+	};
+	match order {
+		Some(order) => order.iter().for_each(|&(ai, bi)| add_album(ai, bi)),
+		None => {
+			for (ai, artist) in tree.iter().enumerate() {
+				(0..artist.albums.len()).for_each(|bi| add_album(ai, bi));
 			}
 		}
 	}
@@ -572,18 +818,50 @@ fn rows_albums(
 }
 
 /// Rows for the flat track list. A track matches by its title, its album or its artist.
-fn rows_tracks(tree: &[ArtistNode], lower: &LowerNames, q: &str) -> Vec<Row> {
-	let mut rows = Vec::new();
-	let filtering = !q.is_empty();
-	for (ai, artist) in tree.iter().enumerate() {
-		let artist_match = !filtering || lower.artists[ai].contains(q);
-		for (bi, album) in artist.albums.iter().enumerate() {
-			let album_match = artist_match || lower.albums[ai][bi].contains(q);
-			let tracks = matching_tracks(lower, album, album_match, q);
-			rows.extend(tracks.into_iter().map(|ti| Row::Track(ai, bi, ti)));
+///
+/// `order` is the tracks in sort order (from [`SortedOrders`]), or `None` for library order.
+fn rows_tracks(
+	tree: &[ArtistNode],
+	lower: &LowerNames,
+	q: &str,
+	order: Option<&[(usize, usize, usize)]>,
+) -> Vec<Row> {
+	let matches = album_matches(tree, lower, q);
+	let track_match = |ai: usize, bi: usize, ti: usize| {
+		matches[ai][bi] || lower.track_titles[tree[ai].albums[bi].tracks[ti]].contains(q)
+	};
+	match order {
+		Some(order) => order
+			.iter()
+			.filter(|&&(ai, bi, ti)| track_match(ai, bi, ti))
+			.map(|&(ai, bi, ti)| Row::Track(ai, bi, ti))
+			.collect(),
+		None => {
+			let mut rows = Vec::new();
+			for (ai, artist) in tree.iter().enumerate() {
+				for (bi, album) in artist.albums.iter().enumerate() {
+					let tracks = (0..album.tracks.len()).filter(|&ti| track_match(ai, bi, ti));
+					rows.extend(tracks.map(|ti| Row::Track(ai, bi, ti)));
+				}
+			}
+			rows
 		}
 	}
-	rows
+}
+
+/// For every album, whether it passes the filter by its own title or its artist's name
+/// (`matches[ai][bi]`). Everything matches an empty filter.
+fn album_matches(tree: &[ArtistNode], lower: &LowerNames, q: &str) -> Vec<Vec<bool>> {
+	let filtering = !q.is_empty();
+	tree.iter()
+		.enumerate()
+		.map(|(ai, artist)| {
+			let artist_match = !filtering || lower.artists[ai].contains(q);
+			(0..artist.albums.len())
+				.map(|bi| artist_match || lower.albums[ai][bi].contains(q))
+				.collect()
+		})
+		.collect()
 }
 
 /// Positions of the album's tracks that pass the filter (all of them if the album itself
@@ -624,7 +902,6 @@ fn level_button_style(active: bool, cx: &App) -> ButtonCustomVariant {
 
 impl Render for LibraryPanel {
 	fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-		self.sync_tree(cx);
 		let theme = cx.theme().clone();
 		let artists = self.tree.len();
 		let albums: usize = self.tree.iter().map(|a| a.albums.len()).sum();
@@ -653,6 +930,9 @@ impl Render for LibraryPanel {
 							.child(self.level_button(ViewLevel::Artists, artists, "artists", cx))
 							.child(self.level_button(ViewLevel::Albums, albums, "albums", cx))
 							.child(self.level_button(ViewLevel::Tracks, tracks, "tracks", cx))
+							// Empty space that pushes the sort button to the right edge.
+							.child(div().flex_1())
+							.child(self.sort_button(cx))
 							.into_any_element(),
 					}),
 			)
@@ -683,6 +963,23 @@ impl Render for LibraryPanel {
 #[cfg(test)]
 mod tests {
 	use super::*;
+
+	/// The sorted orders for a test tree.
+	fn sorted(tree: &[ArtistNode], lower: &LowerNames) -> SortedOrders {
+		SortedOrders::new(tree, lower)
+	}
+
+	/// Filtering the ready-sorted lists keeps the results in sort order.
+	#[test]
+	fn tracks_view_filtered_stays_sorted() {
+		let (tree, lower) = sample();
+		let s = sorted(&tree, &lower);
+		// "w" matches the tracks "two" and "wind" (no artist or album has a "w").
+		let asc = rows_tracks(&tree, &lower, "w", s.tracks(SortOrder::NameAsc));
+		assert_eq!(asc, vec![Row::Track(0, 0, 1), Row::Track(1, 0, 0)]);
+		let desc = rows_tracks(&tree, &lower, "w", s.tracks(SortOrder::NameDesc));
+		assert_eq!(desc, vec![Row::Track(1, 0, 0), Row::Track(0, 0, 1)]);
+	}
 
 	/// Two artists, three albums, five tracks (track indices 0..5).
 	fn sample() -> (Vec<ArtistNode>, LowerNames) {
@@ -715,7 +1012,13 @@ mod tests {
 	#[test]
 	fn albums_view_lists_every_album_without_artists() {
 		let (tree, lower) = sample();
-		let rows = rows_albums(&tree, &lower, "", &HashSet::new());
+		let rows = rows_albums(
+			&tree,
+			&lower,
+			"",
+			&HashSet::new(),
+			sorted(&tree, &lower).albums(SortOrder::Library),
+		);
 		assert_eq!(
 			rows,
 			vec![Row::Album(0, 0), Row::Album(0, 1), Row::Album(1, 0)]
@@ -725,7 +1028,12 @@ mod tests {
 	#[test]
 	fn tracks_view_lists_every_track() {
 		let (tree, lower) = sample();
-		let rows = rows_tracks(&tree, &lower, "");
+		let rows = rows_tracks(
+			&tree,
+			&lower,
+			"",
+			sorted(&tree, &lower).tracks(SortOrder::Library),
+		);
 		assert_eq!(rows.len(), 5);
 		assert!(rows.iter().all(|r| matches!(r, Row::Track(..))));
 	}
@@ -733,14 +1041,25 @@ mod tests {
 	#[test]
 	fn tracks_view_filters_by_artist() {
 		let (tree, lower) = sample();
-		let rows = rows_tracks(&tree, &lower, "akeboshi");
+		let rows = rows_tracks(
+			&tree,
+			&lower,
+			"akeboshi",
+			sorted(&tree, &lower).tracks(SortOrder::Library),
+		);
 		assert_eq!(rows, vec![Row::Track(1, 0, 0), Row::Track(1, 0, 1)]);
 	}
 
 	#[test]
 	fn albums_view_expands_album_when_only_a_track_matches() {
 		let (tree, lower) = sample();
-		let rows = rows_albums(&tree, &lower, "rain", &HashSet::new());
+		let rows = rows_albums(
+			&tree,
+			&lower,
+			"rain",
+			&HashSet::new(),
+			sorted(&tree, &lower).albums(SortOrder::Library),
+		);
 		assert_eq!(rows, vec![Row::Album(1, 0), Row::Track(1, 0, 1)]);
 	}
 
@@ -768,9 +1087,121 @@ mod tests {
 	}
 
 	#[test]
+	fn albums_view_sorted_by_name() {
+		let (tree, lower) = sample();
+		let rows = rows_albums(
+			&tree,
+			&lower,
+			"",
+			&HashSet::new(),
+			sorted(&tree, &lower).albums(SortOrder::NameAsc),
+		);
+		// faerie, first, second
+		assert_eq!(
+			rows,
+			vec![Row::Album(1, 0), Row::Album(0, 0), Row::Album(0, 1)]
+		);
+	}
+
+	#[test]
+	fn albums_view_sorted_keeps_tracks_under_album() {
+		let (tree, lower) = sample();
+		let rows = rows_albums(
+			&tree,
+			&lower,
+			"rain",
+			&HashSet::new(),
+			sorted(&tree, &lower).albums(SortOrder::NameAsc),
+		);
+		assert_eq!(rows, vec![Row::Album(1, 0), Row::Track(1, 0, 1)]);
+	}
+
+	#[test]
+	fn tracks_view_sorted_by_name() {
+		let (tree, lower) = sample();
+		let rows = rows_tracks(
+			&tree,
+			&lower,
+			"",
+			sorted(&tree, &lower).tracks(SortOrder::NameAsc),
+		);
+		// one, rain, three, two, wind
+		assert_eq!(
+			rows,
+			vec![
+				Row::Track(0, 0, 0),
+				Row::Track(1, 0, 1),
+				Row::Track(0, 1, 0),
+				Row::Track(0, 0, 1),
+				Row::Track(1, 0, 0),
+			]
+		);
+	}
+
+	#[test]
 	fn artists_view_is_collapsed_by_default() {
 		let (tree, lower) = sample();
-		let rows = rows_artists(&tree, &lower, "", &HashSet::new(), &HashSet::new());
+		let rows = rows_artists(
+			&tree,
+			&lower,
+			"",
+			&HashSet::new(),
+			&HashSet::new(),
+			SortOrder::Library,
+		);
 		assert_eq!(rows, vec![Row::Artist(0), Row::Artist(1)]);
+	}
+
+	#[test]
+	fn albums_view_sorted_z_to_a() {
+		let (tree, lower) = sample();
+		let rows = rows_albums(
+			&tree,
+			&lower,
+			"",
+			&HashSet::new(),
+			sorted(&tree, &lower).albums(SortOrder::NameDesc),
+		);
+		// second, first, faerie
+		assert_eq!(
+			rows,
+			vec![Row::Album(0, 1), Row::Album(0, 0), Row::Album(1, 0)]
+		);
+	}
+
+	#[test]
+	fn tracks_view_sorted_z_to_a() {
+		let (tree, lower) = sample();
+		let rows = rows_tracks(
+			&tree,
+			&lower,
+			"",
+			sorted(&tree, &lower).tracks(SortOrder::NameDesc),
+		);
+		// wind, two, three, rain, one
+		assert_eq!(
+			rows,
+			vec![
+				Row::Track(1, 0, 0),
+				Row::Track(0, 0, 1),
+				Row::Track(0, 1, 0),
+				Row::Track(1, 0, 1),
+				Row::Track(0, 0, 0),
+			]
+		);
+	}
+
+	#[test]
+	fn artists_view_sorted_z_to_a() {
+		let (tree, lower) = sample();
+		let rows = rows_artists(
+			&tree,
+			&lower,
+			"",
+			&HashSet::new(),
+			&HashSet::new(),
+			SortOrder::NameDesc,
+		);
+		assert_eq!(rows, vec![Row::Artist(1), Row::Artist(0)]);
 	}
 }
