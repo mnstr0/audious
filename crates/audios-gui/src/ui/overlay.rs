@@ -124,6 +124,7 @@ impl Overlay {
 			.occlude()
 			.bg(hsla(0., 0., 0., 0.45))
 			.flex()
+			.flex_col()
 			.items_center()
 			.justify_center()
 			.on_mouse_down(
@@ -172,12 +173,14 @@ impl Overlay {
 									})),
 							),
 					)
-					// The content scrolls when it is taller than the dialog may be (90% of the
-					// window), while the title row stays put.
+					// The content starts at its full height, so the dialog grows to fit it. Only
+					// when that is taller than the dialog may be (90% of the window) does it
+					// shrink and scroll, while the title row stays put.
 					.child(
 						v_flex()
 							.id("dialog-body")
-							.flex_1()
+							.w_full()
+							.flex_shrink()
 							.min_h_0()
 							.overflow_y_scroll()
 							.children(dialog.children),
