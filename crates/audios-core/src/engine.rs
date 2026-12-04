@@ -614,10 +614,15 @@ impl Engine {
 			r.reset();
 		}
 		let req = self.shared.flush_requested.fetch_add(1, Ordering::AcqRel) + 1;
-		let deadline = Instant::now() + Duration::from_millis(500);
+		let started = Instant::now();
+		let deadline = started + FLUSH_TIMEOUT;
 		while self.shared.flush_done.load(Ordering::Acquire) < req && Instant::now() < deadline {
 			std::thread::sleep(Duration::from_millis(1));
 		}
+		log_slow_flush(
+			started.elapsed(),
+			self.shared.flush_done.load(Ordering::Acquire) >= req,
+		);
 		self.frames_pushed = self.frames_played();
 	}
 
@@ -1186,6 +1191,30 @@ impl Engine {
 				underruns: self.shared.underruns.load(Ordering::Relaxed),
 			});
 		}
+	}
+}
+
+/// How long a flush (track change, seek, stop) waits for the output to confirm it has thrown
+/// away the queued audio.
+const FLUSH_TIMEOUT: Duration = Duration::from_millis(500);
+
+/// A flush confirmed slower than this is logged. The output normally answers within one
+/// period (about 20 ms).
+const SLOW_FLUSH: Duration = Duration::from_millis(50);
+
+/// Diagnostic: log a flush that took long enough to be heard as a gap. `confirmed` is false
+/// when the output never answered and the engine gave up at [`FLUSH_TIMEOUT`].
+fn log_slow_flush(waited: Duration, confirmed: bool) {
+	if !confirmed {
+		log::warn!(
+			"flush: the audio output didn't confirm within {} ms; carrying on anyway",
+			FLUSH_TIMEOUT.as_millis()
+		);
+	} else if waited > SLOW_FLUSH {
+		log::warn!(
+			"flush: the audio output took {} ms to confirm",
+			waited.as_millis()
+		);
 	}
 }
 

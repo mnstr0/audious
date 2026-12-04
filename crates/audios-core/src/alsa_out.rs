@@ -8,6 +8,7 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 
 use alsa::pcm::{Access, Format, Frames, HwParams, PCM};
 use alsa::{Direction, ValueOr};
@@ -393,8 +394,12 @@ fn write_loop(mut parts: Parts, format: OutputFormat, stop: &AtomicBool) {
 	while !stop.load(Ordering::Relaxed) {
 		scratch.fill(&mut parts, &mut flush_seen, &format, &mut bytes);
 		let frame_bytes = bytes.len() / period;
-		if let Err(e) = write_all(&parts.pcm, &bytes, frame_bytes) {
+		let started = Instant::now();
+		let written = write_all(&parts.pcm, &bytes, frame_bytes);
+		log_slow_write(started.elapsed());
+		if let Err(e) = written {
 			// Usually an underrun: the card ran dry. `try_recover` gets it going again.
+			log::warn!("ALSA output: recovering after: {e}");
 			if let Err(e) = parts.pcm.try_recover(e, true) {
 				log::error!("ALSA output stopped: {e}");
 				break;
@@ -404,6 +409,21 @@ fn write_loop(mut parts: Parts, format: OutputFormat, stop: &AtomicBool) {
 	}
 	// Stop the sound right away instead of playing out what's still buffered.
 	let _ = parts.pcm.drop();
+}
+
+/// A write to the card taking longer than this is logged. Each write normally waits at most
+/// about one period ([`PERIOD_MS`]) for the card to make room.
+const SLOW_WRITE: Duration = Duration::from_millis(100);
+
+/// Diagnostic: log a write that blocked long enough to be heard as a gap. While a write is
+/// blocked the thread can't answer the engine's flush requests either.
+fn log_slow_write(waited: Duration) {
+	if waited > SLOW_WRITE {
+		log::warn!(
+			"ALSA output: the card took {} ms to accept one period",
+			waited.as_millis()
+		);
+	}
 }
 
 /// Write every byte; one call to ALSA may accept only part of them.
