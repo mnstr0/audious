@@ -56,7 +56,7 @@ fn is_outage_given_tables(path: &Path, err: &io::Error, mounts: &str, fstab: &st
 	// The file belongs on a share that isn't connected: its folder is only an empty
 	// placeholder, so whatever went wrong ("No such file", "No such device"...) is because the
 	// share is missing.
-	if is_disconnected_share(path, mounts, fstab) {
+	if is_disconnected_share_given(path, mounts, fstab) {
 		return true;
 	}
 	// A generic error (often "Input/output error") on a file that lives on a connected network
@@ -66,10 +66,19 @@ fn is_outage_given_tables(path: &Path, err: &io::Error, mounts: &str, fstab: &st
 		&& deepest_mount(path, mounts).is_some_and(|(_, fs_type)| is_network_fs(fs_type))
 }
 
-/// Whether `path` is inside a network share listed in fstab that has no network filesystem
-/// mounted on it right now. (With `x-systemd.automount` the folder still has an `autofs`
-/// placeholder mounted on it; that doesn't count as connected.)
-fn is_disconnected_share(path: &Path, mounts: &str, fstab: &str) -> bool {
+/// Whether `path` is inside a network share listed in `/etc/fstab` that isn't connected
+/// right now, e.g. because the computer started without network. Reads the two tables only,
+/// never the share. False if the tables can't be read.
+pub fn is_disconnected_share(path: &Path) -> bool {
+	let mounts = std::fs::read_to_string("/proc/self/mounts").unwrap_or_default();
+	let fstab = std::fs::read_to_string("/etc/fstab").unwrap_or_default();
+	is_disconnected_share_given(path, &mounts, &fstab)
+}
+
+/// [`is_disconnected_share`], with the two tables passed in. A share counts as disconnected
+/// when no network filesystem is mounted on its folder. (With `x-systemd.automount` the
+/// folder still has an `autofs` placeholder mounted on it; that doesn't count.)
+fn is_disconnected_share_given(path: &Path, mounts: &str, fstab: &str) -> bool {
 	let Some((share, fs_type)) = deepest_mount(path, fstab) else {
 		return false;
 	};

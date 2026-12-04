@@ -150,12 +150,19 @@ pub fn start_library(state: &Entity<AppState>, cx: &mut App) {
 					LibraryMsg::Progress(p) => s.scan = Some(p),
 					LibraryMsg::Done(index, stats) => {
 						log::info!(
-							"library: {} tracks ({} added, {} updated, {} removed)",
+							"library: {} tracks ({} added, {} updated, {} removed, {} kept)",
 							index.tracks.len(),
 							stats.added,
 							stats.updated,
-							stats.removed
+							stats.removed,
+							stats.kept
 						);
+						for root in &stats.unreachable {
+							log::warn!(
+								"library: {} couldn't be reached; kept its tracks from the last scan",
+								root.display()
+							);
+						}
 						for (path, err) in &stats.failed {
 							log::warn!("unreadable: {}: {err}", path.display());
 						}

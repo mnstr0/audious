@@ -1,10 +1,12 @@
 //! Scanning music folders into an [`Index`], incrementally.
 
 use std::collections::HashMap;
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc;
 
+use crate::error::Error;
 use crate::index::Index;
 use crate::tags::{Track, file_stamp, is_audio_file, read_track};
 
@@ -34,41 +36,90 @@ pub struct ScanStats {
 	pub unchanged: usize,
 	/// Files that couldn't be read (left out of the index).
 	pub failed: Vec<(PathBuf, String)>,
+	/// Music folders that couldn't be reached (e.g. a network share that is offline). Their
+	/// tracks from the previous scan were kept.
+	pub unreachable: Vec<PathBuf>,
+	/// Tracks kept from the previous scan because their files couldn't be reached.
+	pub kept: usize,
+}
+
+/// How the scan tells whether a music folder can be reached. Real scans ask the system (see
+/// [`Reachability::SYSTEM`]); tests pass their own rules, as they can't unplug a network.
+#[derive(Clone, Copy)]
+struct Reachability {
+	/// Whether an error from reading `path` means its network location can't be reached.
+	is_outage: fn(&Path, &io::Error) -> bool,
+	/// Whether `path` is on a network share that isn't connected right now.
+	is_disconnected_share: fn(&Path) -> bool,
+}
+
+impl Reachability {
+	/// Ask the operating system, through `audios_core::netfs`.
+	const SYSTEM: Reachability = Reachability {
+		is_outage: audios_core::netfs::is_network_outage,
+		is_disconnected_share: audios_core::netfs::is_disconnected_share,
+	};
+}
+
+/// The result of walking one music folder.
+enum Walk {
+	/// Walked to the end; its audio files were added to the list.
+	Done,
+	/// The folder's network location couldn't be reached.
+	Unreachable,
+	/// The scan was cancelled.
+	Cancelled,
 }
 
 /// Scan `roots` for audio files and build a new index.
 ///
 /// Files whose modification time and size match `previous` reuse its entry, so rescans only
 /// read new or changed files. Tags are read in parallel. Returns `None` if `cancel` was set.
+///
+/// A music folder that can't be reached (its network share is offline or not connected)
+/// keeps its tracks from `previous` instead of losing them; see [`ScanStats::unreachable`].
 pub fn scan(
 	roots: &[PathBuf],
 	previous: &Index,
 	cancel: &AtomicBool,
-	mut progress: impl FnMut(ScanProgress),
+	progress: impl FnMut(ScanProgress),
 ) -> Option<(Index, ScanStats)> {
-	// 1. Walk.
+	scan_with(roots, previous, cancel, progress, Reachability::SYSTEM)
+}
+
+/// [`scan`], with the rules for "can this folder be reached?" passed in.
+fn scan_with(
+	roots: &[PathBuf],
+	previous: &Index,
+	cancel: &AtomicBool,
+	mut progress: impl FnMut(ScanProgress),
+	reach: Reachability,
+) -> Option<(Index, ScanStats)> {
+	// 1. Walk each music folder. One that can't be reached contributes no files; its tracks
+	//    from the previous scan are kept instead.
 	let mut files = Vec::new();
+	let mut unreachable = Vec::new();
 	for root in roots {
-		for entry in walkdir::WalkDir::new(root).follow_links(true) {
-			if cancel.load(Ordering::Relaxed) {
-				return None;
-			}
-			let entry = match entry {
-				Ok(e) => e,
-				Err(e) => {
-					log::warn!("scan: {e}");
-					continue;
-				}
-			};
-			if entry.file_type().is_file() && is_audio_file(entry.path()) {
-				files.push(entry.into_path());
-				if files.len() % 500 == 0 {
-					progress(ScanProgress {
-						phase: ScanPhase::Walking,
-						done: files.len(),
-						total: 0,
-					});
-				}
+		let before = files.len();
+		let mut walk = walk_root(root, cancel, reach, &mut files, &mut progress);
+		// An empty folder may just be the placeholder of a share that isn't connected.
+		// Walking it first gives systemd's automount the chance to connect it.
+		if matches!(walk, Walk::Done)
+			&& files.len() == before
+			&& (reach.is_disconnected_share)(root)
+		{
+			walk = Walk::Unreachable;
+		}
+		match walk {
+			Walk::Done => {}
+			Walk::Cancelled => return None,
+			Walk::Unreachable => {
+				log::warn!(
+					"scan: {} can't be reached; keeping its tracks from the last scan",
+					root.display()
+				);
+				files.truncate(before);
+				unreachable.push(root.clone());
 			}
 		}
 	}
@@ -107,10 +158,12 @@ pub fn scan(
 	}
 	let still_present: std::collections::HashSet<&Path> =
 		files.iter().map(PathBuf::as_path).collect();
+	// Tracks under an unreachable folder aren't in `files`, but they are kept, not removed.
+	let is_kept = |t: &Track| unreachable.iter().any(|root| t.path.starts_with(root));
 	stats.removed = previous
 		.tracks
 		.iter()
-		.filter(|t| !still_present.contains(t.path.as_path()))
+		.filter(|t| !still_present.contains(t.path.as_path()) && !is_kept(t))
 		.count();
 
 	// 3. Read tags in parallel.
@@ -120,6 +173,7 @@ pub fn scan(
 		done: 0,
 		total,
 	});
+	let mut kept_while_reading = 0;
 	let next = AtomicUsize::new(0);
 	let workers = std::thread::available_parallelism()
 		.map_or(4, |n| n.get())
@@ -146,7 +200,13 @@ pub fn scan(
 		for (done, (i, result)) in rx.iter().enumerate() {
 			match result {
 				Ok(t) => tracks[i] = Some(t),
-				Err(e) => stats.failed.push((files[i].clone(), e.to_string())),
+				Err(e) => match keep_on_failure(old.get(files[i].as_path()).copied(), &e, reach) {
+					Some(t) => {
+						tracks[i] = Some(t);
+						kept_while_reading += 1;
+					}
+					None => stats.failed.push((files[i].clone(), e.to_string())),
+				},
 			}
 			if (done + 1) % 25 == 0 || done + 1 == total {
 				progress(ScanProgress {
@@ -162,7 +222,8 @@ pub fn scan(
 		return None;
 	}
 
-	// Failed reads count as neither added nor updated.
+	// Failed reads count as neither added nor updated. Kept ones had an old entry, so they
+	// were counted as updated.
 	for (path, _) in &stats.failed {
 		if old.contains_key(path.as_path()) {
 			stats.updated -= 1;
@@ -170,8 +231,71 @@ pub fn scan(
 			stats.added -= 1;
 		}
 	}
-	let index = Index::new(roots.to_vec(), tracks.into_iter().flatten().collect());
+	// A kept track can also have been found through another music folder that contains it;
+	// that fresh copy wins.
+	let kept_tracks: Vec<Track> = previous
+		.tracks
+		.iter()
+		.filter(|t| is_kept(t) && !still_present.contains(t.path.as_path()))
+		.cloned()
+		.collect();
+	stats.updated -= kept_while_reading;
+	stats.kept = kept_tracks.len() + kept_while_reading;
+	stats.unreachable = unreachable;
+
+	let mut all: Vec<Track> = tracks.into_iter().flatten().collect();
+	all.extend(kept_tracks);
+	all.sort_by(|a, b| a.path.cmp(&b.path));
+	let index = Index::new(roots.to_vec(), all);
 	Some((index, stats))
+}
+
+/// List the audio files under `root` into `files`. Stops early with [`Walk::Unreachable`] when
+/// an error shows the folder's network location can't be reached; other errors (e.g. one
+/// unreadable subfolder) are logged and skipped.
+fn walk_root(
+	root: &Path,
+	cancel: &AtomicBool,
+	reach: Reachability,
+	files: &mut Vec<PathBuf>,
+	progress: &mut impl FnMut(ScanProgress),
+) -> Walk {
+	for entry in walkdir::WalkDir::new(root).follow_links(true) {
+		if cancel.load(Ordering::Relaxed) {
+			return Walk::Cancelled;
+		}
+		let entry = match entry {
+			Ok(e) => e,
+			Err(e) => {
+				log::warn!("scan: {e}");
+				let path = e.path().unwrap_or(root);
+				if e.io_error().is_some_and(|io| (reach.is_outage)(path, io)) {
+					return Walk::Unreachable;
+				}
+				continue;
+			}
+		};
+		if entry.file_type().is_file() && is_audio_file(entry.path()) {
+			files.push(entry.into_path());
+			if files.len().is_multiple_of(500) {
+				progress(ScanProgress {
+					phase: ScanPhase::Walking,
+					done: files.len(),
+					total: 0,
+				});
+			}
+		}
+	}
+	Walk::Done
+}
+
+/// When reading a file's tags failed: its previous entry if the failure was a network outage
+/// (the file is probably fine, just out of reach), so the library doesn't lose it.
+fn keep_on_failure(previous: Option<&Track>, err: &Error, reach: Reachability) -> Option<Track> {
+	match err {
+		Error::Io { path, source } if (reach.is_outage)(path, source) => previous.cloned(),
+		_ => None,
+	}
 }
 
 /// Expand files and folders (e.g. dropped from a file manager) into audio files: folders are
@@ -343,6 +467,156 @@ mod tests {
 			.map(|p| p.strip_prefix(root).unwrap().to_string_lossy().into_owned())
 			.collect();
 		assert_eq!(rel, ["b/2.flac", "a/x.opus", "b/1.mp3", "b/2.flac"]);
+	}
+
+	/// A library entry for `path` with no tags, for tests that don't read real files.
+	fn fake_track(path: &Path) -> Track {
+		Track {
+			path: path.to_owned(),
+			mtime_ns: 1,
+			size: 1,
+			title: None,
+			artist: None,
+			album: None,
+			album_artist: None,
+			genre: None,
+			track_no: None,
+			disc_no: None,
+			year: None,
+			duration_ms: 0,
+			sample_rate: None,
+			bit_depth: None,
+			channels: None,
+			bitrate_kbps: None,
+		}
+	}
+
+	/// Test rule: "not found" stands in for a network outage.
+	fn not_found_is_outage(_: &Path, err: &io::Error) -> bool {
+		err.kind() == io::ErrorKind::NotFound
+	}
+
+	/// Test rule: a folder named "disconnected" is a share that isn't connected.
+	fn named_disconnected(path: &Path) -> bool {
+		path.ends_with("disconnected")
+	}
+
+	const TEST_REACH: Reachability = Reachability {
+		is_outage: not_found_is_outage,
+		is_disconnected_share: named_disconnected,
+	};
+
+	fn run_with(roots: &[PathBuf], previous: &Index) -> (Index, ScanStats) {
+		scan_with(roots, previous, &AtomicBool::new(false), |_| {}, TEST_REACH).unwrap()
+	}
+
+	fn paths(index: &Index) -> Vec<PathBuf> {
+		index.tracks.iter().map(|t| t.path.clone()).collect()
+	}
+
+	#[test]
+	fn unreachable_folder_keeps_its_tracks() {
+		let dir = tempfile::tempdir().unwrap();
+		// Walking a folder that doesn't exist fails with "not found": an outage here.
+		let offline = dir.path().join("offline");
+		let previous = Index::new(
+			vec![offline.clone()],
+			vec![
+				fake_track(&offline.join("a.flac")),
+				fake_track(&offline.join("b.flac")),
+			],
+		);
+		let (index, stats) = run_with(std::slice::from_ref(&offline), &previous);
+		assert_eq!(paths(&index), paths(&previous));
+		assert_eq!(stats.unreachable, [offline]);
+		assert_eq!((stats.kept, stats.removed), (2, 0));
+	}
+
+	#[test]
+	fn disconnected_share_keeps_its_tracks() {
+		let dir = tempfile::tempdir().unwrap();
+		// The empty placeholder folder of a share that isn't connected.
+		let share = dir.path().join("disconnected");
+		std::fs::create_dir(&share).unwrap();
+		let previous = Index::new(vec![share.clone()], vec![fake_track(&share.join("a.flac"))]);
+		let (index, stats) = run_with(std::slice::from_ref(&share), &previous);
+		assert_eq!(paths(&index), paths(&previous));
+		assert_eq!(stats.unreachable, [share]);
+		assert_eq!((stats.kept, stats.removed), (1, 0));
+	}
+
+	#[test]
+	fn emptied_reachable_folder_loses_its_tracks() {
+		let dir = tempfile::tempdir().unwrap();
+		// Reachable and really empty: the user deleted everything.
+		let emptied = dir.path().join("emptied");
+		std::fs::create_dir(&emptied).unwrap();
+		let previous = Index::new(
+			vec![emptied.clone()],
+			vec![fake_track(&emptied.join("a.flac"))],
+		);
+		let (index, stats) = run_with(std::slice::from_ref(&emptied), &previous);
+		assert!(index.tracks.is_empty());
+		assert!(stats.unreachable.is_empty());
+		assert_eq!((stats.kept, stats.removed), (0, 1));
+	}
+
+	#[test]
+	fn only_the_unreachable_folder_is_kept() {
+		let dir = tempfile::tempdir().unwrap();
+		let offline = dir.path().join("offline");
+		let emptied = dir.path().join("emptied");
+		std::fs::create_dir(&emptied).unwrap();
+		let previous = Index::new(
+			vec![offline.clone(), emptied.clone()],
+			vec![
+				fake_track(&offline.join("a.flac")),
+				fake_track(&emptied.join("b.flac")),
+			],
+		);
+		let (index, stats) = run_with(&[offline.clone(), emptied], &previous);
+		assert_eq!(paths(&index), [offline.join("a.flac")]);
+		assert_eq!((stats.kept, stats.removed), (1, 1));
+	}
+
+	#[test]
+	fn missing_local_folder_still_clears_with_system_rules() {
+		// With the real rules, a missing folder on a local disk is not an outage: its tracks
+		// go, as before this change.
+		let dir = tempfile::tempdir().unwrap();
+		let gone = dir.path().join("gone");
+		let previous = Index::new(vec![gone.clone()], vec![fake_track(&gone.join("a.flac"))]);
+		let (index, stats) = run(std::slice::from_ref(&gone), &previous);
+		assert!(index.tracks.is_empty());
+		assert!(stats.unreachable.is_empty());
+		assert_eq!(stats.removed, 1);
+	}
+
+	#[test]
+	fn outage_while_reading_keeps_the_old_entry() {
+		let path = Path::new("/share/a.flac");
+		let old = fake_track(path);
+		let io_error = |kind| Error::Io {
+			path: path.to_owned(),
+			source: io::Error::from(kind),
+		};
+		let outage = io_error(io::ErrorKind::NotFound);
+		assert_eq!(
+			keep_on_failure(Some(&old), &outage, TEST_REACH),
+			Some(old.clone())
+		);
+		assert_eq!(
+			keep_on_failure(None, &outage, TEST_REACH),
+			None,
+			"a new file has nothing to keep"
+		);
+		let denied = io_error(io::ErrorKind::PermissionDenied);
+		assert_eq!(keep_on_failure(Some(&old), &denied, TEST_REACH), None);
+		let bad_tags = Error::Tags {
+			path: path.to_owned(),
+			message: "corrupt".into(),
+		};
+		assert_eq!(keep_on_failure(Some(&old), &bad_tags, TEST_REACH), None);
 	}
 
 	#[test]
