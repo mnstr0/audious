@@ -34,6 +34,12 @@ pub struct Settings {
 	/// Portrait windows only: show the now-playing strip above the seek bar instead of at
 	/// the top.
 	pub now_playing_at_bottom: bool,
+	/// Portrait windows only: now-playing strip height in pixels, once the user has dragged
+	/// it. `None` uses the default height.
+	pub now_playing_strip_height: Option<f32>,
+	/// Portrait windows only: library strip height in pixels, once the user has dragged it.
+	/// `None` uses a share of the window height.
+	pub portrait_library_height: Option<f32>,
 	pub window: Option<WindowSize>,
 	/// Playlist column widths in pixels, by column id.
 	pub columns: Vec<(String, f32)>,
@@ -97,6 +103,8 @@ impl Default for Settings {
 			visualizer: false,
 			visualizer_height: None,
 			now_playing_at_bottom: false,
+			now_playing_strip_height: None,
+			portrait_library_height: None,
 			window: None,
 			columns: Vec::new(),
 			resume: None,
@@ -195,6 +203,14 @@ mod tests {
 		assert!(!s.visualizer, "visualizer is off unless turned on");
 		assert_eq!(s.visualizer_height, None, "never resized: default height");
 		assert!(!s.now_playing_at_bottom, "now playing starts at the top");
+		assert_eq!(
+			s.now_playing_strip_height, None,
+			"never resized: default height"
+		);
+		assert_eq!(
+			s.portrait_library_height, None,
+			"never resized: default height"
+		);
 	}
 
 	#[test]

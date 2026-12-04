@@ -18,7 +18,6 @@ use audios_core::SignalPath;
 use audios_core::output::SampleFormat;
 
 use crate::format;
-use crate::layout;
 use crate::script_fonts::{ScriptFonts, text_cell};
 use crate::state::AppState;
 
@@ -27,8 +26,9 @@ use crate::state::AppState;
 pub enum PanelShape {
 	/// A side dock: cover on top (a square `cover` pixels wide), details below.
 	Column { cover: f32 },
-	/// A short strip above the playlist (portrait windows): cover on the left, details beside it.
-	Strip,
+	/// A short strip above the playlist (portrait windows): cover on the left (a square `cover`
+	/// pixels wide), details beside it.
+	Strip { cover: f32 },
 }
 
 pub struct NowPlayingPanel {
@@ -290,9 +290,7 @@ impl Render for NowPlayingPanel {
 			.filter(|(p, _)| *p == info.path || still_loading)
 			.and_then(|(_, cover)| cover.as_ref().map(|c| c.image.clone()));
 		let cover_side = match self.shape {
-			PanelShape::Column { cover } => cover,
-			// The strip's height minus its vertical padding (`py_3`).
-			PanelShape::Strip => layout::PORTRAIT_STRIP_HEIGHT - 24.0,
+			PanelShape::Column { cover } | PanelShape::Strip { cover } => cover,
 		};
 		let cover = div()
 			.w(px(cover_side))
@@ -424,7 +422,7 @@ impl Render for NowPlayingPanel {
 						.children(volume_note),
 				)
 				.into_any_element(),
-			PanelShape::Strip => h_flex()
+			PanelShape::Strip { .. } => h_flex()
 				.size_full()
 				.px_3()
 				.py_3()

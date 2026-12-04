@@ -6,8 +6,21 @@
 
 /// Narrowest a side dock may be dragged (pixels).
 pub const DOCK_MIN: f32 = 180.0;
-/// Height of the now-playing strip shown above the playlist in portrait windows (pixels).
+/// Default height of the now-playing strip shown above the playlist in portrait windows
+/// (pixels).
 pub const PORTRAIT_STRIP_HEIGHT: f32 = 180.0;
+/// Shortest the portrait now-playing strip may be dragged (pixels).
+pub const PORTRAIT_STRIP_MIN: f32 = 90.0;
+/// Tallest the portrait now-playing strip may be dragged, as a share of the window height.
+const PORTRAIT_STRIP_MAX_SHARE: f32 = 0.4;
+/// Default height of the portrait library strip, as a share of the window height.
+const PORTRAIT_LIBRARY_SHARE: f32 = 0.4;
+/// Shortest the portrait library strip may be dragged (pixels).
+pub const PORTRAIT_LIBRARY_MIN: f32 = 120.0;
+/// Tallest the portrait library strip may be dragged, as a share of the window height.
+const PORTRAIT_LIBRARY_MAX_SHARE: f32 = 0.5;
+/// Vertical padding inside the portrait now-playing strip (`py_3` on top and bottom).
+const STRIP_PADDING: f32 = 24.0;
 /// Height of the visualizer band under the toolbar in normal and ultrawide windows (pixels).
 pub const VISUALIZER_HEIGHT: f32 = 140.0;
 /// Height of the visualizer band in portrait windows, which have less height to spare
@@ -85,6 +98,30 @@ pub fn visualizer_height(class: LayoutClass, saved: Option<f32>, window_height: 
 	};
 	let max = (window_height * VISUALIZER_MAX_SHARE).max(VISUALIZER_MIN);
 	saved.unwrap_or(default).clamp(VISUALIZER_MIN, max)
+}
+
+/// Height of the portrait now-playing strip: the user's dragged height (`saved`) if there is
+/// one, otherwise the default, kept between [`PORTRAIT_STRIP_MIN`] and a share of the window
+/// so the playlist always keeps room.
+pub fn portrait_strip_height(saved: Option<f32>, window_height: f32) -> f32 {
+	let max = (window_height * PORTRAIT_STRIP_MAX_SHARE).max(PORTRAIT_STRIP_MIN);
+	saved
+		.unwrap_or(PORTRAIT_STRIP_HEIGHT)
+		.clamp(PORTRAIT_STRIP_MIN, max)
+}
+
+/// Height of the portrait library strip: the user's dragged height (`saved`) if there is one,
+/// otherwise a share of the window, kept between [`PORTRAIT_LIBRARY_MIN`] and half the window.
+pub fn portrait_library_height(saved: Option<f32>, window_height: f32) -> f32 {
+	let max = (window_height * PORTRAIT_LIBRARY_MAX_SHARE).max(PORTRAIT_LIBRARY_MIN);
+	saved
+		.unwrap_or(window_height * PORTRAIT_LIBRARY_SHARE)
+		.clamp(PORTRAIT_LIBRARY_MIN, max)
+}
+
+/// Side length of the square album cover in a portrait now-playing strip of this height.
+pub fn strip_cover_size(strip_height: f32) -> f32 {
+	(strip_height - STRIP_PADDING).max(0.0)
 }
 
 /// Side length of the square album cover in a now-playing dock of this width.
@@ -196,6 +233,48 @@ mod tests {
 			visualizer_height(LayoutClass::Standard, None, 80.0),
 			VISUALIZER_MIN
 		);
+	}
+
+	#[test]
+	fn portrait_strip_uses_default_until_dragged() {
+		assert_eq!(portrait_strip_height(None, 2000.0), PORTRAIT_STRIP_HEIGHT);
+		assert_eq!(portrait_strip_height(Some(300.0), 2000.0), 300.0);
+	}
+
+	#[test]
+	fn portrait_strip_height_stays_within_limits() {
+		// Too short: the minimum.
+		assert_eq!(
+			portrait_strip_height(Some(10.0), 2000.0),
+			PORTRAIT_STRIP_MIN
+		);
+		// Too tall: 40% of the window.
+		assert_eq!(portrait_strip_height(Some(1500.0), 2000.0), 800.0);
+		// A tiny window still allows the minimum.
+		assert_eq!(portrait_strip_height(None, 100.0), PORTRAIT_STRIP_MIN);
+	}
+
+	#[test]
+	fn portrait_library_defaults_to_a_share_of_the_window() {
+		assert_eq!(portrait_library_height(None, 1000.0), 400.0);
+		assert_eq!(portrait_library_height(Some(250.0), 1000.0), 250.0);
+	}
+
+	#[test]
+	fn portrait_library_height_stays_within_limits() {
+		assert_eq!(
+			portrait_library_height(Some(10.0), 1000.0),
+			PORTRAIT_LIBRARY_MIN
+		);
+		// Too tall: half the window.
+		assert_eq!(portrait_library_height(Some(900.0), 1000.0), 500.0);
+		assert_eq!(portrait_library_height(None, 100.0), PORTRAIT_LIBRARY_MIN);
+	}
+
+	#[test]
+	fn strip_cover_fills_the_strip_height() {
+		assert_eq!(strip_cover_size(180.0), 156.0);
+		assert_eq!(strip_cover_size(10.0), 0.0);
 	}
 
 	#[test]

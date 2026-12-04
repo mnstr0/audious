@@ -52,6 +52,14 @@ enum DockSide {
 #[derive(Clone, Copy)]
 struct VisualizerResize;
 
+/// Carried by GPUI while the portrait now-playing strip's edge is being dragged.
+#[derive(Clone, Copy)]
+struct StripResize;
+
+/// Carried by GPUI while the portrait library strip's bottom edge is being dragged.
+#[derive(Clone, Copy)]
+struct LibraryResize;
+
 /// The layout class for the window's current size (not its restore size).
 pub(crate) fn current_layout(window: &Window) -> LayoutClass {
 	let size = window.bounds().size;
@@ -128,6 +136,32 @@ fn visualizer_resize_handle(cx: &App) -> impl IntoElement {
 		.hover(|d| d.bg(cx.theme().border))
 		// Dragging shows nothing extra; the band itself follows the mouse.
 		.on_drag(VisualizerResize, |_, _, _, cx| cx.new(|_| EmptyView))
+}
+
+/// A thin draggable strip along the top or bottom edge of a panel in the portrait stack, drawn
+/// over it. `drag` is the value GPUI carries while it is dragged, which tells the panel's
+/// `on_drag_move` listener that this handle is the one moving.
+fn height_resize_handle<T: 'static>(
+	id: &'static str,
+	at_top: bool,
+	drag: T,
+	cx: &App,
+) -> impl IntoElement {
+	let handle = div()
+		.id(id)
+		.absolute()
+		.left_0()
+		.w_full()
+		.h(px(4.))
+		.cursor(CursorStyle::ResizeUpDown)
+		.hover(|d| d.bg(cx.theme().border))
+		// Dragging shows nothing extra; the panel itself follows the mouse.
+		.on_drag(drag, |_, _, _, cx| cx.new(|_| EmptyView));
+	if at_top {
+		handle.top_0()
+	} else {
+		handle.bottom_0()
+	}
 }
 
 /// A thin draggable strip on a dock's inner edge.
@@ -786,12 +820,19 @@ impl Workspace {
 	}
 
 	/// The now-playing strip for portrait windows. It sits either at the top (border below it)
-	/// or at the bottom just above the seek bar (border above it).
-	fn render_now_playing_strip(&self, at_bottom: bool, cx: &App) -> impl IntoElement {
+	/// or at the bottom just above the seek bar (border above it). The edge facing the playlist
+	/// can be dragged to change its height.
+	fn render_now_playing_strip(
+		&self,
+		height: f32,
+		at_bottom: bool,
+		cx: &mut Context<Self>,
+	) -> impl IntoElement {
 		let theme = cx.theme();
 		let strip = div()
+			.relative()
 			.w_full()
-			.h(px(layout::PORTRAIT_STRIP_HEIGHT))
+			.h(px(height))
 			.flex_shrink_0()
 			.overflow_hidden()
 			.bg(theme.sidebar)
@@ -801,7 +842,17 @@ impl Workspace {
 		} else {
 			strip.border_b_1()
 		};
-		strip.child(cached_now_playing(&self.now_playing))
+		strip
+			// Listened for here so the event carries this strip's position (see
+			// `resize_strip`).
+			.on_drag_move(cx.listener(Self::resize_strip))
+			.child(cached_now_playing(&self.now_playing))
+			.child(height_resize_handle(
+				"resize-now-playing-strip",
+				at_bottom,
+				StripResize,
+				cx,
+			))
 	}
 
 	/// Portrait windows: (if opened) the library, then the playlist, stacked top to bottom so
@@ -812,31 +863,47 @@ impl Workspace {
 		let settings = &self.state.read(cx).settings;
 		let show_now_playing = settings.right_dock.visible;
 		let at_bottom = settings.now_playing_at_bottom;
-		let library_height = f32::from(window.bounds().size.height) * 0.4;
+		let window_height = f32::from(window.bounds().size.height);
+		let strip_height =
+			layout::portrait_strip_height(settings.now_playing_strip_height, window_height);
+		let library_height =
+			layout::portrait_library_height(settings.portrait_library_height, window_height);
 
-		self.now_playing
-			.update(cx, |panel, cx| panel.set_shape(PanelShape::Strip, cx));
+		let cover = layout::strip_cover_size(strip_height);
+		self.now_playing.update(cx, |panel, cx| {
+			panel.set_shape(PanelShape::Strip { cover }, cx)
+		});
 
 		v_flex()
 			.flex_1()
 			.min_h_0()
 			.overflow_hidden()
 			.when(show_now_playing && !at_bottom, |d| {
-				d.child(self.render_now_playing_strip(false, cx))
+				d.child(self.render_now_playing_strip(strip_height, false, cx))
 			})
 			.when(self.portrait_library_open, |d| {
 				d.child(
 					dock("LIBRARY", cx)
+						.relative()
 						.w_full()
 						.h(px(library_height))
 						.border_b_1()
 						.border_color(theme.sidebar_border)
-						.child(cached_library(&self.library)),
+						// Listened for here so the event carries this strip's position (see
+						// `resize_portrait_library`).
+						.on_drag_move(cx.listener(Self::resize_portrait_library))
+						.child(cached_library(&self.library))
+						.child(height_resize_handle(
+							"resize-portrait-library",
+							false,
+							LibraryResize,
+							cx,
+						)),
 				)
 			})
 			.child(self.render_playlist_area(cx))
 			.when(show_now_playing && at_bottom, |d| {
-				d.child(self.render_now_playing_strip(true, cx))
+				d.child(self.render_now_playing_strip(strip_height, true, cx))
 			})
 			.into_any_element()
 	}
@@ -874,6 +941,41 @@ impl Workspace {
 		let window_height = f32::from(window.bounds().size.height);
 		let height = layout::visualizer_height(self.layout, Some(wanted), window_height);
 		self.update_state(cx, |s| s.settings.visualizer_height = Some(height));
+	}
+
+	/// The portrait now-playing strip's edge is being dragged: make the strip reach the mouse.
+	/// At the top its bottom edge moves; at the bottom its top edge moves. The event's `bounds`
+	/// are the strip's own.
+	fn resize_strip(
+		&mut self,
+		event: &DragMoveEvent<StripResize>,
+		window: &mut Window,
+		cx: &mut Context<Self>,
+	) {
+		let mouse_y = event.event.position.y;
+		let bounds = event.bounds;
+		let wanted = if self.state.read(cx).settings.now_playing_at_bottom {
+			f32::from(bounds.bottom() - mouse_y)
+		} else {
+			f32::from(mouse_y - bounds.origin.y)
+		};
+		let window_height = f32::from(window.bounds().size.height);
+		let height = layout::portrait_strip_height(Some(wanted), window_height);
+		self.update_state(cx, |s| s.settings.now_playing_strip_height = Some(height));
+	}
+
+	/// The portrait library strip's bottom edge is being dragged: make the strip reach the
+	/// mouse. The event's `bounds` are the strip's own, so its top edge is `bounds.origin.y`.
+	fn resize_portrait_library(
+		&mut self,
+		event: &DragMoveEvent<LibraryResize>,
+		window: &mut Window,
+		cx: &mut Context<Self>,
+	) {
+		let wanted = f32::from(event.event.position.y - event.bounds.origin.y);
+		let window_height = f32::from(window.bounds().size.height);
+		let height = layout::portrait_library_height(Some(wanted), window_height);
+		self.update_state(cx, |s| s.settings.portrait_library_height = Some(height));
 	}
 
 	fn cycle_repeat(&mut self, cx: &mut Context<Self>) {
