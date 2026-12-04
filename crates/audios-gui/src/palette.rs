@@ -9,7 +9,7 @@ use audios_library::{Index, Searcher};
 use gpui::{
 	Action, App, AppContext, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable,
 	FontWeight, HighlightStyle, InteractiveElement, IntoElement, ParentElement, Render,
-	SharedString, StatefulInteractiveElement, Styled, StyledText, Window, div,
+	ScrollHandle, SharedString, StatefulInteractiveElement, Styled, StyledText, Window, div,
 	prelude::FluentBuilder, px,
 };
 
@@ -60,6 +60,8 @@ pub struct Palette {
 	input: Entity<InputState>,
 	items: Vec<Item>,
 	selected: usize,
+	/// Scroll position of the list, so the arrow keys can keep the selected row in view.
+	scroll: ScrollHandle,
 	commands: Vec<(&'static str, Box<dyn Action>)>,
 	searcher: Option<(Arc<Index>, Searcher)>,
 	/// Theme mode: installed themes, Zed's font settings, the theme to restore on cancel, and
@@ -120,6 +122,7 @@ impl Palette {
 			input,
 			items: Vec::new(),
 			selected: 0,
+			scroll: ScrollHandle::new(),
 			commands: palette_commands(),
 			searcher: None,
 			themes: Vec::new(),
@@ -152,6 +155,7 @@ impl Palette {
 	fn refresh(&mut self, cx: &mut Context<Self>) {
 		let query = self.query(cx);
 		self.selected = 0;
+		self.scroll.scroll_to_item(0);
 		self.items = match self.mode {
 			Mode::Commands => {
 				let q = query.to_lowercase();
@@ -314,6 +318,8 @@ impl Palette {
 		}
 		let n = self.items.len() as isize;
 		self.selected = ((self.selected as isize + delta).rem_euclid(n)) as usize;
+		// Scroll just enough to show it (also when wrapping from the bottom to the top).
+		self.scroll.scroll_to_item(self.selected);
 		if let Some(ItemKind::Theme(t)) = self.items.get(self.selected).map(|i| &i.kind) {
 			let t = *t;
 			self.preview_theme(t, cx);
@@ -415,6 +421,7 @@ impl Render for Palette {
 			.id("palette-items")
 			.max_h(px(420.))
 			.overflow_y_scroll()
+			.track_scroll(&self.scroll)
 			.py_1()
 			.children(self.items.iter().enumerate().map(|(i, item)| {
 				let selected = i == self.selected;
