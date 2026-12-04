@@ -3,7 +3,7 @@
 //! Plain data plus the engine handle; no GPUI types, so it can be unit-tested. Views read it and
 //! call its methods; engine events arrive through [`AppState::apply_event`] (see `bridge.rs`).
 
-use std::cell::Cell;
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -87,9 +87,11 @@ pub struct AppState {
 	/// Bumped whenever playlist contents, playlist names or the library change; tells caches
 	/// to recompute.
 	edits: u64,
-	/// Cached [`AppState::playlist_duration`]: `(playlist, edits)` it was computed for, and
-	/// the total. A `Cell` lets a `&self` method update it.
-	duration_cache: Cell<Option<((usize, u64), Duration)>>,
+	/// Cached [`AppState::playlist_duration`] for every playlist asked about: playlist index →
+	/// (the `edits` count it was computed at, the total). Remembering every playlist, not just
+	/// the last one, keeps switching tabs from re-adding a big playlist each time. A `RefCell`
+	/// lets a `&self` method update it.
+	duration_cache: RefCell<HashMap<usize, (u64, Duration)>>,
 }
 
 const MAX_ERRORS: usize = 20;
@@ -136,7 +138,7 @@ impl AppState {
 			last_saved: None,
 			saved_library: None,
 			edits: 0,
-			duration_cache: Cell::new(None),
+			duration_cache: RefCell::new(HashMap::new()),
 		}
 	}
 
@@ -175,9 +177,8 @@ impl AppState {
 	/// Total length of a playlist's known tracks. Cached, because the status bar asks on every
 	/// redraw (about ten times a second while playing) and big playlists take a while to add up.
 	pub fn playlist_duration(&self, playlist: usize) -> Duration {
-		let key = (playlist, self.edits);
-		if let Some((cached_key, total)) = self.duration_cache.get()
-			&& cached_key == key
+		if let Some(&(edits, total)) = self.duration_cache.borrow().get(&playlist)
+			&& edits == self.edits
 		{
 			return total;
 		}
@@ -193,7 +194,9 @@ impl AppState {
 					.sum()
 			})
 			.unwrap_or_default();
-		self.duration_cache.set(Some((key, total)));
+		self.duration_cache
+			.borrow_mut()
+			.insert(playlist, (self.edits, total));
 		total
 	}
 
@@ -1212,6 +1215,11 @@ mod tests {
 		assert_eq!(s.playlist_duration(p), Duration::from_secs(30));
 		s.remove_rows(p, &[0]);
 		assert_eq!(s.playlist_duration(p), Duration::from_secs(20));
+		// Switching between playlists keeps both totals right.
+		let q = s.new_playlist("B", vec!["/a".into(), "/b".into()]);
+		assert_eq!(s.playlist_duration(q), Duration::from_secs(30));
+		assert_eq!(s.playlist_duration(p), Duration::from_secs(20));
+		assert_eq!(s.playlist_duration(q), Duration::from_secs(30));
 	}
 
 	#[test]
