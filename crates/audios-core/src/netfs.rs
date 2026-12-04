@@ -66,6 +66,13 @@ fn is_outage_given_tables(path: &Path, err: &io::Error, mounts: &str, fstab: &st
 		&& deepest_mount(path, mounts).is_some_and(|(_, fs_type)| is_network_fs(fs_type))
 }
 
+/// Whether `path` is on a network filesystem that is mounted right now (SMB/CIFS, NFS,
+/// SSHFS...). Reads the mount table only, never the share. False if it can't be read.
+pub fn is_on_network_share(path: &Path) -> bool {
+	let mounts = std::fs::read_to_string("/proc/self/mounts").unwrap_or_default();
+	deepest_mount(path, &mounts).is_some_and(|(_, fs_type)| is_network_fs(fs_type))
+}
+
 /// Whether `path` is inside a network share listed in `/etc/fstab` that isn't connected
 /// right now, e.g. because the computer started without network. Reads the two tables only,
 /// never the share. False if the tables can't be read.
@@ -233,6 +240,12 @@ systemd-1 /home/me/Music/Artists_SMB autofs rw 0 0
 			local,
 			&io::Error::from(ErrorKind::TimedOut)
 		));
+	}
+
+	#[test]
+	fn a_folder_saved_with_a_trailing_slash_still_matches() {
+		let found = deepest_mount(Path::new("/home/me/Music/Artists_SMB/"), MOUNTS_CONNECTED);
+		assert_eq!(found.map(|(_, fs)| fs), Some("cifs"));
 	}
 
 	#[test]

@@ -51,6 +51,8 @@ struct Reachability {
 	is_outage: fn(&Path, &io::Error) -> bool,
 	/// Whether `path` is on a network share that isn't connected right now.
 	is_disconnected_share: fn(&Path) -> bool,
+	/// Whether `path` is on a connected network share (the scan then uses fewer threads).
+	is_on_network_share: fn(&Path) -> bool,
 }
 
 impl Reachability {
@@ -58,7 +60,40 @@ impl Reachability {
 	const SYSTEM: Reachability = Reachability {
 		is_outage: audios_core::netfs::is_network_outage,
 		is_disconnected_share: audios_core::netfs::is_disconnected_share,
+		is_on_network_share: audios_core::netfs::is_on_network_share,
 	};
+}
+
+/// Share of the machine's logical cores the scan uses. Half leaves the rest free for
+/// playback and the window.
+const SCAN_CORE_RATIO: f64 = 0.5;
+
+/// Logical cores to assume when the system can't say how many it has.
+const FALLBACK_CORES: usize = 4;
+
+/// Most scan threads used at once when the music is on a network share. A share's speed
+/// limit is the network and the server, not this computer's cores, and the player reads
+/// through the same connection: more threads only make its reads wait longer.
+const NETWORK_SCAN_CAP: usize = 4;
+
+/// How many threads the scan uses: [`SCAN_CORE_RATIO`] of the logical `cores` (or of
+/// [`FALLBACK_CORES`] when unknown), rounded, at least 1, and at most [`NETWORK_SCAN_CAP`]
+/// when the music is on a network share.
+fn scan_workers(cores: Option<usize>, on_network: bool) -> usize {
+	let cores = cores.unwrap_or(FALLBACK_CORES);
+	let workers = ((cores as f64 * SCAN_CORE_RATIO).round() as usize).max(1);
+	if on_network {
+		workers.min(NETWORK_SCAN_CAP)
+	} else {
+		workers
+	}
+}
+
+/// The machine's logical core count, or `None` if the system can't say.
+fn logical_cores() -> Option<usize> {
+	std::thread::available_parallelism()
+		.ok()
+		.map(std::num::NonZero::get)
 }
 
 /// The result of walking one music folder.
@@ -128,7 +163,17 @@ fn scan_with(
 
 	// 2. Reuse unchanged entries; collect the rest for reading. Stat in parallel: on network
 	//    shares each stat is a round trip.
-	let stamps = parallel_map(&files, |path| file_stamp(path).ok());
+	let on_network = roots
+		.iter()
+		.filter(|root| !unreachable.contains(root))
+		.any(|root| (reach.is_on_network_share)(root));
+	let workers = scan_workers(logical_cores(), on_network);
+	log::info!(
+		"scan: {} files, {workers} threads{}",
+		files.len(),
+		if on_network { " (network share)" } else { "" }
+	);
+	let stamps = parallel_map(&files, workers, |path| file_stamp(path).ok());
 	if cancel.load(Ordering::Relaxed) {
 		return None;
 	}
@@ -175,12 +220,11 @@ fn scan_with(
 	});
 	let mut kept_while_reading = 0;
 	let next = AtomicUsize::new(0);
-	let workers = std::thread::available_parallelism()
-		.map_or(4, |n| n.get())
-		.min(total.max(1));
+	// No more threads than files to read.
+	let readers = workers.min(total.max(1));
 	let (tx, rx) = mpsc::channel();
 	let cancelled = std::thread::scope(|s| {
-		for _ in 0..workers {
+		for _ in 0..readers {
 			let tx = tx.clone();
 			let (next, to_read, files) = (&next, &to_read, &files);
 			s.spawn(move || {
@@ -320,13 +364,13 @@ pub fn collect_audio_files(paths: &[PathBuf]) -> Vec<PathBuf> {
 	out
 }
 
-/// Map `f` over `items` using all cores, preserving order.
+/// Map `f` over `items` using `workers` threads, preserving order.
 fn parallel_map<T: Sync, R: Send + Default + Clone>(
 	items: &[T],
+	workers: usize,
 	f: impl Fn(&T) -> R + Sync,
 ) -> Vec<R> {
 	let mut out = vec![R::default(); items.len()];
-	let workers = std::thread::available_parallelism().map_or(4, |n| n.get());
 	let chunk = items.len().div_ceil(workers).max(1);
 	std::thread::scope(|s| {
 		for (inputs, outputs) in items.chunks(chunk).zip(out.chunks_mut(chunk)) {
@@ -501,9 +545,15 @@ mod tests {
 		path.ends_with("disconnected")
 	}
 
+	/// Test rule: nothing is on a network share.
+	fn never_network(_: &Path) -> bool {
+		false
+	}
+
 	const TEST_REACH: Reachability = Reachability {
 		is_outage: not_found_is_outage,
 		is_disconnected_share: named_disconnected,
+		is_on_network_share: never_network,
 	};
 
 	fn run_with(roots: &[PathBuf], previous: &Index) -> (Index, ScanStats) {
@@ -617,6 +667,37 @@ mod tests {
 			message: "corrupt".into(),
 		};
 		assert_eq!(keep_on_failure(Some(&old), &bad_tags, TEST_REACH), None);
+	}
+
+	#[test]
+	fn workers_are_a_share_of_the_cores() {
+		// Half the cores, rounded.
+		assert_eq!(scan_workers(Some(24), false), 12);
+		assert_eq!(scan_workers(Some(8), false), 4);
+		assert_eq!(scan_workers(Some(3), false), 2, "1.5 rounds up");
+		// Always at least one.
+		assert_eq!(scan_workers(Some(1), false), 1);
+	}
+
+	#[test]
+	fn unknown_core_count_uses_the_fallback() {
+		assert_eq!(
+			scan_workers(None, false),
+			scan_workers(Some(FALLBACK_CORES), false)
+		);
+		assert!(scan_workers(None, false) >= 1);
+	}
+
+	#[test]
+	fn network_shares_are_capped() {
+		assert_eq!(scan_workers(Some(24), true), NETWORK_SCAN_CAP);
+		assert_eq!(
+			scan_workers(Some(64), true),
+			NETWORK_SCAN_CAP,
+			"more cores don't help a share"
+		);
+		// Small machines stay below the cap.
+		assert_eq!(scan_workers(Some(2), true), 1);
 	}
 
 	#[test]
