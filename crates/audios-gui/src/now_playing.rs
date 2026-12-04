@@ -3,6 +3,7 @@
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use crate::ui::IconName;
 use crate::ui::tooltip::Tooltip;
@@ -144,19 +145,37 @@ impl NowPlayingPanel {
 				this.loading = None;
 				let old = this.art.replace((path, cover.clone())).and_then(|(_, c)| c);
 				// Free the old cover's texture on the graphics card, unless it is the same image
-				// (same album).
+				// (same album). Not straight away: see COVER_RELEASE_DELAY.
 				if let Some(old) = old
 					&& !cover
 						.as_ref()
 						.is_some_and(|new| Arc::ptr_eq(&new.image, &old.image))
 				{
-					cx.drop_image(old.image, None);
+					release_cover_later(old.image, cx);
 				}
 				cx.notify();
 			});
 		})
 		.detach();
 	}
+}
+
+/// How long a replaced cover stays on the graphics card before it is freed.
+///
+/// GPUI's Vulkan renderer (Blade) destroys an image's texture the moment it is dropped, even if
+/// a frame the GPU is still drawing uses it. Freeing covers straight away crashed the GPU
+/// ("device lost") when tracks changed quickly. Frames finish within milliseconds, so waiting
+/// a second is a wide safety margin, and covers are still freed, so memory doesn't pile up.
+const COVER_RELEASE_DELAY: Duration = Duration::from_secs(1);
+
+/// Free `image` on the graphics card after [`COVER_RELEASE_DELAY`].
+fn release_cover_later(image: Arc<RenderImage>, cx: &mut Context<NowPlayingPanel>) {
+	cx.spawn(async move |_, cx| {
+		cx.background_executor().timer(COVER_RELEASE_DELAY).await;
+		// Fails only if the app closed meanwhile, and then everything is freed anyway.
+		let _ = cx.update(|cx| cx.drop_image(image, None));
+	})
+	.detach();
 }
 
 /// Read and decode the cover of the track at `path`. Runs on a background thread. Returns
