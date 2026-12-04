@@ -108,6 +108,8 @@ impl Palette {
 				cx.notify();
 			}
 			InputEvent::PressEnter { secondary, .. } => this.confirm(*secondary, cx),
+			// The palette catches Esc itself (see `capture_action` in render) and closes.
+			InputEvent::Escape => {}
 		})
 		.detach();
 		input.update(cx, |i, _| i.focus(window));

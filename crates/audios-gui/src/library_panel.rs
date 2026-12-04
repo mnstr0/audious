@@ -16,9 +16,10 @@ use crate::ui::text_input::{Input, InputEvent, InputState};
 use crate::ui::{ActiveTheme, h_flex, v_flex};
 use audios_library::{AlbumNode, ArtistNode, Index, ScanPhase, ScanProgress};
 use gpui::{
-	App, AppContext, ClickEvent, Context, Corner, Entity, FontWeight, InteractiveElement,
-	IntoElement, ParentElement, Render, ScrollStrategy, SharedString, StatefulInteractiveElement,
-	Styled, UniformListScrollHandle, Window, div, prelude::FluentBuilder, px, uniform_list,
+	App, AppContext, ClickEvent, Context, Corner, Entity, FocusHandle, FontWeight,
+	InteractiveElement, IntoElement, ParentElement, Render, ScrollStrategy, SharedString,
+	StatefulInteractiveElement, Styled, UniformListScrollHandle, Window, div,
+	prelude::FluentBuilder, px, uniform_list,
 };
 
 use crate::format;
@@ -94,6 +95,8 @@ pub struct LibraryPanel {
 	level: ViewLevel,
 	sort: SortOrder,
 	filter: Entity<InputState>,
+	/// The playlist's keyboard focus, handed back when Esc leaves the filter.
+	playlist_focus: FocusHandle,
 	query: String,
 	/// The index the tree was built from (rebuilt when the library changes).
 	built_from: Option<Arc<Index>>,
@@ -240,16 +243,32 @@ impl LibraryData {
 }
 
 impl LibraryPanel {
-	pub fn new(state: Entity<AppState>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+	/// A library panel. `playlist_focus` is where keyboard focus goes when Esc leaves the filter.
+	pub fn new(
+		state: Entity<AppState>,
+		playlist_focus: FocusHandle,
+		window: &mut Window,
+		cx: &mut Context<Self>,
+	) -> Self {
 		let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter library…"));
-		cx.subscribe(&filter, |this, input, event: &InputEvent, cx| {
-			if matches!(event, InputEvent::Change) {
-				this.query = input.read(cx).value().trim().to_lowercase();
-				this.rebuild_rows();
-				this.selected = None;
-				cx.notify();
-			}
-		})
+		cx.subscribe_in(
+			&filter,
+			window,
+			|this, input, event: &InputEvent, window, cx| {
+				match event {
+					InputEvent::Change => {
+						this.query = input.read(cx).value().trim().to_lowercase();
+						this.rebuild_rows();
+						this.selected = None;
+						cx.notify();
+					}
+					// Esc leaves the filter but keeps its text; the playlist gets the keyboard back,
+					// so shortcuts work again.
+					InputEvent::Escape => window.focus(&this.playlist_focus),
+					InputEvent::PressEnter { .. } => {}
+				}
+			},
+		)
 		.detach();
 		// The app state changes about ten times a second while music plays (the playback
 		// position). Only redraw when something this panel shows has changed.
@@ -268,6 +287,7 @@ impl LibraryPanel {
 			level: ViewLevel::default(),
 			sort: SortOrder::default(),
 			filter,
+			playlist_focus,
 			query: String::new(),
 			built_from: None,
 			building: None,

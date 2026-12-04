@@ -54,7 +54,7 @@ actions!(
 		MoveUp,
 		/// Down arrow. The field ignores it; a parent (the palette) can catch it.
 		MoveDown,
-		/// Esc. Clears a clearable field; a parent (the palette) can catch it first.
+		/// Esc. Reported as `InputEvent::Escape`; a parent (the palette) can catch it first.
 		Escape,
 	]
 );
@@ -101,6 +101,8 @@ pub enum InputEvent {
 	Change,
 	/// Enter was pressed. `secondary` is true for Ctrl+Enter.
 	PressEnter { secondary: bool },
+	/// Esc was pressed: the owner usually moves focus away, keeping the text.
+	Escape,
 }
 
 /// A field's text, cursor and focus. Keep it in an entity:
@@ -116,6 +118,8 @@ pub struct InputState {
 	scroll_x: Pixels,
 	/// True while the mouse button is held after pressing in the field (drag-selecting).
 	selecting: bool,
+	/// How the field is drawn, set by [`Input`].
+	look: Look,
 }
 
 impl EventEmitter<InputEvent> for InputState {}
@@ -137,6 +141,7 @@ impl InputState {
 			last_bounds: None,
 			scroll_x: px(0.),
 			selecting: false,
+			look: Look::default(),
 		}
 	}
 
@@ -235,15 +240,6 @@ impl InputState {
 	fn paste(&mut self, _: &Paste, _: &mut Window, cx: &mut Context<Self>) {
 		if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
 			self.edit_and_report(cx, |e| e.replace(None, &text));
-		}
-	}
-
-	/// Esc in a clearable field with text: clear it. Otherwise let a parent handle Esc.
-	fn escape(&mut self, clearable: bool, cx: &mut Context<Self>) {
-		if clearable && !self.edit.text().is_empty() {
-			self.edit_and_report(cx, |e| e.set_text(""));
-		} else {
-			cx.propagate();
 		}
 	}
 }
@@ -562,17 +558,37 @@ impl gpui::Element for TextElement {
 	}
 }
 
-/// Draws an [`InputState`]: a box with the text, and optionally a clear (×) button.
+/// How a field is drawn. [`Input`] sets it on the state each frame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Look {
+	small: bool,
+	cleanable: bool,
+	appearance: bool,
+}
+
+impl Default for Look {
+	fn default() -> Self {
+		Self {
+			small: false,
+			cleanable: false,
+			appearance: true,
+		}
+	}
+}
+
+/// Shows an [`InputState`]: a box with the text, and optionally a clear (×) button.
 ///
 /// ```ignore
 /// Input::new(&self.filter).small().cleanable(true)
 /// ```
+///
+/// The field is drawn by the state's own view (see `impl Render for InputState`). That matters
+/// inside cached views such as the library panel: GPUI only redraws a cached view when a view
+/// inside it changes, so moving the cursor must notify a view, not just a plain state object.
 #[derive(IntoElement)]
 pub struct Input {
 	state: Entity<InputState>,
-	small: bool,
-	cleanable: bool,
-	appearance: bool,
+	look: Look,
 }
 
 impl Input {
@@ -580,58 +596,77 @@ impl Input {
 	pub fn new(state: &Entity<InputState>) -> Self {
 		Self {
 			state: state.clone(),
-			small: false,
-			cleanable: false,
-			appearance: true,
+			look: Look::default(),
 		}
 	}
 
 	/// A shorter field with smaller text.
 	pub fn small(mut self) -> Self {
-		self.small = true;
+		self.look.small = true;
 		self
 	}
 
-	/// Show a × button that clears the text (and let Esc clear it).
+	/// Show a × button that clears the text.
 	pub fn cleanable(mut self, cleanable: bool) -> Self {
-		self.cleanable = cleanable;
+		self.look.cleanable = cleanable;
 		self
 	}
 
 	/// `false` draws just the text, without the box (for the palette, which has its own).
 	pub fn appearance(mut self, appearance: bool) -> Self {
-		self.appearance = appearance;
+		self.look.appearance = appearance;
 		self
 	}
 }
 
 impl RenderOnce for Input {
-	fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+	fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+		let look = self.look;
+		self.state.update(cx, |state, cx| {
+			if state.look != look {
+				state.look = look;
+				cx.notify();
+			}
+		});
+		// The state's view draws the field.
+		self.state
+	}
+}
+
+impl InputState {
+	/// An event handler for the key action `A` that applies one [`TextEdit`] rule.
+	fn edit_on<A: gpui::Action>(
+		cx: &Context<Self>,
+		change: fn(&mut TextEdit),
+	) -> impl Fn(&A, &mut Window, &mut App) + 'static {
+		cx.listener(move |this, _: &A, _, cx| this.edit_and_report(cx, change))
+	}
+}
+
+/// The field itself: the box, the text (drawn by [`TextElement`]), the keys and the mouse.
+impl Render for InputState {
+	fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
 		let theme = cx.theme().clone();
-		let state = self.state.clone();
-		let (focus_handle, has_text) = {
-			let s = state.read(cx);
-			(s.focus.clone(), !s.value().is_empty())
-		};
-		let focused = focus_handle.is_focused(window);
-		let cleanable = self.cleanable;
+		let look = self.look;
+		let focused = self.focus.is_focused(window);
+		let has_text = !self.value().is_empty();
 
 		h_flex()
-			.id(("text-input", state.entity_id()))
+			.id(("text-input", cx.entity_id()))
 			.key_context(INPUT_CONTEXT)
-			.track_focus(&focus_handle)
+			.track_focus(&self.focus)
 			.cursor(CursorStyle::IBeam)
 			.w_full()
 			.gap_1()
 			.map(|d| {
-				if self.small {
+				if look.small {
 					d.h(px(28.)).text_sm()
 				} else {
 					d.h(px(32.))
 				}
 			})
 			.line_height(relative(1.3))
-			.when(self.appearance, |d| {
+			.when(look.appearance, |d| {
 				d.px_2()
 					.rounded_md()
 					.bg(theme.background)
@@ -639,124 +674,66 @@ impl RenderOnce for Input {
 					.border_color(if focused { theme.primary } else { theme.border })
 			})
 			// Editing keys: each runs one TextEdit rule.
-			.on_action(edit_action::<Backspace>(
-				&state,
-				window,
-				TextEdit::backspace,
-			))
-			.on_action(edit_action::<Delete>(&state, window, TextEdit::delete))
-			.on_action(edit_action::<DeleteWordLeft>(
-				&state,
-				window,
+			.on_action(Self::edit_on::<Backspace>(cx, TextEdit::backspace))
+			.on_action(Self::edit_on::<Delete>(cx, TextEdit::delete))
+			.on_action(Self::edit_on::<DeleteWordLeft>(
+				cx,
 				TextEdit::delete_word_left,
 			))
-			.on_action(edit_action::<Left>(&state, window, TextEdit::left))
-			.on_action(edit_action::<Right>(&state, window, TextEdit::right))
-			.on_action(edit_action::<WordLeft>(&state, window, TextEdit::word_left))
-			.on_action(edit_action::<WordRight>(
-				&state,
-				window,
-				TextEdit::word_right,
-			))
-			.on_action(edit_action::<SelectLeft>(
-				&state,
-				window,
-				TextEdit::select_left,
-			))
-			.on_action(edit_action::<SelectRight>(
-				&state,
-				window,
-				TextEdit::select_right,
-			))
-			.on_action(edit_action::<SelectWordLeft>(
-				&state,
-				window,
+			.on_action(Self::edit_on::<Left>(cx, TextEdit::left))
+			.on_action(Self::edit_on::<Right>(cx, TextEdit::right))
+			.on_action(Self::edit_on::<WordLeft>(cx, TextEdit::word_left))
+			.on_action(Self::edit_on::<WordRight>(cx, TextEdit::word_right))
+			.on_action(Self::edit_on::<SelectLeft>(cx, TextEdit::select_left))
+			.on_action(Self::edit_on::<SelectRight>(cx, TextEdit::select_right))
+			.on_action(Self::edit_on::<SelectWordLeft>(
+				cx,
 				TextEdit::select_word_left,
 			))
-			.on_action(edit_action::<SelectWordRight>(
-				&state,
-				window,
+			.on_action(Self::edit_on::<SelectWordRight>(
+				cx,
 				TextEdit::select_word_right,
 			))
-			.on_action(edit_action::<SelectAll>(
-				&state,
-				window,
-				TextEdit::select_all,
-			))
-			.on_action(edit_action::<Home>(&state, window, |e| e.move_to(0)))
-			.on_action(edit_action::<End>(&state, window, |e| {
-				e.move_to(usize::MAX)
-			}))
-			.on_action(edit_action::<SelectHome>(&state, window, |e| {
-				e.select_to(0)
-			}))
-			.on_action(edit_action::<SelectEnd>(&state, window, |e| {
-				e.select_to(usize::MAX)
-			}))
+			.on_action(Self::edit_on::<SelectAll>(cx, TextEdit::select_all))
+			.on_action(Self::edit_on::<Home>(cx, |e| e.move_to(0)))
+			.on_action(Self::edit_on::<End>(cx, |e| e.move_to(usize::MAX)))
+			.on_action(Self::edit_on::<SelectHome>(cx, |e| e.select_to(0)))
+			.on_action(Self::edit_on::<SelectEnd>(cx, |e| e.select_to(usize::MAX)))
 			// Clipboard.
-			.on_action(window.listener_for(&state, InputState::copy))
-			.on_action(window.listener_for(&state, InputState::cut))
-			.on_action(window.listener_for(&state, InputState::paste))
+			.on_action(cx.listener(Self::copy))
+			.on_action(cx.listener(Self::cut))
+			.on_action(cx.listener(Self::paste))
 			// Keys the field reports to its owner.
-			.on_action(window.listener_for(&state, |_, _: &Enter, _, cx| {
+			.on_action(cx.listener(|_, _: &Enter, _, cx| {
 				cx.emit(InputEvent::PressEnter { secondary: false })
 			}))
-			.on_action(window.listener_for(&state, |_, _: &SecondaryEnter, _, cx| {
+			.on_action(cx.listener(|_, _: &SecondaryEnter, _, cx| {
 				cx.emit(InputEvent::PressEnter { secondary: true })
 			}))
-			.on_action(window.listener_for(&state, move |this, _: &Escape, _, cx| {
-				this.escape(cleanable, cx)
-			}))
+			.on_action(cx.listener(|_, _: &Escape, _, cx| cx.emit(InputEvent::Escape)))
 			// Mouse: click to place the cursor, drag to select, double-click to select all.
-			.on_mouse_down(
-				MouseButton::Left,
-				window.listener_for(&state, InputState::on_mouse_down),
+			.on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
+			.on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
+			.on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
+			.on_mouse_move(cx.listener(Self::on_mouse_move))
+			.child(
+				div()
+					.flex_1()
+					.min_w_0()
+					.child(TextElement { input: cx.entity() }),
 			)
-			.on_mouse_up(
-				MouseButton::Left,
-				window.listener_for(&state, InputState::on_mouse_up),
-			)
-			.on_mouse_up_out(
-				MouseButton::Left,
-				window.listener_for(&state, InputState::on_mouse_up),
-			)
-			.on_mouse_move(window.listener_for(&state, InputState::on_mouse_move))
-			.child(div().flex_1().min_w_0().child(TextElement {
-				input: state.clone(),
-			}))
-			.when(self.cleanable && has_text, |d| {
-				let clear = state.clone();
+			.when(look.cleanable && has_text, |d| {
 				d.child(
-					Button::new(("clear-input", state.entity_id()))
+					Button::new(("clear-input", cx.entity_id()))
 						.icon(IconName::Close)
 						.ghost()
 						.xsmall()
-						.on_click(move |_, window, cx| {
-							clear.update(cx, |s, cx| {
-								s.edit_and_report(cx, |e| e.set_text(""));
-								s.focus(window);
-							});
-						}),
+						.on_click(cx.listener(|this, _, window, cx| {
+							this.edit_and_report(cx, |e| e.set_text(""));
+							window.focus(&this.focus);
+						})),
 				)
 			})
-	}
-}
-
-/// An event handler for the key action `A` that applies one [`TextEdit`] rule to the field.
-fn edit_action<A: gpui::Action>(
-	state: &Entity<InputState>,
-	window: &Window,
-	change: fn(&mut TextEdit),
-) -> impl Fn(&A, &mut Window, &mut App) + 'static {
-	window.listener_for(state, move |this: &mut InputState, _: &A, _, cx| {
-		this.edit_and_report(cx, change)
-	})
-}
-
-/// GPUI's per-entity listener helper needs the state to be drawable; it draws as a plain field.
-impl Render for InputState {
-	fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-		Input::new(&cx.entity())
 	}
 }
 
