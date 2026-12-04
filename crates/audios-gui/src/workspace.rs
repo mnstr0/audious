@@ -578,10 +578,10 @@ impl Workspace {
 		let output = s.now.as_ref().map(|n| {
 			let mut t = format!("● {}", n.path);
 			if portrait {
-				// Portrait hides the stream format column, so show the track's frequency and
-				// bit depth here instead. It skips the card name; the "Exclusive: <card>"
+				// Portrait hides the stream format column, so show the track's bit depth and
+				// frequency here instead. It skips the card name; the "Exclusive: <card>"
 				// button already shows it.
-				t.push_str(&format!(" · {}", format::rate_and_depth(&n.info.spec)));
+				t.push_str(&format!(" · {}", format::depth_and_rate(&n.info.spec)));
 			} else if let Some(x) = &s.exclusive {
 				t.push_str(&format!(" · exclusive: {}", format::card_name(&x.card)));
 			}

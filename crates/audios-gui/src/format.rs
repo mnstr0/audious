@@ -80,10 +80,10 @@ pub fn samples(frames: u64, channels: u16) -> String {
 	}
 }
 
-/// `96 kHz · 24-bit`, or just `44.1 kHz` for lossy codecs (they have no bit depth).
-pub fn rate_and_depth(spec: &StreamSpec) -> String {
+/// `24-bit · 96 kHz`, or just `44.1 kHz` for lossy codecs (they have no bit depth).
+pub fn depth_and_rate(spec: &StreamSpec) -> String {
 	match spec.bits_per_sample {
-		Some(bits) => format!("{} · {bits}-bit", rate(spec.sample_rate)),
+		Some(bits) => format!("{bits}-bit · {}", rate(spec.sample_rate)),
 		None => rate(spec.sample_rate),
 	}
 }
@@ -238,12 +238,12 @@ mod tests {
 			"FLAC · 44.1 kHz · 16-bit · stereo"
 		);
 		assert_eq!(short_codec("MPEG Audio Layer 3"), "MP3");
-		assert_eq!(rate_and_depth(&spec), "44.1 kHz · 16-bit");
+		assert_eq!(depth_and_rate(&spec), "16-bit · 44.1 kHz");
 		let lossy = StreamSpec {
 			bits_per_sample: None,
 			..spec
 		};
-		assert_eq!(rate_and_depth(&lossy), "44.1 kHz");
+		assert_eq!(depth_and_rate(&lossy), "44.1 kHz");
 		assert_eq!(thousands(0), "0");
 		assert_eq!(thousands(999), "999");
 		assert_eq!(thousands(1_000), "1,000");
