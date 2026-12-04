@@ -14,6 +14,7 @@ use gpui::{
 };
 
 use crate::actions::{ApplyOutputSettings, palette_commands};
+use crate::script_fonts::ScriptFonts;
 use crate::state::AppState;
 use crate::theme::{self, ZedSettings, ZedTheme};
 
@@ -417,6 +418,7 @@ impl Focusable for Palette {
 impl Render for Palette {
 	fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
 		let theme = cx.theme().clone();
+		let fonts = ScriptFonts::current(cx);
 		let list = v_flex()
 			.id("palette-items")
 			.max_h(px(420.))
@@ -436,11 +438,18 @@ impl Render for Palette {
 					.cursor_pointer()
 					.when(selected, |d| d.bg(theme.list_active))
 					.when(!selected, |d| d.hover(|d| d.bg(theme.list_hover)))
-					.child(div().flex_1().min_w_0().truncate().child(highlighted(
-						&item.label,
-						&item.highlights,
-						theme.primary,
-					)))
+					// The font for the label's script (match highlights need the text unchanged,
+					// so only the font is taken from it).
+					.child(
+						div()
+							.flex_1()
+							.min_w_0()
+							.truncate()
+							.when_some(fonts.prepare(item.label.clone()).1, |d, family| {
+								d.font_family(family)
+							})
+							.child(highlighted(&item.label, &item.highlights, theme.primary)),
+					)
 					.when_some(item.detail.clone(), |d, text| {
 						d.child(
 							div()

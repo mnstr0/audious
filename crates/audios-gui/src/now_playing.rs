@@ -19,6 +19,7 @@ use audios_core::output::SampleFormat;
 
 use crate::format;
 use crate::layout;
+use crate::script_fonts::{ScriptFonts, text_cell};
 use crate::state::AppState;
 
 /// How the now-playing panel is laid out; chosen by the workspace from the window shape.
@@ -329,28 +330,28 @@ impl Render for NowPlayingPanel {
 			output.push_str(&format!(" · exclusive ({})", x.card));
 		}
 
+		// Fonts for names in scripts the UI font lacks (Japanese, Arabic, ...).
+		let fonts = ScriptFonts::current(cx);
 		let details = v_flex()
 			.gap_0p5()
-			.child(
-				div()
-					.text_lg()
-					.font_weight(FontWeight::SEMIBOLD)
-					.child(title),
-			)
+			.child(text_cell(
+				div().text_lg().font_weight(FontWeight::SEMIBOLD),
+				title,
+				&fonts,
+			))
 			.when_some(artist, |d, a| {
-				d.child(div().text_color(theme.foreground).child(a))
+				d.child(text_cell(div().text_color(theme.foreground), a, &fonts))
 			})
 			.when_some(album, |d, a| {
 				let text = match year {
 					Some(y) => format!("{a} ({y})"),
 					None => a,
 				};
-				d.child(
-					div()
-						.text_sm()
-						.text_color(theme.muted_foreground)
-						.child(text),
-				)
+				d.child(text_cell(
+					div().text_sm().text_color(theme.muted_foreground),
+					text,
+					&fonts,
+				))
 			});
 
 		// The green (bit-perfect / lossless) or orange (altered) signal-path line; hovering it

@@ -15,6 +15,7 @@ use gpui::{
 
 use crate::actions::*;
 use crate::format;
+use crate::script_fonts::{ScriptFonts, text_cell};
 use crate::state::{AppState, Transport};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -495,6 +496,8 @@ impl PlaylistView {
 		range: std::ops::Range<usize>,
 		cx: &mut Context<Self>,
 	) -> Vec<gpui::AnyElement> {
+		// Fonts for titles in scripts the UI font lacks (Japanese, Arabic, ...).
+		let fonts = ScriptFonts::current(cx);
 		let s = self.state.read(cx);
 		let playlist = s.session.active;
 		let playing_row = s.playing_row(playlist);
@@ -553,23 +556,29 @@ impl PlaylistView {
 							.font_family(theme.mono_font_family.clone())
 							.child(number),
 					)
-					.child(div().flex_1().min_w_0().truncate().child(text.title))
-					.child(
+					.child(text_cell(
+						div().flex_1().min_w_0().truncate(),
+						text.title,
+						&fonts,
+					))
+					.child(text_cell(
 						div()
 							.w(relative(0.24))
 							.min_w_0()
 							.truncate()
-							.when(!playing, |d| d.text_color(theme.muted_foreground))
-							.child(text.artist),
-					)
-					.child(
+							.when(!playing, |d| d.text_color(theme.muted_foreground)),
+						text.artist,
+						&fonts,
+					))
+					.child(text_cell(
 						div()
 							.w(relative(0.24))
 							.min_w_0()
 							.truncate()
-							.when(!playing, |d| d.text_color(theme.muted_foreground))
-							.child(text.album),
-					)
+							.when(!playing, |d| d.text_color(theme.muted_foreground)),
+						text.album,
+						&fonts,
+					))
 					.child(
 						div()
 							.w(px(64.))

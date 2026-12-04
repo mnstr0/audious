@@ -13,6 +13,7 @@ mod mpris;
 mod now_playing;
 mod palette;
 mod playlist_view;
+mod script_fonts;
 mod settings_dialog;
 mod state;
 mod system_font;
@@ -25,7 +26,7 @@ mod workspace;
 
 use std::path::PathBuf;
 
-use crate::ui::{TitleBar, WindowFrame};
+use crate::ui::{ActiveTheme, TitleBar, WindowFrame};
 use audios_library::{PlaylistStore, Settings, paths};
 use gpui::{
 	App, AppContext, Application, Bounds, Entity, GpuSpecs, Window, WindowBackgroundAppearance,
@@ -59,6 +60,9 @@ fn main() {
 			let themes = theme::installed_themes();
 			let chosen = theme::resolve(&themes, settings.theme.as_deref(), &zed).clone();
 			theme::apply(&chosen, &zed, cx);
+			// Find fonts for scripts the UI font lacks (in the background; see script_fonts.rs).
+			let ui_family = cx.theme().font_family.clone();
+			script_fonts::start_detection(ui_family, cx);
 
 			let window_size = settings.window.map_or(size(px(1280.), px(800.)), |w| {
 				size(px(w.width), px(w.height))

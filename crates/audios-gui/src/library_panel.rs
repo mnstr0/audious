@@ -24,6 +24,7 @@ use gpui::{
 
 use crate::actions::{AppendSelected, LIBRARY_CONTEXT, PlaySelected, SelectDown, SelectUp};
 use crate::format;
+use crate::script_fonts::{ScriptFonts, text_cell};
 use crate::state::AppState;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -633,6 +634,8 @@ impl LibraryPanel {
 		let (list_active, list_hover, muted) =
 			(theme.list_active, theme.list_hover, theme.muted_foreground);
 		let mono_font = theme.mono_font_family.clone();
+		// Fonts for names in scripts the UI font lacks (Japanese, Arabic, ...).
+		let fonts = ScriptFonts::current(cx);
 		let index = self.built_from.clone().expect("tree built");
 		let level = self.level;
 		range
@@ -726,7 +729,7 @@ impl LibraryPanel {
 								})
 							}),
 					)
-					.child(
+					.child(text_cell(
 						div()
 							.flex_1()
 							.min_w_0()
@@ -734,9 +737,10 @@ impl LibraryPanel {
 							.when(matches!(row, Row::Artist(_)), |d| {
 								d.font_weight(FontWeight::MEDIUM)
 							})
-							.when(is_track, |d| d.text_color(muted))
-							.child(label),
-					)
+							.when(is_track, |d| d.text_color(muted)),
+						label,
+						&fonts,
+					))
 					.when_some(detail, |d, text| {
 						d.child(
 							div()
