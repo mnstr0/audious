@@ -10,8 +10,8 @@ use std::rc::Rc;
 
 use gpui::{
 	App, Context, Entity, FocusHandle, FontWeight, Global, InteractiveElement, IntoElement,
-	KeyBinding, MouseButton, ParentElement, Render, Styled, WeakEntity, Window, WindowId, actions,
-	div, hsla, prelude::FluentBuilder, px, relative,
+	KeyBinding, MouseButton, ParentElement, Render, StatefulInteractiveElement, Styled, WeakEntity,
+	Window, WindowId, actions, div, hsla, prelude::FluentBuilder, px, relative,
 };
 
 use super::button::Button;
@@ -172,7 +172,16 @@ impl Overlay {
 									})),
 							),
 					)
-					.children(dialog.children),
+					// The content scrolls when it is taller than the dialog may be (90% of the
+					// window), while the title row stays put.
+					.child(
+						v_flex()
+							.id("dialog-body")
+							.flex_1()
+							.min_h_0()
+							.overflow_y_scroll()
+							.children(dialog.children),
+					),
 			)
 	}
 
@@ -238,7 +247,13 @@ impl Render for Overlay {
 			.clone()
 			.map(|build| build(Dialog::new(), window, cx));
 		self.on_close = dialog.as_ref().and_then(|d| d.on_close.clone());
+		let showing = dialog.is_some() || !self.notifications.items().is_empty();
 		div()
+			// GPUI places absolute children relative to their direct parent, so the overlay must
+			// cover the whole window itself for the backdrop and the notification corner to have
+			// a size. A plain div has no hitbox, so this doesn't block clicks; only the dialog's
+			// backdrop and the notifications do. With nothing to show, it takes no space at all.
+			.when(showing, |d| d.absolute().top_0().left_0().size_full())
 			.when_some(dialog, |d, dialog| {
 				d.child(self.render_dialog(dialog, &theme, cx))
 			})
