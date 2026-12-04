@@ -36,8 +36,8 @@ pub struct SliderState {
 	max: f32,
 	step: f32,
 	value: f32,
-	/// True from mouse-down on the slider until the button is released.
-	dragging: bool,
+	/// Set from mouse-down on the slider until the button is released.
+	drag: Option<Drag>,
 	/// Where the slider was drawn last frame, to turn mouse positions into values.
 	bounds: Bounds<Pixels>,
 }
@@ -56,7 +56,7 @@ impl SliderState {
 			max: 100.0,
 			step: 1.0,
 			value: 0.0,
-			dragging: false,
+			drag: None,
 			bounds: Bounds::default(),
 		}
 	}
@@ -111,18 +111,62 @@ impl SliderState {
 		}
 	}
 
-	/// The mouse button went down on the slider.
+	/// The mouse button went down on the slider: jump to that spot.
 	fn press(&mut self, x: Pixels, cx: &mut Context<Self>) {
-		self.dragging = true;
+		self.drag = Some(Drag::new(f32::from(x)));
 		self.drag_to(x, cx);
 		cx.notify();
 	}
 
-	/// The mouse button was released after a press on the slider.
+	/// The mouse moved with the button held. Follows it only once it has moved far enough to
+	/// be a drag, so a click doesn't wobble away from where it landed.
+	fn follow(&mut self, x: Pixels, cx: &mut Context<Self>) {
+		let Some(drag) = self.drag.as_mut() else {
+			return;
+		};
+		if drag.follows(f32::from(x)) {
+			self.drag_to(x, cx);
+		}
+	}
+
+	/// The mouse button was released. Reports the final value once, if a press started here.
 	fn release(&mut self, cx: &mut Context<Self>) {
-		self.dragging = false;
-		cx.emit(SliderEvent::Release(self.value));
-		cx.notify();
+		if self.drag.take().is_some() {
+			cx.emit(SliderEvent::Release(self.value));
+			cx.notify();
+		}
+	}
+}
+
+/// How far (in pixels) the mouse must move from where it was pressed before the slider follows
+/// it. Hands are rarely perfectly still while clicking; without this, a click could nudge the
+/// value by a step or two just after landing.
+const DRAG_THRESHOLD: f32 = 4.0;
+
+/// One press-and-drag on a slider.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Drag {
+	/// Where the mouse went down.
+	press_x: f32,
+	/// Whether the mouse has moved far enough to count as a drag.
+	started: bool,
+}
+
+impl Drag {
+	fn new(press_x: f32) -> Self {
+		Self {
+			press_x,
+			started: false,
+		}
+	}
+
+	/// Whether the slider should follow the mouse at `x`. False until the mouse has moved
+	/// [`DRAG_THRESHOLD`] pixels from the press; true from then on.
+	fn follows(&mut self, x: f32) -> bool {
+		if !self.started && (x - self.press_x).abs() >= DRAG_THRESHOLD {
+			self.started = true;
+		}
+		self.started
 	}
 }
 
@@ -182,8 +226,6 @@ impl RenderOnce for Slider {
 		let (bar, thumb) = (theme.primary, theme.foreground);
 		let s = self.state.read(cx);
 		let filled = fraction(s.value, s.min, s.max);
-		let dragging = s.dragging && !self.disabled;
-
 		let track = div()
 			.relative()
 			.w_full()
@@ -230,11 +272,7 @@ impl RenderOnce for Slider {
 			.child(
 				canvas(
 					move |bounds, _, cx| measure.update(cx, |s, _| s.bounds = bounds),
-					move |_, _, window, _| {
-						if dragging {
-							follow_mouse(&follow, window);
-						}
-					},
+					move |_, _, window, _| follow_mouse(&follow, window),
 				)
 				.absolute()
 				.size_full(),
@@ -251,14 +289,15 @@ impl RenderOnce for Slider {
 	}
 }
 
-/// While dragging, listen to every mouse move and release in the window, not just those over
-/// the slider, so the drag keeps working when the mouse strays off it. GPUI clears these
-/// listeners each frame, so they are added again every time the slider is drawn.
+/// Listen to every mouse move and release in the window, not just those over the slider, so a
+/// drag keeps working when the mouse strays off it. They are added on every frame (GPUI clears
+/// them each frame) and do nothing unless a press started on this slider, so even a click
+/// released before the next frame is drawn is caught.
 fn follow_mouse(state: &Entity<SliderState>, window: &mut Window) {
 	let moving = state.clone();
 	window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
 		if phase == DispatchPhase::Bubble && event.pressed_button == Some(MouseButton::Left) {
-			moving.update(cx, |s, cx| s.drag_to(event.position.x, cx));
+			moving.update(cx, |s, cx| s.follow(event.position.x, cx));
 			window.refresh();
 		}
 	});
@@ -274,6 +313,21 @@ fn follow_mouse(state: &Entity<SliderState>, window: &mut Window) {
 #[cfg(test)]
 mod tests {
 	use super::*;
+
+	#[test]
+	fn small_wobbles_after_a_click_are_ignored() {
+		let mut drag = Drag::new(100.0);
+		assert!(!drag.follows(101.5));
+		assert!(!drag.follows(97.0));
+	}
+
+	#[test]
+	fn a_real_drag_is_followed_from_then_on() {
+		let mut drag = Drag::new(100.0);
+		assert!(drag.follows(105.0));
+		// Once started, even moving back near the press point keeps following.
+		assert!(drag.follows(100.5));
+	}
 
 	#[test]
 	fn middle_of_the_track_is_the_middle_value() {
