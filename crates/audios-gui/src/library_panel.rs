@@ -5,7 +5,7 @@
 //! on hover appends to the current playlist without playing.
 
 use std::cmp::Ordering;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -115,7 +115,7 @@ pub struct LibraryPanel {
 	/// doesn't re-sort the whole library on every keystroke.
 	sorted: SortedOrders,
 	expanded_artists: HashSet<String>,
-	expanded_albums: HashSet<(String, String)>,
+	expanded_albums: ExpandedAlbums,
 	rows: Vec<Row>,
 	selected: Option<usize>,
 	scroll: UniformListScrollHandle,
@@ -128,6 +128,18 @@ pub struct LibraryPanel {
 }
 
 const ROW_HEIGHT: f32 = 26.0;
+
+/// The expanded albums: artist name → titles of that artist's open albums. Kept by name so
+/// albums stay open when the tree is rebuilt, and nested so a lookup can use the names as they
+/// are (`&str`) instead of copying them into a new key each time.
+type ExpandedAlbums = HashMap<String, HashSet<String>>;
+
+/// Whether `artist`'s album `title` is expanded.
+fn is_album_expanded(expanded: &ExpandedAlbums, artist: &str, title: &str) -> bool {
+	expanded
+		.get(artist)
+		.is_some_and(|titles| titles.contains(title))
+}
 
 /// Lower-case names for case-insensitive filtering.
 #[derive(Default)]
@@ -301,7 +313,7 @@ impl LibraryPanel {
 			lower: LowerNames::default(),
 			sorted: SortedOrders::default(),
 			expanded_artists: HashSet::new(),
-			expanded_albums: HashSet::new(),
+			expanded_albums: ExpandedAlbums::new(),
 			rows: Vec::new(),
 			selected: None,
 			scroll: UniformListScrollHandle::new(),
@@ -521,12 +533,14 @@ impl LibraryPanel {
 				}
 			}
 			Row::Album(ai, bi) => {
-				let key = (
-					self.tree[ai].name.clone(),
-					self.tree[ai].albums[bi].title.clone(),
-				);
-				if !self.expanded_albums.remove(&key) {
-					self.expanded_albums.insert(key);
+				let artist = &self.tree[ai];
+				let albums = self.expanded_albums.entry(artist.name.clone()).or_default();
+				let title = &artist.albums[bi].title;
+				if !albums.remove(title) {
+					albums.insert(title.clone());
+				}
+				if albums.is_empty() {
+					self.expanded_albums.remove(&artist.name);
 				}
 			}
 			Row::Track(..) => {}
@@ -793,7 +807,7 @@ fn rows_artists(
 	lower: &LowerNames,
 	q: &str,
 	expanded_artists: &HashSet<String>,
-	expanded_albums: &HashSet<(String, String)>,
+	expanded_albums: &ExpandedAlbums,
 	sort: SortOrder,
 ) -> Vec<Row> {
 	let mut rows = Vec::new();
@@ -816,7 +830,7 @@ fn rows_artists(
 			album_rows.push(Row::Album(ai, bi));
 			// Check the cheap condition first; the set lookup needs the names copied.
 			let expanded = (filtering && !album_match)
-				|| expanded_albums.contains(&(artist.name.clone(), album.title.clone()));
+				|| is_album_expanded(expanded_albums, &artist.name, &album.title);
 			if expanded {
 				album_rows.extend(tracks.into_iter().map(|ti| Row::Track(ai, bi, ti)));
 			}
@@ -840,7 +854,7 @@ fn rows_albums(
 	tree: &[ArtistNode],
 	lower: &LowerNames,
 	q: &str,
-	expanded_albums: &HashSet<(String, String)>,
+	expanded_albums: &ExpandedAlbums,
 	order: Option<&[(usize, usize)]>,
 ) -> Vec<Row> {
 	let matches = album_matches(tree, lower, q);
@@ -854,7 +868,7 @@ fn rows_albums(
 		}
 		rows.push(Row::Album(ai, bi));
 		let expanded = (!q.is_empty() && !album_match)
-			|| expanded_albums.contains(&(artist.name.clone(), album.title.clone()));
+			|| is_album_expanded(expanded_albums, &artist.name, &album.title);
 		if expanded {
 			rows.extend(tracks.into_iter().map(|ti| Row::Track(ai, bi, ti)));
 		}
@@ -1109,7 +1123,7 @@ mod tests {
 			&tree,
 			&lower,
 			"",
-			&HashSet::new(),
+			&ExpandedAlbums::new(),
 			sorted(&tree, &lower).albums(SortOrder::Library),
 		);
 		assert_eq!(
@@ -1150,7 +1164,7 @@ mod tests {
 			&tree,
 			&lower,
 			"rain",
-			&HashSet::new(),
+			&ExpandedAlbums::new(),
 			sorted(&tree, &lower).albums(SortOrder::Library),
 		);
 		assert_eq!(rows, vec![Row::Album(1, 0), Row::Track(1, 0, 1)]);
@@ -1186,7 +1200,7 @@ mod tests {
 			&tree,
 			&lower,
 			"",
-			&HashSet::new(),
+			&ExpandedAlbums::new(),
 			sorted(&tree, &lower).albums(SortOrder::NameAsc),
 		);
 		// faerie, first, second
@@ -1203,7 +1217,7 @@ mod tests {
 			&tree,
 			&lower,
 			"rain",
-			&HashSet::new(),
+			&ExpandedAlbums::new(),
 			sorted(&tree, &lower).albums(SortOrder::NameAsc),
 		);
 		assert_eq!(rows, vec![Row::Album(1, 0), Row::Track(1, 0, 1)]);
@@ -1232,6 +1246,32 @@ mod tests {
 	}
 
 	#[test]
+	fn expanded_album_shows_its_tracks() {
+		let (tree, lower) = sample();
+		let expanded = ExpandedAlbums::from([(
+			"Akeboshi".to_string(),
+			HashSet::from(["Faerie".to_string()]),
+		)]);
+		let rows = rows_albums(
+			&tree,
+			&lower,
+			"",
+			&expanded,
+			sorted(&tree, &lower).albums(SortOrder::Library),
+		);
+		assert_eq!(
+			rows,
+			vec![
+				Row::Album(0, 0),
+				Row::Album(0, 1),
+				Row::Album(1, 0),
+				Row::Track(1, 0, 0),
+				Row::Track(1, 0, 1),
+			]
+		);
+	}
+
+	#[test]
 	fn artists_view_is_collapsed_by_default() {
 		let (tree, lower) = sample();
 		let rows = rows_artists(
@@ -1239,7 +1279,7 @@ mod tests {
 			&lower,
 			"",
 			&HashSet::new(),
-			&HashSet::new(),
+			&ExpandedAlbums::new(),
 			SortOrder::Library,
 		);
 		assert_eq!(rows, vec![Row::Artist(0), Row::Artist(1)]);
@@ -1252,7 +1292,7 @@ mod tests {
 			&tree,
 			&lower,
 			"",
-			&HashSet::new(),
+			&ExpandedAlbums::new(),
 			sorted(&tree, &lower).albums(SortOrder::NameDesc),
 		);
 		// second, first, faerie
@@ -1292,7 +1332,7 @@ mod tests {
 			&lower,
 			"",
 			&HashSet::new(),
-			&HashSet::new(),
+			&ExpandedAlbums::new(),
 			SortOrder::NameDesc,
 		);
 		assert_eq!(rows, vec![Row::Artist(1), Row::Artist(0)]);
