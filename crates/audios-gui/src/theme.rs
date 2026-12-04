@@ -29,6 +29,12 @@ impl ZedTheme {
 	}
 }
 
+/// Whether a Zed theme's style asks for the desktop to be blurred behind the window
+/// (`"background.appearance": "blurred"`). Opaque, transparent or missing means no blur.
+pub fn wants_blur(style: &Map<String, Value>) -> bool {
+	style.get("background.appearance").and_then(Value::as_str) == Some("blurred")
+}
+
 /// Parse `#rgb`, `#rrggbb` or `#rrggbbaa`.
 pub fn parse_hex(s: &str) -> Option<Hsla> {
 	let hex = s.trim().strip_prefix('#')?;
@@ -223,6 +229,7 @@ fn fallback_theme() -> ZedTheme {
 /// Apply a Zed theme (and Zed's fonts) to the app.
 pub fn apply(theme: &ZedTheme, zed: &ZedSettings, cx: &mut App) {
 	let mut ours = crate::ui::Theme::from_zed_colors(theme.dark, |key| theme.color(key));
+	ours.blurred = wants_blur(&theme.style);
 	if let Some(size) = zed.ui_font_size {
 		ours.font_size = px(size);
 	}
@@ -283,6 +290,21 @@ fn pick_font(candidates: &[&Option<String>], installed: &[String]) -> Option<Str
 #[cfg(test)]
 mod tests {
 	use super::*;
+
+	#[test]
+	fn blur_only_when_the_theme_asks() {
+		let style = |v: Value| v.as_object().cloned().unwrap_or_default();
+		assert!(wants_blur(&style(
+			serde_json::json!({"background.appearance": "blurred"})
+		)));
+		assert!(!wants_blur(&style(
+			serde_json::json!({"background.appearance": "opaque"})
+		)));
+		assert!(!wants_blur(&style(
+			serde_json::json!({"background.appearance": "transparent"})
+		)));
+		assert!(!wants_blur(&style(serde_json::json!({}))));
+	}
 
 	#[test]
 	fn hex_colors() {

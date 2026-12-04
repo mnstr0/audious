@@ -12,6 +12,12 @@ use gpui::{App, Global, Hsla, Pixels, SharedString, hsla, px};
 pub struct Theme {
 	/// Whether this is a dark theme.
 	pub dark: bool,
+	/// Whether the theme wants the desktop blurred behind its see-through colours (Zed's
+	/// `"background.appearance": "blurred"`).
+	pub blurred: bool,
+	/// The window's own colour, painted behind everything (Zed's `background`). In translucent
+	/// themes the panels are see-through and this shows through them.
+	pub window_background: Hsla,
 	/// Main background (playlist, editor-like areas).
 	pub background: Hsla,
 	/// Normal text.
@@ -134,6 +140,8 @@ impl Theme {
 
 		Self {
 			dark,
+			blurred: false,
+			window_background: window_bg,
 			background: editor_bg,
 			foreground: text,
 			muted: element,
@@ -205,6 +213,7 @@ mod tests {
 		let white = hsla(0., 0., 1., 1.);
 		let theme = Theme::from_zed_colors(true, lookup(&[("background", grey), ("text", white)]));
 		// No editor/panel/title-bar colours: they all use the window background.
+		assert_eq!(theme.window_background, grey);
 		assert_eq!(theme.background, grey);
 		assert_eq!(theme.sidebar, grey);
 		assert_eq!(theme.title_bar, grey);

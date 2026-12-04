@@ -10,7 +10,8 @@
 use gpui::{
 	AnyView, Bounds, Context, CursorStyle, Decorations, HitboxBehavior, Hsla, InteractiveElement,
 	IntoElement, MouseButton, ParentElement, Pixels, Point, Render, ResizeEdge, Size, Styled,
-	Tiling, Window, canvas, div, point, prelude::FluentBuilder, px, transparent_black,
+	Tiling, Window, WindowBackgroundAppearance, canvas, div, point, prelude::FluentBuilder, px,
+	transparent_black,
 };
 
 use super::ActiveTheme;
@@ -22,6 +23,8 @@ const SHADOW: f32 = 10.0;
 /// Wraps the window's content in the frame. Use it as the window's root view.
 pub struct WindowFrame {
 	content: AnyView,
+	/// The background last asked of the desktop, so it is only changed when the theme changes.
+	background: Option<WindowBackgroundAppearance>,
 }
 
 impl WindowFrame {
@@ -29,6 +32,7 @@ impl WindowFrame {
 	pub fn new(content: impl Into<AnyView>) -> Self {
 		Self {
 			content: content.into(),
+			background: None,
 		}
 	}
 }
@@ -87,12 +91,26 @@ fn grabbable_edge(position: Point<Pixels>, tiling: Tiling, window: &Window) -> O
 
 impl Render for WindowFrame {
 	fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-		let border = cx.theme().border;
+		let (border, window_background) = (cx.theme().border, cx.theme().window_background);
+		// See-through outside the frame so its shadow shows; blurred behind as well when the
+		// theme asks for it (as Zed does), so translucent themes look the same as in Zed.
+		let background = if cx.theme().blurred {
+			WindowBackgroundAppearance::Blurred
+		} else {
+			WindowBackgroundAppearance::Transparent
+		};
+		if self.background != Some(background) {
+			window.set_background_appearance(background);
+			self.background = Some(background);
+		}
 		let decorations = window.window_decorations();
 		window.set_client_inset(px(SHADOW));
 
 		let content = div()
 			.size_full()
+			// The window colour behind everything; see-through panels in translucent themes
+			// show it (over the desktop blur), as Zed does.
+			.bg(window_background)
 			.overflow_hidden()
 			.cursor(CursorStyle::Arrow)
 			.map(|d| match decorations {
