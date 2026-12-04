@@ -5,15 +5,16 @@
 //! .selected_index(active)
 //! .children(names.iter().map(|name| Tab::new().label(name.clone())))
 //! .on_click(|index, _window, cx| { /* switch to tab `index` */ })
+//! .on_middle_click(|index, _window, cx| { /* close tab `index` */ })
 //! .suffix(new_playlist_button)
 //! ```
 
 use std::rc::Rc;
 
 use gpui::{
-	AnyElement, App, ElementId, Hsla, InteractiveElement, IntoElement, ParentElement, RenderOnce,
-	SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px,
-	transparent_black,
+	AnyElement, App, ElementId, Hsla, InteractiveElement, IntoElement, MouseButton, ParentElement,
+	RenderOnce, SharedString, StatefulInteractiveElement, Styled, Window, div,
+	prelude::FluentBuilder, px, transparent_black,
 };
 
 use super::{ActiveTheme, Theme, h_flex};
@@ -71,6 +72,7 @@ pub struct TabBar {
 	tabs: Vec<Tab>,
 	selected: Option<usize>,
 	on_click: Option<TabClickHandler>,
+	on_middle_click: Option<TabClickHandler>,
 	suffix: Option<AnyElement>,
 }
 
@@ -82,6 +84,7 @@ impl TabBar {
 			tabs: Vec::new(),
 			selected: None,
 			on_click: None,
+			on_middle_click: None,
 			suffix: None,
 		}
 	}
@@ -101,6 +104,16 @@ impl TabBar {
 	/// Run `handler` with a tab's position when it is clicked.
 	pub fn on_click(mut self, handler: impl Fn(&usize, &mut Window, &mut App) + 'static) -> Self {
 		self.on_click = Some(Rc::new(handler));
+		self
+	}
+
+	/// Run `handler` with a tab's position when it is clicked with the middle mouse button
+	/// (the wheel). Browsers and editors use this to close a tab.
+	pub fn on_middle_click(
+		mut self,
+		handler: impl Fn(&usize, &mut Window, &mut App) + 'static,
+	) -> Self {
+		self.on_middle_click = Some(Rc::new(handler));
 		self
 	}
 
@@ -152,6 +165,7 @@ impl RenderOnce for TabBar {
 				let selected = self.selected == Some(index);
 				let colors = tab_colors(selected, cx.theme());
 				let on_click = self.on_click.clone();
+				let on_middle_click = self.on_middle_click.clone();
 				h_flex()
 					.id(("tab", index))
 					.flex_shrink_0()
@@ -168,6 +182,13 @@ impl RenderOnce for TabBar {
 					.when(!selected, |t| t.hover(|s| s.text_color(hover_fg)))
 					.when_some(on_click, |t, handler| {
 						t.on_click(move |_, window, cx| handler(&index, window, cx))
+					})
+					// GPUI's `on_click` only reacts to the left button, so the middle button
+					// gets its own listener. It fires on release, like a normal click.
+					.when_some(on_middle_click, |t, handler| {
+						t.on_mouse_up(MouseButton::Middle, move |_, window, cx| {
+							handler(&index, window, cx)
+						})
 					})
 					.children(tab.prefix)
 					.children(tab.label)

@@ -421,6 +421,14 @@ impl PlaylistView {
 					cx.notify();
 				});
 			}))
+			// Middle-clicking a tab closes it, just like its close button.
+			.on_middle_click(cx.listener(|this, index: &usize, _, cx| {
+				let index = *index;
+				this.state.update(cx, |s, cx| {
+					s.close_playlist(index);
+					cx.notify();
+				});
+			}))
 			.suffix(
 				Button::new("new-playlist")
 					.icon(IconName::Plus)
