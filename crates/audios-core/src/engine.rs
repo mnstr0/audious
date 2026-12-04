@@ -361,8 +361,11 @@ impl Engine {
 			let timeout = self.wait_time();
 			match commands.recv_timeout(timeout) {
 				Ok(cmd) => {
-					self.handle(cmd);
-					while let Ok(cmd) = commands.try_recv() {
+					// Take everything already waiting, so a burst of seeks (an arrow key held
+					// down) is carried out as one jump instead of a backlog.
+					let mut batch = vec![cmd];
+					batch.extend(commands.try_iter());
+					for cmd in coalesce_seeks(batch) {
 						self.handle(cmd);
 					}
 				}
@@ -1162,4 +1165,64 @@ fn open_at(path: &std::path::Path, start: Option<Duration>) -> Result<(Decoder, 
 		None => Duration::ZERO,
 	};
 	Ok((dec, pos))
+}
+
+/// Drops every seek that is immediately followed by another seek: only the last of a run of
+/// seeks matters, and each one costs a buffer flush and a decoder jump. Everything else, and
+/// the order of what is kept, is unchanged.
+fn coalesce_seeks(commands: Vec<Command>) -> Vec<Command> {
+	let mut kept: Vec<Command> = Vec::with_capacity(commands.len());
+	for cmd in commands {
+		if matches!(cmd, Command::Seek(_)) && matches!(kept.last(), Some(Command::Seek(_))) {
+			kept.pop();
+		}
+		kept.push(cmd);
+	}
+	kept
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	fn seek(secs: u64) -> Command {
+		Command::Seek(Duration::from_secs(secs))
+	}
+
+	/// A short description of each command, for comparing results.
+	fn names(commands: &[Command]) -> Vec<String> {
+		commands
+			.iter()
+			.map(|c| match c {
+				Command::Seek(d) => format!("seek {}", d.as_secs()),
+				Command::Play => "play".into(),
+				Command::Next => "next".into(),
+				other => format!("{other:?}"),
+			})
+			.collect()
+	}
+
+	#[test]
+	fn a_run_of_seeks_becomes_the_last_one() {
+		let kept = coalesce_seeks(vec![seek(5), seek(10), seek(15)]);
+		assert_eq!(names(&kept), ["seek 15"]);
+	}
+
+	#[test]
+	fn seeks_around_other_commands_are_kept() {
+		let kept = coalesce_seeks(vec![
+			seek(5),
+			Command::Next,
+			seek(10),
+			seek(20),
+			Command::Play,
+		]);
+		assert_eq!(names(&kept), ["seek 5", "next", "seek 20", "play"]);
+	}
+
+	#[test]
+	fn nothing_to_coalesce_leaves_the_batch_alone() {
+		let kept = coalesce_seeks(vec![Command::Play, seek(3)]);
+		assert_eq!(names(&kept), ["play", "seek 3"]);
+	}
 }
