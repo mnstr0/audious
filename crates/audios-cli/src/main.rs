@@ -177,6 +177,7 @@ fn play(config: PlayerConfig, files: Vec<PathBuf>) -> Result<()> {
 						Some(p) => eprintln!("\nerror: {}: {message}", p.display()),
 						None => eprintln!("\nerror: {message}"),
 					},
+					Event::Unreachable { message, .. } => eprintln!("\nwarning: {message}"),
 					Event::Stopped => {}
 					Event::QueueFinished => {
 						eprintln!();

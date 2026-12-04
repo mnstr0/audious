@@ -105,6 +105,12 @@ pub enum Event {
 		path: Option<PathBuf>,
 		message: String,
 	},
+	/// A file couldn't be read because its network location is unreachable (network or
+	/// server down). Sent instead of [`Event::Error`] so the UI can explain it as an outage.
+	Unreachable {
+		path: PathBuf,
+		message: String,
+	},
 }
 
 #[derive(Debug, Clone)]
@@ -403,6 +409,19 @@ impl Engine {
 		});
 	}
 
+	/// Report that `path` couldn't be opened or read, as [`Event::Unreachable`] if the cause is
+	/// a network outage, otherwise as [`Event::Error`].
+	fn emit_file_error(&self, path: PathBuf, err: Error) {
+		if err.is_unreachable() {
+			self.emit(Event::Unreachable {
+				path,
+				message: err.to_string(),
+			});
+		} else {
+			self.emit_error(Some(path), err);
+		}
+	}
+
 	fn handle(&mut self, cmd: Command) {
 		match cmd {
 			Command::Enqueue(paths) => {
@@ -627,7 +646,7 @@ impl Engine {
 					return;
 				}
 				Err(e) => {
-					self.emit_error(Some(self.queue[index].clone()), e);
+					self.emit_file_error(self.queue[index].clone(), e);
 					index += 1;
 				}
 			}
@@ -692,7 +711,7 @@ impl Engine {
 		let (dec, actual) = match open_at(&path, Some(pos)) {
 			Ok(v) => v,
 			Err(e) => {
-				self.emit_error(Some(path), e);
+				self.emit_file_error(path, e);
 				self.audible = None;
 				match self.follow.take().or(index.map(|i| i + 1)) {
 					Some(next) => self.play_from(next, None),
@@ -854,7 +873,7 @@ impl Engine {
 			Ok(t) => t,
 			Err(e) => {
 				let path = d.dec.info().path.clone();
-				self.emit_error(Some(path), e);
+				self.emit_file_error(path, e);
 				return;
 			}
 		};
@@ -998,7 +1017,7 @@ impl Engine {
 					}
 					return compatible;
 				}
-				Err(e) => self.emit_error(Some(self.queue[from].clone()), e),
+				Err(e) => self.emit_file_error(self.queue[from].clone(), e),
 			}
 		}
 		false
@@ -1078,7 +1097,7 @@ impl Engine {
 				Ok(None) => self.finish_decoder(),
 				Err(e) => {
 					let path = d.dec.info().path.clone();
-					self.emit_error(Some(path), e);
+					self.emit_file_error(path, e);
 					self.finish_decoder();
 				}
 			}

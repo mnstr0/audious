@@ -9,6 +9,7 @@ pub mod error;
 #[cfg(target_os = "linux")]
 pub mod exclusive;
 pub mod format;
+mod netfs;
 pub mod output;
 pub mod resample;
 pub mod scope;

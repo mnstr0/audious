@@ -82,10 +82,7 @@ pub struct Decoder {
 impl Decoder {
 	pub fn open(path: impl AsRef<Path>) -> Result<Self> {
 		let path = path.as_ref();
-		let file = File::open(path).map_err(|source| Error::Open {
-			path: path.to_owned(),
-			source,
-		})?;
+		let file = File::open(path).map_err(|source| Error::open(path, source))?;
 		// Read the size now: `MediaSourceStream::new` takes ownership of `file` (it is moved),
 		// so we can't use it afterwards. `.ok()` turns a failure into `None` instead of an error.
 		let file_bytes = file.metadata().ok().map(|m| m.len());
@@ -96,12 +93,14 @@ impl Decoder {
 			hint.with_extension(ext);
 		}
 
-		let mut reader = symphonia::default::get_probe().probe(
-			&hint,
-			mss,
-			FormatOptions::default(),
-			MetadataOptions::default(),
-		)?;
+		let mut reader = symphonia::default::get_probe()
+			.probe(
+				&hint,
+				mss,
+				FormatOptions::default(),
+				MetadataOptions::default(),
+			)
+			.map_err(|e| Error::read(path, e))?;
 
 		let track = reader
 			.default_track(TrackType::Audio)
@@ -208,13 +207,16 @@ impl Decoder {
 	/// Seek to `pos`. Returns the position actually reached.
 	pub fn seek(&mut self, pos: Duration) -> Result<Duration> {
 		let time = Time::try_from_secs_f64(pos.as_secs_f64()).unwrap_or(Time::ZERO);
-		let seeked = self.reader.seek(
-			SeekMode::Accurate,
-			SeekTo::Time {
-				time,
-				track_id: Some(self.track_id),
-			},
-		)?;
+		let seeked = self
+			.reader
+			.seek(
+				SeekMode::Accurate,
+				SeekTo::Time {
+					time,
+					track_id: Some(self.track_id),
+				},
+			)
+			.map_err(|e| Error::read(&self.info.path, e))?;
 		self.decoder.reset();
 		self.pending = false;
 		// The reader lands on the packet containing the target; trim up to it while decoding.
@@ -233,7 +235,7 @@ impl Decoder {
 				Err(SymError::IoError(e)) if e.kind() == std::io::ErrorKind::UnexpectedEof => {
 					return Ok(false);
 				}
-				Err(e) => return Err(e.into()),
+				Err(e) => return Err(Error::read(&self.info.path, e)),
 			};
 			if packet.track_id != self.track_id {
 				continue;

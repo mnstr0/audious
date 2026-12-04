@@ -74,6 +74,15 @@ pub struct AppState {
 	pub errors: Vec<String>,
 	/// Total errors so far (views show a notification when it grows).
 	pub error_count: u64,
+	/// The latest warning (e.g. a network share went offline).
+	pub last_warning: Option<String>,
+	/// Total warnings so far (views show a notification when it grows).
+	pub warning_count: u64,
+	/// Set once the user has been warned that a network location is unreachable. Cleared when
+	/// a track starts or the user starts playback (e.g. picks another track). While the
+	/// network is down the engine tries every queued track on the share in turn; this keeps
+	/// that to one warning per attempt instead of one per track.
+	network_warned: bool,
 	/// Active theme name.
 	pub theme_name: String,
 
@@ -98,6 +107,33 @@ pub struct AppState {
 }
 
 const MAX_ERRORS: usize = 20;
+
+/// Whether `cmd` is the user asking to play something, which may open a file. Queue edits,
+/// volume, repeat, pause and stop don't open files.
+fn starts_playback(cmd: &Command) -> bool {
+	matches!(
+		cmd,
+		Command::Enqueue(_)
+			| Command::SetQueue { .. }
+			| Command::Play
+			| Command::TogglePause
+			| Command::Next
+			| Command::Previous
+			| Command::Seek(_)
+	)
+}
+
+/// The warning shown when `path` is on a network location that can't be reached.
+fn unreachable_message(path: &Path) -> String {
+	let name = path
+		.file_name()
+		.map(|n| n.to_string_lossy())
+		.unwrap_or_else(|| path.to_string_lossy());
+	format!(
+		"Can't reach \"{name}\": its network share is offline or not connected. \
+		Check the connection, then press play again."
+	)
+}
 /// How many closed tabs [`AppState::reopen_closed_playlist`] can bring back.
 const MAX_CLOSED_PLAYLISTS: usize = 20;
 
@@ -138,6 +174,9 @@ impl AppState {
 			exclusive: None,
 			errors: Vec::new(),
 			error_count: 0,
+			last_warning: None,
+			warning_count: 0,
+			network_warned: false,
 			theme_name,
 			player: None,
 			last_saved: None,
@@ -243,7 +282,25 @@ impl AppState {
 		}
 	}
 
+	/// Tell the user `path` couldn't be reached because the network seems to be down, unless
+	/// they've already been told since the last track started or they last started playback. `detail` (the system's own
+	/// error text) goes to the log only.
+	fn warn_unreachable(&mut self, path: &Path, detail: &str) {
+		log::warn!("{detail}");
+		if self.network_warned {
+			return;
+		}
+		self.network_warned = true;
+		self.last_warning = Some(unreachable_message(path));
+		self.warning_count += 1;
+	}
+
 	fn send(&mut self, cmd: Command) {
+		// The user is trying to play something new, so if it can't be reached they should be
+		// told again, even if an earlier attempt already warned about the same outage.
+		if starts_playback(&cmd) {
+			self.network_warned = false;
+		}
 		let result = match &self.player {
 			Some(p) => p.send(cmd),
 			None => Err(audios_core::Error::EngineGone),
@@ -278,6 +335,7 @@ impl AppState {
 				if self.transport == Transport::Stopped {
 					self.transport = Transport::Playing;
 				}
+				self.network_warned = false;
 			}
 			Event::PathChanged(path) => {
 				if let Some(now) = self.now.as_mut() {
@@ -312,6 +370,7 @@ impl AppState {
 				Some(p) => self.push_error(format!("{}: {message}", p.display())),
 				None => self.push_error(message),
 			},
+			Event::Unreachable { path, message } => self.warn_unreachable(&path, &message),
 		}
 		true
 	}
@@ -1070,6 +1129,53 @@ mod tests {
 		s.apply_event(Event::QueueFinished);
 		assert_eq!(s.transport, Transport::Stopped);
 		assert!(s.now.is_none());
+	}
+
+	#[test]
+	fn network_outage_warns_once_until_a_track_plays() {
+		let mut s = AppState::new(Settings::default(), Session::default(), "x".into());
+		let unreachable = |file: &str| Event::Unreachable {
+			path: PathBuf::from(format!("/smb/{file}")),
+			message: "Host is down (os error 112)".into(),
+		};
+
+		// The whole queue fails while the share is down: one warning, not one per track.
+		s.apply_event(unreachable("one.flac"));
+		s.apply_event(unreachable("two.flac"));
+		assert_eq!(s.warning_count, 1);
+		let warning = s.last_warning.clone().expect("a warning was set");
+		assert!(warning.contains("\"one.flac\""), "{warning}");
+		assert!(warning.contains("offline"), "{warning}");
+		assert!(s.errors.is_empty(), "an outage is a warning, not an error");
+
+		// Once something plays again, the next outage is reported afresh.
+		s.apply_event(Event::TrackStarted {
+			index: 0,
+			info: Box::new(info("/m/a.flac")),
+			output: output(),
+			path: path(),
+		});
+		s.apply_event(unreachable("three.flac"));
+		assert_eq!(s.warning_count, 2);
+	}
+
+	#[test]
+	fn picking_another_track_during_an_outage_warns_again() {
+		let mut s = AppState::new(Settings::default(), Session::default(), "x".into());
+		let unreachable = |file: &str| Event::Unreachable {
+			path: PathBuf::from(format!("/smb/{file}")),
+			message: "No such device (os error 19)".into(),
+		};
+		s.apply_event(unreachable("playing.flac"));
+		assert_eq!(s.warning_count, 1);
+
+		// The user double-clicks a track in another playlist, which is on the share too.
+		let other = s.new_playlist("B", vec![PathBuf::from("/smb/other.flac")]);
+		s.start_queue(other, 0, None, false);
+		s.apply_event(unreachable("other.flac"));
+		assert_eq!(s.warning_count, 2, "a new attempt gets its own warning");
+		let warning = s.last_warning.clone().expect("a warning was set");
+		assert!(warning.contains("\"other.flac\""), "{warning}");
 	}
 
 	#[test]

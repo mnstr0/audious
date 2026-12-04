@@ -200,6 +200,8 @@ pub struct Workspace {
 	unmute_to: Option<f32>,
 	/// How many of the state's errors have been shown as notifications.
 	errors_shown: u64,
+	/// How many of the state's warnings have been shown as notifications.
+	warnings_shown: u64,
 	/// The window's current shape; decides where the docks go.
 	layout: LayoutClass,
 	/// Portrait windows only: whether the library strip is open. Not saved, so a tall window
@@ -300,6 +302,17 @@ impl Workspace {
 					window.push_notification(Notification::error(message), cx);
 				}
 			}
+			// Warnings (e.g. a network share went offline) show the same way, in warning colours.
+			let (count, last) = {
+				let s = state.read(cx);
+				(s.warning_count, s.last_warning.clone())
+			};
+			if count > this.warnings_shown {
+				this.warnings_shown = count;
+				if let Some(message) = last {
+					window.push_notification(Notification::warning(message), cx);
+				}
+			}
 			cx.notify();
 		})
 		.detach();
@@ -321,6 +334,7 @@ impl Workspace {
 			volume,
 			unmute_to: None,
 			errors_shown: 0,
+			warnings_shown: 0,
 			layout: current_layout(window),
 			portrait_library_open: false,
 		}
