@@ -522,11 +522,17 @@ impl Workspace {
 			.now
 			.as_ref()
 			.map(|n| {
-				let mut t = format::stream(&n.info.codec, &n.info.spec);
-				if let Some(kbps) = n.info.bitrate_kbps {
-					t.push_str(&format!(" · {}", format::bitrate(kbps)));
+				// `FLAC · 24-bit · 88.2 kHz · 2686 kbit/s`. Missing parts are skipped; the
+				// channel layout is left to the details popup.
+				let mut parts = vec![format::short_codec(&n.info.codec)];
+				if let Some(bits) = n.info.spec.bits_per_sample {
+					parts.push(format!("{bits}-bit"));
 				}
-				t
+				parts.push(format::rate(n.info.spec.sample_rate));
+				if let Some(kbps) = n.info.bitrate_kbps {
+					parts.push(format::bitrate(kbps));
+				}
+				parts.join(" · ")
 			})
 			.unwrap_or_default();
 		// Elapsed / total for the playing track. Follows the seek slider while it is dragged.
