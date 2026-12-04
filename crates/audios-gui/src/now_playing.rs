@@ -208,7 +208,13 @@ fn load_cover(
 	}
 }
 
-fn label_value(label: &'static str, value: impl Into<SharedString>, cx: &App) -> impl IntoElement {
+/// `mono` draws the value in the monospace font, for technical values such as sample rates.
+fn label_value(
+	label: &'static str,
+	value: impl Into<SharedString>,
+	mono: bool,
+	cx: &App,
+) -> impl IntoElement {
 	let theme = cx.theme();
 	h_flex()
 		.gap_2()
@@ -220,7 +226,13 @@ fn label_value(label: &'static str, value: impl Into<SharedString>, cx: &App) ->
 				.text_color(theme.muted_foreground)
 				.child(label),
 		)
-		.child(div().min_w_0().truncate().child(value.into()))
+		.child(
+			div()
+				.min_w_0()
+				.truncate()
+				.when(mono, |d| d.font_family(theme.mono_font_family.clone()))
+				.child(value.into()),
+		)
 }
 
 /// Tooltip listing every audio detail (from [`format::audio_details`]) as label/value rows.
@@ -360,6 +372,7 @@ impl Render for NowPlayingPanel {
 			.child(
 				div()
 					.id("now-playing-signal-path")
+					.font_family(theme.mono_font_family.clone())
 					.min_w_0()
 					.truncate()
 					.text_color(path_color)
@@ -378,14 +391,16 @@ impl Render for NowPlayingPanel {
 			.child(label_value(
 				"Format",
 				format::stream(&info.codec, &info.spec),
+				true,
 				cx,
 			))
-			.child(label_value("Container", info.container.clone(), cx))
-			.child(label_value("Output", output, cx));
+			.child(label_value("Container", info.container.clone(), true, cx))
+			.child(label_value("Output", output, true, cx));
 		let volume_note = (s.settings.volume < 1.0).then(|| {
 			label_value(
 				"Note",
 				"Volume below 100% scales samples (not bit-perfect)",
+				false,
 				cx,
 			)
 		});

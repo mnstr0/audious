@@ -587,11 +587,19 @@ impl Workspace {
 			)
 			// Narrow portrait windows skip the stream format (it is in the now-playing strip),
 			// but always keep the green/orange signal-path indicator.
-			.when(!portrait, |d| d.child(format_text))
+			// Technical text in the monospace font, like the time.
+			.when(!portrait, |d| {
+				d.child(
+					div()
+						.font_family(theme.mono_font_family.clone())
+						.child(format_text),
+				)
+			})
 			.when_some(output, |d, (text, color, details)| {
 				d.child(
 					div()
 						.id("status-signal-path")
+						.font_family(theme.mono_font_family.clone())
 						.min_w_0()
 						.truncate()
 						.text_color(color)
