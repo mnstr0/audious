@@ -227,6 +227,7 @@ fn playlist_menu(menu: PopupMenu) -> PopupMenu {
 		.menu("New Playlist", Box::new(NewPlaylist))
 		.menu("Rename Playlist…", Box::new(RenamePlaylist))
 		.menu("Close Playlist", Box::new(ClosePlaylist))
+		.menu("Reopen Closed Playlist", Box::new(ReopenClosedPlaylist))
 		.separator()
 		.menu("Next Playlist", Box::new(NextPlaylist))
 		.menu("Previous Playlist", Box::new(PreviousPlaylist))

@@ -92,9 +92,14 @@ pub struct AppState {
 	/// the last one, keeps switching tabs from re-adding a big playlist each time. A `RefCell`
 	/// lets a `&self` method update it.
 	duration_cache: RefCell<HashMap<usize, (u64, Duration)>>,
+	/// Recently closed playlist tabs, most recent last, each with the tab position it had.
+	/// Ctrl+Shift+T reopens them. Kept only while the app runs.
+	closed_playlists: Vec<(usize, Playlist)>,
 }
 
 const MAX_ERRORS: usize = 20;
+/// How many closed tabs [`AppState::reopen_closed_playlist`] can bring back.
+const MAX_CLOSED_PLAYLISTS: usize = 20;
 
 /// Seek slider resolution: the slider works on `0..SEEK_STEPS` of the track.
 pub const SEEK_STEPS: f32 = 1000.0;
@@ -139,6 +144,7 @@ impl AppState {
 			saved_library: None,
 			edits: 0,
 			duration_cache: RefCell::new(HashMap::new()),
+			closed_playlists: Vec::new(),
 		}
 	}
 
@@ -657,7 +663,8 @@ impl AppState {
 			self.stop();
 			self.queue.clear();
 		}
-		self.session.playlists.remove(playlist);
+		let closed = self.session.playlists.remove(playlist);
+		self.remember_closed(playlist, closed);
 		self.edits += 1;
 		self.playing_playlist = match self.playing_playlist {
 			Some(p) if p == playlist => None,
@@ -671,6 +678,32 @@ impl AppState {
 			.session
 			.active
 			.min(self.session.playlists.len().saturating_sub(1));
+	}
+
+	/// Keep a closed tab so it can be reopened, dropping the oldest if there are too many.
+	fn remember_closed(&mut self, position: usize, playlist: Playlist) {
+		self.closed_playlists.push((position, playlist));
+		if self.closed_playlists.len() > MAX_CLOSED_PLAYLISTS {
+			self.closed_playlists.remove(0);
+		}
+	}
+
+	/// Bring back the most recently closed tab at the position it had, and make it active.
+	/// Returns its index, or `None` if no tab has been closed.
+	pub fn reopen_closed_playlist(&mut self) -> Option<usize> {
+		let (position, playlist) = self.closed_playlists.pop()?;
+		// Other tabs may have closed since, so the old position might be past the end.
+		let index = position.min(self.session.playlists.len());
+		self.session.playlists.insert(index, playlist);
+		self.edits += 1;
+		// The playing tab moves right if the reopened tab lands before it.
+		if let Some(p) = self.playing_playlist
+			&& p >= index
+		{
+			self.playing_playlist = Some(p + 1);
+		}
+		self.session.active = index;
+		Some(index)
 	}
 
 	/// Save settings and playlists if they changed since the last save. Called periodically,
@@ -1180,6 +1213,47 @@ mod tests {
 		assert_eq!(s.error_count, errors + 1, "Stop was sent");
 		assert_eq!(s.playing_playlist, None);
 		assert!(s.queue.is_empty());
+	}
+
+	#[test]
+	fn reopening_a_closed_tab_restores_it_in_place() {
+		let mut s = AppState::new(Settings::default(), Session::default(), "x".into());
+		s.new_playlist("A", vec![]);
+		let b = s.new_playlist("B", vec!["/b".into()]);
+		let c = s.new_playlist("C", vec!["/c".into()]);
+		s.start_queue(c, 0, None, false);
+
+		// Nothing closed yet: nothing to reopen.
+		assert_eq!(s.reopen_closed_playlist(), None);
+
+		s.close_playlist(b);
+		assert_eq!(s.playing_playlist, Some(1), "C shifted left");
+
+		// B comes back where it was, with its tracks, and becomes the active tab.
+		assert_eq!(s.reopen_closed_playlist(), Some(1));
+		assert_eq!(s.session.playlists[1].name, "B");
+		assert_eq!(s.session.playlists[1].tracks, [PathBuf::from("/b")]);
+		assert_eq!(s.session.active, 1);
+		assert_eq!(s.playing_playlist, Some(2), "C shifted back right");
+
+		// Tabs reopen newest first; a position past the end puts the tab last.
+		s.close_playlist(0); // A
+		s.close_playlist(1); // C (stops playback)
+		s.close_playlist(0); // B
+		assert!(s.session.playlists.is_empty());
+		assert_eq!(s.reopen_closed_playlist(), Some(0));
+		assert_eq!(s.session.playlists[0].name, "B");
+		assert_eq!(s.reopen_closed_playlist(), Some(1));
+		assert_eq!(s.session.playlists[1].name, "C");
+		assert_eq!(s.reopen_closed_playlist(), Some(0));
+		let names: Vec<_> = s
+			.session
+			.playlists
+			.iter()
+			.map(|p| p.name.as_str())
+			.collect();
+		assert_eq!(names, ["A", "B", "C"]);
+		assert_eq!(s.reopen_closed_playlist(), None);
 	}
 
 	#[test]

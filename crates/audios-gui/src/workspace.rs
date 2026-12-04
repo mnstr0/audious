@@ -1099,6 +1099,11 @@ impl Render for Workspace {
 					s.close_playlist(active);
 				})
 			}))
+			.on_action(cx.listener(|this, _: &ReopenClosedPlaylist, _, cx| {
+				this.update_state(cx, |s| {
+					s.reopen_closed_playlist();
+				})
+			}))
 			.on_action(cx.listener(|this, _: &RenamePlaylist, window, cx| {
 				let s = this.state.read(cx);
 				if !s.session.playlists.is_empty() {
