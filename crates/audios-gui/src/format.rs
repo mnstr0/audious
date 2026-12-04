@@ -88,6 +88,15 @@ pub fn rate_and_depth(spec: &StreamSpec) -> String {
 	}
 }
 
+/// The card's name without its ALSA device id: `ORA4 by Kanto (hw:CARD=3,DEV=0)` becomes
+/// `ORA4 by Kanto`. Used where space is tight; the tooltip keeps the full text.
+pub fn card_name(card: &str) -> &str {
+	match card.rfind(" (hw:") {
+		Some(i) => &card[..i],
+		None => card,
+	}
+}
+
 /// Short display name for symphonia's long codec names.
 pub fn short_codec(long: &str) -> String {
 	let l = long.to_lowercase();
@@ -202,6 +211,16 @@ pub fn audio_details(
 mod tests {
 	use super::*;
 	use audios_core::{DeviceCheck, OutputFormat, SignalPath};
+
+	#[test]
+	fn card_name_drops_device_id() {
+		assert_eq!(
+			card_name("ORA4 by Kanto (hw:CARD=3,DEV=0)"),
+			"ORA4 by Kanto"
+		);
+		assert_eq!(card_name("Card (rev 2) (hw:CARD=1,DEV=0)"), "Card (rev 2)");
+		assert_eq!(card_name("USB DAC"), "USB DAC");
+	}
 
 	#[test]
 	fn formats() {

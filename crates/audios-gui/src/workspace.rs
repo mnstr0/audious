@@ -543,7 +543,7 @@ impl Workspace {
 				// button already shows it.
 				t.push_str(&format!(" · {}", format::rate_and_depth(&n.info.spec)));
 			} else if let Some(x) = &s.exclusive {
-				t.push_str(&format!(" · exclusive: {}", x.card));
+				t.push_str(&format!(" · exclusive: {}", format::card_name(&x.card)));
 			}
 			let ok = n.path.is_unaltered();
 			// Inputs for the hover tooltip; its rows are only built when it opens.
