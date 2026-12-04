@@ -1122,6 +1122,19 @@ impl Workspace {
 		self.update_state(cx, |s| s.settings.visualizer = !s.settings.visualizer);
 	}
 
+	/// Open the preset picker. Does nothing while the visualizer is hidden (the menu entry is
+	/// greyed out then, but the command palette can still send this action).
+	fn select_visualizer_preset(
+		&mut self,
+		_: &SelectVisualizerPreset,
+		window: &mut Window,
+		cx: &mut Context<Self>,
+	) {
+		if self.state.read(cx).settings.visualizer {
+			self.open_palette(Mode::VisualizerPreset, window, cx);
+		}
+	}
+
 	fn seek_by(&mut self, forward: bool, cx: &mut Context<Self>) {
 		self.update_state(cx, |s| {
 			if s.now.is_none() {
@@ -1231,6 +1244,7 @@ impl Render for Workspace {
 			.on_action(cx.listener(Self::toggle_now_playing))
 			.on_action(cx.listener(Self::toggle_now_playing_position))
 			.on_action(cx.listener(Self::toggle_visualizer))
+			.on_action(cx.listener(Self::select_visualizer_preset))
 			.on_action(cx.listener(|this, _: &CommandPalette, window, cx| {
 				this.open_palette(Mode::Commands, window, cx)
 			}))

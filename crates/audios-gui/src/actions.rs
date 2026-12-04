@@ -27,6 +27,8 @@ actions!(
 		ToggleNowPlayingPosition,
 		/// Show or hide the visualizer band under the toolbar.
 		ToggleVisualizer,
+		/// Choose which visualizer the band draws (only while it is shown).
+		SelectVisualizerPreset,
 		CommandPalette,
 		FindTrack,
 		RescanLibrary,
@@ -140,6 +142,10 @@ pub fn palette_commands() -> Vec<(&'static str, Box<dyn gpui::Action>)> {
 			Box::new(ToggleNowPlayingPosition),
 		),
 		("Toggle Visualizer", Box::new(ToggleVisualizer)),
+		(
+			"Select Visualizer Preset…",
+			Box::new(SelectVisualizerPreset),
+		),
 		("Toggle Mute", Box::new(ToggleMute)),
 		("Rescan Library", Box::new(RescanLibrary)),
 		("About Audios…", Box::new(OpenAbout)),

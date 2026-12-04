@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use crate::ui::text_input::{Escape, Input, InputEvent, InputState, MoveDown, MoveUp};
 use crate::ui::{ActiveTheme, h_flex, v_flex};
+use audios_library::settings::VisualizerPreset;
 use audios_library::{Index, Searcher};
 use gpui::{
 	Action, App, AppContext, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable,
@@ -29,6 +30,8 @@ pub enum Mode {
 	ExclusiveCard,
 	/// Pick a Zed theme, previewing each as it's selected.
 	Theme,
+	/// Pick which visualizer the band draws.
+	VisualizerPreset,
 }
 
 /// What the workspace should do when the palette closes.
@@ -51,6 +54,7 @@ enum ItemKind {
 	Card(String),
 	/// Index into `Palette::themes`.
 	Theme(usize),
+	Preset(VisualizerPreset),
 }
 
 const MAX_RESULTS: usize = 50;
@@ -89,6 +93,7 @@ impl Palette {
 			Mode::Rename { .. } => "Playlist name",
 			Mode::ExclusiveCard => "Sound card for exclusive (bit-perfect) output",
 			Mode::Theme => "Select a theme (↑/↓ to preview)",
+			Mode::VisualizerPreset => "Select a visualizer preset",
 		};
 		let initial = match mode {
 			Mode::Rename { playlist } => state
@@ -137,6 +142,17 @@ impl Palette {
 			this.original_theme = this.state.read(cx).theme_name.clone();
 		}
 		this.refresh(cx);
+		// Start on the preset in use.
+		if mode == Mode::VisualizerPreset {
+			let current = this.state.read(cx).settings.visualizer_preset;
+			if let Some(i) = this
+				.items
+				.iter()
+				.position(|item| matches!(item.kind, ItemKind::Preset(p) if p == current))
+			{
+				this.selected = i;
+			}
+		}
 		// Start on the current theme.
 		if mode == Mode::Theme {
 			let current = this.original_theme.clone();
@@ -218,6 +234,23 @@ impl Palette {
 					})
 					.collect()
 			}
+			Mode::VisualizerPreset => {
+				let q = query.to_lowercase();
+				let current = self.state.read(cx).settings.visualizer_preset;
+				VisualizerPreset::ALL
+					.into_iter()
+					.filter_map(|preset| {
+						let label = preset.label();
+						let highlights = subsequence(&label.to_lowercase(), &q)?;
+						Some(Item {
+							label: label.into(),
+							highlights,
+							detail: (preset == current).then(|| "current".into()),
+							kind: ItemKind::Preset(preset),
+						})
+					})
+					.collect()
+			}
 			Mode::ExclusiveCard => {
 				let q = query.to_lowercase();
 				sound_cards()
@@ -268,6 +301,19 @@ impl Palette {
 					});
 					// The workspace rebuilds the engine with the new output.
 					cx.emit(PaletteEvent::Run(Box::new(ApplyOutputSettings)));
+				}
+			}
+			Mode::VisualizerPreset => {
+				if let Some(Item {
+					kind: ItemKind::Preset(preset),
+					..
+				}) = self.items.get(self.selected)
+				{
+					let preset = *preset;
+					self.state.update(cx, |s, cx| {
+						s.settings.visualizer_preset = preset;
+						cx.notify();
+					});
 				}
 			}
 			Mode::Rename { playlist } => {
@@ -472,7 +518,11 @@ impl Render for Palette {
 
 		let empty_hint = match self.mode {
 			Mode::Tracks if self.query(cx).trim().is_empty() => Some("Type to search the library"),
-			Mode::Tracks | Mode::Commands | Mode::ExclusiveCard | Mode::Theme
+			Mode::Tracks
+			| Mode::Commands
+			| Mode::ExclusiveCard
+			| Mode::Theme
+			| Mode::VisualizerPreset
 				if self.items.is_empty() =>
 			{
 				Some("No matches")

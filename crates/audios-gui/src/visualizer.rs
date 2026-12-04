@@ -5,11 +5,14 @@
 //! Blurring pixels would mean drawing on the CPU, so this version gets the same look on the GPU
 //! instead: it remembers the last few waveforms and redraws them every frame as lines, the older
 //! ones fainter and thicker.
+//!
+//! The View → Item Preset… picker chooses what is drawn (see [`VisualizerPreset`]).
 
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
 use crate::ui::ActiveTheme;
+use audios_library::settings::VisualizerPreset;
 use gpui::{
 	Bounds, Context, Entity, Hsla, IntoElement, ParentElement, PathBuilder, Pixels, Render, Styled,
 	Window, canvas, div, point, px,
@@ -99,8 +102,11 @@ impl Render for VisualizerPanel {
 		}
 		let theme = cx.theme();
 		let colour = theme.primary;
-		// The canvas paints later, after this function returns, so it gets its own copy.
-		let waves: Vec<Vec<f32>> = self.history.iter().cloned().collect();
+		let shown = waves_shown(self.state.read(cx).settings.visualizer_preset);
+		// The canvas paints later, after this function returns, so it gets its own copy of
+		// the newest `shown` waveforms.
+		let skip = self.history.len().saturating_sub(shown);
+		let waves: Vec<Vec<f32>> = self.history.iter().skip(skip).cloned().collect();
 
 		div().size_full().bg(theme.sidebar).child(
 			canvas(
@@ -109,6 +115,15 @@ impl Render for VisualizerPanel {
 			)
 			.size_full(),
 		)
+	}
+}
+
+/// How many of the remembered waveforms `preset` draws: the whole trail for the blur scope,
+/// only the newest for the plain oscilloscope.
+fn waves_shown(preset: VisualizerPreset) -> usize {
+	match preset {
+		VisualizerPreset::BlurScope => TRAIL_LEN,
+		VisualizerPreset::Oscilloscope => 1,
 	}
 }
 
@@ -201,6 +216,12 @@ mod tests {
 		assert!(waveform_points(&[], 400.0, 100.0).is_empty());
 		assert!(waveform_points(&[0.5], 0.0, 100.0).is_empty());
 		assert!(waveform_points(&[0.5], 400.0, 0.0).is_empty());
+	}
+
+	#[test]
+	fn blur_scope_draws_the_trail_and_oscilloscope_only_the_newest() {
+		assert_eq!(waves_shown(VisualizerPreset::BlurScope), TRAIL_LEN);
+		assert_eq!(waves_shown(VisualizerPreset::Oscilloscope), 1);
 	}
 
 	#[test]

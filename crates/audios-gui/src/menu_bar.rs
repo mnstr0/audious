@@ -284,6 +284,12 @@ fn view_menu(menu: PopupMenu, state: &Entity<AppState>, window: &Window, cx: &Ap
 		)
 	})
 	.menu_with_check("Visualizer", s.visualizer, Box::new(ToggleVisualizer))
+	// Greyed out while the visualizer is hidden: there is nothing to apply a preset to.
+	.menu_with_disabled(
+		"Item Preset…",
+		Box::new(SelectVisualizerPreset),
+		!s.visualizer,
+	)
 	.separator()
 	.menu_with_check("Shuffle", s.shuffle, Box::new(ToggleShuffle))
 	.menu(repeat_label(s.repeat), Box::new(CycleRepeat))

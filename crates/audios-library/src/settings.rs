@@ -31,6 +31,8 @@ pub struct Settings {
 	/// Visualizer band height in pixels, once the user has dragged it. `None` uses the
 	/// layout's default height.
 	pub visualizer_height: Option<f32>,
+	/// Which visualizer the band draws.
+	pub visualizer_preset: VisualizerPreset,
 	/// Portrait windows only: show the now-playing strip above the seek bar instead of at
 	/// the top.
 	pub now_playing_at_bottom: bool,
@@ -55,6 +57,31 @@ pub enum Repeat {
 	Off,
 	All,
 	One,
+}
+
+/// A visualizer the band can draw, saved as e.g. `"blur-scope"`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum VisualizerPreset {
+	/// The waveform with a fading, smeared trail behind it (like Audacious's Blur Scope).
+	#[default]
+	BlurScope,
+	/// Just the current waveform, as a single sharp line.
+	Oscilloscope,
+}
+
+impl VisualizerPreset {
+	/// Every preset, in the order they are listed in the picker.
+	pub const ALL: [VisualizerPreset; 2] =
+		[VisualizerPreset::BlurScope, VisualizerPreset::Oscilloscope];
+
+	/// The name shown in the picker.
+	pub fn label(self) -> &'static str {
+		match self {
+			VisualizerPreset::BlurScope => "Blur Scope",
+			VisualizerPreset::Oscilloscope => "Oscilloscope",
+		}
+	}
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -102,6 +129,7 @@ impl Default for Settings {
 			},
 			visualizer: false,
 			visualizer_height: None,
+			visualizer_preset: VisualizerPreset::BlurScope,
 			now_playing_at_bottom: false,
 			now_playing_strip_height: None,
 			portrait_library_height: None,
@@ -185,6 +213,7 @@ mod tests {
 			theme: Some("Dracula".into()),
 			exclusive_card: Some("USB".into()),
 			repeat: Repeat::All,
+			visualizer_preset: VisualizerPreset::Oscilloscope,
 			resume: Some(Resume {
 				playlist: 1,
 				track: 3,
@@ -202,6 +231,11 @@ mod tests {
 		assert_eq!(s.left_dock, Settings::default().left_dock);
 		assert!(!s.visualizer, "visualizer is off unless turned on");
 		assert_eq!(s.visualizer_height, None, "never resized: default height");
+		assert_eq!(
+			s.visualizer_preset,
+			VisualizerPreset::BlurScope,
+			"blur scope unless another preset was chosen"
+		);
 		assert!(!s.now_playing_at_bottom, "now playing starts at the top");
 		assert_eq!(
 			s.now_playing_strip_height, None,
