@@ -193,19 +193,25 @@ fn load_cover(
 	if let Some(previous) = previous.filter(|p| p.hash == hash) {
 		return Some(previous);
 	}
-	let format = match art.mime.as_deref() {
-		Some("image/png") => ImageFormat::Png,
-		Some("image/webp") => ImageFormat::Webp,
-		Some("image/gif") => ImageFormat::Gif,
-		Some("image/bmp") => ImageFormat::Bmp,
-		_ => ImageFormat::Jpeg,
-	};
+	let format = image_format(art.mime.as_deref());
 	match decode(Image::from_bytes(format, art.data)) {
 		Ok(image) => Some(Cover { hash, image }),
 		Err(e) => {
 			log::warn!("cover art for {}: {e}", path.display());
 			None
 		}
+	}
+}
+
+/// The image format for a cover's MIME type (e.g. `"image/png"`). JPEG is the most common, so
+/// it is the guess when the type is missing or unknown.
+pub fn image_format(mime: Option<&str>) -> ImageFormat {
+	match mime {
+		Some("image/png") => ImageFormat::Png,
+		Some("image/webp") => ImageFormat::Webp,
+		Some("image/gif") => ImageFormat::Gif,
+		Some("image/bmp") => ImageFormat::Bmp,
+		_ => ImageFormat::Jpeg,
 	}
 }
 

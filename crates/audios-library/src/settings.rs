@@ -66,20 +66,22 @@ pub enum VisualizerPreset {
 	/// The waveform with a fading, smeared trail behind it (like Audacious's Blur Scope).
 	#[default]
 	BlurScope,
-	/// Just the current waveform, as a single sharp line.
-	Oscilloscope,
+	/// The playing track's album art, blurred and turning like a record at 33⅓ rpm.
+	/// Replaced the old plain oscilloscope, so a saved `"oscilloscope"` loads as this.
+	#[serde(alias = "oscilloscope")]
+	AlbumArt,
 }
 
 impl VisualizerPreset {
 	/// Every preset, in the order they are listed in the picker.
 	pub const ALL: [VisualizerPreset; 2] =
-		[VisualizerPreset::BlurScope, VisualizerPreset::Oscilloscope];
+		[VisualizerPreset::BlurScope, VisualizerPreset::AlbumArt];
 
 	/// The name shown in the picker.
 	pub fn label(self) -> &'static str {
 		match self {
 			VisualizerPreset::BlurScope => "Blur Scope",
-			VisualizerPreset::Oscilloscope => "Oscilloscope",
+			VisualizerPreset::AlbumArt => "Album Art",
 		}
 	}
 }
@@ -213,7 +215,7 @@ mod tests {
 			theme: Some("Dracula".into()),
 			exclusive_card: Some("USB".into()),
 			repeat: Repeat::All,
-			visualizer_preset: VisualizerPreset::Oscilloscope,
+			visualizer_preset: VisualizerPreset::AlbumArt,
 			resume: Some(Resume {
 				playlist: 1,
 				track: 3,
@@ -245,6 +247,22 @@ mod tests {
 			s.portrait_library_height, None,
 			"never resized: default height"
 		);
+	}
+
+	#[test]
+	fn a_saved_oscilloscope_loads_as_album_art() {
+		// An unknown preset name would make the whole file fail to load (and reset every
+		// setting), so the old name must still be accepted.
+		let dir = tempfile::tempdir().unwrap();
+		let path = dir.path().join("settings.json");
+		std::fs::write(
+			&path,
+			r#"{ "volume": 0.5, "visualizer_preset": "oscilloscope" }"#,
+		)
+		.unwrap();
+		let s = Settings::load(&path);
+		assert_eq!(s.visualizer_preset, VisualizerPreset::AlbumArt);
+		assert_eq!(s.volume, 0.5, "the rest of the file still loads");
 	}
 
 	#[test]
