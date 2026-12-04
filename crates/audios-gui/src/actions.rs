@@ -30,6 +30,9 @@ actions!(
 		RescanLibrary,
 		ScrollToPlaying,
 		PlaySelected,
+		/// Library: add the highlighted track, album or artist to the current playlist without
+		/// playing it.
+		AppendSelected,
 		RemoveSelected,
 		SelectAll,
 		MoveSelectionUp,
@@ -59,6 +62,8 @@ actions!(
 pub const CONTEXT: &str = "Workspace";
 /// Single-key shortcuts (Space, M, S, ...) are off while typing in a text field.
 const NOT_TYPING: &str = "Workspace && !AudiosInput";
+/// The library panel's key context, active while it has keyboard focus.
+pub const LIBRARY_CONTEXT: &str = "Library";
 
 pub fn bind_keys(cx: &mut App) {
 	cx.bind_keys([
@@ -83,6 +88,7 @@ pub fn bind_keys(cx: &mut App) {
 		KeyBinding::new("ctrl-p", FindTrack, Some(CONTEXT)),
 		KeyBinding::new("ctrl-j", ScrollToPlaying, Some(CONTEXT)),
 		KeyBinding::new("enter", PlaySelected, Some(NOT_TYPING)),
+		KeyBinding::new("ctrl-enter", AppendSelected, Some(LIBRARY_CONTEXT)),
 		KeyBinding::new("delete", RemoveSelected, Some(NOT_TYPING)),
 		KeyBinding::new("ctrl-a", SelectAll, Some(NOT_TYPING)),
 		KeyBinding::new("alt-up", MoveSelectionUp, Some(NOT_TYPING)),

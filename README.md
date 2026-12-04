@@ -173,6 +173,15 @@ Both locations are created automatically on first use. A corrupt settings file i
 | `Ctrl + O` | Open files |
 | `Ctrl + Q` | Quit |
 
+In the library (click a row first):
+
+| Shortcut | Action |
+|---|---|
+| `↑` / `↓` | Move the highlight |
+| `Enter` | Play the highlighted artist, album or track |
+| `Ctrl + Enter` | Add it to the current playlist without playing |
+| `Esc` (in the filter) | Leave the filter, keeping its text |
+
 Full list is in [`crates/audios-gui/src/actions.rs`](crates/audios-gui/src/actions.rs).
 
 ## License

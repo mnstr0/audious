@@ -22,6 +22,7 @@ use gpui::{
 	prelude::FluentBuilder, px, uniform_list,
 };
 
+use crate::actions::{AppendSelected, LIBRARY_CONTEXT, PlaySelected, SelectDown, SelectUp};
 use crate::format;
 use crate::state::AppState;
 
@@ -97,6 +98,9 @@ pub struct LibraryPanel {
 	filter: Entity<InputState>,
 	/// The playlist's keyboard focus, handed back when Esc leaves the filter.
 	playlist_focus: FocusHandle,
+	/// The panel's own keyboard focus, taken when a row is clicked, so ↑/↓, Enter and
+	/// Ctrl+Enter work on the library.
+	focus: FocusHandle,
 	query: String,
 	/// The index the tree was built from (rebuilt when the library changes).
 	built_from: Option<Arc<Index>>,
@@ -288,6 +292,7 @@ impl LibraryPanel {
 			sort: SortOrder::default(),
 			filter,
 			playlist_focus,
+			focus: cx.focus_handle(),
 			query: String::new(),
 			built_from: None,
 			building: None,
@@ -539,18 +544,30 @@ impl LibraryPanel {
 			cx.notify();
 			return;
 		}
+		self.activate(index, cx);
+		// The double-click's first click toggled; undo that.
+		if !matches!(row, Row::Track(..)) {
+			self.toggle(row);
+		}
+		cx.notify();
+	}
+
+	/// Play row `index`, as a double-click (or Enter) does: an artist or album opens as its own
+	/// playlist (reusing a tab of the same name); a track is added to the current playlist.
+	fn activate(&mut self, index: usize, cx: &mut Context<Self>) {
+		let Some(&row) = self.rows.get(index) else {
+			return;
+		};
 		let paths = self.paths(row);
 		let name = self.row_name(row);
 		self.state.update(cx, |s, cx| {
 			match row {
-				// Album/artist: open as its own playlist (reusing a tab of the same name).
 				Row::Artist(_) | Row::Album(..) => {
 					let p = s.ensure_playlist(&name);
 					s.session.active = p;
 					s.set_tracks(p, paths);
 					s.play_playlist(p, 0);
 				}
-				// Track: append to the current playlist and play it.
 				Row::Track(..) => {
 					let p = s.active_or_new_playlist("Library");
 					let at = s.insert_tracks(p, None, paths);
@@ -559,10 +576,21 @@ impl LibraryPanel {
 			}
 			cx.notify();
 		});
-		// The double-click's first click toggled; undo that.
-		if !matches!(row, Row::Track(..)) {
-			self.toggle(row);
-		}
+	}
+
+	/// ↑/↓: move the highlight by `delta` rows and keep it in view.
+	fn move_selection(&mut self, delta: isize, cx: &mut Context<Self>) {
+		let Some(next) = step_selection(self.selected, delta, self.rows.len()) else {
+			return;
+		};
+		self.selected = Some(next);
+		// Only scrolls if the row is off screen: to the top edge going up, the bottom going down.
+		let strategy = if delta < 0 {
+			ScrollStrategy::Top
+		} else {
+			ScrollStrategy::Bottom
+		};
+		self.scroll.scroll_to_item(next, strategy);
 		cx.notify();
 	}
 
@@ -736,9 +764,10 @@ impl LibraryPanel {
 					.on_hover(cx.listener(move |this, is_hovered: &bool, _, cx| {
 						this.set_hovered(i, *is_hovered, cx)
 					}))
-					.on_click(
-						cx.listener(move |this, ev: &ClickEvent, _, cx| this.click(i, ev, cx)),
-					)
+					.on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
+						window.focus(&this.focus);
+						this.click(i, ev, cx)
+					}))
 					.into_any_element()
 			})
 			.collect()
@@ -931,6 +960,20 @@ impl Render for LibraryPanel {
 
 		v_flex()
 			.size_full()
+			.track_focus(&self.focus)
+			.key_context(LIBRARY_CONTEXT)
+			.on_action(cx.listener(|this, _: &SelectUp, _, cx| this.move_selection(-1, cx)))
+			.on_action(cx.listener(|this, _: &SelectDown, _, cx| this.move_selection(1, cx)))
+			.on_action(cx.listener(|this, _: &PlaySelected, _, cx| {
+				if let Some(index) = this.selected {
+					this.activate(index, cx);
+				}
+			}))
+			.on_action(cx.listener(|this, _: &AppendSelected, _, cx| {
+				if let Some(index) = this.selected {
+					this.append(index, cx);
+				}
+			}))
 			.child(
 				v_flex()
 					.px_2()
@@ -980,9 +1023,35 @@ impl Render for LibraryPanel {
 	}
 }
 
+/// The highlighted row after moving `delta` rows in a list of `len`: stops at the ends, and
+/// starts at the first row when nothing is highlighted yet. `None` for an empty list.
+fn step_selection(current: Option<usize>, delta: isize, len: usize) -> Option<usize> {
+	if len == 0 {
+		return None;
+	}
+	Some(match current {
+		Some(i) => (i as isize + delta).clamp(0, len as isize - 1) as usize,
+		None => 0,
+	})
+}
+
 #[cfg(test)]
 mod tests {
 	use super::*;
+
+	#[test]
+	fn selection_moves_and_stops_at_the_ends() {
+		assert_eq!(step_selection(Some(2), 1, 5), Some(3));
+		assert_eq!(step_selection(Some(4), 1, 5), Some(4));
+		assert_eq!(step_selection(Some(0), -1, 5), Some(0));
+	}
+
+	#[test]
+	fn selection_starts_at_the_top_and_needs_rows() {
+		assert_eq!(step_selection(None, 1, 5), Some(0));
+		assert_eq!(step_selection(None, -1, 5), Some(0));
+		assert_eq!(step_selection(Some(0), 1, 0), None);
+	}
 
 	/// The sorted orders for a test tree.
 	fn sorted(tree: &[ArtistNode], lower: &LowerNames) -> SortedOrders {
