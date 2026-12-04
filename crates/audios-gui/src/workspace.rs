@@ -15,7 +15,7 @@ use crate::ui::IconName;
 use crate::ui::button::Button;
 use crate::ui::notification::Notification;
 use crate::ui::slider::{Slider, SliderEvent, SliderState};
-use crate::ui::{ActiveTheme, Overlay, TitleBar, WindowExt, h_flex, v_flex};
+use crate::ui::{ActiveTheme, Overlay, TitleBar, Tooltip, WindowExt, h_flex, v_flex};
 use gpui::{
 	AnyElement, AnyView, App, AppContext, Context, CursorStyle, DismissEvent, DragMoveEvent,
 	EmptyView, Entity, ExternalPaths, FocusHandle, Focusable, FontWeight, InteractiveElement,
@@ -661,6 +661,9 @@ impl Workspace {
 			})
 			.child(div().flex_1())
 			.when_some(s.errors.last().cloned(), |d, e| {
+				// The bar has room for one line; hovering shows the whole message.
+				let line = format::first_line(&e).to_string();
+				let full = SharedString::from(e);
 				d.child(
 					div()
 						.id("last-error")
@@ -668,7 +671,8 @@ impl Workspace {
 						.max_w(px(420.))
 						.truncate()
 						.cursor_pointer()
-						.child(e)
+						.child(line)
+						.tooltip(move |window, cx| Tooltip::text(full.clone()).build(window, cx))
 						.on_click(cx.listener(|this, _, _, cx| {
 							this.update_state(cx, |s| s.errors.clear())
 						})),

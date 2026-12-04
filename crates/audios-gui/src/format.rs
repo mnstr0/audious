@@ -97,6 +97,12 @@ pub fn card_name(card: &str) -> &str {
 	}
 }
 
+/// The first line of a message, for places with room for only one line (the status bar).
+/// Some errors span two lines, e.g. "device is in use" followed by advice on fixing it.
+pub fn first_line(message: &str) -> &str {
+	message.lines().next().unwrap_or_default()
+}
+
 /// Short display name for symphonia's long codec names.
 pub fn short_codec(long: &str) -> String {
 	let l = long.to_lowercase();
@@ -211,6 +217,17 @@ pub fn audio_details(
 mod tests {
 	use super::*;
 	use audios_core::{DeviceCheck, OutputFormat, SignalPath};
+
+	#[test]
+	fn first_line_keeps_only_the_first_line() {
+		let busy = "/music/song.flac: ORA4 by Kanto is in use.\n  Stop other apps playing to it";
+		assert_eq!(
+			first_line(busy),
+			"/music/song.flac: ORA4 by Kanto is in use."
+		);
+		assert_eq!(first_line("file not found"), "file not found");
+		assert_eq!(first_line(""), "");
+	}
 
 	#[test]
 	fn card_name_drops_device_id() {
