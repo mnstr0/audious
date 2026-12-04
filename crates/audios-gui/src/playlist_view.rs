@@ -5,7 +5,7 @@ use std::path::PathBuf;
 
 use crate::ui::IconName;
 use crate::ui::button::Button;
-use crate::ui::{ActiveTheme, Tab, TabBar, h_flex, v_flex};
+use crate::ui::{ActiveTheme, Tab, TabBar, Theme, h_flex, v_flex};
 use gpui::{
 	App, ClickEvent, Context, Entity, FocusHandle, Focusable, FontWeight, InteractiveElement,
 	IntoElement, ParentElement, Render, ScrollStrategy, SharedString, StatefulInteractiveElement,
@@ -24,10 +24,15 @@ enum Column {
 	Title,
 	Artist,
 	Album,
+	Disc,
+	Track,
 	Length,
 }
 
 const ROW_HEIGHT: f32 = 28.0;
+/// Widths of the DISC and TRACK columns, shared by the header and the rows so they line up.
+const DISC_WIDTH: f32 = 40.0;
+const TRACK_WIDTH: f32 = 48.0;
 
 pub struct PlaylistView {
 	state: Entity<AppState>,
@@ -75,6 +80,9 @@ struct RowText {
 	title: SharedString,
 	artist: SharedString,
 	album: SharedString,
+	/// Disc and track number from the file's tags; empty when the tag is missing.
+	disc: SharedString,
+	track: SharedString,
 	length: SharedString,
 }
 
@@ -85,6 +93,8 @@ fn row_text(s: &AppState, path: &std::path::Path) -> RowText {
 			title: t.display_title().into(),
 			artist: t.display_artist().to_string().into(),
 			album: t.display_album().to_string().into(),
+			disc: tag_number(t.disc_no),
+			track: tag_number(t.track_no),
 			length: if t.duration_ms > 0 {
 				format::time(t.duration()).into()
 			} else {
@@ -104,8 +114,29 @@ fn row_text(s: &AppState, path: &std::path::Path) -> RowText {
 				.map(|f| f.to_string_lossy().into_owned())
 				.unwrap_or_default()
 				.into(),
+			disc: "".into(),
+			track: "".into(),
 			length: "".into(),
 		},
+	}
+}
+
+/// A disc or track number for its column: `3`, or empty when the file has no such tag.
+fn tag_number(n: Option<u32>) -> SharedString {
+	n.map(|n| n.to_string()).unwrap_or_default().into()
+}
+
+/// Sort key for the disc and track columns. The DISC column sorts by disc, then track, so each
+/// disc stays in order; TRACK sorts by track, then disc. Missing numbers sort last.
+fn number_sort_key(s: &AppState, path: &std::path::Path, column: Column) -> (u32, u32) {
+	let Some(t) = s.track(path) else {
+		return (u32::MAX, u32::MAX);
+	};
+	let disc = t.disc_no.unwrap_or(u32::MAX);
+	let track = t.track_no.unwrap_or(u32::MAX);
+	match column {
+		Column::Track => (track, disc),
+		_ => (disc, track),
 	}
 }
 
@@ -121,6 +152,17 @@ fn text_sort_key(s: &AppState, path: &std::path::Path, column: Column) -> (Strin
 		_ => t.display_title().to_lowercase(),
 	};
 	(text, t.disc_no.unwrap_or(0), t.track_no.unwrap_or(0))
+}
+
+/// A small right-aligned cell in the monospace font, for the disc, track and length columns.
+fn number_cell(width: f32, text: SharedString, theme: &Theme) -> gpui::Div {
+	div()
+		.w(px(width))
+		.text_right()
+		.text_xs()
+		.font_family(theme.mono_font_family.clone())
+		.text_color(theme.muted_foreground)
+		.child(text)
 }
 
 /// Which marker a playlist tab shows in front of its name.
@@ -268,6 +310,9 @@ impl PlaylistView {
 			}
 			Column::Title | Column::Artist | Column::Album => {
 				order.sort_by_cached_key(|&i| text_sort_key(s, &p.tracks[i], column));
+			}
+			Column::Disc | Column::Track => {
+				order.sort_by_key(|&i| number_sort_key(s, &p.tracks[i], column));
 			}
 		}
 		if !ascending {
@@ -473,6 +518,16 @@ impl PlaylistView {
 			.border_b_1()
 			.border_color(theme.border)
 			.child(
+				header("h-disc", "DISC", Column::Disc, cx)
+					.w(px(DISC_WIDTH))
+					.text_right(),
+			)
+			.child(
+				header("h-track", "TRACK", Column::Track, cx)
+					.w(px(TRACK_WIDTH))
+					.text_right(),
+			)
+			.child(
 				header("h-num", "#", Column::Number, cx)
 					.w(px(40.))
 					.text_right(),
@@ -551,6 +606,8 @@ impl PlaylistView {
 					.when(playing, |d| {
 						d.text_color(theme.primary).font_weight(FontWeight::MEDIUM)
 					})
+					.child(number_cell(DISC_WIDTH, text.disc, theme))
+					.child(number_cell(TRACK_WIDTH, text.track, theme))
 					.child(
 						h_flex()
 							.w(px(40.))
@@ -587,15 +644,7 @@ impl PlaylistView {
 						text.album,
 						&fonts,
 					))
-					.child(
-						div()
-							.w(px(64.))
-							.text_right()
-							.text_xs()
-							.font_family(theme.mono_font_family.clone())
-							.text_color(theme.muted_foreground)
-							.child(text.length),
-					)
+					.child(number_cell(64., text.length, theme))
 					.on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
 						this.click_row(row, ev, window, cx)
 					}))
@@ -680,6 +729,68 @@ fn follow_strategy(moving_up: bool) -> ScrollStrategy {
 #[cfg(test)]
 mod tests {
 	use super::*;
+	use audios_library::{Index, Session, Settings, Track};
+	use std::sync::Arc;
+
+	/// A library track with only a path, disc and track number.
+	fn track(path: &str, disc: Option<u32>, number: Option<u32>) -> Track {
+		Track {
+			path: path.into(),
+			mtime_ns: 0,
+			size: 0,
+			title: None,
+			artist: None,
+			album: None,
+			album_artist: None,
+			genre: None,
+			track_no: number,
+			disc_no: disc,
+			year: None,
+			duration_ms: 0,
+			sample_rate: None,
+			bit_depth: None,
+			channels: None,
+			bitrate_kbps: None,
+		}
+	}
+
+	/// Sort `paths` the way clicking `column`'s header would (ascending).
+	fn sorted(s: &AppState, paths: &[&str], column: Column) -> Vec<String> {
+		let mut paths = paths.to_vec();
+		paths.sort_by_key(|p| number_sort_key(s, std::path::Path::new(p), column));
+		paths.into_iter().map(String::from).collect()
+	}
+
+	#[test]
+	fn tag_numbers_are_plain_or_empty() {
+		assert_eq!(tag_number(Some(3)).as_ref(), "3");
+		assert_eq!(tag_number(Some(12)).as_ref(), "12");
+		assert_eq!(tag_number(None).as_ref(), "");
+	}
+
+	#[test]
+	fn disc_and_track_columns_sort_by_their_own_number_first() {
+		let mut s = AppState::new(Settings::default(), Session::default(), "x".into());
+		s.set_library(Arc::new(Index::new(
+			vec![],
+			vec![
+				track("/d2t1", Some(2), Some(1)),
+				track("/d1t2", Some(1), Some(2)),
+				track("/d1t1", Some(1), Some(1)),
+				track("/untagged", None, None),
+			],
+		)));
+		// "/outside" isn't in the library, so it has no numbers either.
+		let paths = ["/untagged", "/d2t1", "/outside", "/d1t2", "/d1t1"];
+		assert_eq!(
+			sorted(&s, &paths, Column::Disc),
+			["/d1t1", "/d1t2", "/d2t1", "/untagged", "/outside"]
+		);
+		assert_eq!(
+			sorted(&s, &paths, Column::Track),
+			["/d1t1", "/d2t1", "/d1t2", "/untagged", "/outside"]
+		);
+	}
 
 	#[test]
 	fn playing_tab_icon_follows_transport() {
