@@ -646,7 +646,8 @@ impl Engine {
 		let id = self.next_id;
 		self.boundaries.push_back(Boundary {
 			id,
-			frame: self.frames_pushed + self.pending_frames(),
+			// Audio of the previous track still inside the resampler plays first.
+			frame: self.frames_pushed + self.pending_frames() + self.resampler_backlog(),
 			index,
 			info: dec.info().clone(),
 			base_pos,
@@ -977,7 +978,8 @@ impl Engine {
 
 	/// Line up queue entry `from` (skipping unplayable files) to follow the current track:
 	/// gaplessly if its format matches the open output, otherwise after the output drains.
-	fn open_next(&mut self, from: usize) {
+	/// Returns true if the next track continues gaplessly through the open output.
+	fn open_next(&mut self, from: usize) -> bool {
 		// Try each entry at most once; with "repeat all", wrap past the end.
 		let len = self.queue.len();
 		let wrap = self.repeat == RepeatMode::All;
@@ -994,11 +996,20 @@ impl Engine {
 					} else {
 						self.waiting = Some((from, dec));
 					}
-					return;
+					return compatible;
 				}
 				Err(e) => self.emit_error(Some(self.queue[from].clone()), e),
 			}
 		}
+		false
+	}
+
+	/// Output frames of earlier audio still inside the resampler (0 without one).
+	fn resampler_backlog(&self) -> u64 {
+		self.sink
+			.as_ref()
+			.and_then(|s| s.resampler.as_ref())
+			.map_or(0, |r| r.pending_output_frames())
 	}
 
 	fn pending_frames(&self) -> u64 {
@@ -1079,19 +1090,21 @@ impl Engine {
 		let Some(d) = self.decoding.take() else {
 			return;
 		};
-		if let Some(r) = self.sink.as_mut().and_then(|s| s.resampler.as_mut()) {
+		let next = match self.follow.take() {
+			Some(next) => Some(next),
+			None => d.index.and_then(|i| self.successor(i)),
+		};
+		let continued = next.is_some_and(|next| self.open_next(next));
+		// When the next track carries straight on through the same output, the resampler keeps
+		// running: flushing and resetting it at the join breaks the waveform, which is heard as
+		// a click. Flush only when the stream really ends here (end of queue, a format change,
+		// or the next file couldn't be opened).
+		if !continued && let Some(r) = self.sink.as_mut().and_then(|s| s.resampler.as_mut()) {
 			let res = r.flush(&mut self.pending);
 			r.reset();
 			if let Err(e) = res {
 				self.emit_error(None, e);
 			}
-		}
-		let next = match self.follow.take() {
-			Some(next) => Some(next),
-			None => d.index.and_then(|i| self.successor(i)),
-		};
-		if let Some(next) = next {
-			self.open_next(next);
 		}
 	}
 

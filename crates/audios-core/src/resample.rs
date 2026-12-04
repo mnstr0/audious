@@ -89,6 +89,15 @@ impl Resampler {
 		Ok(())
 	}
 
+	/// Output frames still inside the resampler: audio fed in that hasn't come out yet. When
+	/// one track flows into the next without a flush, this much of the old track is still to
+	/// play before the new one starts.
+	pub fn pending_output_frames(&self) -> u64 {
+		let ratio = self.to_rate as f64 / self.from_rate as f64;
+		let expected = (self.frames_in as f64 * ratio).round() as u64;
+		expected.saturating_sub(self.frames_out)
+	}
+
 	/// Drop buffered state (after a seek).
 	pub fn reset(&mut self) {
 		self.inner.reset();
@@ -146,5 +155,59 @@ mod tests {
 			frames_out.abs_diff(expected) <= 1,
 			"got {frames_out} frames, expected ~{expected}"
 		);
+	}
+	/// A 440 Hz sine at 44.1 kHz, `frames` long, starting at frame `start` (mono).
+	fn sine(start: usize, frames: usize) -> Vec<f32> {
+		(start..start + frames)
+			.map(|i| (i as f32 * 440.0 * std::f32::consts::TAU / 44_100.0).sin() * 0.5)
+			.collect()
+	}
+
+	/// The largest jump between neighbouring output samples, skipping the start-up ramp.
+	fn largest_jump(out: &[f32]) -> f32 {
+		out.windows(2)
+			.skip(4096)
+			.map(|w| (w[1] - w[0]).abs())
+			.fold(0.0, f32::max)
+	}
+
+	#[test]
+	fn running_straight_through_two_tracks_has_no_click() {
+		// Two "tracks" that continue one waveform, as gapless albums do.
+		let (a, b) = (sine(0, 30_000), sine(30_000, 30_000));
+		let mut r = Resampler::new(44_100, 48_000, 1).unwrap();
+		let mut out = Vec::new();
+		r.process(&a, &mut out).unwrap();
+		r.process(&b, &mut out).unwrap();
+		// A 440 Hz sine at 0.5 amplitude never moves more than ~0.03 per 48 kHz sample.
+		assert!(largest_jump(&out) < 0.05, "jump {}", largest_jump(&out));
+	}
+
+	#[test]
+	fn flushing_and_resetting_between_tracks_clicks() {
+		// What the engine used to do at every track change: the join breaks the waveform.
+		let (a, b) = (sine(0, 30_000), sine(30_000, 30_000));
+		let mut r = Resampler::new(44_100, 48_000, 1).unwrap();
+		let mut out = Vec::new();
+		r.process(&a, &mut out).unwrap();
+		r.flush(&mut out).unwrap();
+		r.reset();
+		r.process(&b, &mut out).unwrap();
+		assert!(largest_jump(&out) > 0.05, "jump {}", largest_jump(&out));
+	}
+
+	#[test]
+	fn pending_output_counts_audio_still_inside() {
+		let mut r = Resampler::new(44_100, 48_000, 1).unwrap();
+		let mut out = Vec::new();
+		r.process(&sine(0, 10_000), &mut out).unwrap();
+		assert!(
+			r.pending_output_frames() > 0,
+			"some audio is still in the filter"
+		);
+		r.flush(&mut out).unwrap();
+		assert_eq!(r.pending_output_frames(), 0);
+		let expected = (10_000.0f64 * 48_000.0 / 44_100.0).round() as u64;
+		assert!((out.len() as u64).abs_diff(expected) <= 1);
 	}
 }
