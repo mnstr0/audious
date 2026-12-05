@@ -16,10 +16,9 @@ pub fn time(d: Duration) -> String {
 	}
 }
 
-/// `2:41 / 4:12`: elapsed and total time, or `2:41 / --:--` when the length is unknown.
-pub fn play_time(position: Duration, duration: Option<Duration>) -> String {
-	let total = duration.map(time).unwrap_or_else(|| "--:--".into());
-	format!("{} / {total}", time(position))
+/// A track's length, like `4:12`, or `--:--` when it is unknown.
+pub fn total_time(duration: Option<Duration>) -> String {
+	duration.map(time).unwrap_or_else(|| "--:--".into())
 }
 
 /// `1939 kbit/s`.
@@ -308,11 +307,8 @@ mod tests {
 		assert_eq!(thousands(7_585_200), "7,585,200");
 		assert_eq!(samples(44_100, 1), "44,100");
 		assert_eq!(bitrate(1939), "1939 kbit/s");
-		assert_eq!(
-			play_time(Duration::from_secs(161), Some(Duration::from_secs(252))),
-			"2:41 / 4:12"
-		);
-		assert_eq!(play_time(Duration::from_secs(161), None), "2:41 / --:--");
+		assert_eq!(total_time(Some(Duration::from_secs(252))), "4:12");
+		assert_eq!(total_time(None), "--:--");
 	}
 
 	/// A signal path that changes nothing: lossless file, native rate, full volume. In exclusive

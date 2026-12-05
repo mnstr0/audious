@@ -5,7 +5,7 @@
 //! the [`ActiveTheme`] trait provides. `crate::theme::apply` builds a new one whenever the user
 //! picks a Zed theme.
 
-use gpui::{App, Global, Hsla, Pixels, SharedString, hsla, px};
+use gpui::{App, Global, Hsla, Pixels, Rgba, SharedString, hsla, px};
 
 /// Colours and fonts for the whole app. Only the fields the views actually use are here.
 #[derive(Debug, Clone, PartialEq)]
@@ -178,6 +178,21 @@ impl Theme {
 	}
 }
 
+/// A colour part way between `from` and `to`: `t` = 0.0 gives `from`, 1.0 gives `to`. Mixes
+/// red, green and blue separately, so a fade doesn't swing through other hues on the way.
+pub fn mix(from: Hsla, to: Hsla, t: f32) -> Hsla {
+	let t = t.clamp(0.0, 1.0);
+	let (a, b) = (Rgba::from(from), Rgba::from(to));
+	let lerp = |x: f32, y: f32| x + (y - x) * t;
+	Rgba {
+		r: lerp(a.r, b.r),
+		g: lerp(a.g, b.g),
+		b: lerp(a.b, b.b),
+		a: lerp(a.a, b.a),
+	}
+	.into()
+}
+
 #[cfg(test)]
 mod tests {
 	use super::*;
@@ -188,6 +203,20 @@ mod tests {
 		move |key| map.get(key).copied()
 	}
 
+	#[test]
+	fn mix_goes_from_one_colour_to_the_other() {
+		let black = hsla(0., 0., 0., 1.);
+		let white = hsla(0., 0., 1., 1.);
+		assert_eq!(Rgba::from(mix(black, white, 0.0)), Rgba::from(black));
+		assert_eq!(Rgba::from(mix(black, white, 1.0)), Rgba::from(white));
+		let grey = Rgba::from(mix(black, white, 0.5));
+		assert!((grey.r - 0.5).abs() < 0.01 && (grey.b - 0.5).abs() < 0.01);
+		assert_eq!(
+			Rgba::from(mix(black, white, 2.0)),
+			Rgba::from(white),
+			"t is clamped"
+		);
+	}
 	#[test]
 	fn uses_the_matching_zed_keys() {
 		let red = hsla(0., 1., 0.5, 1.);

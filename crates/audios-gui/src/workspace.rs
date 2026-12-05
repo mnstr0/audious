@@ -15,12 +15,13 @@ use crate::ui::IconName;
 use crate::ui::button::Button;
 use crate::ui::notification::Notification;
 use crate::ui::slider::{Slider, SliderEvent, SliderState};
-use crate::ui::{ActiveTheme, Overlay, TitleBar, Tooltip, WindowExt, h_flex, v_flex};
+use crate::ui::{ActiveTheme, Overlay, Theme, TitleBar, Tooltip, WindowExt, h_flex, mix, v_flex};
 use gpui::{
-	AnyElement, AnyView, App, AppContext, Context, CursorStyle, DismissEvent, DragMoveEvent,
-	EmptyView, Entity, ExternalPaths, FocusHandle, Focusable, FontWeight, InteractiveElement,
-	IntoElement, ParentElement, PathPromptOptions, Render, SharedString,
-	StatefulInteractiveElement, StyleRefinement, Styled, Window, div, prelude::FluentBuilder, px,
+	Animation, AnimationExt, AnyElement, AnyView, App, AppContext, Context, CursorStyle,
+	DismissEvent, DragMoveEvent, EmptyView, Entity, ExternalPaths, FocusHandle, Focusable,
+	FontWeight, InteractiveElement, IntoElement, ParentElement, PathPromptOptions, Render,
+	SharedString, StatefulInteractiveElement, StyleRefinement, Styled, Window, div, ease_in_out,
+	prelude::FluentBuilder, px,
 };
 
 use crate::about_dialog;
@@ -65,6 +66,28 @@ struct LibraryResize;
 pub(crate) fn current_layout(window: &Window) -> LayoutClass {
 	let size = window.bounds().size;
 	LayoutClass::from_size(f32::from(size.width), f32::from(size.height))
+}
+
+/// How long the elapsed time takes to fade between colours on play and pause.
+const ELAPSED_FADE: Duration = Duration::from_millis(400);
+
+/// The toolbar's elapsed time. It fades to the visualiser's colour (`theme.primary`) when
+/// playback starts and back to the normal text colour when it pauses or stops.
+///
+/// GPUI keeps an animation's progress per element id. The id includes `playing`, so each
+/// play/pause switch gives a new id and the fade starts over from the other colour. The time
+/// ticking every second keeps the same id, so it doesn't restart the fade.
+fn elapsed_time(elapsed: String, playing: bool, theme: &Theme) -> impl IntoElement {
+	let (from, to) = if playing {
+		(theme.foreground, theme.primary)
+	} else {
+		(theme.primary, theme.foreground)
+	};
+	div().child(elapsed).with_animation(
+		("elapsed-time", usize::from(playing)),
+		Animation::new(ELAPSED_FADE).with_easing(ease_in_out),
+		move |d, progress| d.text_color(mix(from, to, progress)),
+	)
 }
 
 /// Wraps a toolbar button and, when `active` is true, draws a small grey dot
@@ -409,6 +432,14 @@ impl Workspace {
 			}
 			None => "audios".into(),
 		};
+		// Elapsed and total time for the playing track. Elapsed follows the seek slider while
+		// it is dragged.
+		let play_time = s.now.as_ref().map(|_| {
+			let elapsed = format::time(self.seek_preview.unwrap_or(s.position));
+			let total = format!(" / {}", format::total_time(s.duration));
+			(elapsed, total)
+		});
+		let playing = s.transport == Transport::Playing;
 		let volume = s.settings.volume;
 		let volume_icon = if volume == 0.0 {
 			IconName::VolumeX
@@ -461,7 +492,9 @@ impl Workspace {
 						div()
 							.id("now-title")
 							.ml_2()
-							.flex_1()
+							// Only as wide as its text, so the time can sit right after it.
+							// It still shrinks (and truncates with "…") when space runs out.
+							.flex_shrink()
 							.min_w_0()
 							.truncate()
 							.text_sm()
@@ -473,6 +506,22 @@ impl Workspace {
 								this.playlist.update(cx, |p, cx| p.scroll_to_playing(cx));
 							})),
 					)
+					// Mono font so the digits don't shift sideways as the time ticks.
+					.when_some(play_time, |d, (elapsed, total)| {
+						d.child(
+							h_flex()
+								.flex_shrink_0()
+								.ml_2()
+								// Same size as the title: the row centres each box, so a smaller
+								// size would sit with its baseline higher than the title's.
+								.text_sm()
+								.font_family(theme.mono_font_family.clone())
+								.child(elapsed_time(elapsed, playing, &theme))
+								.child(div().text_color(theme.muted_foreground).child(total)),
+						)
+					})
+					// Empty spacer that takes the leftover width, keeping volume at the right edge.
+					.child(div().flex_1())
 					.child(
 						Button::new("mute")
 							.icon(volume_icon)
@@ -591,11 +640,6 @@ impl Workspace {
 				parts.join(" · ")
 			})
 			.unwrap_or_default();
-		// Elapsed / total for the playing track. Follows the seek slider while it is dragged.
-		let play_time = s
-			.now
-			.as_ref()
-			.map(|_| format::play_time(self.seek_preview.unwrap_or(s.position), s.duration));
 		let portrait = self.layout == LayoutClass::Portrait;
 		let output = s.now.as_ref().map(|n| {
 			let mut t = format!("● {}", n.path);
@@ -698,15 +742,6 @@ impl Workspace {
 						.on_click(cx.listener(|this, _, _, cx| {
 							this.update_state(cx, |s| s.errors.clear())
 						})),
-				)
-			})
-			// Mono font so the digits don't shift sideways as the time ticks.
-			.when_some(play_time, |d, t| {
-				d.child(
-					div()
-						.flex_shrink_0()
-						.font_family(theme.mono_font_family.clone())
-						.child(t),
 				)
 			})
 			.when_some(playlist_info, |d, t| d.child(t))
