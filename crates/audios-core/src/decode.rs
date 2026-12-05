@@ -2,7 +2,7 @@
 
 use std::fs::File;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use symphonia::core::codecs::audio::{AudioCodecId, AudioDecoder, AudioDecoderOptions};
 use symphonia::core::errors::Error as SymError;
@@ -82,6 +82,7 @@ pub struct Decoder {
 impl Decoder {
 	pub fn open(path: impl AsRef<Path>) -> Result<Self> {
 		let path = path.as_ref();
+		let started = Instant::now();
 		let file = File::open(path).map_err(|source| Error::open(path, source))?;
 		// Read the size now: `MediaSourceStream::new` takes ownership of `file` (it is moved),
 		// so we can't use it afterwards. `.ok()` turns a failure into `None` instead of an error.
@@ -184,6 +185,7 @@ impl Decoder {
 				"could not determine sample rate / channels".into(),
 			));
 		}
+		log_slow_read("opening", path, started.elapsed());
 		Ok(this)
 	}
 
@@ -227,7 +229,10 @@ impl Decoder {
 	/// Decode packets until one yields audio. Returns `false` at end of stream.
 	fn decode_next(&mut self) -> Result<bool> {
 		loop {
-			let packet = match self.reader.next_packet() {
+			let started = Instant::now();
+			let next = self.reader.next_packet();
+			log_slow_read("reading", &self.info.path, started.elapsed());
+			let packet = match next {
 				Ok(Some(p)) => p,
 				Ok(None) => return Ok(false),
 				// Chained OGG streams etc. Treat as end of this track.
@@ -380,6 +385,18 @@ fn read_tags(reader: &mut dyn FormatReader) -> Tags {
 		tags.push((tag.raw.key.clone(), tag.raw.value.to_string()));
 	}
 	(title, artist, album, tags)
+}
+
+/// A file operation (opening it, or reading its next packet) slower than this is logged. The
+/// engine keeps only about half a second of audio buffered, so a read this slow, often from a
+/// network share, can come close to running it dry and being heard as a gap.
+const SLOW_READ: Duration = Duration::from_millis(200);
+
+/// Diagnostic: log a file operation on `path` that took longer than [`SLOW_READ`].
+fn log_slow_read(what: &str, path: &Path, took: Duration) {
+	if took > SLOW_READ {
+		log::warn!("{what} {} took {} ms", path.display(), took.as_millis());
+	}
 }
 
 #[cfg(test)]

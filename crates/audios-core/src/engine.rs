@@ -327,6 +327,8 @@ struct Engine {
 	audible: Option<Audible>,
 	next_id: u64,
 	last_position: Instant,
+	/// Underruns already reported in the log (see [`Engine::log_new_underruns`]).
+	underruns_logged: u64,
 }
 
 impl Engine {
@@ -359,6 +361,7 @@ impl Engine {
 			audible: None,
 			next_id: 0,
 			last_position: Instant::now(),
+			underruns_logged: 0,
 		}
 	}
 
@@ -396,6 +399,19 @@ impl Engine {
 			5 // buffer has room: keep decoding
 		};
 		Duration::from_millis(ms)
+	}
+
+	/// Diagnostic: log when the output had to play silence because the buffer ran short
+	/// (usually the decoder falling behind, e.g. a slow read). Logged here rather than in the
+	/// audio thread, which must never wait on anything.
+	fn log_new_underruns(&mut self, underruns: u64) {
+		if underruns > self.underruns_logged {
+			log::warn!(
+				"output ran short and played silence (underruns since the output opened: {underruns}; buffer {} ms)",
+				self.config.buffer_ms
+			);
+			self.underruns_logged = underruns;
+		}
 	}
 
 	fn emit(&self, event: Event) {
@@ -803,6 +819,7 @@ impl Engine {
 		// Fresh counters for the new stream.
 		self.shared.frames_played.store(0, Ordering::Relaxed);
 		self.shared.underruns.store(0, Ordering::Relaxed);
+		self.underruns_logged = 0;
 		self.frames_pushed = 0;
 		let (mut output, producer) = self.open_output(&spec)?;
 		let format = output.format;
@@ -1185,10 +1202,12 @@ impl Engine {
 		{
 			self.last_position = Instant::now();
 			self.last_sent_position = Some(position);
+			let underruns = self.shared.underruns.load(Ordering::Relaxed);
+			self.log_new_underruns(underruns);
 			self.emit(Event::Position {
 				position,
 				duration: self.audible.as_ref().and_then(|a| a.info.duration),
-				underruns: self.shared.underruns.load(Ordering::Relaxed),
+				underruns,
 			});
 		}
 	}
