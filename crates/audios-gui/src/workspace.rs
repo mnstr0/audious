@@ -486,6 +486,10 @@ impl Workspace {
 							} else {
 								110.
 							}))
+							// The slider's 16 px handle is centred on the value, so at full
+							// volume half of it sticks out past this box. The margin keeps
+							// it clear of the window edge, matching the left-hand padding.
+							.mr_2()
 							.child(Slider::new(&self.volume)),
 					),
 			)
