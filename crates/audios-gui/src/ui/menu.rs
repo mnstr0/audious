@@ -294,7 +294,7 @@ fn next_selectable(selectable: &[bool], current: Option<usize>, forward: bool) -
 
 /// Shortcut text for display, e.g. `ctrl-shift-p` becomes "Ctrl+Shift+P" and a two-key chord
 /// becomes "Ctrl+K Ctrl+T".
-fn shortcut_text(keystrokes: &[Keystroke]) -> String {
+pub fn shortcut_text(keystrokes: &[Keystroke]) -> String {
 	keystrokes
 		.iter()
 		.map(|k| {

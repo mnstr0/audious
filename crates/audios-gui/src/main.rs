@@ -6,6 +6,7 @@ mod about_dialog;
 mod actions;
 mod bridge;
 mod format;
+mod keybinds_dialog;
 mod layout;
 mod library_panel;
 mod menu_bar;

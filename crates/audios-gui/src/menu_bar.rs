@@ -1,4 +1,4 @@
-//! The menu row at the top of the window: File, Playlist, Output, View, About
+//! The menu row at the top of the window: File, Playlist, Output, View, Help, About
 //! (Audacious-style).
 //!
 //! It behaves like a desktop menu bar:
@@ -27,22 +27,24 @@ use crate::state::AppState;
 use crate::workspace::current_layout;
 use audios_library::settings::Repeat;
 
-/// The five menus, in the order they appear.
+/// The six menus, in the order they appear.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum MenuKind {
 	File,
 	Playlist,
 	Output,
 	View,
+	Help,
 	About,
 }
 
 impl MenuKind {
-	const ALL: [MenuKind; 5] = [
+	const ALL: [MenuKind; 6] = [
 		MenuKind::File,
 		MenuKind::Playlist,
 		MenuKind::Output,
 		MenuKind::View,
+		MenuKind::Help,
 		MenuKind::About,
 	];
 
@@ -53,6 +55,7 @@ impl MenuKind {
 			MenuKind::Output => "Output",
 			MenuKind::View => "View",
 			MenuKind::About => "About",
+			MenuKind::Help => "Help",
 		}
 	}
 }
@@ -203,6 +206,7 @@ fn build_menu(
 		MenuKind::Output => output_menu(menu, state, cx),
 		MenuKind::View => view_menu(menu, state, window, cx),
 		MenuKind::About => about_menu(menu),
+		MenuKind::Help => help_menu(menu),
 	}
 }
 
@@ -306,6 +310,10 @@ fn view_menu(menu: PopupMenu, state: &Entity<AppState>, window: &Window, cx: &Ap
 
 fn about_menu(menu: PopupMenu) -> PopupMenu {
 	menu.menu("About Audios…", Box::new(OpenAbout))
+}
+
+fn help_menu(menu: PopupMenu) -> PopupMenu {
+	menu.menu("View Keybinds…", Box::new(OpenKeybinds))
 }
 
 /// The Repeat entry shows the current mode, e.g. "Repeat: Playlist".

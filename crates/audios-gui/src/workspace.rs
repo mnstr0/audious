@@ -27,6 +27,7 @@ use crate::about_dialog;
 use crate::actions::*;
 use crate::bridge;
 use crate::format;
+use crate::keybinds_dialog;
 use crate::layout::{self, LayoutClass};
 use crate::library_panel::LibraryPanel;
 use crate::menu_bar::MenuBar;
@@ -1302,6 +1303,9 @@ impl Render for Workspace {
 				let workspace = cx.entity().downgrade();
 				settings_dialog::open(this.state.clone(), workspace, window, cx)
 			}))
+			.on_action(
+				cx.listener(|_, _: &OpenKeybinds, window, cx| keybinds_dialog::open(window, cx)),
+			)
 			.on_action(cx.listener(|_, _: &OpenAbout, window, cx| about_dialog::open(window, cx)))
 			.on_action(cx.listener(|_, _: &Placeholder, _, _| {}))
 			.child(self.render_menu_bar())

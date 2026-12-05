@@ -55,6 +55,8 @@ actions!(
 		ApplyOutputSettings,
 		/// Open the Settings popup.
 		OpenSettings,
+		/// Open the popup listing every keyboard shortcut.
+		OpenKeybinds,
 		/// Open the About popup.
 		OpenAbout,
 		/// Does nothing; used by menu entries for features that don't exist yet.
@@ -152,6 +154,7 @@ pub fn palette_commands() -> Vec<(&'static str, Box<dyn gpui::Action>)> {
 		("Toggle Full Screen", Box::new(ToggleFullScreen)),
 		("Toggle Mute", Box::new(ToggleMute)),
 		("Rescan Library", Box::new(RescanLibrary)),
+		("View Keybinds…", Box::new(OpenKeybinds)),
 		("About Audios…", Box::new(OpenAbout)),
 		("Quit", Box::new(Quit)),
 	]
