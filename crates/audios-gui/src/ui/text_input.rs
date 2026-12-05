@@ -166,6 +166,12 @@ impl InputState {
 		self.edit_and_report(cx, |e| e.set_text(text.as_ref()));
 	}
 
+	/// Select all the text, so typing replaces it.
+	pub fn select_all(&mut self, cx: &mut Context<Self>) {
+		self.edit.select_all();
+		cx.notify();
+	}
+
 	/// Give the field keyboard focus.
 	pub fn focus(&self, window: &mut Window) {
 		window.focus(&self.focus);

@@ -5,6 +5,7 @@
 //! .selected_index(active)
 //! .children(names.iter().map(|name| Tab::new().label(name.clone())))
 //! .on_click(|index, _window, cx| { /* switch to tab `index` */ })
+//! .on_double_click(|index, _window, cx| { /* rename tab `index` */ })
 //! .on_middle_click(|index, _window, cx| { /* close tab `index` */ })
 //! .on_reorder(|tab_move, _window, cx| { /* move tab `from` to `to` */ })
 //! .on_hover(|hover, _window, cx| { /* the mouse entered or left tab `index` */ })
@@ -47,10 +48,11 @@ const EDGE_SCROLL_SPEED: f32 = 700.0;
 pub(crate) const MAX_EDGE_SCROLL_STEP: f32 = 0.05;
 
 /// One tab: an optional element before the label (e.g. a "playing" marker), the label, and an
-/// optional element after it (e.g. a close button).
+/// optional element after it (e.g. a close button). The label can be text or any element
+/// (e.g. a text field while the tab is being renamed).
 #[derive(Default)]
 pub struct Tab {
-	label: Option<SharedString>,
+	label: Option<AnyElement>,
 	prefix: Option<AnyElement>,
 	suffix: Option<AnyElement>,
 }
@@ -63,7 +65,13 @@ impl Tab {
 
 	/// The tab's text.
 	pub fn label(mut self, label: impl Into<SharedString>) -> Self {
-		self.label = Some(label.into());
+		self.label = Some(label.into().into_any_element());
+		self
+	}
+
+	/// An element drawn where the text label would go, instead of the text.
+	pub fn label_element(mut self, label: impl IntoElement) -> Self {
+		self.label = Some(label.into_any_element());
 		self
 	}
 
@@ -115,6 +123,7 @@ pub struct TabBar {
 	tabs: Vec<Tab>,
 	selected: Option<usize>,
 	on_click: Option<TabClickHandler>,
+	on_double_click: Option<TabClickHandler>,
 	on_middle_click: Option<TabClickHandler>,
 	on_reorder: Option<TabMoveHandler>,
 	on_hover: Option<TabHoverHandler>,
@@ -131,6 +140,7 @@ impl TabBar {
 			tabs: Vec::new(),
 			selected: None,
 			on_click: None,
+			on_double_click: None,
 			on_middle_click: None,
 			on_reorder: None,
 			on_hover: None,
@@ -154,6 +164,16 @@ impl TabBar {
 	/// Run `handler` with a tab's position when it is clicked.
 	pub fn on_click(mut self, handler: impl Fn(&usize, &mut Window, &mut App) + 'static) -> Self {
 		self.on_click = Some(Rc::new(handler));
+		self
+	}
+
+	/// Run `handler` with a tab's position when it is double-clicked. The first click of the
+	/// pair still runs the `on_click` handler, so the tab is selected before this runs.
+	pub fn on_double_click(
+		mut self,
+		handler: impl Fn(&usize, &mut Window, &mut App) + 'static,
+	) -> Self {
+		self.on_double_click = Some(Rc::new(handler));
 		self
 	}
 
@@ -510,6 +530,8 @@ impl RenderOnce for TabBar {
 					tab_colors(selected, cx.theme())
 				};
 				let on_click = self.on_click.clone();
+				let on_double_click = self.on_double_click.clone();
+				let has_click_handler = on_click.is_some() || on_double_click.is_some();
 				let on_middle_click = self.on_middle_click.clone();
 				let on_hover = self.on_hover.clone();
 				let is_drop_target = self.drop_target == Some(index);
@@ -537,10 +559,20 @@ impl RenderOnce for TabBar {
 							press_state.update(cx, |s, _| s.press(index, tab_count, x));
 						})
 					})
-					.when_some(on_click, |t, handler| {
+					.when(has_click_handler, |t| {
 						t.on_click(move |event, window, cx| {
 							// Dropping a dragged tab isn't a click on it.
-							if !click_was_drag(event) {
+							if click_was_drag(event) {
+								return;
+							}
+							// The second click of a double-click goes to `on_double_click`
+							// (if set); every other click goes to `on_click`.
+							let handler = if event.click_count() == 2 {
+								on_double_click.as_ref().or(on_click.as_ref())
+							} else {
+								on_click.as_ref()
+							};
+							if let Some(handler) = handler {
 								handler(&index, window, cx)
 							}
 						})

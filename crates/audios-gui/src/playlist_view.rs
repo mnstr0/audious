@@ -6,16 +6,17 @@ use std::time::{Duration, Instant};
 
 use crate::ui::IconName;
 use crate::ui::button::Button;
+use crate::ui::text_input::{Input, InputEvent, InputState};
 use crate::ui::{
 	ActiveTheme, DRAG_THRESHOLD, MAX_EDGE_SCROLL_STEP, Tab, TabBar, TabHover, TabMove, Theme,
 	edge_scroll_speed, focus_line, h_flex, scrolled_by, v_flex,
 };
 use gpui::{
-	App, ClickEvent, Context, DispatchPhase, Entity, FocusHandle, Focusable, FontWeight,
-	InteractiveElement, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-	ParentElement, Render, ScrollStrategy, SharedString, StatefulInteractiveElement, Styled, Task,
-	UniformListScrollHandle, Window, anchored, canvas, deferred, div, point,
-	prelude::FluentBuilder, px, relative, uniform_list,
+	App, AppContext, ClickEvent, Context, DispatchPhase, Entity, FocusHandle, Focusable,
+	FontWeight, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent,
+	MouseUpEvent, ParentElement, Render, ScrollStrategy, SharedString, StatefulInteractiveElement,
+	Styled, Subscription, Task, UniformListScrollHandle, Window, anchored, canvas, deferred, div,
+	point, prelude::FluentBuilder, px, relative, uniform_list,
 };
 
 use crate::actions::*;
@@ -72,6 +73,32 @@ pub struct PlaylistView {
 	/// Opens the hovered tab after `HOVER_SWITCH_DELAY` while tracks are dragged over it.
 	/// Setting this to `None` drops the `Task`, which cancels the timer.
 	hover_switch: Option<Task<()>>,
+	/// The playlist tab whose name is being edited in place, if any.
+	renaming: Option<TabRename>,
+}
+
+/// A playlist name being edited in its tab.
+struct TabRename {
+	/// The playlist being renamed.
+	playlist: usize,
+	/// The text field drawn in the tab instead of the name.
+	input: Entity<InputState>,
+	/// Listeners for the field's Enter/Esc and for it losing focus. Dropping a `Subscription`
+	/// stops its listener, so these end when the rename does.
+	_subscriptions: Vec<Subscription>,
+}
+
+/// Width of the rename field for a name of `chars` characters, in pixels: roughly as wide as
+/// the name, within sensible limits. The field scrolls if the name is longer.
+fn rename_field_width(chars: usize) -> f32 {
+	(chars as f32 * 7.5 + 24.0).clamp(100.0, 320.0)
+}
+
+/// The name to keep after editing a playlist name to `typed`: the typed text without spaces
+/// at either end, or `None` (keep the old name) if nothing is left.
+fn new_playlist_name(typed: &str) -> Option<String> {
+	let name = typed.trim();
+	(!name.is_empty()).then(|| name.to_string())
 }
 
 /// Where dragged tracks would go if the mouse button were released now.
@@ -311,6 +338,11 @@ impl PlaylistView {
 				this.clear_selection();
 			}
 			let drawn = DrawnState::of(state.read(cx));
+			// A playlist opened or closed: the renamed tab's position may now belong to another
+			// playlist, so stop editing rather than rename the wrong one.
+			if drawn.playlist_count != this.drawn.playlist_count {
+				this.renaming = None;
+			}
 			if drawn != this.drawn {
 				this.drawn = drawn;
 				cx.notify();
@@ -333,7 +365,75 @@ impl PlaylistView {
 			focus_flash: 0,
 			hovered_tab: None,
 			hover_switch: None,
+			renaming: None,
 		}
+	}
+
+	/// Start editing the name of playlist `playlist` in its tab. The whole name is selected,
+	/// so typing replaces it.
+	pub fn start_rename(&mut self, playlist: usize, window: &mut Window, cx: &mut Context<Self>) {
+		if self.renaming.as_ref().map(|r| r.playlist) == Some(playlist) {
+			return;
+		}
+		// Save a rename still open on another tab first.
+		self.finish_rename(true, window, cx);
+		let Some(name) = self
+			.state
+			.read(cx)
+			.session
+			.playlists
+			.get(playlist)
+			.map(|p| p.name.clone())
+		else {
+			return;
+		};
+		let input = cx.new(|cx| {
+			let mut input = InputState::new(window, cx);
+			input.set_value(&name, window, cx);
+			input.select_all(cx);
+			input
+		});
+		let keys = cx.subscribe_in(&input, window, |this, _, event: &InputEvent, window, cx| {
+			match event {
+				// Redraw so the field's width follows the text.
+				InputEvent::Change => cx.notify(),
+				InputEvent::PressEnter { .. } => this.finish_rename(true, window, cx),
+				InputEvent::Escape => this.finish_rename(false, window, cx),
+			}
+		});
+		// Clicking anywhere else saves the name, like Enter.
+		let focus = input.focus_handle(cx);
+		let blur = cx.on_blur(&focus, window, |this, window, cx| {
+			this.finish_rename(true, window, cx)
+		});
+		input.update(cx, |input, _| input.focus(window));
+		self.renaming = Some(TabRename {
+			playlist,
+			input,
+			_subscriptions: vec![keys, blur],
+		});
+		cx.notify();
+	}
+
+	/// Stop editing a playlist name, saving it if `save` is true. Does nothing if no name is
+	/// being edited.
+	fn finish_rename(&mut self, save: bool, window: &mut Window, cx: &mut Context<Self>) {
+		let Some(rename) = self.renaming.take() else {
+			return;
+		};
+		let typed = rename.input.read(cx).value();
+		if let (true, Some(name)) = (save, new_playlist_name(typed)) {
+			self.state.update(cx, |s, cx| {
+				s.rename_playlist(rename.playlist, name);
+				cx.notify();
+			});
+		}
+		// After Enter or Esc the keyboard goes back to the track list. After a click elsewhere
+		// the field has already lost focus to whatever was clicked; leave it there.
+		if rename.input.focus_handle(cx).is_focused(window) {
+			window.focus(&self.focus);
+		}
+		cx.notify();
 	}
 
 	fn clear_selection(&mut self) {
@@ -821,10 +921,21 @@ impl PlaylistView {
 					TabMarker::Icon(icon) => marker.text_color(primary).child(icon),
 					TabMarker::Dot => marker.child(div().size(px(6.)).rounded_full().bg(grey)),
 				};
-				Tab::new()
-					.label(p.name.clone())
-					.prefix(marker)
-					.suffix(close)
+				let tab = Tab::new().prefix(marker).suffix(close);
+				match self.renaming.as_ref().filter(|r| r.playlist == i) {
+					Some(rename) => {
+						let chars = rename.input.read(cx).value().chars().count();
+						tab.label_element(
+							div()
+								.w(px(rename_field_width(chars)))
+								// Pressing in the field places the cursor; it shouldn't also
+								// pick up the tab for dragging or count as a click on the tab.
+								.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+								.child(Input::new(&rename.input).small()),
+						)
+					}
+					None => tab.label(p.name.clone()),
+				}
 			})
 			.collect();
 		TabBar::new("playlist-tabs")
@@ -837,12 +948,19 @@ impl PlaylistView {
 					cx.notify();
 				});
 			}))
+			// Double-clicking a tab edits its name in place.
+			.on_double_click(cx.listener(|this, index: &usize, window, cx| {
+				this.start_rename(*index, window, cx);
+			}))
 			// Dragging a tab moves the playlist to where it was dropped.
 			.on_reorder(cx.listener(|this, tab_move: &TabMove, _, cx| {
 				let TabMove { from, to } = *tab_move;
 				// The shown playlist may change position but is still the same playlist, so
 				// follow it; otherwise the selection would be cleared as if the tab changed.
 				this.shown = index_after_move(this.shown, from, to);
+				if let Some(rename) = this.renaming.as_mut() {
+					rename.playlist = index_after_move(rename.playlist, from, to);
+				}
 				this.state.update(cx, |s, cx| {
 					s.move_playlist(from, to);
 					cx.notify();
@@ -1317,6 +1435,28 @@ mod tests {
 	use super::*;
 	use audios_library::{Index, Session, Settings, Track};
 	use std::sync::Arc;
+
+	#[test]
+	fn renamed_playlist_names_are_trimmed() {
+		assert_eq!(new_playlist_name("  Jazz  "), Some("Jazz".to_string()));
+		assert_eq!(
+			new_playlist_name("Late night"),
+			Some("Late night".to_string())
+		);
+	}
+
+	#[test]
+	fn a_blank_name_keeps_the_old_one() {
+		assert_eq!(new_playlist_name(""), None);
+		assert_eq!(new_playlist_name("   "), None);
+	}
+
+	#[test]
+	fn rename_field_grows_with_the_name_within_limits() {
+		assert_eq!(rename_field_width(0), 100.0, "never too narrow to click");
+		assert!(rename_field_width(20) > rename_field_width(15));
+		assert_eq!(rename_field_width(500), 320.0, "long names scroll instead");
+	}
 
 	/// A library track with only a path, disc and track number.
 	fn track(path: &str, disc: Option<u32>, number: Option<u32>) -> Track {

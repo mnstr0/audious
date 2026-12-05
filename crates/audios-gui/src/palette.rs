@@ -23,9 +23,6 @@ use crate::theme::{self, ZedSettings, ZedTheme};
 pub enum Mode {
 	Commands,
 	Tracks,
-	Rename {
-		playlist: usize,
-	},
 	/// Pick the sound card for exclusive output.
 	ExclusiveCard,
 	/// Pick a Zed theme, previewing each as it's selected.
@@ -90,26 +87,11 @@ impl Palette {
 		let placeholder = match mode {
 			Mode::Commands => "Run a command…",
 			Mode::Tracks => "Find a track (Enter plays, Ctrl+Enter adds to playlist)",
-			Mode::Rename { .. } => "Playlist name",
 			Mode::ExclusiveCard => "Sound card for exclusive (bit-perfect) output",
 			Mode::Theme => "Select a theme (↑/↓ to preview)",
 			Mode::VisualizerPreset => "Select a visualizer preset",
 		};
-		let initial = match mode {
-			Mode::Rename { playlist } => state
-				.read(cx)
-				.session
-				.playlists
-				.get(playlist)
-				.map(|p| p.name.clone())
-				.unwrap_or_default(),
-			_ => String::new(),
-		};
-		let input = cx.new(|cx| {
-			let mut i = InputState::new(window, cx).placeholder(placeholder);
-			i.set_value(initial, window, cx);
-			i
-		});
+		let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
 		cx.subscribe(&input, |this, _, event: &InputEvent, cx| match event {
 			InputEvent::Change => {
 				this.refresh(cx);
@@ -217,7 +199,6 @@ impl Palette {
 					})
 					.collect()
 			}
-			Mode::Rename { .. } => Vec::new(),
 			Mode::Theme => {
 				let q = query.to_lowercase();
 				self.themes
@@ -312,15 +293,6 @@ impl Palette {
 					let preset = *preset;
 					self.state.update(cx, |s, cx| {
 						s.settings.visualizer_preset = preset;
-						cx.notify();
-					});
-				}
-			}
-			Mode::Rename { playlist } => {
-				let name = self.query(cx).trim().to_string();
-				if !name.is_empty() {
-					self.state.update(cx, |s, cx| {
-						s.rename_playlist(playlist, name);
 						cx.notify();
 					});
 				}

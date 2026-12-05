@@ -1373,7 +1373,8 @@ impl Render for Workspace {
 				let s = this.state.read(cx);
 				if !s.session.playlists.is_empty() {
 					let playlist = s.session.active;
-					this.open_palette(Mode::Rename { playlist }, window, cx);
+					this.playlist
+						.update(cx, |p, cx| p.start_rename(playlist, window, cx));
 				}
 			}))
 			.on_action(cx.listener(|this, _: &NextPlaylist, _, cx| this.switch_playlist(1, cx)))
