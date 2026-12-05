@@ -177,3 +177,30 @@ fn seek_lands_near_target() {
 		"first chunk at {pos:?}"
 	);
 }
+
+/// Seeking to the very end of a track (where the seek bar's far right lands) or past it must
+/// not fail: it used to give "unexpected end of file" and skip to the next track.
+#[test]
+fn seek_to_the_end_or_past_it_succeeds() {
+	let names = [
+		"flac_16_44k.flac",
+		"flac_24_96k.flac",
+		"alac_24_96k.m4a",
+		"vorbis_48k.ogg",
+		"mp3_320_44k.mp3",
+		"wav_16_44k.wav",
+	];
+	for name in names {
+		let Some(path) = test_file(name) else {
+			continue;
+		};
+		let mut dec = Decoder::open(&path).unwrap_or_else(|e| panic!("{name}: open failed: {e}"));
+		let end = dec.info().duration.expect("test files have a known length");
+		for target in [end, end + std::time::Duration::from_secs(10)] {
+			dec.seek(target)
+				.unwrap_or_else(|e| panic!("{name}: seek to {target:?} failed: {e}"));
+			dec.next_chunk()
+				.unwrap_or_else(|e| panic!("{name}: decode after seek to {target:?} failed: {e}"));
+		}
+	}
+}

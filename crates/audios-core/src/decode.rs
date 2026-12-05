@@ -206,8 +206,10 @@ impl Decoder {
 		}))
 	}
 
-	/// Seek to `pos`. Returns the position actually reached.
+	/// Seek to `pos`. Returns the position actually reached. A position at or past the end of
+	/// the track lands just before the end instead (see [`seek_target`]).
 	pub fn seek(&mut self, pos: Duration) -> Result<Duration> {
+		let pos = seek_target(pos, self.info.duration);
 		let time = Time::try_from_secs_f64(pos.as_secs_f64()).unwrap_or(Time::ZERO);
 		let seeked = self
 			.reader
@@ -399,9 +401,51 @@ fn log_slow_read(what: &str, path: &Path, took: Duration) {
 	}
 }
 
+/// How far before the end of a track a seek to (or past) the end lands. Readers refuse to seek
+/// to the exact last instant (FLAC: "unexpected end of file"; Ogg and MP4: "out-of-range");
+/// 10 ms before it works for every format, so this leaves a safe margin.
+const END_SEEK_MARGIN: Duration = Duration::from_millis(100);
+
+/// Where to actually seek for a request of `pos` in a track `duration` long: `pos` itself,
+/// unless that is within [`END_SEEK_MARGIN`] of the end or past it, in which case just before
+/// the end. Unknown lengths are left alone.
+fn seek_target(pos: Duration, duration: Option<Duration>) -> Duration {
+	match duration {
+		Some(d) => pos.min(d.saturating_sub(END_SEEK_MARGIN)),
+		None => pos,
+	}
+}
+
 #[cfg(test)]
 mod tests {
 	use super::*;
+
+	#[test]
+	fn seeks_to_or_past_the_end_land_just_before_it() {
+		let d = Some(Duration::from_secs(200));
+		let just_before = Duration::from_secs(200) - END_SEEK_MARGIN;
+		assert_eq!(seek_target(Duration::from_secs(200), d), just_before);
+		assert_eq!(seek_target(Duration::from_secs(500), d), just_before);
+	}
+
+	#[test]
+	fn other_seeks_are_unchanged() {
+		let d = Some(Duration::from_secs(200));
+		assert_eq!(
+			seek_target(Duration::from_secs(50), d),
+			Duration::from_secs(50)
+		);
+		assert_eq!(
+			seek_target(Duration::from_secs(500), None),
+			Duration::from_secs(500)
+		);
+	}
+
+	#[test]
+	fn a_track_shorter_than_the_margin_seeks_to_the_start() {
+		let d = Some(Duration::from_millis(40));
+		assert_eq!(seek_target(Duration::from_secs(1), d), Duration::ZERO);
+	}
 
 	#[test]
 	fn lossless_codecs_are_recognised() {

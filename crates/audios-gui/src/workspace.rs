@@ -34,7 +34,7 @@ use crate::now_playing::{NowPlayingPanel, PanelShape, audio_tooltip};
 use crate::palette::{Mode, Palette, PaletteEvent};
 use crate::playlist_view::PlaylistView;
 use crate::settings_dialog;
-use crate::state::{AppState, SEEK_STEPS, Transport, seek_step};
+use crate::state::{AppState, SEEK_STEPS, Transport, seek_step, seek_wheel_step};
 use crate::visualizer::VisualizerPanel;
 use audios_library::settings::Repeat;
 
@@ -247,6 +247,7 @@ impl Workspace {
 				.min(0.0)
 				.max(100.0)
 				.step(1.0)
+				.wheel_step(5.0)
 				.default_value(initial_volume * 100.0)
 		});
 		cx.subscribe(&volume, |this, _, event: &SliderEvent, cx| {
@@ -284,8 +285,10 @@ impl Workspace {
 			let (position, duration, volume) = (s.position, s.duration, s.settings.volume * 100.0);
 			if this.seek_preview.is_none() {
 				let value = seek_step(position, duration) as f32;
-				this.seek
-					.update(cx, |slider, cx| slider.set_value(value, cx));
+				this.seek.update(cx, |slider, cx| {
+					slider.set_value(value, cx);
+					slider.set_wheel_step(seek_wheel_step(duration));
+				});
 			}
 			if (this.volume.read(cx).value() - volume).abs() > 0.5 {
 				this.volume

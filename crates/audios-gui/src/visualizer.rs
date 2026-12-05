@@ -100,27 +100,19 @@ impl VisualizerPanel {
 		panel
 	}
 
-	/// True when nothing is left to fade out (every remembered waveform is a flat line).
-	fn is_settled(&self) -> bool {
-		self.history
-			.iter()
-			.all(|(_, wave)| wave.iter().all(|&s| s == 0.0))
-	}
-
 	/// Take a new waveform for the frame drawn at `now`. Returns whether to keep animating.
 	fn advance(&mut self, now: Instant, cx: &Context<Self>) -> bool {
 		let state = self.state.read(cx);
-		let playing = state.transport == Transport::Playing;
-		if !playing && self.is_settled() {
-			return false;
-		}
-		let mut wave = vec![0.0; SAMPLES];
-		// Paused or stopped: flat lines are added instead, so the trail fades away.
-		if playing && let Some(scope) = state.scope() {
-			scope.snapshot_smoothed(&mut wave);
-		}
-		push_wave(&mut self.history, now, wave);
-		true
+		let wave = if state.transport == Transport::Playing {
+			let mut wave = vec![0.0; SAMPLES];
+			if let Some(scope) = state.scope() {
+				scope.snapshot_smoothed(&mut wave);
+			}
+			Some(wave)
+		} else {
+			None
+		};
+		record_frame(&mut self.history, now, wave)
 	}
 
 	/// For Album Art: read the playing track's cover in the background, unless it is already
@@ -198,11 +190,7 @@ impl VisualizerPanel {
 		let colour = cx.theme().primary;
 		// The canvas paints later, after this function returns, so it gets its own copy of
 		// the waveforms, each with its age.
-		let waves: Vec<(Duration, Vec<f32>)> = self
-			.history
-			.iter()
-			.map(|(taken, wave)| (now.saturating_duration_since(*taken), wave.clone()))
-			.collect();
+		let waves = waves_with_ages(&self.history);
 		canvas(
 			|_, _, _| {},
 			move |bounds, _, window, _| paint_trail(bounds, &waves, colour, window),
@@ -260,6 +248,53 @@ fn push_wave(history: &mut VecDeque<(Instant, Vec<f32>)>, now: Instant, wave: Ve
 	while history.len() > MAX_TRAIL {
 		history.pop_front();
 	}
+}
+
+/// Add the waveform for the frame drawn at `now` to `history`: `Some(wave)` while playing,
+/// `None` while paused or stopped. Returns whether to keep animating.
+///
+/// While paused, flat lines are added so the trail fades into a still centre line. Once only
+/// flat lines are left, nothing more is added and animation stops: the history is frozen, so
+/// later redraws (e.g. from a volume change) draw exactly the same picture.
+fn record_frame(
+	history: &mut VecDeque<(Instant, Vec<f32>)>,
+	now: Instant,
+	wave: Option<Vec<f32>>,
+) -> bool {
+	match wave {
+		Some(wave) => {
+			push_wave(history, now, wave);
+			true
+		}
+		None if is_settled(history) => false,
+		None => {
+			push_wave(history, now, vec![0.0; SAMPLES]);
+			true
+		}
+	}
+}
+
+/// Each remembered waveform with its age, oldest first, ready to paint.
+///
+/// Ages count back from the newest waveform rather than from the current time. While
+/// animating the newest one was taken this very frame, so that is the same thing; while paused
+/// it means the frozen trail looks the same however long ago it stopped, instead of fading
+/// away (or changing) whenever something else makes the panel redraw.
+fn waves_with_ages(history: &VecDeque<(Instant, Vec<f32>)>) -> Vec<(Duration, Vec<f32>)> {
+	let Some((newest, _)) = history.back() else {
+		return Vec::new();
+	};
+	history
+		.iter()
+		.map(|(taken, wave)| (newest.saturating_duration_since(*taken), wave.clone()))
+		.collect()
+}
+
+/// True when nothing is left to fade out (every remembered waveform is a flat line).
+fn is_settled(history: &VecDeque<(Instant, Vec<f32>)>) -> bool {
+	history
+		.iter()
+		.all(|(_, wave)| wave.iter().all(|&s| s == 0.0))
 }
 
 /// Draw the waveforms (each with its age) oldest first, so the newest ends up on top.
@@ -507,6 +542,60 @@ mod tests {
 			assert!(older_alpha < newer_alpha);
 			assert!(older_stroke > newer_stroke);
 		}
+	}
+
+	/// Play one frame, pause, and let the trail settle. Returns the history and the time of
+	/// the last frame drawn.
+	fn settled_after_pause() -> (VecDeque<(Instant, Vec<f32>)>, Instant) {
+		let start = Instant::now();
+		let mut history = VecDeque::new();
+		record_frame(&mut history, start, Some(vec![0.5; SAMPLES]));
+		let mut t = start;
+		while record_frame(&mut history, t, None) {
+			t += Duration::from_millis(16);
+		}
+		(history, t)
+	}
+
+	#[test]
+	fn redraws_while_paused_draw_the_same_picture() {
+		let (mut history, t) = settled_after_pause();
+		let settled = waves_with_ages(&history);
+		assert!(!settled.is_empty(), "the centre line is drawn");
+		// Redraws at irregular times later (volume scrolls, the clock ticking).
+		for ms in [3, 40, 41, 900, 5000] {
+			assert!(!record_frame(
+				&mut history,
+				t + Duration::from_millis(ms),
+				None
+			));
+			assert_eq!(waves_with_ages(&history), settled, "redraw {ms} ms later");
+		}
+	}
+
+	#[test]
+	fn the_newest_line_is_drawn_at_full_brightness_while_paused() {
+		let (history, _) = settled_after_pause();
+		let newest_age = waves_with_ages(&history).last().map(|(age, _)| *age);
+		assert_eq!(newest_age, Some(Duration::ZERO));
+	}
+
+	#[test]
+	fn pausing_fades_the_trail_before_stopping() {
+		let start = Instant::now();
+		let mut history = VecDeque::new();
+		record_frame(&mut history, start, Some(vec![0.5; SAMPLES]));
+		assert!(
+			record_frame(&mut history, start + Duration::from_millis(16), None),
+			"keeps animating while the old waveform fades"
+		);
+	}
+
+	#[test]
+	fn nothing_is_drawn_before_anything_has_played() {
+		let mut history = VecDeque::new();
+		assert!(!record_frame(&mut history, Instant::now(), None));
+		assert!(history.is_empty());
 	}
 
 	/// Push a waveform every `interval` for a second, like a monitor running at that rate.

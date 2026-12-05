@@ -3,7 +3,8 @@
 //! It has two parts:
 //! - [`SliderState`] lives in its own entity and remembers the value, its range and whether
 //!   it is being dragged. It sends a [`SliderEvent`] when the user moves it.
-//! - [`Slider`] draws that state and turns mouse presses and drags into new values.
+//! - [`Slider`] draws that state and turns mouse presses, drags and the scroll wheel into new
+//!   values.
 //!
 //! ```ignore
 //! let volume = cx.new(|_| SliderState::new().min(0.0).max(100.0).step(1.0));
@@ -14,8 +15,8 @@
 
 use gpui::{
 	App, Bounds, Context, DispatchPhase, Entity, EventEmitter, InteractiveElement, IntoElement,
-	MouseButton, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, RenderOnce, Styled, Window,
-	canvas, div, prelude::FluentBuilder, px, relative,
+	MouseButton, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, RenderOnce, ScrollDelta,
+	Styled, Window, canvas, div, prelude::FluentBuilder, px, relative,
 };
 
 use super::{ActiveTheme, h_flex};
@@ -40,6 +41,10 @@ pub struct SliderState {
 	drag: Option<Drag>,
 	/// Where the slider was drawn last frame, to turn mouse positions into values.
 	bounds: Bounds<Pixels>,
+	/// How much one notch of the mouse wheel moves the value. 0 turns the wheel off.
+	wheel_step: f32,
+	/// Scrolling not yet turned into a whole notch (touchpads scroll in small pieces).
+	wheel_rest: f32,
 }
 
 impl Default for SliderState {
@@ -58,6 +63,8 @@ impl SliderState {
 			value: 0.0,
 			drag: None,
 			bounds: Bounds::default(),
+			wheel_step: 0.0,
+			wheel_rest: 0.0,
 		}
 	}
 
@@ -77,6 +84,17 @@ impl SliderState {
 	pub fn step(mut self, step: f32) -> Self {
 		self.step = step;
 		self
+	}
+
+	/// How much one notch of the mouse wheel moves the value (0, the default, turns it off).
+	pub fn wheel_step(mut self, wheel_step: f32) -> Self {
+		self.wheel_step = wheel_step;
+		self
+	}
+
+	/// Change how much one wheel notch moves the value, e.g. when the track length changes.
+	pub fn set_wheel_step(&mut self, wheel_step: f32) {
+		self.wheel_step = wheel_step;
 	}
 
 	/// The starting value.
@@ -126,6 +144,30 @@ impl SliderState {
 		};
 		if drag.follows(f32::from(x)) {
 			self.drag_to(x, cx);
+		}
+	}
+
+	/// The mouse wheel turned over the slider by `notches` (positive raises the value, see
+	/// [`wheel_notches`]). Each whole notch moves the value by the wheel step and reports it as
+	/// final.
+	fn scroll(&mut self, notches: f32, cx: &mut Context<Self>) {
+		// A drag in progress owns the value; don't fight it.
+		if self.drag.is_some() || self.wheel_step <= 0.0 {
+			return;
+		}
+		let total = self.wheel_rest + notches;
+		let whole = total.trunc();
+		self.wheel_rest = total - whole;
+		if whole == 0.0 {
+			return;
+		}
+		// Never move by less than one step, or snapping would put the value straight back.
+		let by = whole * self.wheel_step.max(self.step);
+		let value = snap(self.value + by, self.min, self.max, self.step);
+		if value != self.value {
+			self.value = value;
+			cx.emit(SliderEvent::Release(value));
+			cx.notify();
 		}
 	}
 
@@ -180,13 +222,40 @@ fn value_at(x: f32, left: f32, width: f32, min: f32, max: f32, step: f32) -> f32
 		return min;
 	}
 	let fraction = ((x - left) / width).clamp(0.0, 1.0);
-	let raw = min + fraction * (max - min);
+	snap(min + fraction * (max - min), min, max, step)
+}
+
+/// `raw` snapped to the nearest multiple of `step` above `min`, kept within `min..=max`.
+fn snap(raw: f32, min: f32, max: f32, step: f32) -> f32 {
 	let snapped = if step > 0.0 {
 		min + ((raw - min) / step).round() * step
 	} else {
 		raw
 	};
 	snapped.clamp(min, max)
+}
+
+/// How many pixels of smooth (touchpad) scrolling count as one wheel notch.
+const PIXELS_PER_NOTCH: f32 = 20.0;
+
+/// How many lines GPUI reports for one notch of a mouse wheel on Linux.
+const LINES_PER_NOTCH: f32 = 3.0;
+
+/// How many wheel notches a scroll event is worth; positive raises the slider's value.
+///
+/// The sign is the reverse of the one GPUI reports, which gave the opposite of the direction
+/// we want (checked by hand on KDE Plasma, Wayland).
+///
+/// A mouse wheel reports lines: GPUI gives 3 per notch, and the desktop's own scroll speed
+/// setting (KDE's "Scrolling speed") can multiply that further. So one event never counts as
+/// more than one notch, and the slider moves the same amount whatever that setting is. A
+/// high-resolution wheel sends fractions of a notch, which still add up. A touchpad reports
+/// pixels, which are converted.
+fn wheel_notches(delta: &ScrollDelta) -> f32 {
+	match delta {
+		ScrollDelta::Lines(lines) => (-lines.y / LINES_PER_NOTCH).clamp(-1.0, 1.0),
+		ScrollDelta::Pixels(pixels) => -f32::from(pixels.y) / PIXELS_PER_NOTCH,
+	}
 }
 
 /// How far along the track `value` is, from 0.0 (left) to 1.0 (right).
@@ -262,6 +331,7 @@ impl RenderOnce for Slider {
 		let measure = self.state.clone();
 		let follow = self.state.clone();
 		let press = self.state.clone();
+		let wheel = self.state.clone();
 		h_flex()
 			.relative()
 			.w_full()
@@ -278,13 +348,21 @@ impl RenderOnce for Slider {
 				.size_full(),
 			)
 			.when(!self.disabled, |slider| {
-				slider.on_mouse_down(MouseButton::Left, move |event, window, cx| {
-					press.update(cx, |s, cx| s.press(event.position.x, cx));
-					// The press belongs to the slider: don't let it also start a window drag or
-					// reach the panel underneath.
-					cx.stop_propagation();
-					window.refresh();
-				})
+				slider
+					.on_mouse_down(MouseButton::Left, move |event, window, cx| {
+						press.update(cx, |s, cx| s.press(event.position.x, cx));
+						// The press belongs to the slider: don't let it also start a window drag or
+						// reach the panel underneath.
+						cx.stop_propagation();
+						window.refresh();
+					})
+					.on_scroll_wheel(move |event, window, cx| {
+						let notches = wheel_notches(&event.delta);
+						wheel.update(cx, |s, cx| s.scroll(notches, cx));
+						// The wheel was meant for the slider, not for a panel scrolling behind it.
+						cx.stop_propagation();
+						window.refresh();
+					})
 			})
 	}
 }
@@ -356,6 +434,36 @@ mod tests {
 	#[test]
 	fn a_track_with_no_width_gives_the_minimum() {
 		assert_eq!(value_at(50.0, 0.0, 0.0, 10.0, 20.0, 1.0), 10.0);
+	}
+
+	#[test]
+	fn snap_rounds_to_the_step_and_clamps() {
+		assert_eq!(snap(47.4, 0.0, 100.0, 5.0), 45.0);
+		assert_eq!(snap(47.6, 0.0, 100.0, 5.0), 50.0);
+		assert_eq!(snap(120.0, 0.0, 100.0, 5.0), 100.0);
+		assert_eq!(snap(-3.0, 0.0, 100.0, 5.0), 0.0);
+	}
+
+	#[test]
+	fn a_wheel_notch_is_three_lines_or_twenty_pixels() {
+		use gpui::point;
+		// GPUI's sign is reversed: a negative delta raises the value.
+		assert_eq!(wheel_notches(&ScrollDelta::Lines(point(0.0, -3.0))), 1.0);
+		assert_eq!(wheel_notches(&ScrollDelta::Lines(point(0.0, 3.0))), -1.0);
+		// A high-resolution wheel's quarter notch.
+		assert_eq!(wheel_notches(&ScrollDelta::Lines(point(0.0, -0.75))), 0.25);
+		assert_eq!(
+			wheel_notches(&ScrollDelta::Pixels(point(px(0.), px(-40.)))),
+			2.0
+		);
+	}
+
+	#[test]
+	fn a_faster_desktop_scroll_speed_still_moves_one_notch() {
+		use gpui::point;
+		// KDE's scroll speed at 3x turns one notch into 9 lines.
+		assert_eq!(wheel_notches(&ScrollDelta::Lines(point(0.0, -9.0))), 1.0);
+		assert_eq!(wheel_notches(&ScrollDelta::Lines(point(0.0, 9.0))), -1.0);
 	}
 
 	#[test]

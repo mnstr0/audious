@@ -151,6 +151,18 @@ pub fn seek_step(position: Duration, duration: Option<Duration>) -> u32 {
 	}
 }
 
+/// How far one notch of the mouse wheel moves the seek slider.
+const SEEK_WHEEL_SECONDS: f32 = 5.0;
+
+/// How many seek slider steps one wheel notch moves, so a notch is [`SEEK_WHEEL_SECONDS`] of
+/// the track (0, meaning the wheel does nothing, if the length is unknown).
+pub fn seek_wheel_step(duration: Option<Duration>) -> f32 {
+	match duration {
+		Some(d) if !d.is_zero() => SEEK_WHEEL_SECONDS / d.as_secs_f32() * SEEK_STEPS,
+		_ => 0.0,
+	}
+}
+
 impl AppState {
 	/// Create the app state from saved settings and session, with an empty library and no
 	/// audio engine yet (call [`AppState::set_player`] to install one).
@@ -1080,6 +1092,14 @@ mod tests {
 			"clamped at the end"
 		);
 		assert_eq!(seek_step(Duration::from_secs(5), None), 0, "unknown length");
+	}
+
+	#[test]
+	fn a_wheel_notch_seeks_five_seconds() {
+		// 200 s track: 1000 steps, so 5 s is 25 steps.
+		assert_eq!(seek_wheel_step(Some(Duration::from_secs(200))), 25.0);
+		assert_eq!(seek_wheel_step(None), 0.0, "unknown length");
+		assert_eq!(seek_wheel_step(Some(Duration::ZERO)), 0.0, "empty track");
 	}
 
 	#[test]
