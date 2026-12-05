@@ -253,6 +253,8 @@ pub struct Settings {
 	id: ElementId,
 	sidebar_width: Pixels,
 	pages: Vec<SettingPage>,
+	/// Title of the page shown when the form first appears. `None` shows the first page.
+	initial_page: Option<SharedString>,
 }
 
 impl Settings {
@@ -262,7 +264,14 @@ impl Settings {
 			id: id.into(),
 			sidebar_width: px(180.),
 			pages: Vec::new(),
+			initial_page: None,
 		}
+	}
+
+	/// Show the page called `title` when the form first appears, instead of the first page.
+	pub fn initial_page(mut self, title: impl Into<SharedString>) -> Self {
+		self.initial_page = Some(title.into());
+		self
 	}
 
 	/// Width of the page list on the left.
@@ -284,7 +293,12 @@ struct OpenPage(usize);
 impl RenderOnce for Settings {
 	fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
 		let theme = cx.theme().clone();
-		let open = window.use_keyed_state(self.id.clone(), cx, |_, _| OpenPage(0));
+		let first = self
+			.initial_page
+			.as_ref()
+			.and_then(|title| self.pages.iter().position(|page| &page.title == title))
+			.unwrap_or(0);
+		let open = window.use_keyed_state(self.id.clone(), cx, |_, _| OpenPage(first));
 		let selected = open.read(cx).0.min(self.pages.len().saturating_sub(1));
 
 		let sidebar = v_flex()

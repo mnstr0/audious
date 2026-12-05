@@ -1421,7 +1421,12 @@ impl Render for Workspace {
 			}))
 			.on_action(cx.listener(|this, _: &OpenSettings, window, cx| {
 				let workspace = cx.entity().downgrade();
-				settings_dialog::open(this.state.clone(), workspace, window, cx)
+				settings_dialog::open(this.state.clone(), workspace, None, window, cx)
+			}))
+			.on_action(cx.listener(|this, _: &OpenEffects, window, cx| {
+				let workspace = cx.entity().downgrade();
+				let page = Some(settings_dialog::EFFECTS_PAGE);
+				settings_dialog::open(this.state.clone(), workspace, page, window, cx)
 			}))
 			.on_action(
 				cx.listener(|_, _: &OpenKeybinds, window, cx| keybinds_dialog::open(window, cx)),

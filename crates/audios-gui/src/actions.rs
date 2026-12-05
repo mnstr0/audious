@@ -63,6 +63,8 @@ actions!(
 		ApplyOutputSettings,
 		/// Open the Settings popup.
 		OpenSettings,
+		/// Open the Settings popup on its Effects page.
+		OpenEffects,
 		/// Open the popup listing every keyboard shortcut.
 		OpenKeybinds,
 		/// Open the About popup.
@@ -136,6 +138,7 @@ pub fn palette_commands() -> Vec<(&'static str, Box<dyn gpui::Action>)> {
 		("Toggle Shuffle", Box::new(ToggleShuffle)),
 		("Cycle Repeat (Off / All / One)", Box::new(CycleRepeat)),
 		("Settings…", Box::new(OpenSettings)),
+		("Effects…", Box::new(OpenEffects)),
 		("Select Theme…", Box::new(SelectTheme)),
 		("Next Track", Box::new(NextTrack)),
 		("Previous Track", Box::new(PreviousTrack)),

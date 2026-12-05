@@ -32,6 +32,8 @@ pub struct Settings {
 	pub replay_gain_preamp_db: f32,
 	/// With ReplayGain on, gain in dB for files without ReplayGain tags.
 	pub replay_gain_untagged_db: f32,
+	/// Skip the silence at the start and end of each track.
+	pub skip_silence: bool,
 	pub left_dock: Dock,
 	pub right_dock: Dock,
 	/// Whether the visualizer band under the toolbar is shown.
@@ -158,6 +160,7 @@ impl Default for Settings {
 			replay_gain_prevent_clipping: true,
 			replay_gain_preamp_db: 0.0,
 			replay_gain_untagged_db: 0.0,
+			skip_silence: false,
 			left_dock: Dock {
 				visible: true,
 				width: 260.0,
@@ -256,6 +259,7 @@ mod tests {
 			replay_gain_prevent_clipping: false,
 			replay_gain_preamp_db: 4.5,
 			replay_gain_untagged_db: -8.0,
+			skip_silence: true,
 			visualizer_preset: VisualizerPreset::AlbumArt,
 			resume: Some(Resume {
 				playlist: 1,
@@ -294,6 +298,7 @@ mod tests {
 			s.replay_gain_untagged_db, 0.0,
 			"no untagged gain by default"
 		);
+		assert!(!s.skip_silence, "skip silence is off until turned on");
 		assert_eq!(
 			s.now_playing_strip_height, None,
 			"never resized: default height"

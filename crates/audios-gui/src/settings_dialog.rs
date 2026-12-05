@@ -85,10 +85,15 @@ pub fn dialog_size(window_width: f32, window_height: f32) -> (f32, f32) {
 	(width, height)
 }
 
-/// Opens the Settings popup over `window`.
+/// Title of the Effects page, which Output → Effects… opens directly.
+pub const EFFECTS_PAGE: &str = "Effects";
+
+/// Opens the Settings popup over `window`, showing the page called `page` (or the first page
+/// for `None`).
 pub fn open(
 	state: Entity<AppState>,
 	workspace: WeakEntity<Workspace>,
+	page: Option<&'static str>,
 	window: &mut Window,
 	cx: &mut Context<Workspace>,
 ) {
@@ -104,14 +109,14 @@ pub fn open(
 				window: window.window_handle(),
 				choices,
 			};
-			show(ctx, window, cx);
+			show(ctx, page, window, cx);
 		});
 	})
 	.detach();
 }
 
 /// Builds and shows the popup.
-fn show(ctx: Ctx, window: &mut Window, cx: &mut App) {
+fn show(ctx: Ctx, page: Option<&'static str>, window: &mut Window, cx: &mut App) {
 	let bounds = window.bounds().size;
 	let (width, height) = dialog_size(f32::from(bounds.width), f32::from(bounds.height));
 	let content_height = (height - DIALOG_CHROME_HEIGHT).max(120.0);
@@ -128,20 +133,25 @@ fn show(ctx: Ctx, window: &mut Window, cx: &mut App) {
 				div()
 					.w_full()
 					.h(px(content_height))
-					.child(build_settings(&ctx)),
+					.child(build_settings(&ctx, page)),
 			)
 	});
 }
 
-/// All the settings pages.
-fn build_settings(ctx: &Ctx) -> Settings {
-	Settings::new("audios-settings")
+/// All the settings pages, opened on `page` (or the first page for `None`).
+fn build_settings(ctx: &Ctx, page: Option<&'static str>) -> Settings {
+	let settings = Settings::new("audios-settings")
 		.sidebar_width(px(180.))
 		.page(library_page(ctx))
 		.page(appearance_page(ctx))
 		.page(audio_page(ctx))
+		.page(effects_page(ctx))
 		.page(playlist_page(ctx))
-		.page(song_info_page())
+		.page(song_info_page());
+	match page {
+		Some(page) => settings.initial_page(page),
+		None => settings,
+	}
 }
 
 /// Changes the app state and redraws.
@@ -565,6 +575,32 @@ fn restart_engine_later(ctx: &Ctx, cx: &mut App) {
 			let _ = workspace.update(cx, |w, cx| w.restart_engine(window, cx));
 		});
 	});
+}
+
+// ----- Effects -----
+
+fn effects_page(ctx: &Ctx) -> SettingPage {
+	SettingPage::new(EFFECTS_PAGE).group(
+		SettingGroup::new()
+			.title("Playback effects")
+			.item(skip_silence_item(ctx))
+			.item(placeholder_switch("Crossfade")),
+	)
+}
+
+fn skip_silence_item(ctx: &Ctx) -> SettingItem {
+	let (read, write) = (ctx.state.clone(), ctx.state.clone());
+	SettingItem::new(
+		"Skip silence",
+		SettingField::switch(
+			move |cx| read.read(cx).settings.skip_silence,
+			move |on, cx| update_state(&write, cx, |s| s.set_skip_silence(on)),
+		),
+	)
+	.description(
+		"Skips the quiet stretch at the start and end of each track, so there is no dead air \
+		 between songs. Quiet passages inside a track are kept.",
+	)
 }
 
 // ----- Playlist -----

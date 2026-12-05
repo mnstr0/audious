@@ -16,6 +16,7 @@ pub mod replay_gain;
 pub mod resample;
 pub mod scope;
 pub mod signal;
+mod silence;
 
 pub use decode::{Decoder, TrackInfo};
 pub use engine::{Command, Event, ExclusiveInfo, Player, PlayerConfig, PlayingIndex, RepeatMode};

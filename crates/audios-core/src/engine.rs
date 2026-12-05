@@ -23,6 +23,7 @@ use crate::replay_gain::{ReplayGainSettings, ReplayGainTags};
 use crate::resample::Resampler;
 use crate::scope::Scope;
 use crate::signal::SignalPath;
+use crate::silence::SilenceSkipper;
 
 /// Requests sent to the engine.
 #[derive(Debug, Clone)]
@@ -64,6 +65,10 @@ pub enum Command {
 	/// opened, any values its tags lack are taken from here; tags always win. Takes effect from
 	/// the next file opened. Shared (`Arc`) because the map can hold thousands of files.
 	SetMeasuredGains(Arc<HashMap<PathBuf, ReplayGainTags>>),
+	/// Turn skip silence on or off: the quiet stretch at the start and end of each track is
+	/// dropped. Applies to the playing track straight away (its end, and the start of tracks
+	/// after it).
+	SetSkipSilence(bool),
 }
 
 /// Repeat behavior (see [`Command::SetRepeat`]).
@@ -137,6 +142,8 @@ pub struct PlayerConfig {
 	pub position_interval: Duration,
 	/// ReplayGain settings to start with (see [`Command::SetReplayGain`]).
 	pub replay_gain: ReplayGainSettings,
+	/// Whether skip silence starts on (see [`Command::SetSkipSilence`]).
+	pub skip_silence: bool,
 }
 
 impl Default for PlayerConfig {
@@ -148,6 +155,7 @@ impl Default for PlayerConfig {
 			exclusive: None,
 			position_interval: Duration::from_millis(100),
 			replay_gain: ReplayGainSettings::default(),
+			skip_silence: false,
 		}
 	}
 }
@@ -290,6 +298,9 @@ struct Decoding {
 	id: u64,
 	index: Option<usize>,
 	dec: Decoder,
+	/// Trims this track's leading and trailing silence (passes everything when skip silence
+	/// is off).
+	silence: SilenceSkipper,
 }
 
 /// A point in the output stream where a new track becomes audible.
@@ -563,6 +574,12 @@ impl Engine {
 				}
 			}
 			Command::SetMeasuredGains(gains) => self.measured_gains = gains,
+			Command::SetSkipSilence(on) => {
+				self.config.skip_silence = on;
+				if let Some(d) = self.decoding.as_mut() {
+					d.silence.set_enabled(on);
+				}
+			}
 			Command::SetReplayGain(settings) => {
 				let before = self.audible_path();
 				self.config.replay_gain = settings;
@@ -769,7 +786,13 @@ impl Engine {
 			info: dec.info().clone(),
 			base_pos,
 		});
-		self.decoding = Some(Decoding { id, index, dec });
+		let silence = self.silence_skipper(dec.info(), base_pos);
+		self.decoding = Some(Decoding {
+			id,
+			index,
+			dec,
+			silence,
+		});
 	}
 
 	/// Make sure the open output can play `info`'s format, reopening it if not.
@@ -836,7 +859,42 @@ impl Engine {
 				base_pos: actual,
 			}),
 		}
-		self.decoding = Some(Decoding { id, index, dec });
+		let silence = self.silence_skipper(dec.info(), actual);
+		self.decoding = Some(Decoding {
+			id,
+			index,
+			dec,
+			silence,
+		});
+	}
+
+	/// A silence skipper for a track starting at `start`. Leading silence is only trimmed when
+	/// the track plays from the beginning, not after a seek.
+	fn silence_skipper(&self, info: &TrackInfo, start: Duration) -> SilenceSkipper {
+		let channels = self
+			.sink
+			.as_ref()
+			.map_or(info.spec.channels, |s| s.output.format.channels);
+		SilenceSkipper::new(
+			self.config.skip_silence,
+			start.is_zero(),
+			channels as usize,
+			info.spec.sample_rate,
+		)
+	}
+
+	/// Leading silence of track `id` was skipped: move its start position on by `frames` (at
+	/// the file's `sample_rate`), so the position shown matches the file.
+	fn skip_start(&mut self, id: u64, frames: u64, sample_rate: u32) {
+		if frames == 0 || sample_rate == 0 {
+			return;
+		}
+		let skipped = Duration::from_secs_f64(frames as f64 / f64::from(sample_rate));
+		if let Some(b) = self.boundaries.iter_mut().find(|b| b.id == id) {
+			b.base_pos += skipped;
+		} else if let Some(a) = self.audible.as_mut().filter(|a| a.id == id) {
+			a.base_pos += skipped;
+		}
 	}
 
 	fn open_sink(&mut self, spec: StreamSpec) -> Result<Sink> {
@@ -977,6 +1035,10 @@ impl Engine {
 				return;
 			}
 		};
+		// A shared borrow this time, so `self` can be read alongside it.
+		let d = self.decoding.as_ref().expect("checked above");
+		let silence = self.silence_skipper(d.dec.info(), actual);
+		self.decoding.as_mut().expect("checked above").silence = silence;
 		match self.audible.as_mut() {
 			Some(a) => {
 				a.base_pos = actual;
@@ -1190,14 +1252,20 @@ impl Engine {
 				Ok(Some(chunk)) => {
 					self.stage.clear();
 					remap_channels(chunk.samples, src_ch, ch, &mut self.stage);
+					d.silence.apply(&mut self.stage);
+					let (id, skipped) = (d.id, d.silence.take_leading_skipped());
+					let rate = d.dec.info().spec.sample_rate;
 					apply_gain(&mut self.stage, gain);
 					let res = match sink.resampler.as_mut() {
+						// The whole chunk was silence that was skipped: nothing to resample.
+						Some(_) if self.stage.is_empty() => Ok(()),
 						Some(r) => r.process(&self.stage, &mut self.pending),
 						None => {
 							std::mem::swap(&mut self.stage, &mut self.pending);
 							Ok(())
 						}
 					};
+					self.skip_start(id, skipped, rate);
 					if let Err(e) = res {
 						self.emit_error(None, e);
 						self.finish_decoder();

@@ -614,6 +614,12 @@ impl AppState {
 		self.send(Command::SetReplayGain(engine_replay_gain(&self.settings)));
 	}
 
+	/// Turn skip silence on or off and tell the engine.
+	pub fn set_skip_silence(&mut self, on: bool) {
+		self.settings.skip_silence = on;
+		self.send(Command::SetSkipSilence(on));
+	}
+
 	/// The playlist row of the playing track (in the playing playlist).
 	fn current_row(&self) -> Option<usize> {
 		self.queue.get(self.now.as_ref()?.index).copied()

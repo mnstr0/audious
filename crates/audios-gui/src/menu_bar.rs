@@ -262,7 +262,7 @@ fn output_menu(menu: PopupMenu, state: &Entity<AppState>, cx: &App) -> PopupMenu
 		.separator();
 	let menu = placeholder(menu, "Equalizer…");
 	let menu = placeholder(menu, "ReplayGain");
-	placeholder(menu, "Effects…")
+	menu.menu("Effects…", Box::new(OpenEffects))
 }
 
 /// The View menu. "Now Playing at Bottom" only appears in portrait windows, the only layout

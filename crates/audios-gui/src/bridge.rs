@@ -50,6 +50,7 @@ pub fn start_player(state: &Entity<AppState>, cx: &mut App) {
 			.flatten(),
 		volume: settings.volume,
 		replay_gain: engine_replay_gain(&settings),
+		skip_silence: settings.skip_silence,
 		..Default::default()
 	};
 	let player = match Player::new(config) {
