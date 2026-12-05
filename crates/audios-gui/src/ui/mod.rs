@@ -34,7 +34,7 @@ pub fn init(cx: &mut gpui::App) {
 pub use flex::{h_flex, v_flex};
 pub use icon::{Icon, IconName};
 pub use overlay::{Overlay, WindowExt};
-pub use tabs::{Tab, TabBar};
+pub use tabs::{Tab, TabBar, TabMove};
 pub use theme::{ActiveTheme, Theme};
 pub use title_bar::TitleBar;
 pub use tooltip::Tooltip;

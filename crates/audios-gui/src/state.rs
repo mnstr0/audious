@@ -751,6 +751,22 @@ impl AppState {
 			.min(self.session.playlists.len().saturating_sub(1));
 	}
 
+	/// Move the playlist tab at `from` so it ends up at position `to` (both 0 = first), e.g.
+	/// after the user drags a tab. The active and playing tabs keep pointing at the same
+	/// playlists, wherever those end up.
+	pub fn move_playlist(&mut self, from: usize, to: usize) {
+		let count = self.session.playlists.len();
+		if from >= count || to >= count || from == to {
+			return;
+		}
+		let playlist = self.session.playlists.remove(from);
+		self.session.playlists.insert(to, playlist);
+		// Tab positions changed, so caches keyed by position must recompute.
+		self.edits += 1;
+		self.session.active = index_after_move(self.session.active, from, to);
+		self.playing_playlist = self.playing_playlist.map(|p| index_after_move(p, from, to));
+	}
+
 	/// Keep a closed tab so it can be reopened, dropping the oldest if there are too many.
 	fn remember_closed(&mut self, position: usize, playlist: Playlist) {
 		self.closed_playlists.push((position, playlist));
@@ -886,6 +902,21 @@ impl AppState {
 		(self.playing_playlist == Some(playlist))
 			.then(|| self.current_row())
 			.flatten()
+	}
+}
+
+/// Where the item at `index` ends up after the item at `from` is moved to `to` in the same
+/// list. The moved item itself goes to `to`; the items it jumped over shift one place to fill
+/// the gap; the rest stay put.
+pub fn index_after_move(index: usize, from: usize, to: usize) -> usize {
+	if index == from {
+		to
+	} else if from < index && index <= to {
+		index - 1
+	} else if to <= index && index < from {
+		index + 1
+	} else {
+		index
 	}
 }
 
@@ -1339,6 +1370,50 @@ mod tests {
 		assert_eq!(s.error_count, errors + 1, "Stop was sent");
 		assert_eq!(s.playing_playlist, None);
 		assert!(s.queue.is_empty());
+	}
+
+	#[test]
+	fn index_after_move_shifts_the_items_jumped_over() {
+		// Moving item 1 to 3 in [A B C D E] gives [A C D B E].
+		let after: Vec<usize> = (0..5).map(|i| index_after_move(i, 1, 3)).collect();
+		assert_eq!(after, [0, 3, 1, 2, 4]);
+		// Moving item 3 to 1 in [A B C D E] gives [A D B C E].
+		let after: Vec<usize> = (0..5).map(|i| index_after_move(i, 3, 1)).collect();
+		assert_eq!(after, [0, 2, 3, 1, 4]);
+	}
+
+	#[test]
+	fn moving_a_tab_keeps_active_and_playing_tabs() {
+		let mut s = AppState::new(Settings::default(), Session::default(), "x".into());
+		let a = s.new_playlist("A", vec!["/a".into()]);
+		s.new_playlist("B", vec![]);
+		s.new_playlist("C", vec![]);
+		s.start_queue(a, 0, None, false);
+		s.session.active = 2; // C
+		let edits = s.edits();
+
+		s.move_playlist(0, 2); // A to the end: [B C A]
+		let names: Vec<&str> = s
+			.session
+			.playlists
+			.iter()
+			.map(|p| p.name.as_str())
+			.collect();
+		assert_eq!(names, ["B", "C", "A"]);
+		assert_eq!(s.playing_playlist, Some(2), "A is still the playing tab");
+		assert_eq!(s.session.active, 1, "C is still the active tab");
+		assert!(s.edits() > edits, "caches are told the tabs changed");
+
+		// Out-of-range moves are ignored.
+		s.move_playlist(0, 9);
+		s.move_playlist(9, 0);
+		let names: Vec<&str> = s
+			.session
+			.playlists
+			.iter()
+			.map(|p| p.name.as_str())
+			.collect();
+		assert_eq!(names, ["B", "C", "A"]);
 	}
 
 	#[test]

@@ -5,18 +5,18 @@ use std::path::PathBuf;
 
 use crate::ui::IconName;
 use crate::ui::button::Button;
-use crate::ui::{ActiveTheme, Tab, TabBar, Theme, h_flex, v_flex};
+use crate::ui::{ActiveTheme, Tab, TabBar, TabMove, Theme, h_flex, v_flex};
 use gpui::{
 	App, ClickEvent, Context, Entity, FocusHandle, Focusable, FontWeight, InteractiveElement,
-	IntoElement, ParentElement, Render, ScrollStrategy, SharedString, StatefulInteractiveElement,
-	Styled, UniformListScrollHandle, Window, div, prelude::FluentBuilder, px, relative,
-	uniform_list,
+	IntoElement, MouseButton, ParentElement, Render, ScrollStrategy, SharedString,
+	StatefulInteractiveElement, Styled, UniformListScrollHandle, Window, div,
+	prelude::FluentBuilder, px, relative, uniform_list,
 };
 
 use crate::actions::*;
 use crate::format;
 use crate::script_fonts::{ScriptFonts, text_cell};
-use crate::state::{AppState, Transport};
+use crate::state::{AppState, Transport, index_after_move};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Column {
@@ -437,6 +437,8 @@ impl PlaylistView {
 					.icon(IconName::Close)
 					.ghost()
 					.xsmall()
+					// Pressing the close button shouldn't also pick up the tab for dragging.
+					.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
 					.on_click(cx.listener(move |this, _, _, cx| {
 						cx.stop_propagation();
 						this.state.update(cx, |s, cx| {
@@ -463,6 +465,17 @@ impl PlaylistView {
 				let index = *index;
 				this.state.update(cx, |s, cx| {
 					s.session.active = index;
+					cx.notify();
+				});
+			}))
+			// Dragging a tab moves the playlist to where it was dropped.
+			.on_reorder(cx.listener(|this, tab_move: &TabMove, _, cx| {
+				let TabMove { from, to } = *tab_move;
+				// The shown playlist may change position but is still the same playlist, so
+				// follow it; otherwise the selection would be cleared as if the tab changed.
+				this.shown = index_after_move(this.shown, from, to);
+				this.state.update(cx, |s, cx| {
+					s.move_playlist(from, to);
 					cx.notify();
 				});
 			}))
