@@ -283,6 +283,7 @@ mod tests {
 			reduced_precision: None,
 			dropped_channels: None,
 			volume_scaled: false,
+			replay_gain: false,
 			exclusive,
 			device: if exclusive {
 				DeviceCheck::Confirmed
@@ -312,6 +313,7 @@ mod tests {
 				artist: None,
 				album: None,
 				tags: vec![],
+				replay_gain: Default::default(),
 			},
 			output: OutputFormat {
 				sample_rate: 44_100,

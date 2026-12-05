@@ -10,10 +10,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use audios_core::{
-	Command, Event, ExclusiveInfo, OutputFormat, Player, PlayingIndex, RepeatMode, Scope,
-	SignalPath, TrackInfo,
+	Command, Event, ExclusiveInfo, OutputFormat, Player, PlayingIndex, RepeatMode, ReplayGainMode,
+	ReplayGainSettings, Scope, SignalPath, TrackInfo,
 };
-use audios_library::settings::Repeat;
+use audios_library::settings::{Repeat, ReplayGain};
 use audios_library::{Index, Playlist, ScanProgress, ScanStats, Session, Settings, Track};
 
 /// The track the engine is playing.
@@ -474,6 +474,11 @@ impl AppState {
 
 	pub fn set_shuffle(&mut self, on: bool) {
 		self.settings.shuffle = on;
+		// Automatic ReplayGain follows shuffle: tell the engine before the early return below,
+		// so it is up to date even when nothing is playing.
+		if self.settings.replay_gain == ReplayGain::Automatic {
+			self.send(Command::SetReplayGain(engine_replay_gain(&self.settings)));
+		}
 		// Re-order the rest of the queue around the playing track, without interrupting it.
 		let (Some(playlist), Some(row)) = (self.playing_playlist, self.current_row()) else {
 			return;
@@ -494,6 +499,30 @@ impl AppState {
 	pub fn set_repeat(&mut self, repeat: Repeat) {
 		self.settings.repeat = repeat;
 		self.send(Command::SetRepeat(engine_repeat(repeat)));
+	}
+
+	/// Choose which ReplayGain value to apply (or turn it off) and tell the engine.
+	pub fn set_replay_gain(&mut self, mode: ReplayGain) {
+		self.settings.replay_gain = mode;
+		self.send(Command::SetReplayGain(engine_replay_gain(&self.settings)));
+	}
+
+	/// Turn ReplayGain's clipping prevention on or off and tell the engine.
+	pub fn set_replay_gain_prevent_clipping(&mut self, on: bool) {
+		self.settings.replay_gain_prevent_clipping = on;
+		self.send(Command::SetReplayGain(engine_replay_gain(&self.settings)));
+	}
+
+	/// Set ReplayGain's pre-amp (dB added to every file) and tell the engine.
+	pub fn set_replay_gain_preamp(&mut self, db: f32) {
+		self.settings.replay_gain_preamp_db = db;
+		self.send(Command::SetReplayGain(engine_replay_gain(&self.settings)));
+	}
+
+	/// Set the gain (dB) for files without ReplayGain tags and tell the engine.
+	pub fn set_replay_gain_untagged(&mut self, db: f32) {
+		self.settings.replay_gain_untagged_db = db;
+		self.send(Command::SetReplayGain(engine_replay_gain(&self.settings)));
 	}
 
 	/// The playlist row of the playing track (in the playing playlist).
@@ -1024,6 +1053,26 @@ fn engine_repeat(repeat: Repeat) -> RepeatMode {
 	}
 }
 
+/// The engine's form of the saved ReplayGain settings.
+///
+/// The engine only knows Track and Album, so Automatic is decided here, where shuffle is
+/// known: album gain for in-order listening, track gain while shuffling. Call this again
+/// whenever shuffle changes.
+pub fn engine_replay_gain(settings: &Settings) -> ReplayGainSettings {
+	ReplayGainSettings {
+		mode: match settings.replay_gain {
+			ReplayGain::Off => ReplayGainMode::Off,
+			ReplayGain::Track => ReplayGainMode::Track,
+			ReplayGain::Album => ReplayGainMode::Album,
+			ReplayGain::Automatic if settings.shuffle => ReplayGainMode::Track,
+			ReplayGain::Automatic => ReplayGainMode::Album,
+		},
+		prevent_clipping: settings.replay_gain_prevent_clipping,
+		preamp_db: settings.replay_gain_preamp_db,
+		untagged_db: settings.replay_gain_untagged_db,
+	}
+}
+
 /// Clamp `volume` to `0.0..=1.0` and round it to the nearest 1%.
 ///
 /// Adding and subtracting 0.05 steps in floating point can land on `0.99999994` instead of
@@ -1035,6 +1084,35 @@ fn snap_volume(volume: f32) -> f32 {
 #[cfg(test)]
 mod tests {
 	use super::*;
+
+	#[test]
+	fn automatic_replay_gain_follows_shuffle() {
+		let mut settings = Settings {
+			replay_gain: ReplayGain::Automatic,
+			shuffle: false,
+			..Default::default()
+		};
+		assert_eq!(engine_replay_gain(&settings).mode, ReplayGainMode::Album);
+		settings.shuffle = true;
+		assert_eq!(engine_replay_gain(&settings).mode, ReplayGainMode::Track);
+	}
+
+	#[test]
+	fn fixed_replay_gain_modes_ignore_shuffle() {
+		for shuffle in [false, true] {
+			let mode = |replay_gain| {
+				let settings = Settings {
+					replay_gain,
+					shuffle,
+					..Default::default()
+				};
+				engine_replay_gain(&settings).mode
+			};
+			assert_eq!(mode(ReplayGain::Off), ReplayGainMode::Off);
+			assert_eq!(mode(ReplayGain::Track), ReplayGainMode::Track);
+			assert_eq!(mode(ReplayGain::Album), ReplayGainMode::Album);
+		}
+	}
 
 	#[test]
 	fn volume_steps_return_to_exactly_full() {
@@ -1070,6 +1148,7 @@ mod tests {
 			artist: Some("Alanis Morissette".into()),
 			album: None,
 			tags: vec![],
+			replay_gain: Default::default(),
 		}
 	}
 

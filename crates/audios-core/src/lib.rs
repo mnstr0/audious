@@ -11,6 +11,7 @@ pub mod exclusive;
 pub mod format;
 pub mod netfs;
 pub mod output;
+pub mod replay_gain;
 pub mod resample;
 pub mod scope;
 pub mod signal;
@@ -20,5 +21,6 @@ pub use engine::{Command, Event, ExclusiveInfo, Player, PlayerConfig, PlayingInd
 pub use error::{Error, Result};
 pub use format::StreamSpec;
 pub use output::{DeviceCheck, OutputFormat};
+pub use replay_gain::{ReplayGainMode, ReplayGainSettings, ReplayGainTags};
 pub use scope::Scope;
 pub use signal::SignalPath;

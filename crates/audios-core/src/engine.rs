@@ -18,6 +18,7 @@ use crate::decode::{Decoder, TrackInfo};
 use crate::error::{Error, Result};
 use crate::format::{StreamSpec, remap_channels};
 use crate::output::{self, DeviceCheck, Output, OutputFormat, Shared};
+use crate::replay_gain::ReplayGainSettings;
 use crate::resample::Resampler;
 use crate::scope::Scope;
 use crate::signal::SignalPath;
@@ -55,6 +56,9 @@ pub enum Command {
 	/// What happens when a track ends: stop at the end of the queue, wrap around, or repeat
 	/// the track. Both repeats are gapless.
 	SetRepeat(RepeatMode),
+	/// Change how ReplayGain is applied. Takes effect from the next decoded audio, so the
+	/// change is heard after the half second or so already buffered has played.
+	SetReplayGain(ReplayGainSettings),
 }
 
 /// Repeat behavior (see [`Command::SetRepeat`]).
@@ -89,7 +93,8 @@ pub enum Event {
 		/// What happens to this track's samples on the way to the device.
 		path: SignalPath,
 	},
-	/// The signal path of the playing track changed (volume moved to or away from 100%).
+	/// The signal path of the playing track changed (volume moved to or away from 100%, or
+	/// ReplayGain was turned on or off).
 	PathChanged(SignalPath),
 	Position {
 		position: Duration,
@@ -125,6 +130,8 @@ pub struct PlayerConfig {
 	pub exclusive: Option<String>,
 	/// How often [`Event::Position`] is sent while playing.
 	pub position_interval: Duration,
+	/// ReplayGain settings to start with (see [`Command::SetReplayGain`]).
+	pub replay_gain: ReplayGainSettings,
 }
 
 impl Default for PlayerConfig {
@@ -135,6 +142,7 @@ impl Default for PlayerConfig {
 			buffer_ms: 500,
 			exclusive: None,
 			position_interval: Duration::from_millis(100),
+			replay_gain: ReplayGainSettings::default(),
 		}
 	}
 }
@@ -513,6 +521,16 @@ impl Engine {
 					self.emit(Event::PathChanged(path));
 				}
 			}
+			Command::SetReplayGain(settings) => {
+				let before = self.audible_path();
+				self.config.replay_gain = settings;
+				let after = self.audible_path();
+				if after != before
+					&& let Some(path) = after
+				{
+					self.emit(Event::PathChanged(path));
+				}
+			}
 			Command::SetRepeat(mode) => {
 				if mode == self.repeat {
 					return;
@@ -602,13 +620,25 @@ impl Engine {
 	/// What the open output does to `info`'s samples right now. `None` if no output is open.
 	fn signal_path(&self, info: &TrackInfo) -> Option<SignalPath> {
 		let sink = self.sink.as_ref()?;
-		Some(SignalPath::new(
+		let mut path = SignalPath::new(
 			&info.spec,
 			info.lossless,
 			&sink.output.format,
 			self.shared.volume(),
 			self.config.exclusive.is_some(),
-		))
+		);
+		path.replay_gain = self.replay_gain_factor(info) != 1.0;
+		Some(path)
+	}
+
+	/// The signal path of the track being heard, if any.
+	fn audible_path(&self) -> Option<SignalPath> {
+		self.signal_path(&self.audible.as_ref()?.info)
+	}
+
+	/// What ReplayGain multiplies `info`'s samples by (`1.0` = unchanged).
+	fn replay_gain_factor(&self, info: &TrackInfo) -> f32 {
+		info.replay_gain.factor(self.config.replay_gain)
 	}
 
 	fn position(&self) -> Option<Duration> {
@@ -1100,10 +1130,14 @@ impl Engine {
 				return;
 			};
 			let src_ch = d.dec.info().spec.channels as usize;
+			// Worked out per track, before resampling, so at a gapless join each track gets
+			// its own gain from its first sample.
+			let gain = d.dec.info().replay_gain.factor(self.config.replay_gain);
 			match d.dec.next_chunk() {
 				Ok(Some(chunk)) => {
 					self.stage.clear();
 					remap_channels(chunk.samples, src_ch, ch, &mut self.stage);
+					apply_gain(&mut self.stage, gain);
 					let res = match sink.resampler.as_mut() {
 						Some(r) => r.process(&self.stage, &mut self.pending),
 						None => {
@@ -1237,6 +1271,17 @@ fn log_slow_flush(waited: Duration, confirmed: bool) {
 	}
 }
 
+/// Multiply every sample by `gain`. A gain of exactly 1.0 leaves the samples untouched, so
+/// bit-perfect playback is kept when ReplayGain is off or a file has no ReplayGain tags.
+fn apply_gain(samples: &mut [f32], gain: f32) {
+	if gain == 1.0 {
+		return;
+	}
+	for s in samples {
+		*s *= gain;
+	}
+}
+
 /// Open `path`, seeking to `start`. Returns the decoder and the position it starts at.
 fn open_at(path: &std::path::Path, start: Option<Duration>) -> Result<(Decoder, Duration)> {
 	let mut dec = Decoder::open(path)?;
@@ -1280,6 +1325,15 @@ mod tests {
 				other => format!("{other:?}"),
 			})
 			.collect()
+	}
+
+	#[test]
+	fn gain_scales_samples_and_unity_leaves_them_alone() {
+		let mut samples = [0.5, -0.25, 1.0];
+		apply_gain(&mut samples, 1.0);
+		assert_eq!(samples, [0.5, -0.25, 1.0]);
+		apply_gain(&mut samples, 0.5);
+		assert_eq!(samples, [0.25, -0.125, 0.5]);
 	}
 
 	#[test]

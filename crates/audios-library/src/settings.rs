@@ -24,6 +24,14 @@ pub struct Settings {
 	pub exclusive: bool,
 	pub shuffle: bool,
 	pub repeat: Repeat,
+	/// Which ReplayGain value evens out loudness between tracks, if any.
+	pub replay_gain: ReplayGain,
+	/// With ReplayGain on, lower the gain when it would make a track clip.
+	pub replay_gain_prevent_clipping: bool,
+	/// With ReplayGain on, extra gain in dB added to every file.
+	pub replay_gain_preamp_db: f32,
+	/// With ReplayGain on, gain in dB for files without ReplayGain tags.
+	pub replay_gain_untagged_db: f32,
 	pub left_dock: Dock,
 	pub right_dock: Dock,
 	/// Whether the visualizer band under the toolbar is shown.
@@ -57,6 +65,31 @@ pub enum Repeat {
 	Off,
 	All,
 	One,
+}
+
+/// ReplayGain mode, saved as `"off"`, `"track"`, `"album"` or `"automatic"`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ReplayGain {
+	#[default]
+	Off,
+	/// Each track's own gain: every song plays at about the same loudness.
+	Track,
+	/// The album's gain: albums match each other, songs within one keep their differences.
+	Album,
+	/// Album gain normally, track gain while shuffling (when songs from different albums
+	/// play next to each other). Same idea as Audacious's "Based on shuffle".
+	Automatic,
+}
+
+impl ReplayGain {
+	/// Every mode, in the order they are listed in the settings dropdown.
+	pub const ALL: [ReplayGain; 4] = [
+		ReplayGain::Off,
+		ReplayGain::Track,
+		ReplayGain::Album,
+		ReplayGain::Automatic,
+	];
 }
 
 /// A visualizer the band can draw, saved as e.g. `"blur-scope"`.
@@ -121,6 +154,10 @@ impl Default for Settings {
 			exclusive: false,
 			shuffle: false,
 			repeat: Repeat::Off,
+			replay_gain: ReplayGain::Off,
+			replay_gain_prevent_clipping: true,
+			replay_gain_preamp_db: 0.0,
+			replay_gain_untagged_db: 0.0,
 			left_dock: Dock {
 				visible: true,
 				width: 260.0,
@@ -215,6 +252,10 @@ mod tests {
 			theme: Some("Dracula".into()),
 			exclusive_card: Some("USB".into()),
 			repeat: Repeat::All,
+			replay_gain: ReplayGain::Album,
+			replay_gain_prevent_clipping: false,
+			replay_gain_preamp_db: 4.5,
+			replay_gain_untagged_db: -8.0,
 			visualizer_preset: VisualizerPreset::AlbumArt,
 			resume: Some(Resume {
 				playlist: 1,
@@ -239,6 +280,20 @@ mod tests {
 			"blur scope unless another preset was chosen"
 		);
 		assert!(!s.now_playing_at_bottom, "now playing starts at the top");
+		assert_eq!(
+			s.replay_gain,
+			ReplayGain::Off,
+			"ReplayGain is off until turned on"
+		);
+		assert!(
+			s.replay_gain_prevent_clipping,
+			"clipping prevention is on by default"
+		);
+		assert_eq!(s.replay_gain_preamp_db, 0.0, "no pre-amp by default");
+		assert_eq!(
+			s.replay_gain_untagged_db, 0.0,
+			"no untagged gain by default"
+		);
 		assert_eq!(
 			s.now_playing_strip_height, None,
 			"never resized: default height"

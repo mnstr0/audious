@@ -15,6 +15,7 @@ use symphonia::core::units::{Time, TimeBase, Timestamp};
 use crate::codecs;
 use crate::error::{Error, Result};
 use crate::format::StreamSpec;
+use crate::replay_gain::{self, ReplayGainTags};
 
 /// Static description of a track.
 #[derive(Debug, Clone)]
@@ -38,6 +39,8 @@ pub struct TrackInfo {
 	pub album: Option<String>,
 	/// All tags as raw key/value pairs.
 	pub tags: Vec<(String, String)>,
+	/// ReplayGain values from the tags (all `None` if the file has none).
+	pub replay_gain: ReplayGainTags,
 }
 
 impl TrackInfo {
@@ -136,7 +139,7 @@ impl Decoder {
 		let container = format_info.long_name.to_string();
 		let codec = decoder.codec_info().long_name.to_string();
 
-		let (title, artist, album, tags) = read_tags(reader.as_mut());
+		let (title, artist, album, tags, replay_gain) = read_tags(reader.as_mut());
 
 		let mut this = Decoder {
 			reader,
@@ -164,6 +167,7 @@ impl Decoder {
 				artist,
 				album,
 				tags,
+				replay_gain,
 			},
 			buf: Vec::new(),
 			buf_pos: None,
@@ -367,14 +371,16 @@ type Tags = (
 	Option<String>,
 	Option<String>,
 	Vec<(String, String)>,
+	ReplayGainTags,
 );
 
 fn read_tags(reader: &mut dyn FormatReader) -> Tags {
 	let (mut title, mut artist, mut album) = (None, None, None);
 	let mut tags = Vec::new();
+	let mut gain = ReplayGainTags::default();
 	let mut metadata = reader.metadata();
 	let Some(rev) = metadata.skip_to_latest() else {
-		return (title, artist, album, tags);
+		return (title, artist, album, tags, gain);
 	};
 	let per_track = rev.per_track.iter().flat_map(|t| t.metadata.tags.iter());
 	for tag in rev.media.tags.iter().chain(per_track) {
@@ -382,11 +388,23 @@ fn read_tags(reader: &mut dyn FormatReader) -> Tags {
 			Some(StandardTag::TrackTitle(v)) => title = Some(v.to_string()),
 			Some(StandardTag::Artist(v)) => artist = Some(v.to_string()),
 			Some(StandardTag::Album(v)) => album = Some(v.to_string()),
+			Some(StandardTag::ReplayGainTrackGain(v)) => {
+				gain.track_gain = replay_gain::parse_gain(v)
+			}
+			Some(StandardTag::ReplayGainTrackPeak(v)) => {
+				gain.track_peak = replay_gain::parse_peak(v)
+			}
+			Some(StandardTag::ReplayGainAlbumGain(v)) => {
+				gain.album_gain = replay_gain::parse_gain(v)
+			}
+			Some(StandardTag::ReplayGainAlbumPeak(v)) => {
+				gain.album_peak = replay_gain::parse_peak(v)
+			}
 			_ => {}
 		}
 		tags.push((tag.raw.key.clone(), tag.raw.value.to_string()));
 	}
-	(title, artist, album, tags)
+	(title, artist, album, tags, gain)
 }
 
 /// A file operation (opening it, or reading its next packet) slower than this is logged. The

@@ -25,6 +25,9 @@ pub struct SignalPath {
 	pub dropped_channels: Option<(u16, u16)>,
 	/// Volume is below 100%, so every sample is multiplied.
 	pub volume_scaled: bool,
+	/// ReplayGain is changing this track's loudness, so every sample is multiplied. `new` sets
+	/// it to `false`; the engine fills it in, since only it knows the ReplayGain settings.
+	pub replay_gain: bool,
 	/// Playing straight to the sound card, with no sound server in between.
 	pub exclusive: bool,
 	/// Whether the kernel confirmed the sound card's settings (exclusive mode only).
@@ -58,6 +61,7 @@ impl SignalPath {
 			dropped_channels: (output.channels < source.channels)
 				.then_some((source.channels, output.channels)),
 			volume_scaled: volume != 1.0,
+			replay_gain: false,
 			exclusive,
 			device: output.check,
 		}
@@ -71,6 +75,7 @@ impl SignalPath {
 			&& self.reduced_precision.is_none()
 			&& self.dropped_channels.is_none()
 			&& !self.volume_scaled
+			&& !self.replay_gain
 			&& self.device != DeviceCheck::Mismatch
 	}
 
@@ -97,6 +102,8 @@ impl fmt::Display for SignalPath {
 			f.write_str("channels dropped")
 		} else if self.volume_scaled {
 			f.write_str("volume scaled")
+		} else if self.replay_gain {
+			f.write_str("ReplayGain")
 		} else if self.lossy_source {
 			f.write_str("lossy source")
 		} else if self.exclusive {
@@ -197,6 +204,16 @@ mod tests {
 		assert!(path.is_unaltered());
 		assert!(!path.is_bit_perfect());
 		assert_eq!(path.to_string(), "lossless to PipeWire");
+	}
+
+	#[test]
+	fn replay_gain_is_not_bit_perfect() {
+		let out = output(44_100, 2, SampleFormat::I32);
+		let mut path = SignalPath::new(&source(44_100, 2, Some(16)), true, &out, 1.0, true);
+		path.replay_gain = true;
+		assert!(!path.is_unaltered());
+		assert!(!path.is_bit_perfect());
+		assert_eq!(path.to_string(), "ReplayGain");
 	}
 
 	#[test]

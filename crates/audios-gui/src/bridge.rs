@@ -15,7 +15,7 @@ use futures::StreamExt;
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 use gpui::{App, Entity};
 
-use crate::state::AppState;
+use crate::state::{AppState, engine_replay_gain};
 
 /// Run `produce` on a new thread, handing it a sender; returns the receiving end.
 fn forward<T: Send + 'static>(
@@ -45,6 +45,7 @@ pub fn start_player(state: &Entity<AppState>, cx: &mut App) {
 			.then(|| settings.exclusive_card.clone())
 			.flatten(),
 		volume: settings.volume,
+		replay_gain: engine_replay_gain(&settings),
 		..Default::default()
 	};
 	let player = match Player::new(config) {

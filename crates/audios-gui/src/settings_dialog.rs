@@ -25,7 +25,7 @@ use crate::bridge;
 use crate::state::AppState;
 use crate::theme::{self, ZedSettings, ZedTheme};
 use crate::workspace::Workspace;
-use audios_library::settings::Repeat;
+use audios_library::settings::{Repeat, ReplayGain};
 
 /// Fraction of the window the popup covers, in each direction. Using the same fraction for
 /// width and height gives the popup the window's aspect ratio.
@@ -322,6 +322,19 @@ fn audio_page(ctx: &Ctx) -> SettingPage {
 		)
 		.group(
 			SettingGroup::new()
+				.title("ReplayGain")
+				.description(
+					"Evens out loudness using the ReplayGain tags in your files. Files without \
+					 these tags play unchanged. Turning it on means playback is no longer \
+					 bit-perfect.",
+				)
+				.item(replay_gain_mode_item(ctx))
+				.item(replay_gain_clipping_item(ctx))
+				.item(replay_gain_preamp_item(ctx))
+				.item(replay_gain_untagged_item(ctx)),
+		)
+		.group(
+			SettingGroup::new()
 				.title("Advanced")
 				.item(
 					SettingItem::new(
@@ -339,9 +352,121 @@ fn audio_page(ctx: &Ctx) -> SettingPage {
 					.description("Not available yet.")
 					.disabled(true),
 				)
-				.item(placeholder_switch("Soft clipping"))
-				.item(placeholder_switch("ReplayGain")),
+				.item(placeholder_switch("Soft clipping")),
 		)
+}
+
+fn replay_gain_mode_item(ctx: &Ctx) -> SettingItem {
+	let options = ReplayGain::ALL
+		.into_iter()
+		.map(|mode| (replay_gain_key(mode).into(), replay_gain_label(mode).into()))
+		.collect();
+	let (read, write) = (ctx.state.clone(), ctx.state.clone());
+	SettingItem::new(
+		"Apply gain from",
+		SettingField::dropdown(
+			options,
+			move |cx| replay_gain_key(read.read(cx).settings.replay_gain).into(),
+			move |key, cx| {
+				if let Some(mode) = replay_gain_from_key(&key) {
+					update_state(&write, cx, |s| s.set_replay_gain(mode));
+				}
+			},
+		),
+	)
+	.description(
+		"Track: every song plays at about the same loudness. Album: whole albums match, \
+		 and songs within an album keep their intended differences. Automatic: Album \
+		 normally, Track while shuffling.",
+	)
+}
+
+fn replay_gain_clipping_item(ctx: &Ctx) -> SettingItem {
+	let (read, write) = (ctx.state.clone(), ctx.state.clone());
+	SettingItem::new(
+		"Prevent clipping",
+		SettingField::switch(
+			move |cx| read.read(cx).settings.replay_gain_prevent_clipping,
+			move |on, cx| update_state(&write, cx, |s| s.set_replay_gain_prevent_clipping(on)),
+		),
+	)
+	.description("Turns the gain down when it would push a track's loudest moment into distortion.")
+}
+
+fn replay_gain_preamp_item(ctx: &Ctx) -> SettingItem {
+	let (read, write) = (ctx.state.clone(), ctx.state.clone());
+	SettingItem::new(
+		"Pre-amp (dB)",
+		SettingField::number_input(
+			DB_FIELD,
+			move |cx| snap_db(read.read(cx).settings.replay_gain_preamp_db),
+			move |db, cx| update_state(&write, cx, |s| s.set_replay_gain_preamp(db as f32)),
+		),
+	)
+	.description(
+		"Added to every file. ReplayGain plays most modern music quieter than it was mastered; \
+		 a few dB here brings everything back up evenly.",
+	)
+}
+
+fn replay_gain_untagged_item(ctx: &Ctx) -> SettingItem {
+	let (read, write) = (ctx.state.clone(), ctx.state.clone());
+	SettingItem::new(
+		"Untagged files (dB)",
+		SettingField::number_input(
+			DB_FIELD,
+			move |cx| snap_db(read.read(cx).settings.replay_gain_untagged_db),
+			move |db, cx| update_state(&write, cx, |s| s.set_replay_gain_untagged(db as f32)),
+		),
+	)
+	.description(
+		"Used instead of a tag for files that have no ReplayGain tags. Around -8 dB makes \
+		 them sit alongside tagged files.",
+	)
+}
+
+/// Limits and step for the ReplayGain dB fields, matching the engine's allowed range.
+const DB_FIELD: NumberFieldOptions = NumberFieldOptions {
+	min: -(audios_core::ReplayGainSettings::MAX_ADJUST_DB as f64),
+	max: audios_core::ReplayGainSettings::MAX_ADJUST_DB as f64,
+	step: 0.5,
+};
+
+/// Round a dB value to the field's 0.5 dB steps and keep it in range. A value typed into the
+/// settings file as e.g. `0.3` would otherwise show as `0.30000001192092896` (an `f32`
+/// rounding artefact) and never line up with the steps.
+fn snap_db(db: f32) -> f64 {
+	let db = f64::from(db);
+	if !db.is_finite() {
+		return 0.0;
+	}
+	((db * 2.0).round() / 2.0).clamp(DB_FIELD.min, DB_FIELD.max)
+}
+
+/// The short id the ReplayGain dropdown stores for each mode.
+fn replay_gain_key(mode: ReplayGain) -> &'static str {
+	match mode {
+		ReplayGain::Off => "off",
+		ReplayGain::Track => "track",
+		ReplayGain::Album => "album",
+		ReplayGain::Automatic => "automatic",
+	}
+}
+
+/// The opposite of [`replay_gain_key`]. `None` for an unknown id.
+fn replay_gain_from_key(key: &str) -> Option<ReplayGain> {
+	ReplayGain::ALL
+		.into_iter()
+		.find(|&mode| replay_gain_key(mode) == key)
+}
+
+fn replay_gain_label(mode: ReplayGain) -> &'static str {
+	match mode {
+		ReplayGain::Off => "Off",
+		ReplayGain::Track => "Track",
+		ReplayGain::Album => "Album",
+		ReplayGain::Automatic => "Automatic",
+	}
 }
 
 /// Value the "System default" device entry uses in the dropdown.
@@ -702,5 +827,23 @@ mod tests {
 			assert_eq!(repeat_from_key(repeat_key(r)), Some(r));
 		}
 		assert_eq!(repeat_from_key("sometimes"), None);
+	}
+
+	#[test]
+	fn db_values_snap_to_half_steps_within_range() {
+		assert_eq!(snap_db(0.3), 0.5);
+		assert_eq!(snap_db(-7.8), -8.0);
+		assert_eq!(snap_db(4.5), 4.5);
+		assert_eq!(snap_db(99.0), 15.0);
+		assert_eq!(snap_db(-99.0), -15.0);
+		assert_eq!(snap_db(f32::NAN), 0.0);
+	}
+
+	#[test]
+	fn replay_gain_keys_round_trip() {
+		for mode in ReplayGain::ALL {
+			assert_eq!(replay_gain_from_key(replay_gain_key(mode)), Some(mode));
+		}
+		assert_eq!(replay_gain_from_key("loud"), None);
 	}
 }
