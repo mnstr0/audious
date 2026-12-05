@@ -19,9 +19,9 @@ use crate::ui::{ActiveTheme, Overlay, Theme, TitleBar, Tooltip, WindowExt, h_fle
 use gpui::{
 	Animation, AnimationExt, AnyElement, AnyView, App, AppContext, Context, CursorStyle,
 	DismissEvent, DragMoveEvent, EmptyView, Entity, ExternalPaths, FocusHandle, Focusable,
-	FontWeight, InteractiveElement, IntoElement, ParentElement, PathPromptOptions, Render,
-	SharedString, StatefulInteractiveElement, StyleRefinement, Styled, Window, div, ease_in_out,
-	prelude::FluentBuilder, px, transparent_black,
+	FontWeight, InteractiveElement, IntoElement, MouseButton, NavigationDirection, ParentElement,
+	PathPromptOptions, Render, SharedString, StatefulInteractiveElement, StyleRefinement, Styled,
+	Window, div, ease_in_out, prelude::FluentBuilder, px, transparent_black,
 };
 
 use crate::about_dialog;
@@ -1322,6 +1322,25 @@ impl Render for Workspace {
 			.on_action(
 				cx.listener(|this, _: &PreviousTrack, _, cx| {
 					this.update_state(cx, |s| s.previous())
+				}),
+			)
+			// Mouse thumb buttons: back = previous track, forward = next track.
+			// Only while this window is the active one, so hovering the player
+			// while another app has focus doesn't skip tracks.
+			.on_mouse_down(
+				MouseButton::Navigate(NavigationDirection::Back),
+				cx.listener(|this, _, window, cx| {
+					if window.is_window_active() {
+						this.update_state(cx, |s| s.previous())
+					}
+				}),
+			)
+			.on_mouse_down(
+				MouseButton::Navigate(NavigationDirection::Forward),
+				cx.listener(|this, _, window, cx| {
+					if window.is_window_active() {
+						this.update_state(cx, |s| s.next())
+					}
 				}),
 			)
 			.on_action(cx.listener(|this, _: &SeekForward, _, cx| this.seek_by(true, cx)))
