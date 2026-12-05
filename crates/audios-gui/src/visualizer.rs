@@ -33,16 +33,16 @@ const SAMPLES: usize = 512;
 /// A new waveform is taken on every display frame, and older ones are dropped after this long.
 /// Counting in time rather than frames keeps the trail the same length on a 60 Hz and a 144 Hz
 /// monitor.
-const TRAIL_TIME: Duration = Duration::from_millis(200);
+const TRAIL_TIME: Duration = Duration::from_millis(450);
 /// Most waveforms ever kept, so a very fast monitor can't pile up hundreds of lines.
-const MAX_TRAIL: usize = 40;
+const MAX_TRAIL: usize = 80;
 /// The fading below is described per "step" of this length (about one 60 Hz frame).
 const AGE_STEP: Duration = Duration::from_millis(16);
 /// Line width of the newest waveform, and how much wider it gets per step it ages (pixels).
 const STROKE: f32 = 1.5;
-const STROKE_GROWTH: f32 = 0.6;
+const STROKE_GROWTH: f32 = 0.3;
 /// How much of its brightness a waveform keeps per step it ages.
-const FADE: f32 = 0.7;
+const FADE: f32 = 0.85;
 /// Gap kept between the loudest peaks and the band's top and bottom edges (pixels).
 const MARGIN: f32 = 2.0;
 
