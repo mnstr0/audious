@@ -27,6 +27,7 @@ use gpui::{
 use crate::about_dialog;
 use crate::actions::*;
 use crate::bridge;
+use crate::equalizer_dialog;
 use crate::format;
 use crate::keybinds_dialog;
 use crate::layout::{self, LayoutClass};
@@ -1427,6 +1428,9 @@ impl Render for Workspace {
 				let workspace = cx.entity().downgrade();
 				let page = Some(settings_dialog::EFFECTS_PAGE);
 				settings_dialog::open(this.state.clone(), workspace, page, window, cx)
+			}))
+			.on_action(cx.listener(|this, _: &OpenEqualizer, window, cx| {
+				equalizer_dialog::open(this.state.clone(), window, cx)
 			}))
 			.on_action(
 				cx.listener(|_, _: &OpenKeybinds, window, cx| keybinds_dialog::open(window, cx)),

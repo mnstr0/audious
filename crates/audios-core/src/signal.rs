@@ -28,6 +28,9 @@ pub struct SignalPath {
 	/// ReplayGain is changing this track's loudness, so every sample is multiplied. `new` sets
 	/// it to `false`; the engine fills it in, since only it knows the ReplayGain settings.
 	pub replay_gain: bool,
+	/// The equalizer is changing the sound, so every sample is filtered. `new` sets it to
+	/// `false`; the engine fills it in, since only it knows the equalizer settings.
+	pub equalizer: bool,
 	/// The previous track is being mixed in during a crossfade. `new` sets it to `false`; the
 	/// engine sets it for as long as the fade is heard.
 	pub crossfade: bool,
@@ -65,6 +68,7 @@ impl SignalPath {
 				.then_some((source.channels, output.channels)),
 			volume_scaled: volume != 1.0,
 			replay_gain: false,
+			equalizer: false,
 			crossfade: false,
 			exclusive,
 			device: output.check,
@@ -80,6 +84,7 @@ impl SignalPath {
 			&& self.dropped_channels.is_none()
 			&& !self.volume_scaled
 			&& !self.replay_gain
+			&& !self.equalizer
 			&& !self.crossfade
 			&& self.device != DeviceCheck::Mismatch
 	}
@@ -108,6 +113,8 @@ impl fmt::Display for SignalPath {
 			f.write_str("reduced precision")
 		} else if self.dropped_channels.is_some() {
 			f.write_str("channels dropped")
+		} else if self.equalizer {
+			f.write_str("equalizer")
 		} else if self.volume_scaled {
 			f.write_str("volume scaled")
 		} else if self.replay_gain {
@@ -222,6 +229,17 @@ mod tests {
 		assert!(!path.is_unaltered());
 		assert!(!path.is_bit_perfect());
 		assert_eq!(path.to_string(), "ReplayGain");
+	}
+
+	#[test]
+	fn equalizer_is_not_bit_perfect() {
+		let out = output(44_100, 2, SampleFormat::I32);
+		let mut path = SignalPath::new(&source(44_100, 2, Some(16)), true, &out, 0.5, true);
+		path.equalizer = true;
+		assert!(!path.is_unaltered());
+		assert!(!path.is_bit_perfect());
+		// Changing the sound matters more than a volume change, so it is named first.
+		assert_eq!(path.to_string(), "equalizer");
 	}
 
 	#[test]

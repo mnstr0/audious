@@ -38,6 +38,14 @@ pub struct Settings {
 	pub crossfade: bool,
 	/// Crossfade length in seconds.
 	pub crossfade_seconds: u32,
+	/// Whether the equalizer is on.
+	pub equalizer: bool,
+	/// Equalizer preamp in dB.
+	pub equalizer_preamp_db: f32,
+	/// Equalizer band gains in dB, lowest band first. Kept as a list rather than a fixed-size
+	/// array so a file with the wrong number of values still loads: missing bands are 0 dB and
+	/// extra ones are ignored.
+	pub equalizer_gains_db: Vec<f32>,
 	pub left_dock: Dock,
 	pub right_dock: Dock,
 	/// Whether the visualizer band under the toolbar is shown.
@@ -167,6 +175,9 @@ impl Default for Settings {
 			skip_silence: false,
 			crossfade: false,
 			crossfade_seconds: 5,
+			equalizer: false,
+			equalizer_preamp_db: 0.0,
+			equalizer_gains_db: Vec::new(),
 			left_dock: Dock {
 				visible: true,
 				width: 260.0,
@@ -268,6 +279,9 @@ mod tests {
 			skip_silence: true,
 			crossfade: true,
 			crossfade_seconds: 8,
+			equalizer: true,
+			equalizer_preamp_db: -3.0,
+			equalizer_gains_db: vec![6.0, 5.0, 4.0, 2.0, 0.0, 0.0, 0.0, 0.0, 0.0, -1.5],
 			visualizer_preset: VisualizerPreset::AlbumArt,
 			resume: Some(Resume {
 				playlist: 1,
@@ -309,6 +323,9 @@ mod tests {
 		assert!(!s.skip_silence, "skip silence is off until turned on");
 		assert!(!s.crossfade, "crossfade is off until turned on");
 		assert_eq!(s.crossfade_seconds, 5, "5 s crossfade by default");
+		assert!(!s.equalizer, "equalizer is off until turned on");
+		assert_eq!(s.equalizer_preamp_db, 0.0, "no equalizer preamp by default");
+		assert!(s.equalizer_gains_db.is_empty(), "flat equalizer by default");
 		assert_eq!(
 			s.now_playing_strip_height, None,
 			"never resized: default height"

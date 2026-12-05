@@ -364,6 +364,7 @@ mod tests {
 			dropped_channels: None,
 			volume_scaled: false,
 			replay_gain: false,
+			equalizer: false,
 			crossfade: false,
 			exclusive,
 			device: if exclusive {

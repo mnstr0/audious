@@ -1,4 +1,5 @@
-//! A horizontal slider, used for volume and the seek bar.
+//! A slider, used for volume, the seek bar and the equalizer bands. Horizontal by default;
+//! [`SliderState::vertical`] stands it upright, with the lowest value at the bottom.
 //!
 //! It has two parts:
 //! - [`SliderState`] lives in its own entity and remembers the value, its range and whether
@@ -14,12 +15,13 @@
 //! ```
 
 use gpui::{
-	App, Bounds, Context, DispatchPhase, Entity, EventEmitter, InteractiveElement, IntoElement,
-	MouseButton, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, RenderOnce, ScrollDelta,
-	Styled, Window, canvas, div, prelude::FluentBuilder, px, relative,
+	AnyElement, App, Bounds, Context, DispatchPhase, Entity, EventEmitter, Hsla,
+	InteractiveElement, IntoElement, MouseButton, MouseMoveEvent, MouseUpEvent, ParentElement,
+	Pixels, Point, RenderOnce, ScrollDelta, Styled, Window, canvas, div, prelude::FluentBuilder,
+	px, relative,
 };
 
-use super::{ActiveTheme, h_flex};
+use super::{ActiveTheme, h_flex, v_flex};
 
 /// What a slider reports to whoever subscribes to its state.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -45,6 +47,8 @@ pub struct SliderState {
 	wheel_step: f32,
 	/// Scrolling not yet turned into a whole notch (touchpads scroll in small pieces).
 	wheel_rest: f32,
+	/// Upright, with `min` at the bottom, instead of left to right.
+	vertical: bool,
 }
 
 impl Default for SliderState {
@@ -65,7 +69,15 @@ impl SliderState {
 			bounds: Bounds::default(),
 			wheel_step: 0.0,
 			wheel_rest: 0.0,
+			vertical: false,
 		}
+	}
+
+	/// Stand the slider upright: `min` at the bottom, `max` at the top. It fills the height it
+	/// is given.
+	pub fn vertical(mut self) -> Self {
+		self.vertical = true;
+		self
 	}
 
 	/// The lowest value (slider at the far left).
@@ -117,11 +129,21 @@ impl SliderState {
 		}
 	}
 
-	/// Set the value from the mouse's x position, and report it if it changed.
-	fn drag_to(&mut self, x: Pixels, cx: &mut Context<Self>) {
-		let left = f32::from(self.bounds.origin.x);
-		let width = f32::from(self.bounds.size.width);
-		let value = value_at(f32::from(x), left, width, self.min, self.max, self.step);
+	/// How far `position` is along the slider from its low end (left, or bottom when
+	/// vertical), and the slider's length, both in pixels.
+	fn along(&self, position: Point<Pixels>) -> (f32, f32) {
+		let b = self.bounds;
+		if self.vertical {
+			(f32::from(b.bottom() - position.y), f32::from(b.size.height))
+		} else {
+			(f32::from(position.x - b.origin.x), f32::from(b.size.width))
+		}
+	}
+
+	/// Set the value from the mouse position, and report it if it changed.
+	fn drag_to(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
+		let (offset, length) = self.along(position);
+		let value = value_at(offset, 0.0, length, self.min, self.max, self.step);
 		if value != self.value {
 			self.value = value;
 			cx.emit(SliderEvent::Change(value));
@@ -130,20 +152,21 @@ impl SliderState {
 	}
 
 	/// The mouse button went down on the slider: jump to that spot.
-	fn press(&mut self, x: Pixels, cx: &mut Context<Self>) {
-		self.drag = Some(Drag::new(f32::from(x)));
-		self.drag_to(x, cx);
+	fn press(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
+		self.drag = Some(Drag::new(self.along(position).0));
+		self.drag_to(position, cx);
 		cx.notify();
 	}
 
 	/// The mouse moved with the button held. Follows it only once it has moved far enough to
 	/// be a drag, so a click doesn't wobble away from where it landed.
-	fn follow(&mut self, x: Pixels, cx: &mut Context<Self>) {
+	fn follow(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
+		let offset = self.along(position).0;
 		let Some(drag) = self.drag.as_mut() else {
 			return;
 		};
-		if drag.follows(f32::from(x)) {
-			self.drag_to(x, cx);
+		if drag.follows(offset) {
+			self.drag_to(position, cx);
 		}
 	}
 
@@ -185,7 +208,8 @@ impl SliderState {
 /// value by a step or two just after landing.
 const DRAG_THRESHOLD: f32 = 4.0;
 
-/// One press-and-drag on a slider.
+/// One press-and-drag on a slider. Positions are measured along the slider (see
+/// [`SliderState::along`]), so this works the same either way up.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Drag {
 	/// Where the mouse went down.
@@ -295,47 +319,22 @@ impl RenderOnce for Slider {
 		let (bar, thumb) = (theme.primary, theme.foreground);
 		let s = self.state.read(cx);
 		let filled = fraction(s.value, s.min, s.max);
-		let track = div()
-			.relative()
-			.w_full()
-			.h(px(6.))
-			.rounded_full()
-			.bg(bar.opacity(0.2))
-			// The part left of the handle.
-			.child(
-				div()
-					.absolute()
-					.left_0()
-					.top_0()
-					.h_full()
-					.w(relative(filled))
-					.rounded_full()
-					.bg(bar),
-			)
-			// The round handle: a faint ring around a solid dot, centred on the value.
-			.when(!self.disabled, |track| {
-				track.child(
-					div()
-						.absolute()
-						.top(px(-5.))
-						.left(relative(filled))
-						.ml(px(-8.))
-						.size(px(16.))
-						.p(px(1.))
-						.rounded_full()
-						.bg(bar.opacity(0.5))
-						.child(div().size_full().rounded_full().bg(thumb)),
-				)
-			});
+		let track = if s.vertical {
+			vertical_track(filled, bar, thumb, self.disabled)
+		} else {
+			horizontal_track(filled, bar, thumb, self.disabled)
+		};
+		let slider = if s.vertical {
+			v_flex().relative().h_full().w(px(24.)).items_center()
+		} else {
+			h_flex().relative().w_full().h(px(24.))
+		};
 
 		let measure = self.state.clone();
 		let follow = self.state.clone();
 		let press = self.state.clone();
 		let wheel = self.state.clone();
-		h_flex()
-			.relative()
-			.w_full()
-			.h(px(24.))
+		slider
 			.child(track)
 			// An invisible layer that records where the slider is on screen and, while
 			// dragging, follows the mouse even when it leaves the slider.
@@ -350,7 +349,7 @@ impl RenderOnce for Slider {
 			.when(!self.disabled, |slider| {
 				slider
 					.on_mouse_down(MouseButton::Left, move |event, window, cx| {
-						press.update(cx, |s, cx| s.press(event.position.x, cx));
+						press.update(cx, |s, cx| s.press(event.position, cx));
 						// The press belongs to the slider: don't let it also start a window drag or
 						// reach the panel underneath.
 						cx.stop_propagation();
@@ -367,6 +366,78 @@ impl RenderOnce for Slider {
 	}
 }
 
+/// The round handle: a faint ring around a solid dot. 16 pixels across.
+fn handle(bar: Hsla, thumb: Hsla) -> gpui::Div {
+	div()
+		.absolute()
+		.size(px(16.))
+		.p(px(1.))
+		.rounded_full()
+		.bg(bar.opacity(0.5))
+		.child(div().size_full().rounded_full().bg(thumb))
+}
+
+/// A left-to-right track, filled up to `filled` (0.0 to 1.0), with the handle on the value.
+fn horizontal_track(filled: f32, bar: Hsla, thumb: Hsla, disabled: bool) -> AnyElement {
+	div()
+		.relative()
+		.w_full()
+		.h(px(6.))
+		.rounded_full()
+		.bg(bar.opacity(0.2))
+		// The part left of the handle.
+		.child(
+			div()
+				.absolute()
+				.left_0()
+				.top_0()
+				.h_full()
+				.w(relative(filled))
+				.rounded_full()
+				.bg(bar),
+		)
+		// Centred on the value: start at the value, then move back half the handle's width.
+		.when(!disabled, |track| {
+			track.child(
+				handle(bar, thumb)
+					.top(px(-5.))
+					.left(relative(filled))
+					.ml(px(-8.)),
+			)
+		})
+		.into_any_element()
+}
+
+/// A bottom-to-top track, filled up to `filled` (0.0 to 1.0), with the handle on the value.
+fn vertical_track(filled: f32, bar: Hsla, thumb: Hsla, disabled: bool) -> AnyElement {
+	div()
+		.relative()
+		.h_full()
+		.w(px(6.))
+		.rounded_full()
+		.bg(bar.opacity(0.2))
+		// The part below the handle.
+		.child(
+			div()
+				.absolute()
+				.left_0()
+				.bottom_0()
+				.w_full()
+				.h(relative(filled))
+				.rounded_full()
+				.bg(bar),
+		)
+		.when(!disabled, |track| {
+			track.child(
+				handle(bar, thumb)
+					.left(px(-5.))
+					.bottom(relative(filled))
+					.mb(px(-8.)),
+			)
+		})
+		.into_any_element()
+}
+
 /// Listen to every mouse move and release in the window, not just those over the slider, so a
 /// drag keeps working when the mouse strays off it. They are added on every frame (GPUI clears
 /// them each frame) and do nothing unless a press started on this slider, so even a click
@@ -375,7 +446,7 @@ fn follow_mouse(state: &Entity<SliderState>, window: &mut Window) {
 	let moving = state.clone();
 	window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
 		if phase == DispatchPhase::Bubble && event.pressed_button == Some(MouseButton::Left) {
-			moving.update(cx, |s, cx| s.follow(event.position.x, cx));
+			moving.update(cx, |s, cx| s.follow(event.position, cx));
 			window.refresh();
 		}
 	});
@@ -464,6 +535,21 @@ mod tests {
 		// KDE's scroll speed at 3x turns one notch into 9 lines.
 		assert_eq!(wheel_notches(&ScrollDelta::Lines(point(0.0, -9.0))), 1.0);
 		assert_eq!(wheel_notches(&ScrollDelta::Lines(point(0.0, 9.0))), -1.0);
+	}
+
+	#[test]
+	fn a_vertical_slider_measures_from_the_bottom() {
+		use gpui::{point, size};
+		let mut slider = SliderState::new().vertical();
+		slider.bounds = Bounds::new(point(px(10.), px(100.)), size(px(24.), px(200.)));
+		// The bottom edge is the low end, the top edge the high end, whatever the x position.
+		assert_eq!(slider.along(point(px(0.), px(300.))), (0.0, 200.0));
+		assert_eq!(slider.along(point(px(99.), px(100.))), (200.0, 200.0));
+		assert_eq!(slider.along(point(px(10.), px(250.))), (50.0, 200.0));
+
+		let mut flat = SliderState::new();
+		flat.bounds = slider.bounds;
+		assert_eq!(flat.along(point(px(16.), px(0.))), (6.0, 24.0));
 	}
 
 	#[test]

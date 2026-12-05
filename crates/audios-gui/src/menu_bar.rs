@@ -260,7 +260,7 @@ fn output_menu(menu: PopupMenu, state: &Entity<AppState>, cx: &App) -> PopupMenu
 		)
 		.menu("Choose Exclusive Device…", Box::new(ChooseExclusiveCard))
 		.separator();
-	let menu = placeholder(menu, "Equalizer…");
+	let menu = menu.menu("Equalizer…", Box::new(OpenEqualizer));
 	let menu = placeholder(menu, "ReplayGain");
 	menu.menu("Effects…", Box::new(OpenEffects))
 }

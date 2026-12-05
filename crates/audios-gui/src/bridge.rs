@@ -19,7 +19,7 @@ use gpui::{App, Entity};
 
 use crate::state::{
 	AppState, ReplayGainScan, ReplayGainSummary, can_start_replaygain_scan, engine_crossfade,
-	engine_replay_gain,
+	engine_equalizer, engine_replay_gain,
 };
 
 /// Run `produce` on a new thread, handing it a sender; returns the receiving end.
@@ -53,6 +53,7 @@ pub fn start_player(state: &Entity<AppState>, cx: &mut App) {
 		replay_gain: engine_replay_gain(&settings),
 		skip_silence: settings.skip_silence,
 		crossfade: engine_crossfade(&settings),
+		equalizer: engine_equalizer(&settings),
 		..Default::default()
 	};
 	let player = match Player::new(config) {

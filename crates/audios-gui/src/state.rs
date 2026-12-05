@@ -10,9 +10,10 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
+use audios_core::equalizer::BAND_COUNT;
 use audios_core::{
-	Command, Event, ExclusiveInfo, OutputFormat, Player, PlayingIndex, RepeatMode, ReplayGainMode,
-	ReplayGainSettings, ReplayGainTags, Scope, SignalPath, TrackInfo,
+	Command, EqualizerSettings, Event, ExclusiveInfo, OutputFormat, Player, PlayingIndex,
+	RepeatMode, ReplayGainMode, ReplayGainSettings, ReplayGainTags, Scope, SignalPath, TrackInfo,
 };
 use audios_library::settings::{Repeat, ReplayGain};
 use audios_library::{Index, Playlist, ScanProgress, ScanStats, Session, Settings, Track};
@@ -632,6 +633,55 @@ impl AppState {
 		self.send(Command::SetCrossfade(engine_crossfade(&self.settings)));
 	}
 
+	/// Turn the equalizer on or off and tell the engine.
+	pub fn set_equalizer(&mut self, on: bool) {
+		self.settings.equalizer = on;
+		self.send_equalizer();
+	}
+
+	/// Set the equalizer preamp (dB) and tell the engine. Moving a slider turns the equalizer
+	/// on, so the change is heard.
+	pub fn set_equalizer_preamp(&mut self, db: f32) {
+		self.settings.equalizer_preamp_db = db;
+		self.settings.equalizer = true;
+		self.send_equalizer();
+	}
+
+	/// Set one equalizer band's gain (dB) and tell the engine. Turns the equalizer on, like
+	/// [`Self::set_equalizer_preamp`].
+	pub fn set_equalizer_band(&mut self, band: usize, db: f32) {
+		let mut gains = engine_equalizer(&self.settings).gains_db;
+		let Some(gain) = gains.get_mut(band) else {
+			return;
+		};
+		*gain = db;
+		self.settings.equalizer_gains_db = gains.to_vec();
+		self.settings.equalizer = true;
+		self.send_equalizer();
+	}
+
+	/// Set every band at once (a preset was picked) and tell the engine. Turns the equalizer
+	/// on unless the gains are all 0 dB, so "Flat" doesn't switch it on for nothing.
+	pub fn set_equalizer_gains(&mut self, gains: [f32; BAND_COUNT]) {
+		self.settings.equalizer_gains_db = gains.to_vec();
+		if gains.iter().any(|&g| g != 0.0) {
+			self.settings.equalizer = true;
+		}
+		self.send_equalizer();
+	}
+
+	/// Put the equalizer preamp and every band back to 0 dB and tell the engine. Leaves it on
+	/// or off as it was.
+	pub fn reset_equalizer(&mut self) {
+		self.settings.equalizer_preamp_db = 0.0;
+		self.settings.equalizer_gains_db = vec![0.0; BAND_COUNT];
+		self.send_equalizer();
+	}
+
+	fn send_equalizer(&mut self) {
+		self.send(Command::SetEqualizer(engine_equalizer(&self.settings)));
+	}
+
 	/// The playlist row of the playing track (in the playing playlist).
 	fn current_row(&self) -> Option<usize> {
 		self.queue.get(self.now.as_ref()?.index).copied()
@@ -1187,6 +1237,20 @@ pub fn engine_crossfade(settings: &Settings) -> Option<Duration> {
 		.then(|| Duration::from_secs(u64::from(settings.crossfade_seconds)))
 }
 
+/// The engine's form of the saved equalizer settings. Bands missing from the saved list are
+/// 0 dB; extra ones are ignored.
+pub fn engine_equalizer(settings: &Settings) -> EqualizerSettings {
+	let mut gains_db = [0.0; BAND_COUNT];
+	for (gain, &saved) in gains_db.iter_mut().zip(&settings.equalizer_gains_db) {
+		*gain = saved;
+	}
+	EqualizerSettings {
+		enabled: settings.equalizer,
+		preamp_db: settings.equalizer_preamp_db,
+		gains_db,
+	}
+}
+
 /// Clamp `volume` to `0.0..=1.0` and round it to the nearest 1%.
 ///
 /// Adding and subtracting 0.05 steps in floating point can land on `0.99999994` instead of
@@ -1285,6 +1349,51 @@ mod tests {
 			text(ended(40, 0, true)).as_deref(),
 			Some("Stopped after measuring 40 files")
 		);
+	}
+
+	#[test]
+	fn saved_equalizer_gains_of_any_length_reach_the_engine() {
+		let mut settings = Settings::default();
+		assert_eq!(engine_equalizer(&settings).gains_db, [0.0; BAND_COUNT]);
+
+		settings.equalizer_gains_db = vec![3.0, -2.0];
+		let eq = engine_equalizer(&settings);
+		assert_eq!(eq.gains_db[..3], [3.0, -2.0, 0.0], "missing bands are flat");
+
+		settings.equalizer_gains_db = vec![1.0; BAND_COUNT + 4];
+		assert_eq!(
+			engine_equalizer(&settings).gains_db,
+			[1.0; BAND_COUNT],
+			"extra values are ignored"
+		);
+	}
+
+	#[test]
+	fn equalizer_sliders_and_presets_turn_it_on_but_flat_does_not() {
+		let mut state = AppState::new(Settings::default(), Session::default(), "x".into());
+		state.set_equalizer_gains([0.0; BAND_COUNT]);
+		assert!(
+			!state.settings.equalizer,
+			"Flat changes nothing, so stays off"
+		);
+
+		state.set_equalizer_band(2, 4.0);
+		assert!(state.settings.equalizer);
+		assert_eq!(engine_equalizer(&state.settings).gains_db[2], 4.0);
+
+		state.set_equalizer(false);
+		state.set_equalizer_preamp(-3.0);
+		assert!(state.settings.equalizer);
+		assert_eq!(state.settings.equalizer_preamp_db, -3.0);
+
+		// A band number past the end is ignored rather than crashing.
+		state.set_equalizer_band(BAND_COUNT, 5.0);
+		assert_eq!(state.settings.equalizer_gains_db.len(), BAND_COUNT);
+
+		state.reset_equalizer();
+		let eq = engine_equalizer(&state.settings);
+		assert!(eq.enabled, "reset leaves the switch alone");
+		assert!(!eq.alters_audio(), "but the sound is flat again");
 	}
 
 	#[test]

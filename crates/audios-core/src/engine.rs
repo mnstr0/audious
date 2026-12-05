@@ -16,6 +16,7 @@ use crossbeam_channel::{Receiver, RecvTimeoutError, Sender};
 
 use crate::crossfade::{Fade, TailHold};
 use crate::decode::{Decoder, TrackInfo};
+use crate::equalizer::{Equalizer, EqualizerSettings};
 use crate::error::{Error, Result};
 use crate::format::{StreamSpec, remap_channels};
 use crate::output::{self, DeviceCheck, Output, OutputFormat, Shared};
@@ -76,6 +77,10 @@ pub enum Command {
 	/// sample rate and channel count as the open output; otherwise the output is reopened
 	/// between the two as usual.
 	SetCrossfade(Option<Duration>),
+	/// Change the equalizer. Like ReplayGain, the change is heard once the half second or so
+	/// already buffered has played. While it is off or completely flat the samples are left
+	/// untouched, so bit-perfect output is kept.
+	SetEqualizer(EqualizerSettings),
 }
 
 /// Repeat behavior (see [`Command::SetRepeat`]).
@@ -111,7 +116,7 @@ pub enum Event {
 		path: SignalPath,
 	},
 	/// The signal path of the playing track changed (volume moved to or away from 100%, or
-	/// ReplayGain was turned on or off).
+	/// ReplayGain or the equalizer was turned on or off).
 	PathChanged(SignalPath),
 	Position {
 		position: Duration,
@@ -153,6 +158,8 @@ pub struct PlayerConfig {
 	pub skip_silence: bool,
 	/// Crossfade length to start with (see [`Command::SetCrossfade`]).
 	pub crossfade: Option<Duration>,
+	/// Equalizer settings to start with (see [`Command::SetEqualizer`]).
+	pub equalizer: EqualizerSettings,
 }
 
 impl Default for PlayerConfig {
@@ -166,6 +173,7 @@ impl Default for PlayerConfig {
 			replay_gain: ReplayGainSettings::default(),
 			skip_silence: false,
 			crossfade: None,
+			equalizer: EqualizerSettings::default(),
 		}
 	}
 }
@@ -300,6 +308,8 @@ struct Sink {
 	/// The source spec this sink was opened for.
 	source: StreamSpec,
 	resampler: Option<Resampler>,
+	/// Runs on the output stream, after the resampler (see [`Engine::equalize_from`]).
+	equalizer: Equalizer,
 }
 
 /// A track instance being decoded. `id` distinguishes instances even when the same file is
@@ -609,12 +619,15 @@ impl Engine {
 			Command::SetReplayGain(settings) => {
 				let before = self.audible_path();
 				self.config.replay_gain = settings;
-				let after = self.audible_path();
-				if after != before
-					&& let Some(path) = after
-				{
-					self.emit(Event::PathChanged(path));
+				self.emit_if_path_changed(before);
+			}
+			Command::SetEqualizer(settings) => {
+				let before = self.audible_path();
+				self.config.equalizer = settings;
+				if let Some(sink) = self.sink.as_mut() {
+					sink.equalizer.set(settings);
 				}
+				self.emit_if_path_changed(before);
 			}
 			Command::SetRepeat(mode) => {
 				if mode == self.repeat {
@@ -627,6 +640,16 @@ impl Engine {
 					self.update_queue(self.queue.clone(), PlayingIndex::At(i));
 				}
 			}
+		}
+	}
+
+	/// Tell the UI about the playing track's signal path if it differs from `before`.
+	fn emit_if_path_changed(&self, before: Option<SignalPath>) {
+		let after = self.audible_path();
+		if after != before
+			&& let Some(path) = after
+		{
+			self.emit(Event::PathChanged(path));
 		}
 	}
 
@@ -713,6 +736,7 @@ impl Engine {
 			self.config.exclusive.is_some(),
 		);
 		path.replay_gain = self.replay_gain_factor(info) != 1.0;
+		path.equalizer = self.config.equalizer.alters_audio();
 		Some(path)
 	}
 
@@ -757,6 +781,7 @@ impl Engine {
 		if let Some(r) = sink.resampler.as_mut() {
 			r.reset();
 		}
+		sink.equalizer.reset();
 		let req = self.shared.flush_requested.fetch_add(1, Ordering::AcqRel) + 1;
 		let started = Instant::now();
 		let deadline = started + FLUSH_TIMEOUT;
@@ -951,6 +976,7 @@ impl Engine {
 		let Some(sink) = self.sink.as_mut() else {
 			return;
 		};
+		let start = self.pending.len();
 		let res = match sink.resampler.as_mut() {
 			Some(r) => r.process(samples, &mut self.pending),
 			None => {
@@ -958,8 +984,18 @@ impl Engine {
 				Ok(())
 			}
 		};
+		self.equalize_from(start);
 		if let Err(e) = res {
 			self.emit_error(None, e);
+		}
+	}
+
+	/// Run the equalizer on the samples added to `pending` from index `start` on. Called
+	/// wherever audio enters `pending`, so every sample is equalized exactly once, at the
+	/// output's sample rate.
+	fn equalize_from(&mut self, start: usize) {
+		if let Some(sink) = self.sink.as_mut() {
+			sink.equalizer.process(&mut self.pending[start..]);
 		}
 	}
 
@@ -1068,11 +1104,17 @@ impl Engine {
 		} else {
 			None
 		};
+		let equalizer = Equalizer::new(
+			self.config.equalizer,
+			format.sample_rate,
+			format.channels as usize,
+		);
 		Ok(Sink {
 			output,
 			producer,
 			source: spec,
 			resampler,
+			equalizer,
 		})
 	}
 
@@ -1372,6 +1414,8 @@ impl Engine {
 							Ok(())
 						}
 					};
+					// `pending` was empty before this chunk, so all of it is new.
+					sink.equalizer.process(&mut self.pending);
 					self.skip_start(id, skipped, rate);
 					if let Err(e) = res {
 						self.emit_error(None, e);
@@ -1426,8 +1470,10 @@ impl Engine {
 		// a click. Flush only when the stream really ends here (end of queue, a format change,
 		// or the next file couldn't be opened).
 		if !continued && let Some(r) = self.sink.as_mut().and_then(|s| s.resampler.as_mut()) {
+			let start = self.pending.len();
 			let res = r.flush(&mut self.pending);
 			r.reset();
+			self.equalize_from(start);
 			if let Err(e) = res {
 				self.emit_error(None, e);
 			}

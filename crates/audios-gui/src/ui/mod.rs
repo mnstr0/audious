@@ -36,6 +36,7 @@ pub use flex::{h_flex, v_flex};
 pub use focus_line::focus_line;
 pub use icon::{Icon, IconName};
 pub use overlay::{Overlay, WindowExt};
+pub use switch::Switch;
 pub use tabs::{Tab, TabBar, TabHover, TabMove};
 // Drag helpers the tab bar shares with other draggable lists (the playlist rows).
 pub(crate) use tabs::{DRAG_THRESHOLD, MAX_EDGE_SCROLL_STEP, edge_scroll_speed, scrolled_by};

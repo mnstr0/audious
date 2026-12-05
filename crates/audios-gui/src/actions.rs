@@ -65,6 +65,8 @@ actions!(
 		OpenSettings,
 		/// Open the Settings popup on its Effects page.
 		OpenEffects,
+		/// Open the Equalizer popup.
+		OpenEqualizer,
 		/// Open the popup listing every keyboard shortcut.
 		OpenKeybinds,
 		/// Open the About popup.
@@ -139,6 +141,7 @@ pub fn palette_commands() -> Vec<(&'static str, Box<dyn gpui::Action>)> {
 		("Cycle Repeat (Off / All / One)", Box::new(CycleRepeat)),
 		("Settings…", Box::new(OpenSettings)),
 		("Effects…", Box::new(OpenEffects)),
+		("Equalizer…", Box::new(OpenEqualizer)),
 		("Select Theme…", Box::new(SelectTheme)),
 		("Next Track", Box::new(NextTrack)),
 		("Previous Track", Box::new(PreviousTrack)),

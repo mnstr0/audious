@@ -6,7 +6,9 @@
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use audios_core::{Command, Event, Player, PlayerConfig, PlayingIndex, RepeatMode};
+use audios_core::{
+	Command, EqualizerSettings, Event, Player, PlayerConfig, PlayingIndex, RepeatMode,
+};
 
 // All test files are 5 s long.
 const WAV44: &str = "wav_16_44k.wav";
@@ -498,4 +500,46 @@ fn crossfade_shows_in_the_signal_path() {
 	}
 	let secs = before.elapsed().as_secs_f64();
 	assert!((1.5..2.7).contains(&secs), "fade lasted {secs:.2} s");
+}
+
+/// Turning the equalizer on mid-track shows in the signal path; setting it back to flat (still
+/// switched on) leaves the samples untouched again, so the flag goes away.
+#[test]
+#[ignore = "needs an audio output device"]
+fn equalizer_shows_in_the_signal_path() {
+	if !have_files() {
+		return;
+	}
+	let p = player();
+	p.send(Command::SetQueue {
+		paths: vec![file(FLAC44)],
+		start: 0,
+		position: None,
+	})
+	.unwrap();
+	match wait_for(&p, 5.0, |e| matches!(e, Event::TrackStarted { .. })) {
+		Event::TrackStarted { path, .. } => assert!(!path.equalizer, "starts off"),
+		_ => unreachable!(),
+	}
+
+	let mut boosted = EqualizerSettings {
+		enabled: true,
+		..Default::default()
+	};
+	boosted.gains_db[0] = 6.0;
+	p.send(Command::SetEqualizer(boosted)).unwrap();
+	match wait_for(&p, 2.0, |e| matches!(e, Event::PathChanged(_))) {
+		Event::PathChanged(path) => assert!(path.equalizer, "a boosted band alters audio"),
+		_ => unreachable!(),
+	}
+
+	let flat = EqualizerSettings {
+		enabled: true,
+		..Default::default()
+	};
+	p.send(Command::SetEqualizer(flat)).unwrap();
+	match wait_for(&p, 2.0, |e| matches!(e, Event::PathChanged(_))) {
+		Event::PathChanged(path) => assert!(!path.equalizer, "flat changes nothing"),
+		_ => unreachable!(),
+	}
 }

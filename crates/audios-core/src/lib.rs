@@ -6,6 +6,7 @@ pub mod codecs;
 mod crossfade;
 pub mod decode;
 pub mod engine;
+pub mod equalizer;
 pub mod error;
 #[cfg(target_os = "linux")]
 pub mod exclusive;
@@ -21,6 +22,7 @@ mod silence;
 
 pub use decode::{Decoder, TrackInfo};
 pub use engine::{Command, Event, ExclusiveInfo, Player, PlayerConfig, PlayingIndex, RepeatMode};
+pub use equalizer::EqualizerSettings;
 pub use error::{Error, Result};
 pub use format::StreamSpec;
 pub use output::{DeviceCheck, OutputFormat};
