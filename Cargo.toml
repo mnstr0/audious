@@ -38,6 +38,8 @@ clap = { version = "4", features = ["derive"] }
 thiserror = "2"
 anyhow = "1"
 log = "0.4"
+# EBU R128 loudness measurement, used by the ReplayGain scan. Pure Rust.
+ebur128 = "0.1.11"
 env_logger = "0.11"
 
 # Optimise dependencies (decoder, resampler, GPUI) even in debug builds, so `cargo run` plays and

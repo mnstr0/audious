@@ -7,14 +7,38 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 use audios_core::{
 	Command, Event, ExclusiveInfo, OutputFormat, Player, PlayingIndex, RepeatMode, ReplayGainMode,
-	ReplayGainSettings, Scope, SignalPath, TrackInfo,
+	ReplayGainSettings, ReplayGainTags, Scope, SignalPath, TrackInfo,
 };
 use audios_library::settings::{Repeat, ReplayGain};
 use audios_library::{Index, Playlist, ScanProgress, ScanStats, Session, Settings, Track};
+
+/// A ReplayGain scan in progress (see `bridge::start_replaygain_scan`).
+#[derive(Debug, Clone)]
+pub struct ReplayGainScan {
+	/// Files decoded so far.
+	pub done: usize,
+	/// Files to decode; 0 until the scan has worked out which files need measuring.
+	pub total: usize,
+	/// Set to stop the scan. Shared (`Arc`) with the scan's thread, which checks it after every
+	/// decoded chunk.
+	pub cancel: Arc<AtomicBool>,
+}
+
+/// How the last ReplayGain scan ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReplayGainSummary {
+	/// Files that got measured values.
+	pub measured: usize,
+	/// Files that couldn't be decoded.
+	pub failed: usize,
+	/// The user pressed Cancel before it finished.
+	pub cancelled: bool,
+}
 
 /// The track the engine is playing.
 #[derive(Debug, Clone)]
@@ -60,6 +84,13 @@ pub struct AppState {
 	track_lookup: HashMap<PathBuf, usize>,
 	pub scan: Option<ScanProgress>,
 	pub last_scan: Option<ScanStats>,
+	/// The ReplayGain scan, while it runs.
+	pub replaygain_scan: Option<ReplayGainScan>,
+	/// How the last ReplayGain scan ended, shown under its button.
+	pub last_replaygain_scan: Option<ReplayGainSummary>,
+	/// ReplayGain values measured by the ReplayGain scan, as last sent to the engine. Kept so a
+	/// new engine (after switching output device) gets them too.
+	measured_gains: Arc<HashMap<PathBuf, ReplayGainTags>>,
 
 	pub now: Option<NowPlaying>,
 	pub transport: Transport,
@@ -107,6 +138,48 @@ pub struct AppState {
 }
 
 const MAX_ERRORS: usize = 20;
+
+/// Whether a ReplayGain scan can start: the library scan has finished (the scan measures what
+/// it found), there is a library to measure, and no ReplayGain scan is running already.
+pub fn can_start_replaygain_scan(state: &AppState) -> bool {
+	state.scan.is_none() && state.replaygain_scan.is_none() && !state.library.tracks.is_empty()
+}
+
+/// The line shown beside the ReplayGain scan button: progress while it runs, otherwise how
+/// the last scan ended. `None` before the first scan.
+pub fn replaygain_scan_text(
+	running: Option<&ReplayGainScan>,
+	last: Option<&ReplayGainSummary>,
+) -> Option<String> {
+	use crate::format::thousands;
+	if let Some(scan) = running {
+		return Some(if scan.total == 0 {
+			"Finding tracks to measure…".into()
+		} else {
+			format!(
+				"Measuring loudness… {} / {} files",
+				thousands(scan.done as u64),
+				thousands(scan.total as u64)
+			)
+		});
+	}
+	let last = last?;
+	let failed = if last.failed > 0 {
+		format!(" ({} couldn't be read)", thousands(last.failed as u64))
+	} else {
+		String::new()
+	};
+	Some(if last.cancelled {
+		format!(
+			"Stopped after measuring {} files{failed}",
+			thousands(last.measured as u64)
+		)
+	} else if last.measured == 0 && last.failed == 0 {
+		"Every track already has ReplayGain values".into()
+	} else {
+		format!("Measured {} files{failed}", thousands(last.measured as u64))
+	})
+}
 
 /// Whether `cmd` is the user asking to play something, which may open a file. Queue edits,
 /// volume, repeat, pause and stop don't open files.
@@ -177,6 +250,9 @@ impl AppState {
 			track_lookup: HashMap::new(),
 			scan: None,
 			last_scan: None,
+			replaygain_scan: None,
+			last_replaygain_scan: None,
+			measured_gains: Arc::default(),
 			now: None,
 			transport: Transport::Stopped,
 			position: Duration::ZERO,
@@ -215,6 +291,19 @@ impl AppState {
 		self.position = Duration::ZERO;
 		if has_player && self.settings.repeat != Repeat::Off {
 			self.send(Command::SetRepeat(engine_repeat(self.settings.repeat)));
+		}
+		if has_player && !self.measured_gains.is_empty() {
+			self.send(Command::SetMeasuredGains(self.measured_gains.clone()));
+		}
+	}
+
+	/// Use these measured ReplayGain values from now on (see `Command::SetMeasuredGains`).
+	pub fn set_measured_gains(&mut self, gains: Arc<HashMap<PathBuf, ReplayGainTags>>) {
+		// Cloning an `Arc` copies a pointer, not the map: the engine and the state share it.
+		self.measured_gains = gains.clone();
+		// Without an engine there is nobody to tell; `set_player` sends them to the next one.
+		if self.player.is_some() {
+			self.send(Command::SetMeasuredGains(gains));
 		}
 	}
 
@@ -1084,6 +1173,94 @@ fn snap_volume(volume: f32) -> f32 {
 #[cfg(test)]
 mod tests {
 	use super::*;
+	use audios_library::ScanPhase;
+
+	fn one_track_library() -> Arc<Index> {
+		let track = Track {
+			path: "/m/a.flac".into(),
+			mtime_ns: 0,
+			size: 0,
+			title: None,
+			artist: None,
+			album: None,
+			album_artist: None,
+			genre: None,
+			track_no: None,
+			disc_no: None,
+			year: None,
+			duration_ms: 0,
+			sample_rate: None,
+			bit_depth: None,
+			channels: None,
+			bitrate_kbps: None,
+			replay_gain: Default::default(),
+		};
+		Arc::new(Index::new(vec!["/m".into()], vec![track]))
+	}
+
+	fn running(done: usize, total: usize) -> ReplayGainScan {
+		ReplayGainScan {
+			done,
+			total,
+			cancel: Arc::new(AtomicBool::new(false)),
+		}
+	}
+
+	#[test]
+	fn replaygain_scan_waits_for_the_library_scan() {
+		let mut s = AppState::new(Settings::default(), Session::default(), "x".into());
+		assert!(!can_start_replaygain_scan(&s), "empty library");
+
+		s.set_library(one_track_library());
+		s.scan = Some(ScanProgress {
+			phase: ScanPhase::Reading,
+			done: 1,
+			total: 10,
+		});
+		assert!(!can_start_replaygain_scan(&s), "library scan still running");
+
+		s.scan = None;
+		assert!(can_start_replaygain_scan(&s), "library scanned");
+
+		s.replaygain_scan = Some(running(0, 0));
+		assert!(!can_start_replaygain_scan(&s), "already running");
+	}
+
+	#[test]
+	fn replaygain_scan_text_follows_the_scan() {
+		assert_eq!(replaygain_scan_text(None, None), None, "never run");
+		assert_eq!(
+			replaygain_scan_text(Some(&running(0, 0)), None).as_deref(),
+			Some("Finding tracks to measure…")
+		);
+		assert_eq!(
+			replaygain_scan_text(Some(&running(120, 3400)), None).as_deref(),
+			Some("Measuring loudness… 120 / 3,400 files")
+		);
+
+		let ended = |measured, failed, cancelled| ReplayGainSummary {
+			measured,
+			failed,
+			cancelled,
+		};
+		let text = |summary| replaygain_scan_text(None, Some(&summary));
+		assert_eq!(
+			text(ended(3380, 20, false)).as_deref(),
+			Some("Measured 3,380 files (20 couldn't be read)")
+		);
+		assert_eq!(
+			text(ended(12, 0, false)).as_deref(),
+			Some("Measured 12 files")
+		);
+		assert_eq!(
+			text(ended(0, 0, false)).as_deref(),
+			Some("Every track already has ReplayGain values")
+		);
+		assert_eq!(
+			text(ended(40, 0, true)).as_deref(),
+			Some("Stopped after measuring 40 files")
+		);
+	}
 
 	#[test]
 	fn automatic_replay_gain_follows_shuffle() {
@@ -1149,6 +1326,7 @@ mod tests {
 			album: None,
 			tags: vec![],
 			replay_gain: Default::default(),
+			replay_gain_measured: Default::default(),
 		}
 	}
 
@@ -1339,6 +1517,16 @@ mod tests {
 		assert_eq!(s.warning_count, 2, "a new attempt gets its own warning");
 		let warning = s.last_warning.clone().expect("a warning was set");
 		assert!(warning.contains("\"other.flac\""), "{warning}");
+	}
+
+	/// Measured gains arriving before the engine exists are kept for it, without an error.
+	#[test]
+	fn measured_gains_without_engine_are_kept_quietly() {
+		let mut s = AppState::new(Settings::default(), Session::default(), "x".into());
+		let gains = HashMap::from([(PathBuf::from("/m/a.flac"), ReplayGainTags::default())]);
+		s.set_measured_gains(Arc::new(gains));
+		assert_eq!(s.measured_gains.len(), 1);
+		assert!(s.errors.is_empty(), "{:?}", s.errors);
 	}
 
 	#[test]
@@ -1621,6 +1809,7 @@ mod tests {
 			bit_depth: None,
 			channels: None,
 			bitrate_kbps: None,
+			replay_gain: Default::default(),
 		};
 		let mut s = AppState::new(Settings::default(), Session::default(), "x".into());
 		s.set_library(Arc::new(Index::new(

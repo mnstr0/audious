@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use audios_core::{ExclusiveInfo, StreamSpec};
+use audios_core::{ExclusiveInfo, MeasuredParts, ReplayGainTags, StreamSpec};
 
 use crate::state::NowPlaying;
 
@@ -162,6 +162,7 @@ pub fn audio_details(
 	if let Some(frames) = info.total_frames {
 		rows.push(("Samples", samples(frames, info.spec.channels)));
 	}
+	replay_gain_rows(&mut rows, &info.replay_gain, info.replay_gain_measured);
 
 	rows.push((
 		"Output",
@@ -211,6 +212,46 @@ pub fn audio_details(
 	));
 	rows.push(("File", info.path.display().to_string()));
 	rows
+}
+
+/// The file's ReplayGain values: a "Track gain" and an "Album gain" row when it has them, or
+/// one "ReplayGain" row saying it has none. A row whose values came from the library's
+/// ReplayGain scan rather than the file's tags ends in "(measured)".
+fn replay_gain_rows(
+	rows: &mut Vec<(&'static str, String)>,
+	values: &ReplayGainTags,
+	measured: MeasuredParts,
+) {
+	let track = gain_and_peak(values.track_gain, values.track_peak);
+	let album = gain_and_peak(values.album_gain, values.album_peak);
+	if track.is_none() && album.is_none() {
+		rows.push(("ReplayGain", "not tagged or measured".into()));
+		return;
+	}
+	let mark = |text: String, was_measured: bool| {
+		if was_measured {
+			format!("{text} (measured)")
+		} else {
+			text
+		}
+	};
+	if let Some(text) = track {
+		rows.push(("Track gain", mark(text, measured.track)));
+	}
+	if let Some(text) = album {
+		rows.push(("Album gain", mark(text, measured.album)));
+	}
+}
+
+/// `-6.54 dB · peak 0.988547`. The gain always shows its sign, as ReplayGain tags do. `None`
+/// when neither value is tagged.
+fn gain_and_peak(gain_db: Option<f32>, peak: Option<f32>) -> Option<String> {
+	let gain = gain_db.map(|db| format!("{db:+.2} dB"));
+	let peak = peak.map(|p| format!("peak {p:.6}"));
+	match (gain, peak) {
+		(Some(gain), Some(peak)) => Some(format!("{gain} · {peak}")),
+		(gain, peak) => gain.or(peak),
+	}
 }
 
 #[cfg(test)]
@@ -314,6 +355,7 @@ mod tests {
 				album: None,
 				tags: vec![],
 				replay_gain: Default::default(),
+				replay_gain_measured: Default::default(),
 			},
 			output: OutputFormat {
 				sample_rate: 44_100,
@@ -396,6 +438,82 @@ mod tests {
 			row(&rows, "Volume"),
 			Some("50% (scales samples, not bit-perfect)")
 		);
+	}
+
+	#[test]
+	fn audio_details_shows_replay_gain_tags() {
+		let mut now = flac_now(clean_path(false), None);
+		now.info.replay_gain = ReplayGainTags {
+			track_gain: Some(-6.54),
+			track_peak: Some(0.988547),
+			album_gain: Some(1.2),
+			album_peak: Some(1.0),
+		};
+		let rows = audio_details(&now, None, 1.0);
+		assert_eq!(row(&rows, "Track gain"), Some("-6.54 dB · peak 0.988547"));
+		assert_eq!(row(&rows, "Album gain"), Some("+1.20 dB · peak 1.000000"));
+		assert_eq!(row(&rows, "ReplayGain"), None, "only for untagged files");
+	}
+
+	#[test]
+	fn audio_details_untagged_file_says_so() {
+		let rows = audio_details(&flac_now(clean_path(false), None), None, 1.0);
+		assert_eq!(row(&rows, "ReplayGain"), Some("not tagged or measured"));
+		assert_eq!(row(&rows, "Track gain"), None);
+		assert_eq!(row(&rows, "Album gain"), None);
+	}
+
+	#[test]
+	fn audio_details_track_gain_only() {
+		let mut now = flac_now(clean_path(false), None);
+		now.info.replay_gain.track_gain = Some(-3.0);
+		let rows = audio_details(&now, None, 1.0);
+		assert_eq!(row(&rows, "Track gain"), Some("-3.00 dB"));
+		assert_eq!(row(&rows, "Album gain"), None);
+	}
+
+	#[test]
+	fn audio_details_marks_measured_values() {
+		let mut now = flac_now(clean_path(false), None);
+		now.info.replay_gain = ReplayGainTags {
+			track_gain: Some(-8.6),
+			track_peak: Some(0.991203),
+			album_gain: Some(-7.25),
+			album_peak: Some(1.0),
+		};
+		now.info.replay_gain_measured = MeasuredParts {
+			track: true,
+			album: true,
+		};
+		let rows = audio_details(&now, None, 1.0);
+		assert_eq!(
+			row(&rows, "Track gain"),
+			Some("-8.60 dB · peak 0.991203 (measured)")
+		);
+		assert_eq!(
+			row(&rows, "Album gain"),
+			Some("-7.25 dB · peak 1.000000 (measured)")
+		);
+	}
+
+	/// A file tagged with only a track gain gets its album gain from the scan: only the album
+	/// row says "(measured)".
+	#[test]
+	fn audio_details_marks_only_the_measured_row() {
+		let mut now = flac_now(clean_path(false), None);
+		now.info.replay_gain = ReplayGainTags {
+			track_gain: Some(-3.0),
+			track_peak: None,
+			album_gain: Some(-4.0),
+			album_peak: None,
+		};
+		now.info.replay_gain_measured = MeasuredParts {
+			track: false,
+			album: true,
+		};
+		let rows = audio_details(&now, None, 1.0);
+		assert_eq!(row(&rows, "Track gain"), Some("-3.00 dB"), "from the tags");
+		assert_eq!(row(&rows, "Album gain"), Some("-4.00 dB (measured)"));
 	}
 
 	/// The kernel reports the card running with other settings than requested.

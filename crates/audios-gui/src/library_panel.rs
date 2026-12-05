@@ -28,7 +28,7 @@ use crate::actions::{
 };
 use crate::format;
 use crate::script_fonts::{ScriptFonts, text_cell};
-use crate::state::AppState;
+use crate::state::{AppState, replaygain_scan_text};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Row {
@@ -377,9 +377,12 @@ impl LibraryPanel {
 		self.rebuild_rows();
 	}
 
-	/// Update the scan progress line from the app state. Returns whether it changed.
+	/// Update the scan progress line from the app state: the library scan's progress, or else
+	/// the ReplayGain scan's while it runs. Returns whether it changed.
 	fn sync_scan_text(&mut self, cx: &App) -> bool {
-		let text = scan_text(self.state.read(cx).scan.as_ref());
+		let s = self.state.read(cx);
+		let text = scan_text(s.scan.as_ref())
+			.or_else(|| replaygain_scan_text(s.replaygain_scan.as_ref(), None));
 		if text == self.scan_text {
 			return false;
 		}

@@ -11,7 +11,7 @@ use crate::paths::write_atomic;
 use crate::tags::Track;
 
 /// Bump when the on-disk format changes; older caches are discarded and rebuilt.
-const INDEX_VERSION: u32 = 1;
+const INDEX_VERSION: u32 = 2;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Index {
@@ -19,6 +19,15 @@ pub struct Index {
 	/// Folders the index was built from.
 	pub roots: Vec<PathBuf>,
 	pub tracks: Vec<Track>,
+}
+
+/// Just the version number of a cache file. serde skips every other field, so this reads any
+/// cache, whatever format its tracks are in. A file with no version at all counts as 0.
+/// Also used for the measured ReplayGain file (`measured.rs`).
+#[derive(Deserialize)]
+pub(crate) struct CacheHeader {
+	#[serde(default)]
+	pub(crate) version: u32,
 }
 
 /// An artist in the library tree.
@@ -52,15 +61,18 @@ impl Index {
 			Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Self::default()),
 			Err(e) => return Err(io_err(path)(e)),
 		};
-		let index: Index = serde_json::from_str(&text).map_err(|source| Error::Json {
+		let json_err = |source| Error::Json {
 			path: path.to_owned(),
 			source,
-		})?;
-		if index.version != INDEX_VERSION {
+		};
+		// Check the version before reading the tracks: an older cache may lack fields today's
+		// `Track` requires, and reading it in full would fail instead of being rebuilt.
+		let header: CacheHeader = serde_json::from_str(&text).map_err(json_err)?;
+		if header.version != INDEX_VERSION {
 			log::info!("library cache format changed; rebuilding");
 			return Ok(Self::default());
 		}
-		Ok(index)
+		serde_json::from_str(&text).map_err(json_err)
 	}
 
 	pub fn save(&self, path: &Path) -> Result<()> {
@@ -156,6 +168,7 @@ pub(crate) mod tests {
 			bit_depth: Some(16),
 			channels: Some(2),
 			bitrate_kbps: None,
+			replay_gain: Default::default(),
 		}
 	}
 
@@ -238,5 +251,17 @@ pub(crate) mod tests {
 			Index::load(&path).unwrap().tracks.is_empty(),
 			"old format discarded"
 		);
+	}
+
+	/// A cache from an older version whose tracks lack fields the current `Track` requires
+	/// must be discarded, not reported as broken JSON.
+	#[test]
+	fn old_cache_missing_new_fields_is_discarded() {
+		let dir = tempfile::tempdir().unwrap();
+		let path = dir.path().join("library.json");
+		let old = r#"{"version":1,"roots":["/m"],"tracks":[{"path":"/m/a.flac"}]}"#;
+		std::fs::write(&path, old).unwrap();
+		let loaded = Index::load(&path).expect("old cache should load as empty, not fail");
+		assert!(loaded.tracks.is_empty());
 	}
 }

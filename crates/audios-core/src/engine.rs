@@ -5,8 +5,8 @@
 //!                      <--Event---
 //! ```
 
-use std::collections::VecDeque;
-use std::path::PathBuf;
+use std::collections::{HashMap, VecDeque};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::thread::JoinHandle;
@@ -18,7 +18,7 @@ use crate::decode::{Decoder, TrackInfo};
 use crate::error::{Error, Result};
 use crate::format::{StreamSpec, remap_channels};
 use crate::output::{self, DeviceCheck, Output, OutputFormat, Shared};
-use crate::replay_gain::ReplayGainSettings;
+use crate::replay_gain::{ReplayGainSettings, ReplayGainTags};
 use crate::resample::Resampler;
 use crate::scope::Scope;
 use crate::signal::SignalPath;
@@ -59,6 +59,10 @@ pub enum Command {
 	/// Change how ReplayGain is applied. Takes effect from the next decoded audio, so the
 	/// change is heard after the half second or so already buffered has played.
 	SetReplayGain(ReplayGainSettings),
+	/// ReplayGain values measured by the library's ReplayGain scan, by file. When a file is
+	/// opened, any values its tags lack are taken from here; tags always win. Takes effect from
+	/// the next file opened. Shared (`Arc`) because the map can hold thousands of files.
+	SetMeasuredGains(Arc<HashMap<PathBuf, ReplayGainTags>>),
 }
 
 /// Repeat behavior (see [`Command::SetRepeat`]).
@@ -337,6 +341,8 @@ struct Engine {
 	last_position: Instant,
 	/// Underruns already reported in the log (see [`Engine::log_new_underruns`]).
 	underruns_logged: u64,
+	/// See [`Command::SetMeasuredGains`].
+	measured_gains: Arc<HashMap<PathBuf, ReplayGainTags>>,
 }
 
 impl Engine {
@@ -370,6 +376,7 @@ impl Engine {
 			next_id: 0,
 			last_position: Instant::now(),
 			underruns_logged: 0,
+			measured_gains: Arc::default(),
 		}
 	}
 
@@ -521,6 +528,7 @@ impl Engine {
 					self.emit(Event::PathChanged(path));
 				}
 			}
+			Command::SetMeasuredGains(gains) => self.measured_gains = gains,
 			Command::SetReplayGain(settings) => {
 				let before = self.audible_path();
 				self.config.replay_gain = settings;
@@ -691,7 +699,7 @@ impl Engine {
 		self.flush();
 		self.clear_tracks();
 		while index < self.queue.len() {
-			match open_at(&self.queue[index], start) {
+			match self.open_at(&self.queue[index], start) {
 				Ok((dec, pos)) => {
 					self.start_track(Some(index), dec, pos);
 					return;
@@ -759,7 +767,7 @@ impl Engine {
 		self.flush();
 		self.decoding = None;
 		self.waiting = None;
-		let (dec, actual) = match open_at(&path, Some(pos)) {
+		let (dec, actual) = match self.open_at(&path, Some(pos)) {
 			Ok(v) => v,
 			Err(e) => {
 				self.emit_file_error(path, e);
@@ -1056,7 +1064,7 @@ impl Engine {
 		let wrap = self.repeat == RepeatMode::All;
 		let candidates = (from..len).chain(if wrap { 0..from.min(len) } else { 0..0 });
 		for from in candidates {
-			match open_at(&self.queue[from], None) {
+			match self.open_at(&self.queue[from], None) {
 				Ok((dec, _)) => {
 					let compatible = self
 						.sink
@@ -1282,14 +1290,20 @@ fn apply_gain(samples: &mut [f32], gain: f32) {
 	}
 }
 
-/// Open `path`, seeking to `start`. Returns the decoder and the position it starts at.
-fn open_at(path: &std::path::Path, start: Option<Duration>) -> Result<(Decoder, Duration)> {
-	let mut dec = Decoder::open(path)?;
-	let pos = match start {
-		Some(pos) => dec.seek(pos)?,
-		None => Duration::ZERO,
-	};
-	Ok((dec, pos))
+impl Engine {
+	/// Open `path`, seeking to `start`. Returns the decoder and the position it starts at.
+	/// ReplayGain values the file's tags lack are filled in from the measured ones.
+	fn open_at(&self, path: &Path, start: Option<Duration>) -> Result<(Decoder, Duration)> {
+		let mut dec = Decoder::open(path)?;
+		if let Some(measured) = self.measured_gains.get(path) {
+			dec.fill_missing_replay_gain(measured);
+		}
+		let pos = match start {
+			Some(pos) => dec.seek(pos)?,
+			None => Duration::ZERO,
+		};
+		Ok((dec, pos))
+	}
 }
 
 /// Drops every seek that is immediately followed by another seek: only the last of a run of

@@ -22,7 +22,7 @@ use gpui::{
 };
 
 use crate::bridge;
-use crate::state::AppState;
+use crate::state::{AppState, can_start_replaygain_scan, replaygain_scan_text};
 use crate::theme::{self, ZedSettings, ZedTheme};
 use crate::workspace::Workspace;
 use audios_library::settings::{Repeat, ReplayGain};
@@ -651,6 +651,7 @@ fn library_page(ctx: &Ctx) -> SettingPage {
 	let folders = ctx.state.clone();
 	let add = ctx.state.clone();
 	let rescan = ctx.state.clone();
+	let replaygain = ctx.state.clone();
 	SettingPage::new("Music Library")
 		.group(
 			SettingGroup::new()
@@ -675,17 +676,68 @@ fn library_page(ctx: &Ctx) -> SettingPage {
 					}),
 				)),
 		)
-		.group(SettingGroup::new().title("Scanning").item(SettingItem::new(
-			"Rescan music library",
-			SettingField::render(move |_, _| {
-				let state = rescan.clone();
-				Button::new("rescan-library")
-					.label("Rescan")
-					.outline()
-					.small()
-					.on_click(move |_, _, cx| bridge::start_library(&state, cx))
-			}),
-		)))
+		.group(
+			SettingGroup::new()
+				.title("Scanning")
+				.item(SettingItem::new(
+					"Rescan music library",
+					SettingField::render(move |_, _| {
+						let state = rescan.clone();
+						Button::new("rescan-library")
+							.label("Rescan")
+							.outline()
+							.small()
+							.on_click(move |_, _, cx| bridge::start_library(&state, cx))
+					}),
+				))
+				.item(
+					SettingItem::new(
+						"Measure ReplayGain for untagged tracks",
+						SettingField::render(move |_, cx| replaygain_scan_field(&replaygain, cx)),
+					)
+					.description(
+						"Works out ReplayGain values for tracks whose tags don't have them. \
+						 Your music files are not changed. Uses one CPU core, so playback \
+						 stays smooth while it runs.",
+					),
+				),
+		)
+}
+
+/// The ReplayGain scan's status line and its button: "Scan ReplayGain", or "Cancel" while it
+/// runs.
+fn replaygain_scan_field(state: &Entity<AppState>, cx: &App) -> gpui::Div {
+	let theme = cx.theme().clone();
+	let s = state.read(cx);
+	let running = s.replaygain_scan.is_some();
+	let text = replaygain_scan_text(s.replaygain_scan.as_ref(), s.last_replaygain_scan.as_ref());
+	let button = if running {
+		let state = state.clone();
+		Button::new("replaygain-scan")
+			.label("Cancel")
+			.on_click(move |_, _, cx| bridge::cancel_replaygain_scan(&state, cx))
+	} else {
+		let state = state.clone();
+		let waiting = !can_start_replaygain_scan(s);
+		Button::new("replaygain-scan")
+			.label("Scan ReplayGain")
+			.disabled(waiting)
+			.when(waiting, |b| {
+				b.tooltip("Available once the library scan has finished")
+			})
+			.on_click(move |_, _, cx| bridge::start_replaygain_scan(&state, cx))
+	};
+	h_flex()
+		.gap_2()
+		.when_some(text, |row, text| {
+			row.child(
+				div()
+					.text_sm()
+					.text_color(theme.muted_foreground)
+					.child(text),
+			)
+		})
+		.child(button.outline().small())
 }
 
 /// One row per music folder, each with a button to remove it.

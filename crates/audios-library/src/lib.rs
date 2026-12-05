@@ -4,6 +4,8 @@
 
 pub mod error;
 pub mod index;
+pub mod loudness;
+pub mod measured;
 pub mod paths;
 pub mod playlist;
 pub mod scan;

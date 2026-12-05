@@ -77,7 +77,38 @@ pub struct ReplayGainTags {
 	pub album_peak: Option<f32>,
 }
 
+/// Which of a file's ReplayGain values came from the library's ReplayGain scan rather than the
+/// file's tags: the track pair (gain and peak) and the album pair, separately, because a file
+/// can have one pair tagged and the other measured.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct MeasuredParts {
+	/// The track gain or track peak was measured.
+	pub track: bool,
+	/// The album gain or album peak was measured.
+	pub album: bool,
+}
+
 impl ReplayGainTags {
+	/// Fill in each value this file's tags lack from `measured` (values worked out by the
+	/// library's ReplayGain scan). Tagged values are always kept. Returns which values were
+	/// filled in.
+	pub fn fill_missing(&mut self, measured: &ReplayGainTags) -> MeasuredParts {
+		// Fills one value if it's empty and there is a measurement; says whether it did.
+		fn fill(value: &mut Option<f32>, from: Option<f32>) -> bool {
+			let filled = value.is_none() && from.is_some();
+			if filled {
+				*value = from;
+			}
+			filled
+		}
+		// `|` (not `||`) so both values are always filled, even when the first one was.
+		let track = fill(&mut self.track_gain, measured.track_gain)
+			| fill(&mut self.track_peak, measured.track_peak);
+		let album = fill(&mut self.album_gain, measured.album_gain)
+			| fill(&mut self.album_peak, measured.album_peak);
+		MeasuredParts { track, album }
+	}
+
 	/// The number to multiply every sample by. Exactly `1.0` means "leave the samples alone".
 	pub fn factor(&self, settings: ReplayGainSettings) -> f32 {
 		// `?` inside this small closure means "no gain tag at all: give up and return None".
@@ -285,6 +316,63 @@ mod tests {
 			tags.factor(on(ReplayGainMode::Album, true)),
 			0.251_189
 		));
+	}
+
+	#[test]
+	fn fill_missing_keeps_tags_and_fills_the_gaps() {
+		let measured = ReplayGainTags {
+			track_gain: Some(-8.0),
+			track_peak: Some(0.9),
+			album_gain: Some(-7.0),
+			album_peak: Some(1.0),
+		};
+
+		let both = MeasuredParts {
+			track: true,
+			album: true,
+		};
+		let mut untagged = ReplayGainTags::default();
+		assert_eq!(untagged.fill_missing(&measured), both);
+		assert_eq!(
+			untagged, measured,
+			"an untagged file takes every measured value"
+		);
+
+		let mut track_only = ReplayGainTags {
+			track_gain: Some(-3.0),
+			track_peak: Some(0.5),
+			..Default::default()
+		};
+		assert_eq!(
+			track_only.fill_missing(&measured),
+			MeasuredParts {
+				track: false,
+				album: true
+			},
+			"only the album pair was measured"
+		);
+		assert_eq!(track_only.track_gain, Some(-3.0), "tag kept");
+		assert_eq!(track_only.track_peak, Some(0.5), "tag kept");
+		assert_eq!(track_only.album_gain, Some(-7.0), "filled in");
+		assert_eq!(track_only.album_peak, Some(1.0), "filled in");
+
+		let mut complete = measured;
+		complete.track_gain = Some(-1.0);
+		let before = complete;
+		assert_eq!(
+			complete.fill_missing(&measured),
+			MeasuredParts::default(),
+			"nothing missing"
+		);
+		assert_eq!(complete, before);
+
+		let mut empty = ReplayGainTags::default();
+		assert_eq!(
+			empty.fill_missing(&ReplayGainTags::default()),
+			MeasuredParts::default(),
+			"nothing to fill from"
+		);
+		assert_eq!(empty, ReplayGainTags::default());
 	}
 
 	#[test]

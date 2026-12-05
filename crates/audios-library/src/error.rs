@@ -18,6 +18,9 @@ pub enum Error {
 
 	#[error("{path}: cannot read tags: {message}")]
 	Tags { path: PathBuf, message: String },
+
+	#[error("{path}: cannot measure loudness: {message}")]
+	Loudness { path: PathBuf, message: String },
 }
 
 pub type Result<T, E = Error> = std::result::Result<T, E>;

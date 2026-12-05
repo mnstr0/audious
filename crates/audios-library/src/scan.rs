@@ -532,6 +532,7 @@ mod tests {
 			bit_depth: None,
 			channels: None,
 			bitrate_kbps: None,
+			replay_gain: Default::default(),
 		}
 	}
 

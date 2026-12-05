@@ -21,6 +21,6 @@ pub use engine::{Command, Event, ExclusiveInfo, Player, PlayerConfig, PlayingInd
 pub use error::{Error, Result};
 pub use format::StreamSpec;
 pub use output::{DeviceCheck, OutputFormat};
-pub use replay_gain::{ReplayGainMode, ReplayGainSettings, ReplayGainTags};
+pub use replay_gain::{MeasuredParts, ReplayGainMode, ReplayGainSettings, ReplayGainTags};
 pub use scope::Scope;
 pub use signal::SignalPath;

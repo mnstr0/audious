@@ -4,18 +4,22 @@
 //! channels. Each is forwarded by a small thread into an async channel, which a GPUI task drains
 //! on the UI thread, updating [`AppState`] and re-rendering.
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use audios_core::{Player, PlayerConfig};
-use audios_library::{Index, ScanProgress, ScanStats, paths, scan};
+use audios_core::{Player, PlayerConfig, ReplayGainTags};
+use audios_library::measured::{self, MeasuredGains};
+use audios_library::{Index, ScanPhase, ScanProgress, ScanStats, paths, scan};
 use futures::StreamExt;
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 use gpui::{App, Entity};
 
-use crate::state::{AppState, engine_replay_gain};
+use crate::state::{
+	AppState, ReplayGainScan, ReplayGainSummary, can_start_replaygain_scan, engine_replay_gain,
+};
 
 /// Run `produce` on a new thread, handing it a sender; returns the receiving end.
 fn forward<T: Send + 'static>(
@@ -98,13 +102,35 @@ enum LibraryMsg {
 	Cached(Arc<Index>),
 	Progress(ScanProgress),
 	Done(Index, ScanStats),
+	/// ReplayGain values measured earlier, for the files in the new library.
+	MeasuredGains(MeasuredMap),
 	Failed(String),
+}
+
+/// Measured ReplayGain values by file, as the engine takes them.
+type MeasuredMap = Arc<HashMap<PathBuf, ReplayGainTags>>;
+
+/// Load the ReplayGain scan's saved results and pick out the ones for `index`'s files.
+fn load_measured_gains(index: &Index) -> Result<MeasuredMap, String> {
+	let gains = MeasuredGains::load(&paths::measured_gains_file())
+		.map_err(|e| format!("ReplayGain results: {e}"))?;
+	Ok(Arc::new(measured::engine_gains(index, &gains)))
 }
 
 /// Load the cached library immediately, then rescan the music folders in the background and
 /// save the result.
 pub fn start_library(state: &Entity<AppState>, cx: &mut App) {
 	let roots: Vec<PathBuf> = state.read(cx).settings.music_roots.clone();
+	// Mark the scan as running straight away, before its first progress message, so nothing
+	// that waits for the library (the ReplayGain scan button) can start in between.
+	state.update(cx, |s, cx| {
+		s.scan = Some(ScanProgress {
+			phase: ScanPhase::Walking,
+			done: 0,
+			total: 0,
+		});
+		cx.notify();
+	});
 	let mut rx = forward("audios-library", move |tx| {
 		let cache = paths::library_cache_file();
 		let previous = match Index::load(&cache) {
@@ -138,7 +164,13 @@ pub fn start_library(state: &Entity<AppState>, cx: &mut App) {
 			if let Err(e) = index.save(&cache) {
 				let _ = tx.unbounded_send(LibraryMsg::Failed(format!("saving library cache: {e}")));
 			}
+			// Worked out before `index` is handed over to the UI with `Done`.
+			let measured = load_measured_gains(&index);
 			let _ = tx.unbounded_send(LibraryMsg::Done(index, stats));
+			let _ = tx.unbounded_send(match measured {
+				Ok(map) => LibraryMsg::MeasuredGains(map),
+				Err(e) => LibraryMsg::Failed(e),
+			});
 		}
 	});
 
@@ -171,6 +203,10 @@ pub fn start_library(state: &Entity<AppState>, cx: &mut App) {
 						s.scan = None;
 						s.last_scan = Some(stats);
 					}
+					LibraryMsg::MeasuredGains(map) => {
+						log::info!("ReplayGain: {} measured files", map.len());
+						s.set_measured_gains(map);
+					}
 					LibraryMsg::Failed(e) => s.push_error(e),
 				}
 				cx.notify();
@@ -181,4 +217,143 @@ pub fn start_library(state: &Entity<AppState>, cx: &mut App) {
 		}
 	})
 	.detach();
+}
+
+enum ReplayGainMsg {
+	Progress {
+		done: usize,
+		total: usize,
+	},
+	/// The scan ended, with every measured value for the library's files (including earlier
+	/// scans') for the engine.
+	Finished(ReplayGainSummary, MeasuredMap),
+	/// The scan stopped because of an error (e.g. the results file couldn't be read or saved).
+	Failed(String),
+}
+
+/// Measure the loudness of library files that have no ReplayGain tags, in the background, and
+/// save the results (see `audios_library::measured`). Does nothing unless
+/// [`can_start_replaygain_scan`] allows it.
+///
+/// Runs on a single thread and handles one album at a time, so it only ever keeps one CPU
+/// core busy: the audio engine and the window keep the rest. Results are saved after every
+/// album, so cancelling or quitting loses at most the album in progress.
+pub fn start_replaygain_scan(state: &Entity<AppState>, cx: &mut App) {
+	if !can_start_replaygain_scan(state.read(cx)) {
+		return;
+	}
+	let index = state.read(cx).library.clone();
+	let cancel = Arc::new(AtomicBool::new(false));
+	state.update(cx, |s, cx| {
+		s.replaygain_scan = Some(ReplayGainScan {
+			done: 0,
+			total: 0,
+			cancel: cancel.clone(),
+		});
+		s.last_replaygain_scan = None;
+		cx.notify();
+	});
+
+	let mut rx = forward("audios-replaygain", move |tx| {
+		let send = |msg| {
+			let _ = tx.unbounded_send(msg);
+		};
+		let file = paths::measured_gains_file();
+		// If the results file can't be read, stop rather than start from nothing: saving would
+		// overwrite the earlier results.
+		let mut gains = match MeasuredGains::load(&file) {
+			Ok(gains) => gains,
+			Err(e) => return send(ReplayGainMsg::Failed(format!("ReplayGain results: {e}"))),
+		};
+		let jobs = measured::plan_jobs(&index, &gains);
+		let total: usize = jobs.iter().map(|j| j.files_to_decode().len()).sum();
+		log::info!("ReplayGain scan: {total} files in {} albums", jobs.len());
+		send(ReplayGainMsg::Progress { done: 0, total });
+
+		let mut summary = ReplayGainSummary {
+			measured: 0,
+			failed: 0,
+			cancelled: false,
+		};
+		let mut done = 0;
+		let mut last_sent: Option<Instant> = None;
+		for job in &jobs {
+			let on_file = || {
+				done += 1;
+				// Each progress message redraws the window, so send at most a few per second.
+				if last_sent.is_none_or(|t| t.elapsed() >= PROGRESS_INTERVAL) {
+					last_sent = Some(Instant::now());
+					send(ReplayGainMsg::Progress { done, total });
+				}
+			};
+			let Some(results) = measured::run_job(job, &cancel, on_file) else {
+				summary.cancelled = true;
+				break;
+			};
+			for result in results {
+				match result.gain {
+					Ok(gain) => {
+						let t = result.track;
+						gains.insert(t.path, t.mtime_ns, t.size, gain);
+						summary.measured += 1;
+					}
+					Err(e) => {
+						log::warn!("ReplayGain: {e}");
+						summary.failed += 1;
+					}
+				}
+			}
+			if let Err(e) = gains.save(&file) {
+				return send(ReplayGainMsg::Failed(format!(
+					"saving ReplayGain results: {e}"
+				)));
+			}
+		}
+		log::info!(
+			"ReplayGain scan: {} measured, {} unreadable{}",
+			summary.measured,
+			summary.failed,
+			if summary.cancelled { ", cancelled" } else { "" }
+		);
+		let map = Arc::new(measured::engine_gains(&index, &gains));
+		send(ReplayGainMsg::Finished(summary, map));
+	});
+
+	let state = state.downgrade();
+	cx.spawn(async move |cx| {
+		while let Some(msg) = rx.next().await {
+			let alive = state.update(cx, |s, cx| {
+				match msg {
+					ReplayGainMsg::Progress { done, total } => {
+						if let Some(scan) = &mut s.replaygain_scan {
+							scan.done = done;
+							scan.total = total;
+						}
+					}
+					ReplayGainMsg::Finished(summary, map) => {
+						s.replaygain_scan = None;
+						s.last_replaygain_scan = Some(summary);
+						s.set_measured_gains(map);
+					}
+					ReplayGainMsg::Failed(e) => {
+						s.replaygain_scan = None;
+						s.push_error(e);
+					}
+				}
+				cx.notify();
+			});
+			if alive.is_err() {
+				break;
+			}
+		}
+	})
+	.detach();
+}
+
+/// Ask the running ReplayGain scan, if any, to stop. It finishes within a fraction of a second
+/// and reports how far it got.
+pub fn cancel_replaygain_scan(state: &Entity<AppState>, cx: &App) {
+	if let Some(scan) = &state.read(cx).replaygain_scan {
+		scan.cancel.store(true, Ordering::Relaxed);
+	}
 }

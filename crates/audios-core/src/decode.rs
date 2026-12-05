@@ -15,7 +15,7 @@ use symphonia::core::units::{Time, TimeBase, Timestamp};
 use crate::codecs;
 use crate::error::{Error, Result};
 use crate::format::StreamSpec;
-use crate::replay_gain::{self, ReplayGainTags};
+use crate::replay_gain::{self, MeasuredParts, ReplayGainTags};
 
 /// Static description of a track.
 #[derive(Debug, Clone)]
@@ -39,8 +39,12 @@ pub struct TrackInfo {
 	pub album: Option<String>,
 	/// All tags as raw key/value pairs.
 	pub tags: Vec<(String, String)>,
-	/// ReplayGain values from the tags (all `None` if the file has none).
+	/// ReplayGain values from the tags (all `None` if the file has none), with any the tags
+	/// lack filled in from the library's ReplayGain scan.
 	pub replay_gain: ReplayGainTags,
+	/// Which of `replay_gain`'s values came from the library's ReplayGain scan rather than the
+	/// file's tags.
+	pub replay_gain_measured: MeasuredParts,
 }
 
 impl TrackInfo {
@@ -168,6 +172,7 @@ impl Decoder {
 				album,
 				tags,
 				replay_gain,
+				replay_gain_measured: MeasuredParts::default(),
 			},
 			buf: Vec::new(),
 			buf_pos: None,
@@ -195,6 +200,12 @@ impl Decoder {
 
 	pub fn info(&self) -> &TrackInfo {
 		&self.info
+	}
+
+	/// Fill in ReplayGain values the file's tags lack from `measured` (see
+	/// [`ReplayGainTags::fill_missing`]), and note which were measured.
+	pub(crate) fn fill_missing_replay_gain(&mut self, measured: &ReplayGainTags) {
+		self.info.replay_gain_measured = self.info.replay_gain.fill_missing(measured);
 	}
 
 	/// Decode the next chunk. Returns `None` at end of stream.
@@ -512,5 +523,47 @@ mod tests {
 		assert_eq!(average_kbps(10_000_000, forty), Some(2000));
 		assert_eq!(average_kbps(10_000_000, None), None);
 		assert_eq!(average_kbps(10_000_000, Some(Duration::ZERO)), None);
+	}
+
+	/// The engine fills a file's missing ReplayGain values from the library's measurements and
+	/// marks them as measured. (The generated test files have no ReplayGain tags.)
+	#[test]
+	fn measured_replay_gain_fills_an_untagged_file() {
+		let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+			.join("../../test-audio/flac_16_44k.flac");
+		if !path.exists() {
+			eprintln!("skipping: run scripts/gen-test-audio.sh");
+			return;
+		}
+		let mut dec = Decoder::open(&path).expect("open test file");
+		assert_eq!(
+			dec.info().replay_gain,
+			ReplayGainTags::default(),
+			"untagged"
+		);
+		assert_eq!(dec.info().replay_gain_measured, MeasuredParts::default());
+
+		dec.fill_missing_replay_gain(&ReplayGainTags::default());
+		assert_eq!(
+			dec.info().replay_gain_measured,
+			MeasuredParts::default(),
+			"nothing measured, nothing marked"
+		);
+
+		let measured = ReplayGainTags {
+			track_gain: Some(-8.0),
+			track_peak: Some(0.9),
+			album_gain: Some(-7.0),
+			album_peak: Some(1.0),
+		};
+		dec.fill_missing_replay_gain(&measured);
+		assert_eq!(dec.info().replay_gain, measured);
+		assert_eq!(
+			dec.info().replay_gain_measured,
+			MeasuredParts {
+				track: true,
+				album: true
+			}
+		);
 	}
 }

@@ -33,6 +33,12 @@ pub fn library_cache_file() -> PathBuf {
 	cache_dir().join("library.json")
 }
 
+/// ReplayGain values measured by the ReplayGain scan. Kept in the data folder rather than the
+/// cache: measuring takes hours for a big library, and the cache may be cleared at any time.
+pub fn measured_gains_file() -> PathBuf {
+	data_dir().join("replaygain.json")
+}
+
 pub fn playlists_dir() -> PathBuf {
 	data_dir().join("playlists")
 }

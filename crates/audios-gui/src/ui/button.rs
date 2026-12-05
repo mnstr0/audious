@@ -182,6 +182,7 @@ pub struct Button {
 	size: Size,
 	radius: Pixels,
 	selected: bool,
+	disabled: bool,
 	on_click: Option<ClickHandler>,
 }
 
@@ -201,6 +202,7 @@ impl Button {
 			size: Size::Medium,
 			radius: px(6.),
 			selected: false,
+			disabled: false,
 			on_click: None,
 		}
 	}
@@ -271,6 +273,13 @@ impl Button {
 		self
 	}
 
+	/// A disabled button is faded, has no hover effect and ignores clicks. Its tooltip still
+	/// shows, so it can explain why the button can't be used yet.
+	pub fn disabled(mut self, disabled: bool) -> Self {
+		self.disabled = disabled;
+		self
+	}
+
 	/// Run `handler` when the button is clicked.
 	pub fn on_click(
 		mut self,
@@ -294,6 +303,7 @@ impl RenderOnce for Button {
 		let colors = self.variant.colors(cx.theme());
 		let size = self.size;
 		let icon_only = self.label.is_none();
+		let interactive = !self.disabled;
 
 		self.base
 			.flex()
@@ -318,16 +328,19 @@ impl RenderOnce for Button {
 			})
 			.text_color(colors.fg)
 			.when_some(colors.border, |b, border| b.border_1().border_color(border))
+			.when(self.disabled, |b| b.opacity(0.5))
 			.map(|b| {
 				if self.selected {
 					b.bg(colors.selected_bg)
+				} else if self.disabled {
+					b.bg(colors.bg)
 				} else {
 					b.bg(colors.bg)
 						.hover(|s| s.bg(colors.hover_bg).text_color(colors.hover_fg))
 						.active(|s| s.bg(colors.pressed_bg))
 				}
 			})
-			.when_some(self.on_click, |b, handler| {
+			.when_some(self.on_click.filter(|_| interactive), |b, handler| {
 				b.on_click(move |event, window, cx| handler(event, window, cx))
 			})
 			.when_some(self.tooltip, |b, text| {

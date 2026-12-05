@@ -3,6 +3,7 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, UNIX_EPOCH};
 
+use audios_core::replay_gain;
 use lofty::config::ParseOptions;
 use lofty::file::{AudioFile, TaggedFileExt};
 use lofty::picture::PictureType;
@@ -47,6 +48,48 @@ pub struct Track {
 	pub bit_depth: Option<u8>,
 	pub channels: Option<u8>,
 	pub bitrate_kbps: Option<u32>,
+
+	/// ReplayGain values from the file's tags, read during the scan.
+	pub replay_gain: TrackReplayGain,
+}
+
+/// The ReplayGain values found in one file's tags, as stored in the library. Each is `None`
+/// when the file has no such tag (or its value isn't a number).
+///
+/// This mirrors [`audios_core::ReplayGainTags`], which the engine uses while playing; it is a
+/// separate type here so it can be saved in the library cache with serde.
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+pub struct TrackReplayGain {
+	/// Track gain in decibels, e.g. `-6.54`.
+	pub track_gain_db: Option<f32>,
+	/// Loudest sample of the track, where `1.0` is full scale.
+	pub track_peak: Option<f32>,
+	/// Album gain in decibels.
+	pub album_gain_db: Option<f32>,
+	/// Loudest sample of the whole album.
+	pub album_peak: Option<f32>,
+}
+
+impl From<audios_core::ReplayGainTags> for TrackReplayGain {
+	fn from(tags: audios_core::ReplayGainTags) -> Self {
+		Self {
+			track_gain_db: tags.track_gain,
+			track_peak: tags.track_peak,
+			album_gain_db: tags.album_gain,
+			album_peak: tags.album_peak,
+		}
+	}
+}
+
+impl From<TrackReplayGain> for audios_core::ReplayGainTags {
+	fn from(gain: TrackReplayGain) -> Self {
+		Self {
+			track_gain: gain.track_gain_db,
+			track_peak: gain.track_peak,
+			album_gain: gain.album_gain_db,
+			album_peak: gain.album_peak,
+		}
+	}
 }
 
 impl Track {
@@ -118,6 +161,7 @@ pub fn read_track(path: &Path) -> Result<Track> {
 		bit_depth: None,
 		channels: None,
 		bitrate_kbps: None,
+		replay_gain: Default::default(),
 	};
 
 	let options = ParseOptions::new().read_cover_art(false);
@@ -140,6 +184,7 @@ pub fn read_track(path: &Path) -> Result<Track> {
 			if let Some(tag) = file.primary_tag().or(file.first_tag()) {
 				apply_tag(&mut track, tag);
 			}
+			track.replay_gain = read_replay_gain(file.tags());
 		}
 		Err(lofty_err) => {
 			// Fall back to symphonia, which reads some containers lofty doesn't (e.g. MKA, CAF).
@@ -155,6 +200,7 @@ pub fn read_track(path: &Path) -> Result<Track> {
 			track.title = info.title.clone();
 			track.artist = info.artist.clone();
 			track.album = info.album.clone();
+			track.replay_gain = info.replay_gain.into();
 		}
 	}
 
@@ -177,6 +223,21 @@ fn apply_tag(track: &mut Track, tag: &Tag) {
 	track.track_no = tag.track();
 	track.disc_no = tag.disk();
 	track.year = tag.date().map(|d| d.year).filter(|y| *y > 0);
+}
+
+/// Read the ReplayGain tags, looking through every tag block in the file.
+///
+/// A file can carry more than one tag block (an MP3 often has both ID3v2 and APE), and the
+/// scanner that wrote ReplayGain may have used one that isn't the primary block, so each value
+/// is taken from the first block that has it.
+fn read_replay_gain(tags: &[Tag]) -> TrackReplayGain {
+	let value = |key: ItemKey| tags.iter().find_map(|tag| tag.get_string(key));
+	TrackReplayGain {
+		track_gain_db: value(ItemKey::ReplayGainTrackGain).and_then(replay_gain::parse_gain),
+		track_peak: value(ItemKey::ReplayGainTrackPeak).and_then(replay_gain::parse_peak),
+		album_gain_db: value(ItemKey::ReplayGainAlbumGain).and_then(replay_gain::parse_gain),
+		album_peak: value(ItemKey::ReplayGainAlbumPeak).and_then(replay_gain::parse_peak),
+	}
 }
 
 /// Fill missing artist/album from an `.../Artist/Album/file` layout.
@@ -351,11 +412,63 @@ mod tests {
 			bit_depth: None,
 			channels: None,
 			bitrate_kbps: None,
+			replay_gain: Default::default(),
 		};
 		infer_from_folders(&mut t);
 		assert_eq!(t.display_artist(), "Alanis Morissette");
 		assert_eq!(t.display_album(), "So-Called Chaos");
 		assert_eq!(t.display_title(), "01");
+	}
+
+	#[test]
+	fn reads_replay_gain_tags() {
+		use lofty::tag::TagType;
+		let mut tag = Tag::new(TagType::VorbisComments);
+		tag.insert_text(ItemKey::ReplayGainTrackGain, "-6.54 dB".into());
+		tag.insert_text(ItemKey::ReplayGainTrackPeak, "0.988547".into());
+		tag.insert_text(ItemKey::ReplayGainAlbumGain, "+1.20 dB".into());
+		tag.insert_text(ItemKey::ReplayGainAlbumPeak, "not a number".into());
+		let gain = read_replay_gain(&[tag]);
+		assert_eq!(gain.track_gain_db, Some(-6.54));
+		assert_eq!(gain.track_peak, Some(0.988547));
+		assert_eq!(gain.album_gain_db, Some(1.2));
+		assert_eq!(gain.album_peak, None, "unreadable values are skipped");
+	}
+
+	#[test]
+	fn reads_replay_gain_from_any_tag_block() {
+		use lofty::tag::TagType;
+		// An MP3 whose ID3v2 block has no ReplayGain, but whose APE block does.
+		let id3 = Tag::new(TagType::Id3v2);
+		let mut ape = Tag::new(TagType::Ape);
+		ape.insert_text(ItemKey::ReplayGainTrackGain, "-3 dB".into());
+		let gain = read_replay_gain(&[id3, ape]);
+		assert_eq!(gain.track_gain_db, Some(-3.0));
+		assert_eq!(gain.album_gain_db, None);
+	}
+
+	#[test]
+	fn scan_picks_up_replay_gain_written_to_a_file() {
+		use lofty::config::WriteOptions;
+		use lofty::tag::TagExt;
+		let Some(source) = test_file("flac_24_96k.flac") else {
+			eprintln!("skipping: run scripts/gen-test-audio.sh");
+			return;
+		};
+		let dir = tempfile::tempdir().expect("create temp dir");
+		let path = dir.path().join("tagged.flac");
+		std::fs::copy(&source, &path).expect("copy test file");
+
+		let mut tag = Tag::new(lofty::tag::TagType::VorbisComments);
+		tag.insert_text(ItemKey::ReplayGainTrackGain, "-7.25 dB".into());
+		tag.insert_text(ItemKey::ReplayGainAlbumPeak, "0.5".into());
+		tag.save_to_path(&path, WriteOptions::default())
+			.expect("write tags");
+
+		let track = read_track(&path).expect("read tagged file");
+		assert_eq!(track.replay_gain.track_gain_db, Some(-7.25));
+		assert_eq!(track.replay_gain.album_peak, Some(0.5));
+		assert_eq!(track.replay_gain.track_peak, None);
 	}
 
 	#[test]
