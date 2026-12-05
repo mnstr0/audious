@@ -8,13 +8,14 @@ use symphonia::core::codecs::audio::{AudioCodecId, AudioDecoder, AudioDecoderOpt
 use symphonia::core::errors::Error as SymError;
 use symphonia::core::formats::probe::Hint;
 use symphonia::core::formats::{FormatOptions, FormatReader, SeekMode, SeekTo, TrackType};
-use symphonia::core::io::MediaSourceStream;
+use symphonia::core::io::{MediaSource, MediaSourceStream};
 use symphonia::core::meta::{MetadataOptions, StandardTag};
 use symphonia::core::units::{Time, TimeBase, Timestamp};
 
 use crate::codecs;
 use crate::error::{Error, Result};
 use crate::format::StreamSpec;
+use crate::preload::Preload;
 use crate::replay_gain::{self, MeasuredParts, ReplayGainTags};
 
 /// Static description of a track.
@@ -87,6 +88,7 @@ pub struct Decoder {
 }
 
 impl Decoder {
+	/// Open `path`, reading it straight from the file.
 	pub fn open(path: impl AsRef<Path>) -> Result<Self> {
 		let path = path.as_ref();
 		let started = Instant::now();
@@ -94,7 +96,31 @@ impl Decoder {
 		// Read the size now: `MediaSourceStream::new` takes ownership of `file` (it is moved),
 		// so we can't use it afterwards. `.ok()` turns a failure into `None` instead of an error.
 		let file_bytes = file.metadata().ok().map(|m| m.len());
-		let mss = MediaSourceStream::new(Box::new(file), Default::default());
+		Self::open_source(path, Box::new(file), file_bytes, started)
+	}
+
+	/// Open `path`, taking every byte that `preload` has already copied into memory from there
+	/// instead of the file. Starts as fast as [`Decoder::open`]: nothing waits for the copy.
+	pub(crate) fn open_preloaded(path: &Path, preload: &Preload) -> Result<Self> {
+		let started = Instant::now();
+		let file = File::open(path).map_err(|source| Error::open(path, source))?;
+		let len = file
+			.metadata()
+			.map_err(|source| Error::open(path, source))?
+			.len();
+		let source = preload.source(file, len);
+		Self::open_source(path, Box::new(source), Some(len), started)
+	}
+
+	/// The shared part of the `open` functions: probe `source` (the contents of `path`, which
+	/// is `file_bytes` long) and get ready to decode its audio track.
+	fn open_source(
+		path: &Path,
+		source: Box<dyn MediaSource>,
+		file_bytes: Option<u64>,
+		started: Instant,
+	) -> Result<Self> {
+		let mss = MediaSourceStream::new(source, Default::default());
 
 		let mut hint = Hint::new();
 		if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
@@ -448,6 +474,78 @@ fn seek_target(pos: Duration, duration: Option<Duration>) -> Duration {
 #[cfg(test)]
 mod tests {
 	use super::*;
+
+	/// Decode `dec` to the end, returning all samples.
+	fn decode_rest(dec: &mut Decoder) -> Vec<f32> {
+		let mut samples = Vec::new();
+		while let Some(chunk) = dec.next_chunk().expect("decode") {
+			samples.extend_from_slice(chunk.samples);
+		}
+		samples
+	}
+
+	/// Wait (at most 10 s) for `preload` to finish copying.
+	fn wait_for(preload: &Preload) {
+		let deadline = Instant::now() + Duration::from_secs(10);
+		while !preload.is_finished() {
+			assert!(Instant::now() < deadline, "preload did not finish");
+			std::thread::sleep(Duration::from_millis(5));
+		}
+	}
+
+	#[test]
+	fn preloaded_decoding_matches_reading_the_file() {
+		let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../test-audio");
+		for name in [
+			"flac_24_96k.flac",
+			"wav_16_44k.wav",
+			"alac_24_96k.m4a",
+			"mp3_320_44k.mp3",
+		] {
+			let path = dir.join(name);
+			if !path.exists() {
+				eprintln!(
+					"skipping: {} missing (run scripts/gen-test-audio.sh)",
+					path.display()
+				);
+				continue;
+			}
+			let mut plain = Decoder::open(&path).expect("open");
+			let expected = decode_rest(&mut plain);
+
+			// Opened while the copy is still running: reads mix memory and file.
+			let preload = Preload::start(&path);
+			let mut early = Decoder::open_preloaded(&path, &preload).expect("open early");
+			assert_eq!(early.info().spec, plain.info().spec, "{name}");
+			assert_eq!(early.info().duration, plain.info().duration, "{name}");
+			assert!(
+				decode_rest(&mut early) == expected,
+				"{name}: early samples differ"
+			);
+
+			// Opened after the copy finished: everything comes from memory.
+			wait_for(&preload);
+			let mut late = Decoder::open_preloaded(&path, &preload).expect("open late");
+			assert!(
+				decode_rest(&mut late) == expected,
+				"{name}: late samples differ"
+			);
+
+			// Seeking lands on the same audio either way.
+			let target = Duration::from_millis(500);
+			let mut from_file = Decoder::open(&path).expect("open");
+			let mut from_memory = Decoder::open_preloaded(&path, &preload).expect("open");
+			assert_eq!(
+				from_file.seek(target).expect("seek"),
+				from_memory.seek(target).expect("seek"),
+				"{name}"
+			);
+			assert!(
+				decode_rest(&mut from_file) == decode_rest(&mut from_memory),
+				"{name}"
+			);
+		}
+	}
 
 	#[test]
 	fn seeks_to_or_past_the_end_land_just_before_it() {

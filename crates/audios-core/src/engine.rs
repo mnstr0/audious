@@ -18,6 +18,7 @@ use crate::decode::{Decoder, TrackInfo};
 use crate::error::{Error, Result};
 use crate::format::{StreamSpec, remap_channels};
 use crate::output::{self, DeviceCheck, Output, OutputFormat, Shared};
+use crate::preload::Preload;
 use crate::replay_gain::{ReplayGainSettings, ReplayGainTags};
 use crate::resample::Resampler;
 use crate::scope::Scope;
@@ -343,6 +344,9 @@ struct Engine {
 	underruns_logged: u64,
 	/// See [`Command::SetMeasuredGains`].
 	measured_gains: Arc<HashMap<PathBuf, ReplayGainTags>>,
+	/// Background copies into memory of the current track and the one after it, so a slow disk
+	/// or network can't interrupt playback. See [`Engine::keep_next_preloaded`].
+	preloads: Vec<Preload>,
 }
 
 impl Engine {
@@ -377,6 +381,7 @@ impl Engine {
 			last_position: Instant::now(),
 			underruns_logged: 0,
 			measured_gains: Arc::default(),
+			preloads: Vec::new(),
 		}
 	}
 
@@ -398,6 +403,35 @@ impl Engine {
 			}
 			self.pump();
 			self.tick();
+			self.keep_next_preloaded();
+		}
+	}
+
+	/// Once the current track is fully copied into memory, start copying the next one, so it
+	/// can begin gaplessly even if the disk or network is slow by then. Copies of any other
+	/// track are dropped, which keeps memory use to about two files. Copying one file at a time
+	/// gives the current track all the bandwidth first.
+	fn keep_next_preloaded(&mut self) {
+		let next = self.next_index().and_then(|i| self.queue.get(i));
+		// Like `current_path`, but borrowing the path instead of copying it: this runs on every
+		// pass of the engine loop.
+		let current = match &self.audible {
+			Some(a) => Some(a.info.path.as_path()),
+			None => self.decoding.as_ref().map(|d| d.dec.info().path.as_path()),
+		};
+		self.preloads
+			.retain(|p| Some(p.path()) == current || Some(p.path()) == next.map(PathBuf::as_path));
+		let Some(next) = next else {
+			return;
+		};
+		let current_done = self
+			.preloads
+			.iter()
+			.find(|p| Some(p.path()) == current)
+			.is_none_or(Preload::is_finished);
+		let next_started = self.preloads.iter().any(|p| p.path() == next);
+		if current_done && !next_started {
+			self.preloads.push(Preload::start(next));
 		}
 	}
 
@@ -699,7 +733,12 @@ impl Engine {
 		self.flush();
 		self.clear_tracks();
 		while index < self.queue.len() {
-			match self.open_at(&self.queue[index], start) {
+			match open_at(
+				&mut self.preloads,
+				&self.measured_gains,
+				&self.queue[index],
+				start,
+			) {
 				Ok((dec, pos)) => {
 					self.start_track(Some(index), dec, pos);
 					return;
@@ -767,18 +806,19 @@ impl Engine {
 		self.flush();
 		self.decoding = None;
 		self.waiting = None;
-		let (dec, actual) = match self.open_at(&path, Some(pos)) {
-			Ok(v) => v,
-			Err(e) => {
-				self.emit_file_error(path, e);
-				self.audible = None;
-				match self.follow.take().or(index.map(|i| i + 1)) {
-					Some(next) => self.play_from(next, None),
-					None => self.stop(),
+		let (dec, actual) =
+			match open_at(&mut self.preloads, &self.measured_gains, &path, Some(pos)) {
+				Ok(v) => v,
+				Err(e) => {
+					self.emit_file_error(path, e);
+					self.audible = None;
+					match self.follow.take().or(index.map(|i| i + 1)) {
+						Some(next) => self.play_from(next, None),
+						None => self.stop(),
+					}
+					return;
 				}
-				return;
-			}
-		};
+			};
 		if !self.ensure_sink(dec.info()) {
 			return;
 		}
@@ -1064,7 +1104,12 @@ impl Engine {
 		let wrap = self.repeat == RepeatMode::All;
 		let candidates = (from..len).chain(if wrap { 0..from.min(len) } else { 0..0 });
 		for from in candidates {
-			match self.open_at(&self.queue[from], None) {
+			match open_at(
+				&mut self.preloads,
+				&self.measured_gains,
+				&self.queue[from],
+				None,
+			) {
 				Ok((dec, _)) => {
 					let compatible = self
 						.sink
@@ -1290,20 +1335,40 @@ fn apply_gain(samples: &mut [f32], gain: f32) {
 	}
 }
 
-impl Engine {
-	/// Open `path`, seeking to `start`. Returns the decoder and the position it starts at.
-	/// ReplayGain values the file's tags lack are filled in from the measured ones.
-	fn open_at(&self, path: &Path, start: Option<Duration>) -> Result<(Decoder, Duration)> {
-		let mut dec = Decoder::open(path)?;
-		if let Some(measured) = self.measured_gains.get(path) {
-			dec.fill_missing_replay_gain(measured);
-		}
-		let pos = match start {
-			Some(pos) => dec.seek(pos)?,
-			None => Duration::ZERO,
-		};
-		Ok((dec, pos))
+/// Open `path`, seeking to `start`. Returns the decoder and the position it starts at.
+/// The decoder reads from the file straight away, and from memory as soon as the background copy
+/// in `preloads` has reached the bytes it needs (starting that copy if there isn't one yet).
+/// ReplayGain values the file's tags lack are filled in from `measured_gains`.
+///
+/// This takes the two engine fields it needs rather than the whole engine, so callers can pass
+/// a path borrowed from `self.queue` at the same time.
+fn open_at(
+	preloads: &mut Vec<Preload>,
+	measured_gains: &HashMap<PathBuf, ReplayGainTags>,
+	path: &Path,
+	start: Option<Duration>,
+) -> Result<(Decoder, Duration)> {
+	let mut dec = Decoder::open_preloaded(path, preload_for(preloads, path))?;
+	if let Some(measured) = measured_gains.get(path) {
+		dec.fill_missing_replay_gain(measured);
 	}
+	let pos = match start {
+		Some(pos) => dec.seek(pos)?,
+		None => Duration::ZERO,
+	};
+	Ok((dec, pos))
+}
+
+/// The background copy of `path` in `preloads`, starting one if there is none.
+fn preload_for<'a>(preloads: &'a mut Vec<Preload>, path: &Path) -> &'a Preload {
+	let index = match preloads.iter().position(|p| p.path() == path) {
+		Some(index) => index,
+		None => {
+			preloads.push(Preload::start(path));
+			preloads.len() - 1
+		}
+	};
+	&preloads[index]
 }
 
 /// Drops every seek that is immediately followed by another seek: only the last of a run of

@@ -11,6 +11,7 @@ pub mod exclusive;
 pub mod format;
 pub mod netfs;
 pub mod output;
+mod preload;
 pub mod replay_gain;
 pub mod resample;
 pub mod scope;
