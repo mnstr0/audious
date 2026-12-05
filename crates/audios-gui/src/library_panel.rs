@@ -69,7 +69,7 @@ impl SortOrder {
 	/// The text shown in the sort menu.
 	fn label(self) -> &'static str {
 		match self {
-			SortOrder::Library => "Library order",
+			SortOrder::Library => "Artist, year, track",
 			SortOrder::NameAsc => "Name (A–Z)",
 			SortOrder::NameDesc => "Name (Z–A)",
 		}
