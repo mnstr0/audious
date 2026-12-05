@@ -21,6 +21,13 @@ pub fn total_time(duration: Option<Duration>) -> String {
 	duration.map(time).unwrap_or_else(|| "--:--".into())
 }
 
+/// Time left in the track, like `1:13`, or `None` when the length is unknown. The view draws
+/// the minus sign separately, so the digits stay put when switching from the length. A
+/// position past the end (rounding at the last moment) gives `0:00`.
+pub fn remaining_time(position: Duration, duration: Option<Duration>) -> Option<String> {
+	duration.map(|d| time(d.saturating_sub(position)))
+}
+
 /// `1939 kbit/s`.
 pub fn bitrate(kbps: u32) -> String {
 	format!("{kbps} kbit/s")
@@ -309,6 +316,17 @@ mod tests {
 		assert_eq!(bitrate(1939), "1939 kbit/s");
 		assert_eq!(total_time(Some(Duration::from_secs(252))), "4:12");
 		assert_eq!(total_time(None), "--:--");
+		let len = Some(Duration::from_secs(265));
+		assert_eq!(
+			remaining_time(Duration::from_secs(192), len).as_deref(),
+			Some("1:13")
+		);
+		assert_eq!(remaining_time(Duration::ZERO, len).as_deref(), Some("4:25"));
+		assert_eq!(
+			remaining_time(Duration::from_secs(300), len).as_deref(),
+			Some("0:00")
+		);
+		assert_eq!(remaining_time(Duration::from_secs(10), None), None);
 	}
 
 	/// A signal path that changes nothing: lossless file, native rate, full volume. In exclusive

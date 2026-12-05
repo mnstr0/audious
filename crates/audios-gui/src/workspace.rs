@@ -21,7 +21,7 @@ use gpui::{
 	DismissEvent, DragMoveEvent, EmptyView, Entity, ExternalPaths, FocusHandle, Focusable,
 	FontWeight, InteractiveElement, IntoElement, ParentElement, PathPromptOptions, Render,
 	SharedString, StatefulInteractiveElement, StyleRefinement, Styled, Window, div, ease_in_out,
-	prelude::FluentBuilder, px,
+	prelude::FluentBuilder, px, transparent_black,
 };
 
 use crate::about_dialog;
@@ -231,6 +231,9 @@ pub struct Workspace {
 	/// Portrait windows only: whether the library strip is open. Not saved, so a tall window
 	/// never changes the side-dock preference used by normal windows.
 	portrait_library_open: bool,
+	/// Whether the label right of the seek bar shows the time left (`-1:13`) instead of the
+	/// track's length. Clicking the label flips it.
+	show_remaining: bool,
 }
 
 impl Workspace {
@@ -364,6 +367,7 @@ impl Workspace {
 			warnings_shown: 0,
 			layout: current_layout(window),
 			portrait_library_open: false,
+			show_remaining: false,
 		}
 	}
 
@@ -592,6 +596,14 @@ impl Workspace {
 		let position = self.seek_preview.unwrap_or(s.position);
 		let duration = s.duration;
 		let enabled = s.now.is_some() && duration.is_some_and(|d| !d.is_zero());
+		// The label right of the seek bar: the time left, or the track's length.
+		let remaining = if self.show_remaining && s.now.is_some() {
+			format::remaining_time(position, duration)
+		} else {
+			None
+		};
+		let show_minus = remaining.is_some();
+		let right_time = remaining.unwrap_or_else(|| format::total_time(duration));
 		h_flex()
 			.h(px(34.))
 			.px_3()
@@ -615,8 +627,24 @@ impl Workspace {
 			)
 			.child(
 				div()
-					.w(px(48.))
-					.child(duration.map(format::time).unwrap_or_else(|| "--:--".into())),
+					.id("seek-total-time")
+					// Room for `-1:02:03`, the longest it gets.
+					.w(px(56.))
+					.cursor_pointer()
+					.hover(|d| d.text_color(theme.foreground))
+					.flex()
+					// The minus sign is always there, just see-through when showing the length,
+					// so it keeps its space and the digits never shift sideways.
+					.child(
+						div()
+							.when(!show_minus, |d| d.text_color(transparent_black()))
+							.child("-"),
+					)
+					.child(right_time)
+					.on_click(cx.listener(|this, _, _, cx| {
+						this.show_remaining = !this.show_remaining;
+						cx.notify();
+					})),
 			)
 	}
 
