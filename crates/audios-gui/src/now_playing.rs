@@ -331,7 +331,7 @@ impl Render for NowPlayingPanel {
 			now.output.sample_format
 		);
 		if let Some(x) = &s.exclusive {
-			output.push_str(&format!(" · exclusive ({})", x.card));
+			output.push_str(&format!(" · exclusive ({})", format::card_name(&x.card)));
 		}
 
 		// Fonts for names in scripts the UI font lacks (Japanese, Arabic, ...).
