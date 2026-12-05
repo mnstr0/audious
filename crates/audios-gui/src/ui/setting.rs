@@ -422,7 +422,10 @@ fn render_item(
 	window: &mut Window,
 	cx: &mut App,
 ) -> AnyElement {
-	let row = div()
+	// A flex column, not a plain (block) `div`: inside a block, the row's content was laid
+	// out at its one-line width, so long descriptions ran off the page instead of wrapping
+	// and the field on the right was pushed out of view.
+	let row = v_flex()
 		.when(!first, |r| r.border_t_1().border_color(theme.border))
 		.when(item.disabled, |r| r.opacity(0.5));
 	match item.kind {

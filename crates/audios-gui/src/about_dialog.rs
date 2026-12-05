@@ -1,6 +1,9 @@
 //! The About popup (About → About Audios…): what the app is, that it's vibecoded, and the two
 //! projects it's built on (Audacious and Zed).
 //!
+//! The same content is also shown as the About page of the Settings window (see
+//! `settings_dialog.rs`), through [`body`].
+//!
 //! The text lives in the constants below so it's easy to edit.
 
 use crate::ui::{ActiveTheme, WindowExt, v_flex};
@@ -40,8 +43,8 @@ pub fn open(window: &mut Window, cx: &mut App) {
 	});
 }
 
-/// Everything inside the popup, top to bottom.
-fn body(cx: &App) -> impl IntoElement {
+/// Everything inside the popup, top to bottom. Also used for the About page in Settings.
+pub fn body(cx: &App) -> impl IntoElement + use<> {
 	let theme = cx.theme();
 	v_flex()
 		.gap_4()
@@ -74,7 +77,7 @@ fn body(cx: &App) -> impl IntoElement {
 
 /// The tinted box at the top that says the app is vibecoded. It uses the theme's warning
 /// colour so it stands out in any theme.
-fn vibecoded_banner(cx: &App) -> impl IntoElement {
+fn vibecoded_banner(cx: &App) -> impl IntoElement + use<> {
 	let theme = cx.theme();
 	v_flex()
 		.gap_1()

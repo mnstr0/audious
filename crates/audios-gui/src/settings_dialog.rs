@@ -21,6 +21,7 @@ use gpui::{
 	Window, div, prelude::FluentBuilder, px,
 };
 
+use crate::about_dialog;
 use crate::bridge;
 use crate::state::{AppState, can_start_replaygain_scan, replaygain_scan_text};
 use crate::theme::{self, ZedSettings, ZedTheme};
@@ -147,7 +148,8 @@ fn build_settings(ctx: &Ctx, page: Option<&'static str>) -> Settings {
 		.page(audio_page(ctx))
 		.page(effects_page(ctx))
 		.page(playlist_page(ctx))
-		.page(song_info_page());
+		.page(song_info_page())
+		.page(about_page());
 	match page {
 		Some(page) => settings.initial_page(page),
 		None => settings,
@@ -935,6 +937,14 @@ fn song_info_page() -> SettingPage {
 			.item(placeholder_switch("Fetch lyrics online"))
 			.item(placeholder_switch("Show stream details in the title bar")),
 	)
+}
+
+// ----- About -----
+
+/// The last page: the same text as the About popup, so it can be read without leaving Settings.
+fn about_page() -> SettingPage {
+	SettingPage::new("About")
+		.group(SettingGroup::new().item(SettingItem::render(|_, cx| about_dialog::body(cx))))
 }
 
 #[cfg(test)]
