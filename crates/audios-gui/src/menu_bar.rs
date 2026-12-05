@@ -291,6 +291,12 @@ fn view_menu(menu: PopupMenu, state: &Entity<AppState>, window: &Window, cx: &Ap
 		!s.visualizer,
 	)
 	.separator()
+	.menu_with_check(
+		"Full Screen",
+		window.is_fullscreen(),
+		Box::new(ToggleFullScreen),
+	)
+	.separator()
 	.menu_with_check("Shuffle", s.shuffle, Box::new(ToggleShuffle))
 	.menu(repeat_label(s.repeat), Box::new(CycleRepeat))
 	.separator()

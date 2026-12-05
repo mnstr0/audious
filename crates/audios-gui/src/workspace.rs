@@ -1263,6 +1263,7 @@ impl Render for Workspace {
 			.on_action(cx.listener(Self::toggle_now_playing_position))
 			.on_action(cx.listener(Self::toggle_visualizer))
 			.on_action(cx.listener(Self::select_visualizer_preset))
+			.on_action(cx.listener(|_, _: &ToggleFullScreen, window, _| window.toggle_fullscreen()))
 			.on_action(cx.listener(|this, _: &CommandPalette, window, cx| {
 				this.open_palette(Mode::Commands, window, cx)
 			}))

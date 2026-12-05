@@ -24,6 +24,8 @@ pub const ICON_FILES: &[(&str, &[u8])] = &[
 	icon!("chevron-down.svg"),
 	icon!("chevron-right.svg"),
 	icon!("close.svg"),
+	icon!("maximize-2.svg"),
+	icon!("minimize-2.svg"),
 	icon!("music.svg"),
 	icon!("panel-left-close.svg"),
 	icon!("panel-left-open.svg"),

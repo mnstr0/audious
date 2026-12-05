@@ -15,6 +15,10 @@ pub enum IconName {
 	ChevronDown,
 	ChevronRight,
 	Close,
+	/// Arrows pointing outwards: enter full screen.
+	Maximize2,
+	/// Arrows pointing inwards: leave full screen.
+	Minimize2,
 	Music,
 	PanelLeftClose,
 	PanelLeftOpen,
@@ -43,11 +47,13 @@ pub enum IconName {
 impl IconName {
 	/// Every icon, for tests.
 	#[cfg(test)]
-	pub const ALL: [IconName; 27] = [
+	pub const ALL: [IconName; 29] = [
 		Self::Check,
 		Self::ChevronDown,
 		Self::ChevronRight,
 		Self::Close,
+		Self::Maximize2,
+		Self::Minimize2,
 		Self::Music,
 		Self::PanelLeftClose,
 		Self::PanelLeftOpen,
@@ -80,6 +86,8 @@ impl IconName {
 			Self::ChevronDown => "chevron-down.svg",
 			Self::ChevronRight => "chevron-right.svg",
 			Self::Close => "close.svg",
+			Self::Maximize2 => "maximize-2.svg",
+			Self::Minimize2 => "minimize-2.svg",
 			Self::Music => "music.svg",
 			Self::PanelLeftClose => "panel-left-close.svg",
 			Self::PanelLeftOpen => "panel-left-open.svg",

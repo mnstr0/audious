@@ -5,7 +5,11 @@
 //! provide what a frame normally does:
 //! - drag the empty part of the bar to move the window, double-click it to maximise,
 //!   right-click it for the desktop's window menu;
-//! - minimise, maximise/restore and close buttons on the right.
+//! - full screen, minimise, maximise/restore and close buttons on the right.
+//!
+//! In full screen the window can't be moved or resized, so the bar ignores drags and
+//! double-clicks and hides every window button except the full screen one, which then shows
+//! inward arrows and leaves full screen when clicked (as do F11 and View > Full Screen).
 //!
 //! Anything added with `.child(...)` (our menu bar) sits on the left of the bar.
 
@@ -77,8 +81,11 @@ impl Render for DragState {
 impl RenderOnce for TitleBar {
 	fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
 		let theme = cx.theme().clone();
-		// Only draw window buttons if the desktop isn't drawing its own.
+		let fullscreen = window.is_fullscreen();
+		// Only draw minimise/maximise/close if the desktop isn't drawing its own, and not in
+		// full screen.
 		let client_decorated = matches!(window.window_decorations(), Decorations::Client { .. });
+		let show_window_buttons = client_decorated && !fullscreen;
 		let controls = window.window_controls();
 		let maximized = window.is_maximized();
 		let drag = window.use_state(cx, |_, _| DragState { should_move: false });
@@ -95,7 +102,10 @@ impl RenderOnce for TitleBar {
 			.on_mouse_down(
 				MouseButton::Left,
 				window.listener_for(&drag, |drag, event: &MouseDownEvent, window, _| {
-					if event.click_count == 2 {
+					if window.is_fullscreen() {
+						// A full-screen window can't be moved or maximised.
+						drag.should_move = false;
+					} else if event.click_count == 2 {
 						drag.should_move = false;
 						window.zoom_window();
 					} else {
@@ -125,12 +135,21 @@ impl RenderOnce for TitleBar {
 				})
 			})
 			.child(h_flex().h_full().flex_1().min_w_0().children(self.children))
-			.when(client_decorated, |bar| {
-				bar.child(
-					h_flex()
-						.h_full()
-						.flex_shrink_0()
-						.when(controls.minimize, |b| {
+			.child(
+				h_flex()
+					.h_full()
+					.flex_shrink_0()
+					// Always shown, so there is a way back out of full screen.
+					.child(window_button(
+						if fullscreen {
+							WindowButton::ExitFullScreen
+						} else {
+							WindowButton::EnterFullScreen
+						},
+						&theme,
+					))
+					.when(show_window_buttons, |b| {
+						b.when(controls.minimize, |b| {
 							b.child(window_button(WindowButton::Minimize, &theme))
 						})
 						.when(controls.maximize, |b| {
@@ -143,15 +162,17 @@ impl RenderOnce for TitleBar {
 								&theme,
 							))
 						})
-						.child(window_button(WindowButton::Close, &theme)),
-				)
-			})
+						.child(window_button(WindowButton::Close, &theme))
+					}),
+			)
 	}
 }
 
 /// The buttons on the right of the bar.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum WindowButton {
+	EnterFullScreen,
+	ExitFullScreen,
 	Minimize,
 	Maximize,
 	Restore,
@@ -161,6 +182,8 @@ enum WindowButton {
 impl WindowButton {
 	fn id(self) -> &'static str {
 		match self {
+			Self::EnterFullScreen => "window-enter-full-screen",
+			Self::ExitFullScreen => "window-exit-full-screen",
 			Self::Minimize => "window-minimize",
 			Self::Maximize => "window-maximize",
 			Self::Restore => "window-restore",
@@ -184,9 +207,22 @@ impl WindowButton {
 		}
 	}
 
+	/// The icon drawn on the button.
+	fn icon(self) -> IconName {
+		match self {
+			Self::EnterFullScreen => IconName::Maximize2,
+			Self::ExitFullScreen => IconName::Minimize2,
+			Self::Minimize => IconName::WindowMinimize,
+			Self::Maximize => IconName::WindowMaximize,
+			Self::Restore => IconName::WindowRestore,
+			Self::Close => IconName::WindowClose,
+		}
+	}
+
 	/// Do what the button is for.
 	fn run(self, window: &mut Window) {
 		match self {
+			Self::EnterFullScreen | Self::ExitFullScreen => window.toggle_fullscreen(),
 			Self::Minimize => window.minimize_window(),
 			Self::Maximize | Self::Restore => window.zoom_window(),
 			Self::Close => window.remove_window(),
@@ -223,18 +259,13 @@ fn window_button(button: WindowButton, theme: &Theme) -> impl IntoElement {
 /// The icon on a window button. It takes the button's text colour, so it turns white with the
 /// close button's red hover.
 fn button_symbol(button: WindowButton) -> Icon {
-	let icon = match button {
-		WindowButton::Minimize => IconName::WindowMinimize,
-		WindowButton::Maximize => IconName::WindowMaximize,
-		WindowButton::Restore => IconName::WindowRestore,
-		WindowButton::Close => IconName::WindowClose,
-	};
-	Icon::new(icon).size(px(16.))
+	Icon::new(button.icon()).size(px(16.))
 }
 
 #[cfg(test)]
 mod tests {
 	use super::*;
+	use crate::ui::assets::ICON_FILES;
 
 	fn theme() -> Theme {
 		Theme::from_zed_colors(true, |_| None)
@@ -253,6 +284,8 @@ mod tests {
 	fn other_buttons_use_the_normal_hover() {
 		let theme = theme();
 		for button in [
+			WindowButton::EnterFullScreen,
+			WindowButton::ExitFullScreen,
 			WindowButton::Minimize,
 			WindowButton::Maximize,
 			WindowButton::Restore,
@@ -261,9 +294,35 @@ mod tests {
 		}
 	}
 
+	/// All the window buttons' icons must have the same line thickness, so they look like a set.
+	#[test]
+	fn window_button_icons_share_one_stroke_width() {
+		for button in [
+			WindowButton::EnterFullScreen,
+			WindowButton::ExitFullScreen,
+			WindowButton::Minimize,
+			WindowButton::Maximize,
+			WindowButton::Restore,
+			WindowButton::Close,
+		] {
+			let file = button.icon().file();
+			let (_, bytes) = ICON_FILES
+				.iter()
+				.find(|(name, _)| *name == file)
+				.expect("every window button icon is embedded");
+			let svg = std::str::from_utf8(bytes).expect("icon files are UTF-8 text");
+			assert!(
+				svg.contains(r#"stroke-width="1.5""#),
+				"{file} should use stroke-width=\"1.5\" like the other window buttons"
+			);
+		}
+	}
+
 	#[test]
 	fn button_ids_are_unique() {
 		let ids = [
+			WindowButton::EnterFullScreen.id(),
+			WindowButton::ExitFullScreen.id(),
 			WindowButton::Minimize.id(),
 			WindowButton::Maximize.id(),
 			WindowButton::Restore.id(),

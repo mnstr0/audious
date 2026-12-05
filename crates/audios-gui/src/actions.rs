@@ -29,6 +29,8 @@ actions!(
 		ToggleVisualizer,
 		/// Choose which visualizer the band draws (only while it is shown).
 		SelectVisualizerPreset,
+		/// Make the window fill the whole screen, or put it back.
+		ToggleFullScreen,
 		CommandPalette,
 		FindTrack,
 		RescanLibrary,
@@ -89,6 +91,7 @@ pub fn bind_keys(cx: &mut App) {
 		KeyBinding::new("ctrl-b", ToggleLibrary, Some(CONTEXT)),
 		KeyBinding::new("ctrl-alt-b", ToggleNowPlaying, Some(CONTEXT)),
 		KeyBinding::new("ctrl-alt-v", ToggleVisualizer, Some(CONTEXT)),
+		KeyBinding::new("f11", ToggleFullScreen, Some(CONTEXT)),
 		KeyBinding::new("ctrl-shift-p", CommandPalette, Some(CONTEXT)),
 		KeyBinding::new("ctrl-p", FindTrack, Some(CONTEXT)),
 		KeyBinding::new("ctrl-j", ScrollToPlaying, Some(CONTEXT)),
@@ -146,6 +149,7 @@ pub fn palette_commands() -> Vec<(&'static str, Box<dyn gpui::Action>)> {
 			"Select Visualizer Preset…",
 			Box::new(SelectVisualizerPreset),
 		),
+		("Toggle Full Screen", Box::new(ToggleFullScreen)),
 		("Toggle Mute", Box::new(ToggleMute)),
 		("Rescan Library", Box::new(RescanLibrary)),
 		("About Audios…", Box::new(OpenAbout)),
