@@ -2,6 +2,10 @@
 
 A local hi-res music player for Linux, written in Rust. It features bit-perfect output, exclusive mode for direct DAC access, a library scanner, playlist management, and a Wayland-native desktop GUI.
 
+<p align="center">
+	<img src="assets/screenshots/audios-gui.png" alt="The audios desktop player: a waveform visualiser across the top, the library tree on the left, playlist tabs in the centre and the now-playing panel with album art and bit-perfect output details on the right" width="100%">
+</p>
+
 > This project was fully coded with [Claude Code](https://claude.ai/code). Its architecture is based on [Zed](https://zed.dev) (the editor — using GPUI for the GUI, borrowing its multi-pane layout and command-palette patterns) and [Audacious](https://audacious-media-player.github.io) (the audio engine and playlist UI conventions).
 
 ## About
