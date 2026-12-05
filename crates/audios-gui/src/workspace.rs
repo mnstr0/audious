@@ -1126,6 +1126,39 @@ impl Workspace {
 		});
 	}
 
+	/// Whether the library panel is on screen (portrait windows track this separately).
+	fn library_visible(&self, cx: &App) -> bool {
+		if self.layout == LayoutClass::Portrait {
+			self.portrait_library_open
+		} else {
+			self.state.read(cx).settings.left_dock.visible
+		}
+	}
+
+	/// Shift+Tab: move keyboard focus from the playlist to the library, or back again.
+	/// Does nothing while a popup (palette, dialog) has the keyboard, so it can't steal focus
+	/// from it, and stays on the playlist while the library is hidden.
+	fn switch_panel_focus(
+		&mut self,
+		_: &SwitchPanelFocus,
+		window: &mut Window,
+		cx: &mut Context<Self>,
+	) {
+		let library_focus = self.library.focus_handle(cx);
+		let playlist_focus = self.playlist.focus_handle(cx);
+		if library_focus.contains_focused(window, cx) {
+			window.focus(&playlist_focus);
+		} else if playlist_focus.contains_focused(window, cx) || self.focus.is_focused(window) {
+			if self.library_visible(cx) {
+				self.library
+					.update(cx, |library, cx| library.take_focus(window, cx));
+			} else {
+				window.focus(&playlist_focus);
+			}
+		}
+		cx.notify();
+	}
+
 	fn toggle_now_playing(&mut self, _: &ToggleNowPlaying, _: &mut Window, cx: &mut Context<Self>) {
 		self.update_state(cx, |s| {
 			s.settings.right_dock.visible = !s.settings.right_dock.visible
@@ -1267,6 +1300,7 @@ impl Render for Workspace {
 			}))
 			// Panels, palette, app
 			.on_action(cx.listener(Self::toggle_library))
+			.on_action(cx.listener(Self::switch_panel_focus))
 			.on_action(cx.listener(Self::toggle_now_playing))
 			.on_action(cx.listener(Self::toggle_now_playing_position))
 			.on_action(cx.listener(Self::toggle_visualizer))

@@ -8,6 +8,7 @@ pub mod assets;
 pub mod button;
 mod dialog;
 mod flex;
+mod focus_line;
 mod icon;
 pub mod menu;
 pub mod notification;
@@ -32,6 +33,7 @@ pub fn init(cx: &mut gpui::App) {
 
 // Our own widgets.
 pub use flex::{h_flex, v_flex};
+pub use focus_line::focus_line;
 pub use icon::{Icon, IconName};
 pub use overlay::{Overlay, WindowExt};
 pub use tabs::{Tab, TabBar, TabHover, TabMove};

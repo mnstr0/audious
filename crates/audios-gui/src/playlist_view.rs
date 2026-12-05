@@ -8,7 +8,7 @@ use crate::ui::IconName;
 use crate::ui::button::Button;
 use crate::ui::{
 	ActiveTheme, DRAG_THRESHOLD, MAX_EDGE_SCROLL_STEP, Tab, TabBar, TabHover, TabMove, Theme,
-	edge_scroll_speed, h_flex, scrolled_by, v_flex,
+	edge_scroll_speed, focus_line, h_flex, scrolled_by, v_flex,
 };
 use gpui::{
 	App, ClickEvent, Context, DispatchPhase, Entity, FocusHandle, Focusable, FontWeight,
@@ -61,6 +61,12 @@ pub struct PlaylistView {
 	/// Set when a drag ends, so the release that dropped the rows isn't also taken as a click
 	/// on the row under the mouse. Cleared on the next press.
 	block_click: bool,
+	/// True after an arrow key moved the selection, until the mouse moves again. Hides the
+	/// hover highlight meanwhile, so the row the pointer happens to rest on doesn't look
+	/// selected.
+	keyboard_nav: bool,
+	/// Counts Tab presses; a new number restarts the focus line's fade.
+	focus_flash: usize,
 	/// The playlist tab under the mouse, if any.
 	hovered_tab: Option<usize>,
 	/// Opens the hovered tab after `HOVER_SWITCH_DELAY` while tracks are dragged over it.
@@ -323,6 +329,8 @@ impl PlaylistView {
 			sort: None,
 			press: None,
 			block_click: false,
+			keyboard_nav: false,
+			focus_flash: 0,
 			hovered_tab: None,
 			hover_switch: None,
 		}
@@ -704,6 +712,7 @@ impl PlaylistView {
 			self.anchor = Some(row);
 		}
 		self.cursor = Some(row);
+		self.keyboard_nav = true;
 		self.scroll.scroll_to_item(row, follow_strategy(delta < 0));
 		cx.notify();
 	}
@@ -1061,7 +1070,7 @@ impl PlaylistView {
 					.when(dragging, |d| d.cursor_grabbing())
 					.when(!dragging, |d| d.cursor_default())
 					.when(selected, |d| d.bg(theme.table_active))
-					.when(!selected && !dragging, |d| {
+					.when(!selected && !dragging && !self.keyboard_nav, |d| {
 						d.hover(|d| d.bg(theme.table_hover))
 					})
 					// Rows being moved fade, so the drop line stands out.
@@ -1184,6 +1193,8 @@ impl Render for PlaylistView {
 			window.request_animation_frame();
 		}
 		let view = cx.entity();
+		// The accent line shows while this list (not a text field inside it) has the keyboard.
+		let focused = self.focus.is_focused(window);
 		let theme = cx.theme().clone();
 		let count = self.len(cx);
 		let has_playlists = !self.state.read(cx).session.playlists.is_empty();
@@ -1220,6 +1231,17 @@ impl Render for PlaylistView {
 			.size_full()
 			.min_w_0()
 			.bg(theme.background)
+			// Moving the mouse brings the hover highlight back after arrow-key navigation.
+			.on_mouse_move(cx.listener(|this, _: &MouseMoveEvent, _, cx| {
+				if this.keyboard_nav {
+					this.keyboard_nav = false;
+					cx.notify();
+				}
+			}))
+			.on_action(cx.listener(|this, _: &ShowFocus, _, cx| {
+				this.focus_flash += 1;
+				cx.notify();
+			}))
 			.on_action(cx.listener(Self::play_selected))
 			.on_action(cx.listener(Self::remove_selected))
 			.on_action(cx.listener(Self::select_all))
@@ -1245,6 +1267,7 @@ impl Render for PlaylistView {
 				.absolute()
 				.size_full(),
 			)
+			.when(focused, |d| d.child(focus_line(self.focus_flash, cx)))
 	}
 }
 

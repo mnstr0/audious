@@ -61,6 +61,8 @@ const TRACKS: Group = Group {
 	keybinds: &[
 		kb("enter", "Play the selected track"),
 		kb("ctrl-enter", "Library: add to playlist"),
+		kb("right", "Library: open artist / album"),
+		kb("left", "Library: close, or go up a level"),
 		kb("delete", "Remove selected tracks"),
 		kb("ctrl-a", "Select all"),
 		kb("up", "Select the track above"),
@@ -88,6 +90,8 @@ const VIEW: Group = Group {
 	title: "View",
 	keybinds: &[
 		kb("ctrl-b", "Show / hide library"),
+		kb("shift-tab", "Focus playlist / library"),
+		kb("tab", "Show which panel has focus"),
 		kb("ctrl-alt-b", "Show / hide now playing"),
 		kb("ctrl-alt-v", "Show / hide visualizer"),
 		kb("f11", "Full screen"),

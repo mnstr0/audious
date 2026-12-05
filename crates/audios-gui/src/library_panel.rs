@@ -13,16 +13,19 @@ use crate::ui::IconName;
 use crate::ui::button::{Button, ButtonCustomVariant};
 use crate::ui::menu::{PopupMenu, PopupMenuItem};
 use crate::ui::text_input::{Input, InputEvent, InputState};
-use crate::ui::{ActiveTheme, h_flex, v_flex};
+use crate::ui::{ActiveTheme, focus_line, h_flex, v_flex};
 use audios_library::{AlbumNode, ArtistNode, Index, ScanPhase, ScanProgress};
 use gpui::{
-	App, AppContext, ClickEvent, Context, Corner, Entity, FocusHandle, FontWeight,
+	App, AppContext, ClickEvent, Context, Corner, Entity, FocusHandle, Focusable, FontWeight,
 	InteractiveElement, IntoElement, ParentElement, Render, ScrollStrategy, SharedString,
 	StatefulInteractiveElement, Styled, UniformListScrollHandle, Window, div,
 	prelude::FluentBuilder, px, uniform_list,
 };
 
-use crate::actions::{AppendSelected, LIBRARY_CONTEXT, PlaySelected, SelectDown, SelectUp};
+use crate::actions::{
+	AppendSelected, CollapseSelected, ExpandSelected, LIBRARY_CONTEXT, PlaySelected, SelectDown,
+	SelectUp, ShowFocus,
+};
 use crate::format;
 use crate::script_fonts::{ScriptFonts, text_cell};
 use crate::state::AppState;
@@ -102,6 +105,8 @@ pub struct LibraryPanel {
 	/// The panel's own keyboard focus, taken when a row is clicked, so ↑/↓, Enter and
 	/// Ctrl+Enter work on the library.
 	focus: FocusHandle,
+	/// Counts Tab presses; a new number restarts the focus line's fade.
+	focus_flash: usize,
 	query: String,
 	/// The index the tree was built from (rebuilt when the library changes).
 	built_from: Option<Arc<Index>>,
@@ -306,6 +311,7 @@ impl LibraryPanel {
 			filter,
 			playlist_focus,
 			focus: cx.focus_handle(),
+			focus_flash: 0,
 			query: String::new(),
 			built_from: None,
 			building: None,
@@ -546,6 +552,67 @@ impl LibraryPanel {
 			Row::Track(..) => {}
 		}
 		self.rebuild_rows();
+	}
+
+	/// Open (`true`) or close (`false`) an artist or album row. Unlike `toggle`, asking for the
+	/// state a row is already in changes nothing.
+	fn set_expanded(&mut self, row: Row, open: bool) {
+		match row {
+			Row::Artist(ai) => {
+				let name = &self.tree[ai].name;
+				if open {
+					self.expanded_artists.insert(name.clone());
+				} else {
+					self.expanded_artists.remove(name);
+				}
+			}
+			Row::Album(ai, bi) => {
+				let artist = &self.tree[ai];
+				let title = &artist.albums[bi].title;
+				if open {
+					self.expanded_albums
+						.entry(artist.name.clone())
+						.or_default()
+						.insert(title.clone());
+				} else if let Some(albums) = self.expanded_albums.get_mut(&artist.name) {
+					albums.remove(title);
+					if albums.is_empty() {
+						self.expanded_albums.remove(&artist.name);
+					}
+				}
+			}
+			Row::Track(..) => return,
+		}
+		self.rebuild_rows();
+	}
+
+	/// →: open the highlighted artist or album. Tracks and open rows stay as they are.
+	fn expand_selected(&mut self, cx: &mut Context<Self>) {
+		let Some(index) = self.selected else {
+			return;
+		};
+		if !is_open(&self.rows, index)
+			&& let Some(&row) = self.rows.get(index)
+		{
+			// Rows above the highlighted one don't change, so its index stays right.
+			self.set_expanded(row, true);
+			cx.notify();
+		}
+	}
+
+	/// ←: close the highlighted artist or album; on a track or a closed row, highlight the
+	/// row it belongs to instead (its album, or its artist), so you can close that next.
+	fn collapse_selected(&mut self, cx: &mut Context<Self>) {
+		let Some(index) = self.selected else {
+			return;
+		};
+		if is_open(&self.rows, index) {
+			self.set_expanded(self.rows[index], false);
+		} else if let Some(parent) = parent_index(&self.rows, index) {
+			self.selected = Some(parent);
+			self.scroll.scroll_to_item(parent, ScrollStrategy::Top);
+		}
+		cx.notify();
 	}
 
 	fn click(&mut self, index: usize, event: &ClickEvent, cx: &mut Context<Self>) {
@@ -967,9 +1034,31 @@ fn level_button_style(active: bool, cx: &App) -> ButtonCustomVariant {
 	}
 }
 
+/// Lets the workspace move keyboard focus to the library (Shift+Tab).
+impl LibraryPanel {
+	/// Give the panel the keyboard. If no row is highlighted yet, highlight the first one so it
+	/// is obvious where ↑/↓ and Enter will act.
+	pub fn take_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+		window.focus(&self.focus);
+		if self.selected.is_none() && !self.rows.is_empty() {
+			self.selected = Some(0);
+			self.scroll.scroll_to_item(0, ScrollStrategy::Top);
+		}
+		cx.notify();
+	}
+}
+
+impl Focusable for LibraryPanel {
+	fn focus_handle(&self, _: &App) -> FocusHandle {
+		self.focus.clone()
+	}
+}
+
 impl Render for LibraryPanel {
-	fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+	fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
 		let theme = cx.theme().clone();
+		// The accent line shows while the panel or its filter box has the keyboard.
+		let focused = self.focus.contains_focused(window, cx);
 		let artists = self.tree.len();
 		let albums: usize = self.tree.iter().map(|a| a.albums.len()).sum();
 		let tracks = self.index().tracks.len();
@@ -980,7 +1069,13 @@ impl Render for LibraryPanel {
 			.size_full()
 			.track_focus(&self.focus)
 			.key_context(LIBRARY_CONTEXT)
+			.on_action(cx.listener(|this, _: &ShowFocus, _, cx| {
+				this.focus_flash += 1;
+				cx.notify();
+			}))
 			.on_action(cx.listener(|this, _: &SelectUp, _, cx| this.move_selection(-1, cx)))
+			.on_action(cx.listener(|this, _: &ExpandSelected, _, cx| this.expand_selected(cx)))
+			.on_action(cx.listener(|this, _: &CollapseSelected, _, cx| this.collapse_selected(cx)))
 			.on_action(cx.listener(|this, _: &SelectDown, _, cx| this.move_selection(1, cx)))
 			.on_action(cx.listener(|this, _: &PlaySelected, _, cx| {
 				if let Some(index) = this.selected {
@@ -1038,7 +1133,35 @@ impl Render for LibraryPanel {
 				.flex_1()
 				.into_any_element()
 			})
+			.when(focused, |d| d.child(focus_line(self.focus_flash, cx)))
 	}
+}
+
+/// Whether `child` sits directly inside `parent` in the tree (an album inside its artist, or a
+/// track inside its album).
+fn is_child_of(child: Row, parent: Row) -> bool {
+	match (parent, child) {
+		(Row::Artist(a), Row::Album(x, _)) => a == x,
+		(Row::Album(a, b), Row::Track(x, y, _)) => a == x && b == y,
+		_ => false,
+	}
+}
+
+/// Whether row `index` is shown open: the row right after it is one of its children.
+fn is_open(rows: &[Row], index: usize) -> bool {
+	match (rows.get(index), rows.get(index + 1)) {
+		(Some(&row), Some(&next)) => is_child_of(next, row),
+		_ => false,
+	}
+}
+
+/// The row that row `index` sits inside (its album or artist), searching upwards. `None` for
+/// top-level rows, e.g. artists, or albums in the flat album list.
+fn parent_index(rows: &[Row], index: usize) -> Option<usize> {
+	let row = *rows.get(index)?;
+	rows[..index]
+		.iter()
+		.rposition(|&above| is_child_of(row, above))
 }
 
 /// The highlighted row after moving `delta` rows in a list of `len`: stops at the ends, and
@@ -1114,6 +1237,40 @@ mod tests {
 				.collect(),
 		};
 		(tree, lower)
+	}
+
+	#[test]
+	fn open_rows_are_the_ones_followed_by_their_children() {
+		let rows = [
+			Row::Artist(0),
+			Row::Album(0, 0),
+			Row::Track(0, 0, 0),
+			Row::Album(0, 1),
+			Row::Artist(1),
+		];
+		assert!(is_open(&rows, 0), "artist 0 shows its albums");
+		assert!(is_open(&rows, 1), "album (0, 0) shows its track");
+		assert!(!is_open(&rows, 2), "a track never opens");
+		assert!(!is_open(&rows, 3), "album (0, 1) is closed");
+		assert!(!is_open(&rows, 4), "the last row has nothing after it");
+	}
+
+	#[test]
+	fn parent_is_the_album_or_artist_above() {
+		let rows = [
+			Row::Artist(0),
+			Row::Album(0, 0),
+			Row::Track(0, 0, 0),
+			Row::Track(0, 0, 1),
+			Row::Album(0, 1),
+			Row::Artist(1),
+		];
+		assert_eq!(parent_index(&rows, 3), Some(1), "a track's album");
+		assert_eq!(parent_index(&rows, 4), Some(0), "an album's artist");
+		assert_eq!(parent_index(&rows, 0), None, "artists are at the top");
+		assert_eq!(parent_index(&rows, 5), None, "artists are at the top");
+		// The flat album list has no artist rows, so albums have no parent there.
+		assert_eq!(parent_index(&[Row::Album(0, 0)], 0), None);
 	}
 
 	#[test]

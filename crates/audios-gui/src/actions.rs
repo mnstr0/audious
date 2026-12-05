@@ -22,6 +22,10 @@ actions!(
 		NextPlaylist,
 		PreviousPlaylist,
 		ToggleLibrary,
+		/// Move keyboard focus between the playlist and the library panel.
+		SwitchPanelFocus,
+		/// Show the focus line again on the panel that has the keyboard (it fades after a moment).
+		ShowFocus,
 		ToggleNowPlaying,
 		/// Portrait windows: move the now-playing strip between the top and the bottom.
 		ToggleNowPlayingPosition,
@@ -39,6 +43,10 @@ actions!(
 		/// Library: add the highlighted track, album or artist to the current playlist without
 		/// playing it.
 		AppendSelected,
+		/// Library: open the highlighted artist or album.
+		ExpandSelected,
+		/// Library: close the highlighted artist or album, or jump to the row it belongs to.
+		CollapseSelected,
 		RemoveSelected,
 		SelectAll,
 		MoveSelectionUp,
@@ -91,6 +99,8 @@ pub fn bind_keys(cx: &mut App) {
 		KeyBinding::new("ctrl-pagedown", NextPlaylist, Some(CONTEXT)),
 		KeyBinding::new("ctrl-pageup", PreviousPlaylist, Some(CONTEXT)),
 		KeyBinding::new("ctrl-b", ToggleLibrary, Some(CONTEXT)),
+		KeyBinding::new("shift-tab", SwitchPanelFocus, Some(CONTEXT)),
+		KeyBinding::new("tab", ShowFocus, Some(CONTEXT)),
 		KeyBinding::new("ctrl-alt-b", ToggleNowPlaying, Some(CONTEXT)),
 		KeyBinding::new("ctrl-alt-v", ToggleVisualizer, Some(CONTEXT)),
 		KeyBinding::new("f11", ToggleFullScreen, Some(CONTEXT)),
@@ -99,6 +109,10 @@ pub fn bind_keys(cx: &mut App) {
 		KeyBinding::new("ctrl-j", ScrollToPlaying, Some(CONTEXT)),
 		KeyBinding::new("enter", PlaySelected, Some(NOT_TYPING)),
 		KeyBinding::new("ctrl-enter", AppendSelected, Some(LIBRARY_CONTEXT)),
+		// In the library ←/→ close and open rows instead of seeking (the more specific
+		// context wins, so the playlist still seeks).
+		KeyBinding::new("right", ExpandSelected, Some(LIBRARY_CONTEXT)),
+		KeyBinding::new("left", CollapseSelected, Some(LIBRARY_CONTEXT)),
 		KeyBinding::new("delete", RemoveSelected, Some(NOT_TYPING)),
 		KeyBinding::new("ctrl-a", SelectAll, Some(NOT_TYPING)),
 		KeyBinding::new("alt-up", MoveSelectionUp, Some(NOT_TYPING)),
@@ -141,6 +155,10 @@ pub fn palette_commands() -> Vec<(&'static str, Box<dyn gpui::Action>)> {
 		("Previous Playlist", Box::new(PreviousPlaylist)),
 		("Remove Selected Tracks", Box::new(RemoveSelected)),
 		("Toggle Library Panel", Box::new(ToggleLibrary)),
+		(
+			"Switch Focus: Playlist / Library",
+			Box::new(SwitchPanelFocus),
+		),
 		("Toggle Now Playing Panel", Box::new(ToggleNowPlaying)),
 		(
 			"Move Now Playing Top / Bottom",

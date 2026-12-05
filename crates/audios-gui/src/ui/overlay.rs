@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use gpui::{
-	App, Context, Entity, FocusHandle, FontWeight, Global, InteractiveElement, IntoElement,
+	App, Context, Entity, FocusHandle, FontWeight, Global, Hsla, InteractiveElement, IntoElement,
 	KeyBinding, MouseButton, ParentElement, Render, StatefulInteractiveElement, Styled, WeakEntity,
 	Window, WindowId, actions, div, hsla, prelude::FluentBuilder, px, relative,
 };
@@ -147,7 +147,9 @@ impl Overlay {
 					.overflow_hidden()
 					.gap_3()
 					.p_4()
-					.bg(theme.background)
+					// Solid even in see-through (blurred) themes, so the window underneath
+					// doesn't show through the text.
+					.bg(solid(theme.background))
 					.border_1()
 					.border_color(theme.border)
 					.rounded_lg()
@@ -320,5 +322,22 @@ impl WindowExt for Window {
 			Some(overlay) => overlay.update(cx, |overlay, cx| overlay.push_notification(note, cx)),
 			None => log::warn!("no overlay registered for this window: {}", note.message),
 		}
+	}
+}
+
+/// `color` with any transparency removed. Blurred themes use see-through backgrounds so the
+/// desktop shows through the window; a dialog must hide what's underneath it instead.
+fn solid(color: Hsla) -> Hsla {
+	Hsla { a: 1.0, ..color }
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	#[test]
+	fn solid_removes_transparency_and_keeps_the_colour() {
+		let see_through = hsla(0.6, 0.2, 0.9, 0.4);
+		assert_eq!(solid(see_through), hsla(0.6, 0.2, 0.9, 1.0));
 	}
 }
