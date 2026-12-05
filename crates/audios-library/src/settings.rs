@@ -34,6 +34,10 @@ pub struct Settings {
 	pub replay_gain_untagged_db: f32,
 	/// Skip the silence at the start and end of each track.
 	pub skip_silence: bool,
+	/// Fade each track into the next.
+	pub crossfade: bool,
+	/// Crossfade length in seconds.
+	pub crossfade_seconds: u32,
 	pub left_dock: Dock,
 	pub right_dock: Dock,
 	/// Whether the visualizer band under the toolbar is shown.
@@ -161,6 +165,8 @@ impl Default for Settings {
 			replay_gain_preamp_db: 0.0,
 			replay_gain_untagged_db: 0.0,
 			skip_silence: false,
+			crossfade: false,
+			crossfade_seconds: 5,
 			left_dock: Dock {
 				visible: true,
 				width: 260.0,
@@ -260,6 +266,8 @@ mod tests {
 			replay_gain_preamp_db: 4.5,
 			replay_gain_untagged_db: -8.0,
 			skip_silence: true,
+			crossfade: true,
+			crossfade_seconds: 8,
 			visualizer_preset: VisualizerPreset::AlbumArt,
 			resume: Some(Resume {
 				playlist: 1,
@@ -299,6 +307,8 @@ mod tests {
 			"no untagged gain by default"
 		);
 		assert!(!s.skip_silence, "skip silence is off until turned on");
+		assert!(!s.crossfade, "crossfade is off until turned on");
+		assert_eq!(s.crossfade_seconds, 5, "5 s crossfade by default");
 		assert_eq!(
 			s.now_playing_strip_height, None,
 			"never resized: default height"

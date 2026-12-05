@@ -584,8 +584,58 @@ fn effects_page(ctx: &Ctx) -> SettingPage {
 		SettingGroup::new()
 			.title("Playback effects")
 			.item(skip_silence_item(ctx))
-			.item(placeholder_switch("Crossfade")),
+			.item(crossfade_item(ctx))
+			.item(crossfade_seconds_item(ctx)),
 	)
+}
+
+fn crossfade_item(ctx: &Ctx) -> SettingItem {
+	let (read, write) = (ctx.state.clone(), ctx.state.clone());
+	SettingItem::new(
+		"Crossfade",
+		SettingField::switch(
+			move |cx| read.read(cx).settings.crossfade,
+			move |on, cx| update_state(&write, cx, |s| s.set_crossfade(on)),
+		),
+	)
+	.description(
+		"When a track ends, fades it out while the next one fades in. Skipping to another \
+		 track changes at once. Tracks at a different sample rate from the one playing \
+		 follow without a fade. Playback isn't bit-perfect during a fade.",
+	)
+}
+
+/// Shortest and longest crossfade the length field allows, in seconds.
+const CROSSFADE_SECONDS: NumberFieldOptions = NumberFieldOptions {
+	min: 1.0,
+	max: 12.0,
+	step: 1.0,
+};
+
+fn crossfade_seconds_item(ctx: &Ctx) -> SettingItem {
+	let (read, write) = (ctx.state.clone(), ctx.state.clone());
+	SettingItem::new(
+		"Crossfade length (s)",
+		SettingField::number_input(
+			CROSSFADE_SECONDS,
+			move |cx| f64::from(read.read(cx).settings.crossfade_seconds),
+			move |seconds, cx| {
+				let seconds = crossfade_seconds(seconds);
+				update_state(&write, cx, |s| s.set_crossfade_seconds(seconds))
+			},
+		),
+	)
+	.description("How long the two tracks overlap.")
+}
+
+/// A crossfade length from the number field: whole seconds within the field's range.
+fn crossfade_seconds(value: f64) -> u32 {
+	if !value.is_finite() {
+		return CROSSFADE_SECONDS.min as u32;
+	}
+	value
+		.round()
+		.clamp(CROSSFADE_SECONDS.min, CROSSFADE_SECONDS.max) as u32
 }
 
 fn skip_silence_item(ctx: &Ctx) -> SettingItem {
@@ -907,6 +957,15 @@ mod tests {
 		assert_eq!(dialog_size(400.0, 300.0), (360.0, 280.0));
 		// Smaller than the minimum: never bigger than the window itself.
 		assert_eq!(dialog_size(300.0, 200.0), (300.0, 200.0));
+	}
+
+	#[test]
+	fn crossfade_lengths_are_whole_seconds_within_range() {
+		assert_eq!(crossfade_seconds(4.4), 4);
+		assert_eq!(crossfade_seconds(4.6), 5);
+		assert_eq!(crossfade_seconds(0.0), 1);
+		assert_eq!(crossfade_seconds(99.0), 12);
+		assert_eq!(crossfade_seconds(f64::NAN), 1);
 	}
 
 	#[test]

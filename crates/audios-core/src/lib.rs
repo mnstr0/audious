@@ -3,6 +3,7 @@
 #[cfg(target_os = "linux")]
 pub mod alsa_out;
 pub mod codecs;
+mod crossfade;
 pub mod decode;
 pub mod engine;
 pub mod error;

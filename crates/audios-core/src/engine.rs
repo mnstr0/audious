@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 
 use crossbeam_channel::{Receiver, RecvTimeoutError, Sender};
 
+use crate::crossfade::{Fade, TailHold};
 use crate::decode::{Decoder, TrackInfo};
 use crate::error::{Error, Result};
 use crate::format::{StreamSpec, remap_channels};
@@ -69,6 +70,12 @@ pub enum Command {
 	/// dropped. Applies to the playing track straight away (its end, and the start of tracks
 	/// after it).
 	SetSkipSilence(bool),
+	/// Crossfade length, or `None` for no crossfade. When a track ends by itself, its last
+	/// seconds are mixed into the start of the next one. Skipping (Next, Previous, seeking or
+	/// picking a track) changes track at once. The next track only crossfades if it has the same
+	/// sample rate and channel count as the open output; otherwise the output is reopened
+	/// between the two as usual.
+	SetCrossfade(Option<Duration>),
 }
 
 /// Repeat behavior (see [`Command::SetRepeat`]).
@@ -144,6 +151,8 @@ pub struct PlayerConfig {
 	pub replay_gain: ReplayGainSettings,
 	/// Whether skip silence starts on (see [`Command::SetSkipSilence`]).
 	pub skip_silence: bool,
+	/// Crossfade length to start with (see [`Command::SetCrossfade`]).
+	pub crossfade: Option<Duration>,
 }
 
 impl Default for PlayerConfig {
@@ -156,6 +165,7 @@ impl Default for PlayerConfig {
 			position_interval: Duration::from_millis(100),
 			replay_gain: ReplayGainSettings::default(),
 			skip_silence: false,
+			crossfade: None,
 		}
 	}
 }
@@ -301,6 +311,9 @@ struct Decoding {
 	/// Trims this track's leading and trailing silence (passes everything when skip silence
 	/// is off).
 	silence: SilenceSkipper,
+	/// Holds back this track's last seconds for a crossfade (passes everything when crossfade
+	/// is off).
+	tail: TailHold,
 }
 
 /// A point in the output stream where a new track becomes audible.
@@ -310,6 +323,9 @@ struct Boundary {
 	index: Option<usize>,
 	info: TrackInfo,
 	base_pos: Duration,
+	/// Output frames after `frame` during which the previous track's tail is mixed in. `0`
+	/// when the track doesn't start with a crossfade.
+	crossfade_frames: u64,
 }
 
 /// The track currently coming out of the speakers.
@@ -319,6 +335,8 @@ struct Audible {
 	info: TrackInfo,
 	start_frame: u64,
 	base_pos: Duration,
+	/// While a crossfade into this track is being heard: the output frame where it ends.
+	crossfade_until: Option<u64>,
 }
 
 struct Engine {
@@ -358,6 +376,8 @@ struct Engine {
 	/// Background copies into memory of the current track and the one after it, so a slow disk
 	/// or network can't interrupt playback. See [`Engine::keep_next_preloaded`].
 	preloads: Vec<Preload>,
+	/// The previous track's tail, being mixed into the start of the track now decoding.
+	fade: Option<Fade>,
 }
 
 impl Engine {
@@ -393,6 +413,7 @@ impl Engine {
 			underruns_logged: 0,
 			measured_gains: Arc::default(),
 			preloads: Vec::new(),
+			fade: None,
 		}
 	}
 
@@ -567,8 +588,7 @@ impl Engine {
 				self.shared.volume.store(v.to_bits(), Ordering::Relaxed);
 				// Crossing 100% switches between untouched and scaled samples.
 				if was_full != (v == 1.0)
-					&& let Some(a) = &self.audible
-					&& let Some(path) = self.signal_path(&a.info)
+					&& let Some(path) = self.audible_path()
 				{
 					self.emit(Event::PathChanged(path));
 				}
@@ -578,6 +598,12 @@ impl Engine {
 				self.config.skip_silence = on;
 				if let Some(d) = self.decoding.as_mut() {
 					d.silence.set_enabled(on);
+				}
+			}
+			Command::SetCrossfade(fade) => {
+				self.config.crossfade = fade;
+				if let Some(d) = self.decoding.as_mut() {
+					d.tail.set_fade(fade);
 				}
 			}
 			Command::SetReplayGain(settings) => {
@@ -692,7 +718,10 @@ impl Engine {
 
 	/// The signal path of the track being heard, if any.
 	fn audible_path(&self) -> Option<SignalPath> {
-		self.signal_path(&self.audible.as_ref()?.info)
+		let audible = self.audible.as_ref()?;
+		let mut path = self.signal_path(&audible.info)?;
+		path.crossfade = audible.crossfade_until.is_some();
+		Some(path)
 	}
 
 	/// What ReplayGain multiplies `info`'s samples by (`1.0` = unchanged).
@@ -712,6 +741,16 @@ impl Engine {
 		self.pending.clear();
 		self.pending_off = 0;
 		self.boundaries.clear();
+		self.fade = None;
+		// A crossfade being heard is cut short: the track now plays on its own.
+		if self
+			.audible
+			.as_mut()
+			.is_some_and(|a| a.crossfade_until.take().is_some())
+			&& let Some(path) = self.audible_path()
+		{
+			self.emit(Event::PathChanged(path));
+		}
 		let Some(sink) = self.sink.as_mut() else {
 			return;
 		};
@@ -785,13 +824,16 @@ impl Engine {
 			index,
 			info: dec.info().clone(),
 			base_pos,
+			crossfade_frames: 0,
 		});
 		let silence = self.silence_skipper(dec.info(), base_pos);
+		let tail = self.tail_hold(dec.info(), base_pos);
 		self.decoding = Some(Decoding {
 			id,
 			index,
 			dec,
 			silence,
+			tail,
 		});
 	}
 
@@ -857,30 +899,82 @@ impl Engine {
 				index,
 				info: dec.info().clone(),
 				base_pos: actual,
+				crossfade_frames: 0,
 			}),
 		}
 		let silence = self.silence_skipper(dec.info(), actual);
+		let tail = self.tail_hold(dec.info(), actual);
 		self.decoding = Some(Decoding {
 			id,
 			index,
 			dec,
 			silence,
+			tail,
 		});
 	}
 
 	/// A silence skipper for a track starting at `start`. Leading silence is only trimmed when
 	/// the track plays from the beginning, not after a seek.
 	fn silence_skipper(&self, info: &TrackInfo, start: Duration) -> SilenceSkipper {
-		let channels = self
-			.sink
-			.as_ref()
-			.map_or(info.spec.channels, |s| s.output.format.channels);
 		SilenceSkipper::new(
 			self.config.skip_silence,
 			start.is_zero(),
-			channels as usize,
+			self.output_channels(info),
 			info.spec.sample_rate,
 		)
+	}
+
+	/// A crossfade tail hold for a track decoded from `start`.
+	fn tail_hold(&self, info: &TrackInfo, start: Duration) -> TailHold {
+		TailHold::new(
+			self.config.crossfade,
+			start,
+			info.duration,
+			self.output_channels(info),
+			info.spec.sample_rate,
+		)
+	}
+
+	/// Channels after remapping: the open output's, or the file's when no output is open.
+	fn output_channels(&self, info: &TrackInfo) -> usize {
+		self.sink
+			.as_ref()
+			.map_or(info.spec.channels, |s| s.output.format.channels) as usize
+	}
+
+	/// Send `samples` (already remapped and with gain applied) on towards the output, through
+	/// the resampler if there is one.
+	fn push_to_pipeline(&mut self, samples: &[f32]) {
+		if samples.is_empty() {
+			return;
+		}
+		let Some(sink) = self.sink.as_mut() else {
+			return;
+		};
+		let res = match sink.resampler.as_mut() {
+			Some(r) => r.process(samples, &mut self.pending),
+			None => {
+				self.pending.extend_from_slice(samples);
+				Ok(())
+			}
+		};
+		if let Err(e) = res {
+			self.emit_error(None, e);
+		}
+	}
+
+	/// Record on the track just lined up that it starts with a crossfade lasting `frames`
+	/// frames of the source (converted here to output frames), so the signal path can say so.
+	fn mark_crossfade(&mut self, frames: usize) {
+		let Some(sink) = self.sink.as_ref() else {
+			return;
+		};
+		let source_rate = u64::from(sink.source.sample_rate.max(1));
+		let output_frames = frames as u64 * u64::from(sink.output.format.sample_rate) / source_rate;
+		let next_id = self.decoding.as_ref().map(|d| d.id);
+		if let Some(b) = self.boundaries.back_mut().filter(|b| Some(b.id) == next_id) {
+			b.crossfade_frames = output_frames;
+		}
 	}
 
 	/// Leading silence of track `id` was skipped: move its start position on by `frames` (at
@@ -1038,7 +1132,11 @@ impl Engine {
 		// A shared borrow this time, so `self` can be read alongside it.
 		let d = self.decoding.as_ref().expect("checked above");
 		let silence = self.silence_skipper(d.dec.info(), actual);
-		self.decoding.as_mut().expect("checked above").silence = silence;
+		// Anything held for a crossfade is from before the seek: start holding afresh.
+		let tail = self.tail_hold(d.dec.info(), actual);
+		let d = self.decoding.as_mut().expect("checked above");
+		d.silence = silence;
+		d.tail = tail;
 		match self.audible.as_mut() {
 			Some(a) => {
 				a.base_pos = actual;
@@ -1053,6 +1151,7 @@ impl Engine {
 					index: d.index,
 					info: d.dec.info().clone(),
 					base_pos: actual,
+					crossfade_frames: 0,
 				});
 			}
 		}
@@ -1256,8 +1355,16 @@ impl Engine {
 					let (id, skipped) = (d.id, d.silence.take_leading_skipped());
 					let rate = d.dec.info().spec.sample_rate;
 					apply_gain(&mut self.stage, gain);
+					// Mix in the previous track's tail, then hold back this track's own.
+					if let Some(fade) = self.fade.as_mut() {
+						fade.mix(&mut self.stage);
+						if fade.is_done() {
+							self.fade = None;
+						}
+					}
+					d.tail.apply(&mut self.stage);
 					let res = match sink.resampler.as_mut() {
-						// The whole chunk was silence that was skipped: nothing to resample.
+						// The whole chunk was skipped or held back: nothing to resample yet.
 						Some(_) if self.stage.is_empty() => Ok(()),
 						Some(r) => r.process(&self.stage, &mut self.pending),
 						None => {
@@ -1283,14 +1390,37 @@ impl Engine {
 
 	/// The current decoder hit end of stream: line up the next track.
 	fn finish_decoder(&mut self) {
-		let Some(d) = self.decoding.take() else {
+		let Some(mut d) = self.decoding.take() else {
 			return;
 		};
+		let mut tail = d.tail.take();
+		// This track ended before the fade into it was over (a very short track): the rest of
+		// the previous track's tail plays after it.
+		if let Some(fade) = self.fade.take() {
+			tail.extend(fade.finish());
+		}
+		let crossfade = self.config.crossfade.is_some() && !tail.is_empty();
+		if !crossfade {
+			// Must be queued before the next track starts, which counts what is ahead of it.
+			self.push_to_pipeline(&tail);
+		}
 		let next = match self.follow.take() {
 			Some(next) => Some(next),
 			None => d.index.and_then(|i| self.successor(i)),
 		};
 		let continued = next.is_some_and(|next| self.open_next(next));
+		if crossfade {
+			if continued {
+				// The next track becomes audible where the fade begins.
+				let channels = self.output_channels(d.dec.info());
+				self.mark_crossfade(tail.len() / channels);
+				self.fade = Some(Fade::new(tail, channels));
+			} else {
+				// Nothing to fade into here (end of the queue, or the next track needs the
+				// output reopened): play the tail as it is.
+				self.push_to_pipeline(&tail);
+			}
+		}
 		// When the next track carries straight on through the same output, the resampler keeps
 		// running: flushing and resetting it at the join breaks the waveform, which is heard as
 		// a click. Flush only when the stream really ends here (end of queue, a format change,
@@ -1317,8 +1447,9 @@ impl Engine {
 			// The path is worked out per track: tracks sharing one output stream gaplessly can
 			// still differ in bit depth.
 			if let Some(index) = b.index
-				&& let Some(path) = self.signal_path(&b.info)
+				&& let Some(mut path) = self.signal_path(&b.info)
 			{
+				path.crossfade = b.crossfade_frames > 0;
 				self.emit(Event::TrackStarted {
 					index,
 					info: Box::new(b.info.clone()),
@@ -1332,8 +1463,19 @@ impl Engine {
 				info: b.info,
 				start_frame: b.frame,
 				base_pos: b.base_pos,
+				crossfade_until: (b.crossfade_frames > 0).then(|| b.frame + b.crossfade_frames),
 			});
 			self.last_position = Instant::now() - self.config.position_interval;
+		}
+
+		// The crossfade into the playing track is over: it now plays on its own.
+		if self
+			.audible
+			.as_mut()
+			.is_some_and(|a| a.crossfade_until.take_if(|end| played >= *end).is_some())
+			&& let Some(path) = self.audible_path()
+		{
+			self.emit(Event::PathChanged(path));
 		}
 
 		let drained = self.decoding.is_none()

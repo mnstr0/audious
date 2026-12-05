@@ -28,6 +28,9 @@ pub struct SignalPath {
 	/// ReplayGain is changing this track's loudness, so every sample is multiplied. `new` sets
 	/// it to `false`; the engine fills it in, since only it knows the ReplayGain settings.
 	pub replay_gain: bool,
+	/// The previous track is being mixed in during a crossfade. `new` sets it to `false`; the
+	/// engine sets it for as long as the fade is heard.
+	pub crossfade: bool,
 	/// Playing straight to the sound card, with no sound server in between.
 	pub exclusive: bool,
 	/// Whether the kernel confirmed the sound card's settings (exclusive mode only).
@@ -62,6 +65,7 @@ impl SignalPath {
 				.then_some((source.channels, output.channels)),
 			volume_scaled: volume != 1.0,
 			replay_gain: false,
+			crossfade: false,
 			exclusive,
 			device: output.check,
 		}
@@ -76,6 +80,7 @@ impl SignalPath {
 			&& self.dropped_channels.is_none()
 			&& !self.volume_scaled
 			&& !self.replay_gain
+			&& !self.crossfade
 			&& self.device != DeviceCheck::Mismatch
 	}
 
@@ -94,6 +99,9 @@ impl fmt::Display for SignalPath {
 	fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
 		if self.device == DeviceCheck::Mismatch {
 			f.write_str("device mismatch")
+		} else if self.crossfade {
+			// Only for the few seconds of a fade, so it goes before the lasting reasons.
+			f.write_str("crossfading")
 		} else if let Some((from, to)) = self.resampling {
 			write!(f, "resampling {} → {}", khz(from), khz(to))
 		} else if self.reduced_precision.is_some() {
@@ -214,6 +222,17 @@ mod tests {
 		assert!(!path.is_unaltered());
 		assert!(!path.is_bit_perfect());
 		assert_eq!(path.to_string(), "ReplayGain");
+	}
+
+	#[test]
+	fn crossfade_is_not_bit_perfect() {
+		let out = output(44_100, 2, SampleFormat::I32);
+		let mut path = SignalPath::new(&source(44_100, 2, Some(16)), true, &out, 1.0, true);
+		assert!(path.is_bit_perfect());
+		path.crossfade = true;
+		assert!(!path.is_unaltered());
+		assert!(!path.is_bit_perfect());
+		assert_eq!(path.to_string(), "crossfading");
 	}
 
 	#[test]

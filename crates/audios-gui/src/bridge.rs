@@ -18,7 +18,8 @@ use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 use gpui::{App, Entity};
 
 use crate::state::{
-	AppState, ReplayGainScan, ReplayGainSummary, can_start_replaygain_scan, engine_replay_gain,
+	AppState, ReplayGainScan, ReplayGainSummary, can_start_replaygain_scan, engine_crossfade,
+	engine_replay_gain,
 };
 
 /// Run `produce` on a new thread, handing it a sender; returns the receiving end.
@@ -51,6 +52,7 @@ pub fn start_player(state: &Entity<AppState>, cx: &mut App) {
 		volume: settings.volume,
 		replay_gain: engine_replay_gain(&settings),
 		skip_silence: settings.skip_silence,
+		crossfade: engine_crossfade(&settings),
 		..Default::default()
 	};
 	let player = match Player::new(config) {

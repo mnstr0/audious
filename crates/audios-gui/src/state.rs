@@ -620,6 +620,18 @@ impl AppState {
 		self.send(Command::SetSkipSilence(on));
 	}
 
+	/// Turn crossfade on or off and tell the engine.
+	pub fn set_crossfade(&mut self, on: bool) {
+		self.settings.crossfade = on;
+		self.send(Command::SetCrossfade(engine_crossfade(&self.settings)));
+	}
+
+	/// Set the crossfade length in seconds and tell the engine.
+	pub fn set_crossfade_seconds(&mut self, seconds: u32) {
+		self.settings.crossfade_seconds = seconds;
+		self.send(Command::SetCrossfade(engine_crossfade(&self.settings)));
+	}
+
 	/// The playlist row of the playing track (in the playing playlist).
 	fn current_row(&self) -> Option<usize> {
 		self.queue.get(self.now.as_ref()?.index).copied()
@@ -1168,6 +1180,13 @@ pub fn engine_replay_gain(settings: &Settings) -> ReplayGainSettings {
 	}
 }
 
+/// The engine's form of the saved crossfade settings: the fade length, or `None` when off.
+pub fn engine_crossfade(settings: &Settings) -> Option<Duration> {
+	settings
+		.crossfade
+		.then(|| Duration::from_secs(u64::from(settings.crossfade_seconds)))
+}
+
 /// Clamp `volume` to `0.0..=1.0` and round it to the nearest 1%.
 ///
 /// Adding and subtracting 0.05 steps in floating point can land on `0.99999994` instead of
@@ -1266,6 +1285,17 @@ mod tests {
 			text(ended(40, 0, true)).as_deref(),
 			Some("Stopped after measuring 40 files")
 		);
+	}
+
+	#[test]
+	fn crossfade_length_reaches_the_engine_only_when_on() {
+		let mut settings = Settings {
+			crossfade_seconds: 7,
+			..Default::default()
+		};
+		assert_eq!(engine_crossfade(&settings), None);
+		settings.crossfade = true;
+		assert_eq!(engine_crossfade(&settings), Some(Duration::from_secs(7)));
 	}
 
 	#[test]
