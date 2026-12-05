@@ -33,6 +33,23 @@ pub fn bitrate(kbps: u32) -> String {
 	format!("{kbps} kbit/s")
 }
 
+/// A file size: `850 bytes`, `512.0 KB`, `38.2 MB`, `1.40 GB`. Uses 1 KB = 1,000 bytes.
+pub fn file_size(bytes: u64) -> String {
+	const KB: f64 = 1_000.0;
+	const MB: f64 = 1_000_000.0;
+	const GB: f64 = 1_000_000_000.0;
+	let b = bytes as f64;
+	if b >= GB {
+		format!("{:.2} GB", b / GB)
+	} else if b >= MB {
+		format!("{:.1} MB", b / MB)
+	} else if b >= KB {
+		format!("{:.1} KB", b / KB)
+	} else {
+		format!("{bytes} bytes")
+	}
+}
+
 /// `44.1 kHz`, `192 kHz`.
 pub fn rate(hz: u32) -> String {
 	if hz.is_multiple_of(1000) {
@@ -284,6 +301,14 @@ mod tests {
 		);
 		assert_eq!(card_name("Card (rev 2) (hw:CARD=1,DEV=0)"), "Card (rev 2)");
 		assert_eq!(card_name("USB DAC"), "USB DAC");
+	}
+
+	#[test]
+	fn file_size_picks_a_readable_unit() {
+		assert_eq!(file_size(850), "850 bytes");
+		assert_eq!(file_size(512_000), "512.0 KB");
+		assert_eq!(file_size(38_212_345), "38.2 MB");
+		assert_eq!(file_size(1_400_000_000), "1.40 GB");
 	}
 
 	#[test]

@@ -283,7 +283,12 @@ impl Render for NowPlayingPanel {
 				.into_any_element();
 		};
 		let info = &now.info;
-		let year = s.track(&info.path).and_then(|t| t.year);
+		// Year, genre and file size come from the library (already read during the scan), so
+		// drawing never has to touch the disk. A file outside the library just skips those rows.
+		let library_track = s.track(&info.path);
+		let year = library_track.and_then(|t| t.year);
+		let genre = library_track.and_then(|t| t.genre.clone());
+		let size = library_track.map(|t| t.size).filter(|&bytes| bytes > 0);
 		let title = labels.title.unwrap_or_default();
 		let (artist, album) = (labels.artist, labels.album);
 
@@ -391,16 +396,21 @@ impl Render for NowPlayingPanel {
 						audio_tooltip(rows).build(window, cx)
 					}),
 			);
+		// "Format" names the codec (how the sound is encoded); the container (the file's
+		// wrapper) is left to the signal-path tooltip, as for FLAC it would just repeat "FLAC".
 		let stream_rows = v_flex()
 			.gap_1()
+			.when_some(genre, |d, g| d.child(label_value("Genre", g, false, cx)))
 			.child(label_value(
 				"Format",
 				format::stream(&info.codec, &info.spec),
 				true,
 				cx,
 			))
-			.child(label_value("Container", info.container.clone(), true, cx))
-			.child(label_value("Output", output, true, cx));
+			.child(label_value("Output", output, true, cx))
+			.when_some(size, |d, bytes| {
+				d.child(label_value("Size", format::file_size(bytes), true, cx))
+			});
 		let volume_note = (s.settings.volume < 1.0).then(|| {
 			label_value(
 				"Note",
@@ -423,8 +433,8 @@ impl Render for NowPlayingPanel {
 						.pt_2()
 						.border_t_1()
 						.border_color(theme.border)
-						.child(stream_rows)
 						.child(path_row)
+						.child(stream_rows)
 						.children(volume_note),
 				)
 				.into_any_element(),
