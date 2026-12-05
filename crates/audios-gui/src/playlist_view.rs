@@ -874,15 +874,33 @@ impl PlaylistView {
 		let header =
 			|id: &'static str, label: &'static str, column: Column, cx: &mut Context<Self>| {
 				let arrow = match sort {
-					Some((c, true)) if c == column => " ↑",
-					Some((c, false)) if c == column => " ↓",
-					_ => "",
+					Some((c, true)) if c == column => Some("↑"),
+					Some((c, false)) if c == column => Some("↓"),
+					_ => None,
 				};
+				// The sort arrow hangs just past the label's right edge, outside the layout, so
+				// showing or hiding it never moves the label. Right-aligned headers use
+				// `justify_end` rather than `text_right`: with no wrapping, GPUI's text alignment
+				// moved the label sideways when hovering changed its colour.
+				let label = div().relative().child(label).when_some(arrow, |d, arrow| {
+					d.child(
+						div()
+							.absolute()
+							.top_0()
+							.left(relative(1.0))
+							.pl_0p5()
+							.child(arrow),
+					)
+				});
 				div()
 					.id(id)
+					// A flex row sizes the label box to its text (instead of stretching it across
+					// the column), so the arrow lands right after the label in every column.
+					.flex()
 					.cursor_pointer()
+					.whitespace_nowrap()
 					.hover(|d| d.text_color(cx.theme().foreground))
-					.child(format!("{label}{arrow}"))
+					.child(label)
 					.on_click(cx.listener(move |this, _, _, cx| this.sort_by(column, cx)))
 			};
 		h_flex()
@@ -899,17 +917,17 @@ impl PlaylistView {
 			.child(
 				header("h-disc", "DISC", Column::Disc, cx)
 					.w(px(DISC_WIDTH))
-					.text_right(),
+					.justify_end(),
 			)
 			.child(
 				header("h-track", "TRACK", Column::Track, cx)
 					.w(px(TRACK_WIDTH))
-					.text_right(),
+					.justify_end(),
 			)
 			.child(
 				header("h-num", "#", Column::Number, cx)
 					.w(px(40.))
-					.text_right(),
+					.justify_end(),
 			)
 			.child(
 				header("h-title", "TITLE", Column::Title, cx)
@@ -929,7 +947,7 @@ impl PlaylistView {
 			.child(
 				header("h-len", "LENGTH", Column::Length, cx)
 					.w(px(64.))
-					.text_right(),
+					.justify_end(),
 			)
 	}
 
