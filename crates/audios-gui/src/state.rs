@@ -701,6 +701,39 @@ impl AppState {
 		at
 	}
 
+	/// Put rows `rows` of playlist `from` into playlist `to` at row `at` (or the end), e.g.
+	/// after the user drags tracks onto another playlist. With `copy` they stay in `from` as
+	/// well; otherwise they are taken out of it. Returns the row of the first track in `to`,
+	/// or `None` if nothing was done (same playlist, a playlist that doesn't exist, or no
+	/// valid rows).
+	pub fn transfer_rows(
+		&mut self,
+		from: usize,
+		rows: &[usize],
+		to: usize,
+		at: Option<usize>,
+		copy: bool,
+	) -> Option<usize> {
+		if from == to || to >= self.session.playlists.len() {
+			return None;
+		}
+		let source = self.session.playlists.get(from)?;
+		let paths: Vec<PathBuf> = rows
+			.iter()
+			.filter_map(|&row| source.tracks.get(row).cloned())
+			.collect();
+		if paths.is_empty() {
+			return None;
+		}
+		// The two playlists are separate lists, so adding to one doesn't shift the rows of
+		// the other; the order of these two steps doesn't matter.
+		let first = self.insert_tracks(to, at, paths);
+		if !copy {
+			self.remove_rows(from, rows);
+		}
+		Some(first)
+	}
+
 	/// Add a new playlist tab and make it active. Returns its index.
 	pub fn new_playlist(&mut self, name: impl Into<String>, tracks: Vec<PathBuf>) -> usize {
 		self.session.playlists.push(Playlist::new(name, tracks));
@@ -1380,6 +1413,39 @@ mod tests {
 		// Moving item 3 to 1 in [A B C D E] gives [A D B C E].
 		let after: Vec<usize> = (0..5).map(|i| index_after_move(i, 3, 1)).collect();
 		assert_eq!(after, [0, 2, 3, 1, 4]);
+	}
+
+	/// The tracks of playlist `p`, as strings.
+	fn track_names(s: &AppState, p: usize) -> Vec<&str> {
+		s.session.playlists[p]
+			.tracks
+			.iter()
+			.map(|t| t.to_str().expect("test paths are UTF-8"))
+			.collect()
+	}
+
+	#[test]
+	fn transferring_rows_moves_or_copies_them() {
+		let mut s = AppState::new(Settings::default(), Session::default(), "x".into());
+		let a = s.new_playlist("A", ["/a", "/b", "/c"].map(PathBuf::from).to_vec());
+		let b = s.new_playlist("B", ["/x", "/y"].map(PathBuf::from).to_vec());
+
+		// Move "/a" and "/c" between "/x" and "/y".
+		assert_eq!(s.transfer_rows(a, &[0, 2], b, Some(1), false), Some(1));
+		assert_eq!(track_names(&s, a), ["/b"]);
+		assert_eq!(track_names(&s, b), ["/x", "/a", "/c", "/y"]);
+
+		// Copy "/b" to the end of B: it stays in A too.
+		assert_eq!(s.transfer_rows(a, &[0], b, None, true), Some(4));
+		assert_eq!(track_names(&s, a), ["/b"]);
+		assert_eq!(track_names(&s, b), ["/x", "/a", "/c", "/y", "/b"]);
+
+		// The same playlist, missing playlists and missing rows do nothing.
+		assert_eq!(s.transfer_rows(a, &[0], a, None, false), None);
+		assert_eq!(s.transfer_rows(a, &[0], 9, None, false), None);
+		assert_eq!(s.transfer_rows(9, &[0], b, None, false), None);
+		assert_eq!(s.transfer_rows(a, &[5], b, None, false), None);
+		assert_eq!(track_names(&s, a), ["/b"]);
 	}
 
 	#[test]

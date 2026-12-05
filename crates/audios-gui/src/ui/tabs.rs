@@ -7,6 +7,8 @@
 //! .on_click(|index, _window, cx| { /* switch to tab `index` */ })
 //! .on_middle_click(|index, _window, cx| { /* close tab `index` */ })
 //! .on_reorder(|tab_move, _window, cx| { /* move tab `from` to `to` */ })
+//! .on_hover(|hover, _window, cx| { /* the mouse entered or left tab `index` */ })
+//! .drop_target(Some(index)) // highlight a tab something will be dropped on
 //! .suffix(new_playlist_button)
 //! ```
 //!
@@ -33,7 +35,7 @@ const TAB_HEIGHT: f32 = 30.0;
 const TAB_PADDING_X: f32 = 12.0;
 /// How far, in pixels, the mouse must move sideways with the button held before a press on a
 /// tab becomes a drag. Smaller wobbles still count as a click.
-const DRAG_THRESHOLD: f32 = 5.0;
+pub(crate) const DRAG_THRESHOLD: f32 = 5.0;
 /// While dragging a tab, how close to either end of the bar, in pixels, the mouse must be for
 /// the bar to scroll by itself.
 const EDGE_ZONE: f32 = 48.0;
@@ -42,7 +44,7 @@ const EDGE_ZONE: f32 = 48.0;
 const EDGE_SCROLL_SPEED: f32 = 700.0;
 /// The longest frame gap edge scrolling will catch up on, in seconds, so a stall (e.g. the
 /// window being busy) doesn't make the bar jump.
-const MAX_EDGE_SCROLL_STEP: f32 = 0.05;
+pub(crate) const MAX_EDGE_SCROLL_STEP: f32 = 0.05;
 
 /// One tab: an optional element before the label (e.g. a "playing" marker), the label, and an
 /// optional element after it (e.g. a close button).
@@ -95,6 +97,16 @@ pub struct TabMove {
 /// What runs when a tab is dragged to a new place.
 type TabMoveHandler = Rc<dyn Fn(&TabMove, &mut Window, &mut App)>;
 
+/// The mouse entered (`hovered: true`) or left (`hovered: false`) the tab at `index`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TabHover {
+	pub index: usize,
+	pub hovered: bool,
+}
+
+/// What runs when the mouse enters or leaves a tab.
+type TabHoverHandler = Rc<dyn Fn(&TabHover, &mut Window, &mut App)>;
+
 /// A row of tabs with an optional element at the end (e.g. a "new tab" button). When the tabs
 /// don't fit, they scroll sideways.
 #[derive(IntoElement)]
@@ -105,6 +117,9 @@ pub struct TabBar {
 	on_click: Option<TabClickHandler>,
 	on_middle_click: Option<TabClickHandler>,
 	on_reorder: Option<TabMoveHandler>,
+	on_hover: Option<TabHoverHandler>,
+	/// A tab to mark as the place something being dragged will land.
+	drop_target: Option<usize>,
 	suffix: Option<AnyElement>,
 }
 
@@ -118,6 +133,8 @@ impl TabBar {
 			on_click: None,
 			on_middle_click: None,
 			on_reorder: None,
+			on_hover: None,
+			drop_target: None,
 			suffix: None,
 		}
 	}
@@ -156,6 +173,23 @@ impl TabBar {
 		handler: impl Fn(&TabMove, &mut Window, &mut App) + 'static,
 	) -> Self {
 		self.on_reorder = Some(Rc::new(handler));
+		self
+	}
+
+	/// Run `handler` whenever the mouse enters or leaves a tab, even while a mouse button is
+	/// held for a drag that started elsewhere (e.g. tracks dragged from the playlist).
+	pub fn on_hover(
+		mut self,
+		handler: impl Fn(&TabHover, &mut Window, &mut App) + 'static,
+	) -> Self {
+		self.on_hover = Some(Rc::new(handler));
+		self
+	}
+
+	/// Mark tab `index` (0 = first) as the place something being dragged will be dropped, with
+	/// a coloured line along its bottom. `None` marks no tab.
+	pub fn drop_target(mut self, index: Option<usize>) -> Self {
+		self.drop_target = index;
 		self
 	}
 
@@ -279,7 +313,8 @@ impl TabBarState {
 /// `mouse_x`, given where the visible part of the bar starts and ends (all in window pixels).
 /// Negative scrolls back towards the first tab, positive on towards the last, 0 not at all.
 /// The deeper the mouse is in the edge zone, the faster; past the end, full speed.
-fn edge_scroll_speed(mouse_x: f32, view_left: f32, view_right: f32) -> f32 {
+/// The playlist's track list uses the same rule up and down while rows are dragged.
+pub(crate) fn edge_scroll_speed(mouse_x: f32, view_left: f32, view_right: f32) -> f32 {
 	// On a very narrow bar the two zones would overlap; keep them to a quarter each.
 	let zone = EDGE_ZONE.min((view_right - view_left) / 4.0);
 	if zone <= 0.0 {
@@ -299,7 +334,7 @@ fn edge_scroll_speed(mouse_x: f32, view_left: f32, view_right: f32) -> f32 {
 /// The row's scroll offset after moving `distance` pixels on towards the last tab (negative:
 /// back towards the first). Offsets run from 0 (scrolled to the start) down to `-max_scroll`
 /// (scrolled to the end), and the result stays in that range.
-fn scrolled_by(offset: f32, distance: f32, max_scroll: f32) -> f32 {
+pub(crate) fn scrolled_by(offset: f32, distance: f32, max_scroll: f32) -> f32 {
 	(offset - distance).clamp(-max_scroll.max(0.0), 0.0)
 }
 
@@ -458,6 +493,7 @@ impl RenderOnce for TabBar {
 
 		let theme = cx.theme();
 		let (bar_bg, border, hover_fg) = (theme.tab_bar, theme.border, theme.foreground);
+		let drop_line = theme.primary;
 		let has_suffix = self.suffix.is_some();
 		let can_reorder = self.on_reorder.is_some();
 
@@ -475,9 +511,12 @@ impl RenderOnce for TabBar {
 				};
 				let on_click = self.on_click.clone();
 				let on_middle_click = self.on_middle_click.clone();
+				let on_hover = self.on_hover.clone();
+				let is_drop_target = self.drop_target == Some(index);
 				let press_state = state.clone();
 				h_flex()
 					.id(("tab", index))
+					.relative()
 					.flex_shrink_0()
 					.h(px(TAB_HEIGHT))
 					.px(px(TAB_PADDING_X))
@@ -512,6 +551,27 @@ impl RenderOnce for TabBar {
 						t.on_mouse_up(MouseButton::Middle, move |_, window, cx| {
 							handler(&index, window, cx)
 						})
+					})
+					.when_some(on_hover, |t, handler| {
+						t.on_hover(move |hovered, window, cx| {
+							let hover = TabHover {
+								index,
+								hovered: *hovered,
+							};
+							handler(&hover, window, cx)
+						})
+					})
+					// The same 2 px line the playlist uses to show where dragged rows will land.
+					.when(is_drop_target, |t| {
+						t.child(
+							div()
+								.absolute()
+								.left_0()
+								.bottom_0()
+								.w_full()
+								.h(px(2.))
+								.bg(drop_line),
+						)
 					})
 					.children(tab.prefix)
 					.children(tab.label)
