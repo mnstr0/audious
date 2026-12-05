@@ -30,15 +30,18 @@ use crate::state::{AppState, Transport};
 
 /// Samples per waveform (the same as Audacious).
 const SAMPLES: usize = 512;
-/// How many waveforms are drawn: the newest plus its fading trail.
-const TRAIL_LEN: usize = 12;
-/// How often a new waveform is taken. Fixed, so the trail lasts the same time (about 0.2 s)
-/// on a 60 Hz and a 144 Hz monitor.
-const FRAME_INTERVAL: Duration = Duration::from_millis(16);
-/// Line width of the newest waveform, and how much wider each older one gets (pixels).
+/// A new waveform is taken on every display frame, and older ones are dropped after this long.
+/// Counting in time rather than frames keeps the trail the same length on a 60 Hz and a 144 Hz
+/// monitor.
+const TRAIL_TIME: Duration = Duration::from_millis(200);
+/// Most waveforms ever kept, so a very fast monitor can't pile up hundreds of lines.
+const MAX_TRAIL: usize = 40;
+/// The fading below is described per "step" of this length (about one 60 Hz frame).
+const AGE_STEP: Duration = Duration::from_millis(16);
+/// Line width of the newest waveform, and how much wider it gets per step it ages (pixels).
 const STROKE: f32 = 1.5;
 const STROKE_GROWTH: f32 = 0.6;
-/// How much of its brightness a waveform keeps each frame it ages.
+/// How much of its brightness a waveform keeps per step it ages.
 const FADE: f32 = 0.7;
 /// Gap kept between the loudest peaks and the band's top and bottom edges (pixels).
 const MARGIN: f32 = 2.0;
@@ -57,10 +60,8 @@ const DISC_FILL: f32 = 0.85;
 /// Draws the chosen visualizer. Redraws itself every frame while music plays.
 pub struct VisualizerPanel {
 	state: Entity<AppState>,
-	/// The last few waveforms, newest at the back.
-	history: VecDeque<Vec<f32>>,
-	/// When the newest waveform was taken.
-	last_frame: Option<Instant>,
+	/// The waveforms of the last [`TRAIL_TIME`], each with when it was taken, newest at the back.
+	history: VecDeque<(Instant, Vec<f32>)>,
 	/// For Album Art: a track and its cover as a grid of colours (`None` = it has no cover).
 	art: Option<(PathBuf, Option<Arc<ColourGrid>>)>,
 	/// The track whose cover is being read in the background.
@@ -89,8 +90,7 @@ impl VisualizerPanel {
 		.detach();
 		let mut panel = Self {
 			state,
-			history: VecDeque::with_capacity(TRAIL_LEN),
-			last_frame: None,
+			history: VecDeque::with_capacity(MAX_TRAIL),
 			art: None,
 			loading: None,
 			angle: 0.0,
@@ -100,41 +100,26 @@ impl VisualizerPanel {
 		panel
 	}
 
-	/// Add a waveform as the newest, dropping the oldest once the trail is full.
-	fn push(&mut self, wave: Vec<f32>) {
-		if self.history.len() == TRAIL_LEN {
-			self.history.pop_front();
-		}
-		self.history.push_back(wave);
-	}
-
 	/// True when nothing is left to fade out (every remembered waveform is a flat line).
 	fn is_settled(&self) -> bool {
 		self.history
 			.iter()
-			.all(|wave| wave.iter().all(|&s| s == 0.0))
+			.all(|(_, wave)| wave.iter().all(|&s| s == 0.0))
 	}
 
-	/// Take a new waveform if one is due. Returns whether to keep animating.
-	fn advance(&mut self, cx: &Context<Self>) -> bool {
+	/// Take a new waveform for the frame drawn at `now`. Returns whether to keep animating.
+	fn advance(&mut self, now: Instant, cx: &Context<Self>) -> bool {
 		let state = self.state.read(cx);
 		let playing = state.transport == Transport::Playing;
 		if !playing && self.is_settled() {
-			self.last_frame = None;
 			return false;
 		}
-		let due = self
-			.last_frame
-			.is_none_or(|t| t.elapsed() >= FRAME_INTERVAL);
-		if due {
-			let mut wave = vec![0.0; SAMPLES];
-			// Paused or stopped: flat lines are added instead, so the trail fades away.
-			if playing && let Some(scope) = state.scope() {
-				scope.snapshot(&mut wave);
-			}
-			self.last_frame = Some(Instant::now());
-			self.push(wave);
+		let mut wave = vec![0.0; SAMPLES];
+		// Paused or stopped: flat lines are added instead, so the trail fades away.
+		if playing && let Some(scope) = state.scope() {
+			scope.snapshot_smoothed(&mut wave);
 		}
+		push_wave(&mut self.history, now, wave);
 		true
 	}
 
@@ -205,14 +190,19 @@ impl VisualizerPanel {
 	}
 
 	fn render_blur_scope(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-		if self.advance(cx) {
-			// Draw again on the next display frame.
+		let now = Instant::now();
+		if self.advance(now, cx) {
+			// Draw again on the next display frame (GPUI paces these to the monitor's refresh).
 			window.request_animation_frame();
 		}
 		let colour = cx.theme().primary;
 		// The canvas paints later, after this function returns, so it gets its own copy of
-		// the waveforms.
-		let waves: Vec<Vec<f32>> = self.history.iter().cloned().collect();
+		// the waveforms, each with its age.
+		let waves: Vec<(Duration, Vec<f32>)> = self
+			.history
+			.iter()
+			.map(|(taken, wave)| (now.saturating_duration_since(*taken), wave.clone()))
+			.collect();
 		canvas(
 			|_, _, _| {},
 			move |bounds, _, window, _| paint_trail(bounds, &waves, colour, window),
@@ -257,13 +247,32 @@ impl Render for VisualizerPanel {
 	}
 }
 
-/// Draw the waveforms oldest first, so the newest ends up on top.
-fn paint_trail(bounds: Bounds<Pixels>, waves: &[Vec<f32>], colour: Hsla, window: &mut Window) {
+/// Add `wave`, taken at `now`, as the newest waveform. Waveforms older than [`TRAIL_TIME`] are
+/// dropped, and the oldest go once there are more than [`MAX_TRAIL`].
+fn push_wave(history: &mut VecDeque<(Instant, Vec<f32>)>, now: Instant, wave: Vec<f32>) {
+	history.push_back((now, wave));
+	while history
+		.front()
+		.is_some_and(|(taken, _)| now.saturating_duration_since(*taken) > TRAIL_TIME)
+	{
+		history.pop_front();
+	}
+	while history.len() > MAX_TRAIL {
+		history.pop_front();
+	}
+}
+
+/// Draw the waveforms (each with its age) oldest first, so the newest ends up on top.
+fn paint_trail(
+	bounds: Bounds<Pixels>,
+	waves: &[(Duration, Vec<f32>)],
+	colour: Hsla,
+	window: &mut Window,
+) {
 	let width = f32::from(bounds.size.width);
 	let height = f32::from(bounds.size.height);
-	let newest = waves.len().saturating_sub(1);
-	for (i, wave) in waves.iter().enumerate() {
-		let (alpha, stroke) = trail_style(newest - i);
+	for (age, wave) in waves {
+		let (alpha, stroke) = trail_style(*age);
 		let mut path = PathBuilder::stroke(px(stroke));
 		for (j, (x, y)) in waveform_points(wave, width, height).into_iter().enumerate() {
 			let p = point(bounds.origin.x + px(x), bounds.origin.y + px(y));
@@ -301,10 +310,11 @@ fn waveform_points(samples: &[f32], width: f32, height: f32) -> Vec<(f32, f32)> 
 		.collect()
 }
 
-/// Brightness (0–1) and line width for a waveform `age` frames old (0 = newest).
-fn trail_style(age: usize) -> (f32, f32) {
-	let alpha = FADE.powi(age as i32);
-	let stroke = STROKE + STROKE_GROWTH * age as f32;
+/// Brightness (0–1) and line width for a waveform taken `age` ago (zero = brand new).
+fn trail_style(age: Duration) -> (f32, f32) {
+	let steps = age.as_secs_f32() / AGE_STEP.as_secs_f32();
+	let alpha = FADE.powf(steps);
+	let stroke = STROKE + STROKE_GROWTH * steps;
 	(alpha, stroke)
 }
 
@@ -490,13 +500,57 @@ mod tests {
 
 	#[test]
 	fn older_waveforms_are_fainter_and_thicker() {
-		assert_eq!(trail_style(0), (1.0, STROKE));
-		for age in 1..TRAIL_LEN {
-			let (older_alpha, older_stroke) = trail_style(age);
-			let (newer_alpha, newer_stroke) = trail_style(age - 1);
+		assert_eq!(trail_style(Duration::ZERO), (1.0, STROKE));
+		for ms in 1..=200 {
+			let (older_alpha, older_stroke) = trail_style(Duration::from_millis(ms));
+			let (newer_alpha, newer_stroke) = trail_style(Duration::from_millis(ms - 1));
 			assert!(older_alpha < newer_alpha);
 			assert!(older_stroke > newer_stroke);
 		}
+	}
+
+	/// Push a waveform every `interval` for a second, like a monitor running at that rate.
+	fn trail_after_one_second(interval: Duration) -> VecDeque<(Instant, Vec<f32>)> {
+		let start = Instant::now();
+		let mut history = VecDeque::new();
+		let mut t = Duration::ZERO;
+		while t <= Duration::from_secs(1) {
+			push_wave(&mut history, start + t, vec![0.0; 4]);
+			t += interval;
+		}
+		history
+	}
+
+	/// How long ago the oldest waveform was taken, seen from the newest.
+	fn trail_span(history: &VecDeque<(Instant, Vec<f32>)>) -> Duration {
+		match (history.front(), history.back()) {
+			(Some((oldest, _)), Some((newest, _))) => *newest - *oldest,
+			_ => Duration::ZERO,
+		}
+	}
+
+	#[test]
+	fn trail_drops_waveforms_older_than_trail_time() {
+		let history = trail_after_one_second(Duration::from_millis(10));
+		assert!(trail_span(&history) <= TRAIL_TIME);
+	}
+
+	#[test]
+	fn trail_lasts_the_same_time_at_60_and_144_hz() {
+		for hz in [60, 144] {
+			let interval = Duration::from_secs(1) / hz;
+			let span = trail_span(&trail_after_one_second(interval));
+			assert!(
+				span <= TRAIL_TIME && span + interval > TRAIL_TIME,
+				"{hz} Hz: the trail spans {span:?}"
+			);
+		}
+	}
+
+	#[test]
+	fn a_very_fast_monitor_keeps_at_most_max_trail_waveforms() {
+		let history = trail_after_one_second(Duration::from_millis(1));
+		assert_eq!(history.len(), MAX_TRAIL);
 	}
 
 	#[test]
