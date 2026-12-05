@@ -11,7 +11,9 @@
 //! double-clicks and hides every window button except the full screen one, which then shows
 //! inward arrows and leaves full screen when clicked (as do F11 and View > Full Screen).
 //!
-//! Anything added with `.child(...)` (our menu bar) sits on the left of the bar.
+//! Anything added with `.child(...)` (our menu bar) sits on the left of the bar. The app's name
+//! is drawn in the middle of the bar, centred on the window rather than on the space left over.
+//! [`TitleBar::on_title_click`] makes that name clickable.
 
 use gpui::{
 	AnyElement, App, Context, Decorations, Hsla, InteractiveElement, IntoElement, MouseButton,
@@ -25,6 +27,11 @@ use super::{ActiveTheme, Icon, IconName, Theme, h_flex};
 const TITLE_BAR_HEIGHT: f32 = 34.0;
 /// Space before the first item on the left.
 const LEFT_PADDING: f32 = 12.0;
+/// The name shown in the middle of the bar.
+const APP_TITLE: &str = "Audios";
+/// Space around the app's name inside its pill-shaped highlight.
+const TITLE_PILL_PADDING_X: f32 = 10.0;
+const TITLE_PILL_PADDING_Y: f32 = 2.0;
 
 /// The title bar. Use it at the top of the window's content:
 ///
@@ -34,12 +41,22 @@ const LEFT_PADDING: f32 = 12.0;
 #[derive(IntoElement, Default)]
 pub struct TitleBar {
 	children: Vec<AnyElement>,
+	on_title_click: Option<TitleClickHandler>,
 }
+
+/// What to do when the app's name is clicked.
+type TitleClickHandler = Box<dyn Fn(&mut Window, &mut App)>;
 
 impl TitleBar {
 	/// An empty title bar.
 	pub fn new() -> Self {
 		Self::default()
+	}
+
+	/// Run `handler` when the app's name in the middle of the bar is clicked.
+	pub fn on_title_click(mut self, handler: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+		self.on_title_click = Some(Box::new(handler));
+		self
 	}
 
 	/// Window settings for a window that draws its own title bar: no desktop title, and the
@@ -92,6 +109,7 @@ impl RenderOnce for TitleBar {
 
 		h_flex()
 			.id("title-bar")
+			.relative()
 			.flex_shrink_0()
 			.justify_between()
 			.h(px(TITLE_BAR_HEIGHT))
@@ -134,6 +152,7 @@ impl RenderOnce for TitleBar {
 					window.show_window_menu(event.position)
 				})
 			})
+			.child(app_title(&theme, self.on_title_click))
 			.child(h_flex().h_full().flex_1().min_w_0().children(self.children))
 			.child(
 				h_flex()
@@ -166,6 +185,48 @@ impl RenderOnce for TitleBar {
 					}),
 			)
 	}
+}
+
+/// The app's name, centred in a layer laid over the whole bar, so it sits in the middle of the
+/// window whatever the widths of the menus and buttons.
+///
+/// The layer itself has no mouse handlers, so clicks and drags on the rest of the bar pass
+/// straight through it. With `on_click`, only the word itself reacts: a pill-shaped background
+/// appears behind it on hover, and it claims the press, so clicking it doesn't start moving the
+/// window. There is deliberately no separate pressed style: themes often make the "selected"
+/// colour a strong tint (red in Duskfox), which flashed when the word was clicked.
+fn app_title(theme: &Theme, on_click: Option<TitleClickHandler>) -> impl IntoElement {
+	let word = div()
+		.id("title-bar-app-name")
+		.px(px(TITLE_PILL_PADDING_X))
+		.py(px(TITLE_PILL_PADDING_Y))
+		// A fully rounded box: a pill.
+		.rounded_full()
+		.text_sm()
+		.text_color(theme.muted_foreground)
+		.child(APP_TITLE)
+		.when_some(on_click, |word, on_click| {
+			word.cursor_pointer()
+				.hover(|s| s.bg(theme.list_hover).text_color(theme.foreground))
+				.on_mouse_down(MouseButton::Left, |_, window, cx| {
+					window.prevent_default();
+					cx.stop_propagation();
+				})
+				.on_click(move |event, window, cx| {
+					cx.stop_propagation();
+					// A double-click shouldn't run the handler a second time.
+					if event.click_count() == 1 {
+						on_click(window, cx);
+					}
+				})
+		});
+	div()
+		.absolute()
+		.inset_0()
+		.flex()
+		.items_center()
+		.justify_center()
+		.child(word)
 }
 
 /// The buttons on the right of the bar.

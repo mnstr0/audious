@@ -412,9 +412,12 @@ impl Workspace {
 	// ----- Rendering -----
 
 	/// The top row: File / Playlist / Output / View menus. It is also the window's title bar
-	/// (drag it to move the window; the window buttons sit on its right).
+	/// (drag it to move the window; the window buttons sit on its right). Clicking the app's
+	/// name in the middle opens the About popup, like About > About Audios….
 	fn render_menu_bar(&self) -> impl IntoElement {
-		TitleBar::new().child(self.menu_bar.clone())
+		TitleBar::new()
+			.on_title_click(|window, cx| window.dispatch_action(Box::new(OpenAbout), cx))
+			.child(self.menu_bar.clone())
 	}
 
 	/// The row under the menus: transport buttons, shuffle/repeat, the playing track, volume.
