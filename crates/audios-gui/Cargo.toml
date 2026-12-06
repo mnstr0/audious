@@ -12,6 +12,7 @@ path = "src/main.rs"
 audios-core.workspace = true
 audios-library.workspace = true
 gpui.workspace = true
+image.workspace = true
 futures.workspace = true
 ctrlc.workspace = true
 json5.workspace = true

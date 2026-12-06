@@ -17,6 +17,7 @@ use gpui::{
 use audios_core::SignalPath;
 use audios_core::output::SampleFormat;
 
+use crate::cover;
 use crate::format;
 use crate::script_fonts::{ScriptFonts, text_cell};
 use crate::state::AppState;
@@ -52,7 +53,18 @@ struct Cover {
 	/// Hash of the image file's bytes. Tracks of one album usually share a cover; the same hash
 	/// means it can be reused instead of decoded and uploaded again.
 	hash: u64,
-	image: Arc<RenderImage>,
+	/// The decoded cover, then smaller copies of it (see [`cover::with_smaller_copies`]).
+	copies: Vec<Arc<RenderImage>>,
+}
+
+impl Cover {
+	/// True if both are the very same decoded image (shared, not just equal).
+	fn same_as(&self, other: &Cover) -> bool {
+		match (self.copies.first(), other.copies.first()) {
+			(Some(a), Some(b)) => Arc::ptr_eq(a, b),
+			_ => false,
+		}
+	}
 }
 
 /// The parts of the app state this panel shows. If none of these changed, it doesn't need to
@@ -148,11 +160,9 @@ impl NowPlayingPanel {
 				// Free the old cover's texture on the graphics card, unless it is the same image
 				// (same album). Not straight away: see COVER_RELEASE_DELAY.
 				if let Some(old) = old
-					&& !cover
-						.as_ref()
-						.is_some_and(|new| Arc::ptr_eq(&new.image, &old.image))
+					&& !cover.as_ref().is_some_and(|new| new.same_as(&old))
 				{
-					release_cover_later(old.image, cx);
+					release_cover_later(old.copies, cx);
 				}
 				cx.notify();
 			});
@@ -169,17 +179,23 @@ impl NowPlayingPanel {
 /// a second is a wide safety margin, and covers are still freed, so memory doesn't pile up.
 const COVER_RELEASE_DELAY: Duration = Duration::from_secs(1);
 
-/// Free `image` on the graphics card after [`COVER_RELEASE_DELAY`].
-fn release_cover_later(image: Arc<RenderImage>, cx: &mut Context<NowPlayingPanel>) {
+/// Free `images` (a cover and its smaller copies) on the graphics card after
+/// [`COVER_RELEASE_DELAY`].
+fn release_cover_later(images: Vec<Arc<RenderImage>>, cx: &mut Context<NowPlayingPanel>) {
 	cx.spawn(async move |_, cx| {
 		cx.background_executor().timer(COVER_RELEASE_DELAY).await;
 		// Fails only if the app closed meanwhile, and then everything is freed anyway.
-		let _ = cx.update(|cx| cx.drop_image(image, None));
+		let _ = cx.update(|cx| {
+			for image in images {
+				cx.drop_image(image, None);
+			}
+		});
 	})
 	.detach();
 }
 
-/// Read and decode the cover of the track at `path`. Runs on a background thread. Returns
+/// Read and decode the cover of the track at `path`, and make its smaller copies. Runs on a
+/// background thread. Returns
 /// `previous` again if the track has the same cover image (as tracks of one album usually do).
 fn load_cover(
 	path: &Path,
@@ -195,7 +211,10 @@ fn load_cover(
 	}
 	let format = image_format(art.mime.as_deref());
 	match decode(Image::from_bytes(format, art.data)) {
-		Ok(image) => Some(Cover { hash, image }),
+		Ok(image) => Some(Cover {
+			hash,
+			copies: cover::with_smaller_copies(image),
+		}),
 		Err(e) => {
 			log::warn!("cover art for {}: {e}", path.display());
 			None
@@ -267,7 +286,7 @@ pub fn audio_tooltip(rows: Vec<(&'static str, String)>) -> Tooltip {
 }
 
 impl Render for NowPlayingPanel {
-	fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+	fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
 		let theme = cx.theme().clone();
 		let s = self.state.read(cx);
 		let (Some(now), Some(labels)) = (s.now.as_ref(), s.now_labels()) else {
@@ -295,14 +314,18 @@ impl Render for NowPlayingPanel {
 		// While the new track's cover is still loading, keep showing the previous one rather than
 		// flashing the placeholder (tracks of one album usually have the same cover anyway).
 		let still_loading = self.loading.as_ref() == Some(&info.path);
+		let cover_side = match self.shape {
+			PanelShape::Column { cover } | PanelShape::Strip { cover } => cover,
+		};
+		// Draw the smallest copy of the cover that still fills the box on this screen, so the
+		// graphics card never has to shrink it much (which looks jagged).
+		let box_pixels = cover_side * window.scale_factor();
 		let art = self
 			.art
 			.as_ref()
 			.filter(|(p, _)| *p == info.path || still_loading)
-			.and_then(|(_, cover)| cover.as_ref().map(|c| c.image.clone()));
-		let cover_side = match self.shape {
-			PanelShape::Column { cover } | PanelShape::Strip { cover } => cover,
-		};
+			.and_then(|(_, cover)| cover.as_ref())
+			.and_then(|c| cover::for_box(&c.copies, box_pixels).cloned());
 		let cover = div()
 			.w(px(cover_side))
 			.h(px(cover_side))

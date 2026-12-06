@@ -5,6 +5,7 @@
 mod about_dialog;
 mod actions;
 mod bridge;
+mod cover;
 mod equalizer_dialog;
 mod format;
 mod keybinds_dialog;

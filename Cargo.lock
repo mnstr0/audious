@@ -571,6 +571,7 @@ dependencies = [
  "env_logger",
  "futures",
  "gpui",
+ "image",
  "json5",
  "log",
  "mpris-server",

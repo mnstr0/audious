@@ -28,6 +28,9 @@ tempfile = "3"
 # Zed's official GPUI. Pinned exactly: it is pre-1.0 and its API changes between releases.
 # The widgets (buttons, menus, inputs, ...) are our own, in crates/audios-gui/src/ui/.
 gpui = "=0.2.2"
+# Same image crate GPUI uses; lets us make smaller, smoothly filtered copies of album covers.
+# No codecs needed here (GPUI decodes the files).
+image = { version = "0.25", default-features = false }
 futures = "0.3"
 json5 = "0.4"
 mpris-server = "0.11"
