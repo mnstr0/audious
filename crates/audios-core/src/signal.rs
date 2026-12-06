@@ -118,14 +118,41 @@ impl fmt::Display for SignalPath {
 		} else if self.volume_scaled {
 			f.write_str("volume scaled")
 		} else if self.replay_gain {
-			f.write_str("ReplayGain")
-		} else if self.lossy_source {
-			f.write_str("lossy source")
+			// ReplayGain is often left on for good, so keep saying what the path would be
+			// without it: lossy, lossless to PipeWire, or bit-perfect.
+			// "otherwise", because with the gain applied it is no longer bit-perfect.
+			let otherwise = if self.is_bit_perfect_without_gain() {
+				"otherwise "
+			} else {
+				""
+			};
+			write!(f, "ReplayGain · {otherwise}{}", self.quality())
+		} else {
+			f.write_str(self.quality())
+		}
+	}
+}
+
+impl SignalPath {
+	/// True if switching ReplayGain off would make this path bit-perfect.
+	fn is_bit_perfect_without_gain(&self) -> bool {
+		Self {
+			replay_gain: false,
+			..*self
+		}
+		.is_bit_perfect()
+	}
+
+	/// What the path is like when the player changes nothing: `lossy source`, `bit-perfect`
+	/// (exclusive mode) or `lossless to PipeWire` (shared mode).
+	fn quality(&self) -> &'static str {
+		if self.lossy_source {
+			"lossy source"
 		} else if self.exclusive {
-			f.write_str("bit-perfect")
+			"bit-perfect"
 		} else {
 			// Our samples are untouched, but the sound server may still resample or mix them.
-			f.write_str("lossless to PipeWire")
+			"lossless to PipeWire"
 		}
 	}
 }
@@ -228,7 +255,21 @@ mod tests {
 		path.replay_gain = true;
 		assert!(!path.is_unaltered());
 		assert!(!path.is_bit_perfect());
-		assert_eq!(path.to_string(), "ReplayGain");
+		assert_eq!(path.to_string(), "ReplayGain · otherwise bit-perfect");
+	}
+
+	/// With ReplayGain on, the label still says whether the source is lossy or lossless.
+	#[test]
+	fn replay_gain_keeps_the_source_quality() {
+		let out = output(44_100, 2, SampleFormat::I32);
+
+		let mut lossy = SignalPath::new(&source(44_100, 2, None), false, &out, 1.0, true);
+		lossy.replay_gain = true;
+		assert_eq!(lossy.to_string(), "ReplayGain · lossy source");
+
+		let mut shared = SignalPath::new(&source(44_100, 2, Some(16)), true, &out, 1.0, false);
+		shared.replay_gain = true;
+		assert_eq!(shared.to_string(), "ReplayGain · lossless to PipeWire");
 	}
 
 	#[test]
