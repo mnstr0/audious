@@ -301,26 +301,18 @@ where
 	glow(element, name, true, lit, dim)
 }
 
-/// Which marker a playlist tab shows in front of its name.
-#[derive(Debug)]
-enum TabMarker {
-	/// The playing playlist: an icon matching playback (play, pause or stop).
-	Icon(IconName),
-	/// Any other playlist: a small grey dot.
-	Dot,
-}
-
-/// The marker for tab `index`, given which playlist is playing and the transport state.
-fn tab_marker(index: usize, playing: Option<usize>, transport: Transport) -> TabMarker {
+/// The icon a playlist tab shows in front of its name: only the playing playlist has one, and
+/// it matches playback (play, pause or stop). Other playlists show nothing.
+fn tab_marker(index: usize, playing: Option<usize>, transport: Transport) -> Option<IconName> {
 	if playing != Some(index) {
-		return TabMarker::Dot;
+		return None;
 	}
 	let icon = match transport {
 		Transport::Playing => IconName::Play,
 		Transport::Paused => IconName::Pause,
 		Transport::Stopped => IconName::Square,
 	};
-	TabMarker::Icon(icon)
+	Some(icon)
 }
 
 /// Which gap between rows is nearest to `content_y`, a distance in pixels from the top of the
@@ -996,7 +988,6 @@ impl PlaylistView {
 		let playing = s.playing_playlist;
 		let transport = s.transport;
 		let primary = cx.theme().primary;
-		let grey = cx.theme().muted_foreground;
 		let tabs: Vec<Tab> = s
 			.session
 			.playlists
@@ -1019,8 +1010,8 @@ impl PlaylistView {
 				// A fixed-size box, so the label doesn't shift when the marker changes.
 				let marker = h_flex().ml_2().size_4().justify_center();
 				let marker = match tab_marker(i, playing, transport) {
-					TabMarker::Icon(icon) => marker.text_color(primary).child(icon),
-					TabMarker::Dot => marker.child(div().size(px(6.)).rounded_full().bg(grey)),
+					Some(icon) => marker.text_color(primary).child(icon),
+					None => marker,
 				};
 				// The button has its own padding, so pull it 4 px towards the tab's right edge to
 				// sit as far from that edge as the marker does from the left.
@@ -1680,15 +1671,15 @@ mod tests {
 		let p = Some(0);
 		assert!(matches!(
 			tab_marker(0, p, Transport::Playing),
-			TabMarker::Icon(IconName::Play)
+			Some(IconName::Play)
 		));
 		assert!(matches!(
 			tab_marker(0, p, Transport::Paused),
-			TabMarker::Icon(IconName::Pause)
+			Some(IconName::Pause)
 		));
 		assert!(matches!(
 			tab_marker(0, p, Transport::Stopped),
-			TabMarker::Icon(IconName::Square)
+			Some(IconName::Square)
 		));
 	}
 
@@ -1755,14 +1746,8 @@ mod tests {
 	}
 
 	#[test]
-	fn other_tabs_show_a_dot() {
-		assert!(matches!(
-			tab_marker(1, Some(0), Transport::Playing),
-			TabMarker::Dot
-		));
-		assert!(matches!(
-			tab_marker(0, None, Transport::Stopped),
-			TabMarker::Dot
-		));
+	fn other_tabs_show_no_marker() {
+		assert!(tab_marker(1, Some(0), Transport::Playing).is_none());
+		assert!(tab_marker(0, None, Transport::Stopped).is_none());
 	}
 }

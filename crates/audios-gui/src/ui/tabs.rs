@@ -240,7 +240,7 @@ struct TabColors {
 }
 
 /// A selected tab is filled and outlined so it joins the content below; the others are
-/// see-through with dimmer text.
+/// see-through with dimmer text, but keep their edge lines.
 fn tab_colors(selected: bool, theme: &Theme) -> TabColors {
 	if selected {
 		TabColors {
@@ -252,7 +252,7 @@ fn tab_colors(selected: bool, theme: &Theme) -> TabColors {
 		TabColors {
 			bg: transparent_black(),
 			fg: theme.muted_foreground,
-			edge: transparent_black(),
+			edge: theme.border,
 		}
 	}
 }
@@ -851,7 +851,7 @@ mod tests {
 		let theme = theme();
 		let colors = tab_colors(false, &theme);
 		assert_eq!(colors.bg.a, 0.0);
-		assert_eq!(colors.edge.a, 0.0);
+		assert_eq!(colors.edge, theme.border, "edges show without hovering");
 		assert_eq!(colors.fg, theme.muted_foreground);
 	}
 }
