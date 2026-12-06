@@ -248,8 +248,7 @@ fn playlist_menu(menu: PopupMenu) -> PopupMenu {
 
 fn output_menu(menu: PopupMenu, state: &Entity<AppState>, cx: &App) -> PopupMenu {
 	let exclusive_on = state.read(cx).exclusive.is_some();
-	let menu = menu
-		.menu("Volume Up", Box::new(VolumeUp))
+	menu.menu("Volume Up", Box::new(VolumeUp))
 		.menu("Volume Down", Box::new(VolumeDown))
 		.menu("Mute", Box::new(ToggleMute))
 		.separator()
@@ -259,10 +258,10 @@ fn output_menu(menu: PopupMenu, state: &Entity<AppState>, cx: &App) -> PopupMenu
 			Box::new(ToggleExclusive),
 		)
 		.menu("Choose Exclusive Device…", Box::new(ChooseExclusiveCard))
-		.separator();
-	let menu = menu.menu("Equalizer…", Box::new(OpenEqualizer));
-	let menu = placeholder(menu, "ReplayGain");
-	menu.menu("Effects…", Box::new(OpenEffects))
+		.separator()
+		.menu("Equalizer…", Box::new(OpenEqualizer))
+		.menu("ReplayGain…", Box::new(OpenReplayGain))
+		.menu("Effects…", Box::new(OpenEffects))
 }
 
 /// The View menu. "Now Playing at Bottom" only appears in portrait windows, the only layout

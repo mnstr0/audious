@@ -89,6 +89,10 @@ pub fn dialog_size(window_width: f32, window_height: f32) -> (f32, f32) {
 /// Title of the Effects page, which Output → Effects… opens directly.
 pub const EFFECTS_PAGE: &str = "Effects";
 
+/// Title of the Audio page, which holds the ReplayGain settings that Output → ReplayGain…
+/// opens directly.
+pub const AUDIO_PAGE: &str = "Audio";
+
 /// Opens the Settings popup over `window`, showing the page called `page` (or the first page
 /// for `None`).
 pub fn open(
@@ -316,7 +320,7 @@ fn dock_item(ctx: &Ctx, title: &'static str, side: DockSide) -> SettingItem {
 // ----- Audio -----
 
 fn audio_page(ctx: &Ctx) -> SettingPage {
-	SettingPage::new("Audio")
+	SettingPage::new(AUDIO_PAGE)
 		.group(
 			SettingGroup::new()
 				.title("Output")

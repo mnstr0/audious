@@ -1429,6 +1429,11 @@ impl Render for Workspace {
 				let page = Some(settings_dialog::EFFECTS_PAGE);
 				settings_dialog::open(this.state.clone(), workspace, page, window, cx)
 			}))
+			.on_action(cx.listener(|this, _: &OpenReplayGain, window, cx| {
+				let workspace = cx.entity().downgrade();
+				let page = Some(settings_dialog::AUDIO_PAGE);
+				settings_dialog::open(this.state.clone(), workspace, page, window, cx)
+			}))
 			.on_action(cx.listener(|this, _: &OpenEqualizer, window, cx| {
 				equalizer_dialog::open(this.state.clone(), window, cx)
 			}))
