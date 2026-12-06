@@ -921,6 +921,9 @@ impl PlaylistView {
 					TabMarker::Icon(icon) => marker.text_color(primary).child(icon),
 					TabMarker::Dot => marker.child(div().size(px(6.)).rounded_full().bg(grey)),
 				};
+				// The button has its own padding, so pull it 4 px towards the tab's right edge to
+				// sit as far from that edge as the marker does from the left.
+				let close = div().mr(px(-4.)).child(close);
 				let tab = Tab::new().prefix(marker).suffix(close);
 				match self.renaming.as_ref().filter(|r| r.playlist == i) {
 					Some(rename) => {
