@@ -111,7 +111,22 @@ impl SignalPath {
 
 impl fmt::Display for SignalPath {
 	/// The most important thing to know about the path, biggest change first.
+	///
+	/// Soft clipping is never named: it only touches the loudest peaks. It still stops playback
+	/// being bit-perfect, so the label is worked out as if it were off, except that it never
+	/// claims plain "bit-perfect" while soft clipping is on.
 	fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+		if self.soft_clipping {
+			let without = Self {
+				soft_clipping: false,
+				..*self
+			};
+			return if without.is_bit_perfect() {
+				f.write_str("otherwise bit-perfect")
+			} else {
+				without.fmt(f)
+			};
+		}
 		if self.device == DeviceCheck::Mismatch {
 			f.write_str("device mismatch")
 		} else if self.crossfade {
@@ -126,21 +141,31 @@ impl fmt::Display for SignalPath {
 		} else if self.equalizer {
 			f.write_str("equalizer")
 		} else if self.background_music {
-			f.write_str("background music")
+			// Like ReplayGain, background music is often left on for good. So the label reads
+			// in the order things happen to the samples: ReplayGain if it is on, what the path
+			// would be without the two (e.g. "otherwise bit-perfect"), then background music.
+			let gain = if self.replay_gain {
+				"ReplayGain · "
+			} else {
+				""
+			};
+			let rest = Self {
+				replay_gain: false,
+				background_music: false,
+				..*self
+			};
+			write!(f, "{gain}{}{rest} · background music", rest.otherwise())
 		} else if self.volume_scaled {
 			f.write_str("volume scaled")
-		} else if self.soft_clipping {
-			f.write_str("soft clipping")
 		} else if self.replay_gain {
 			// ReplayGain is often left on for good, so keep saying what the path would be
 			// without it: lossy, lossless to PipeWire, or bit-perfect.
 			// "otherwise", because with the gain applied it is no longer bit-perfect.
-			let otherwise = if self.is_bit_perfect_without_gain() {
-				"otherwise "
-			} else {
-				""
+			let rest = Self {
+				replay_gain: false,
+				..*self
 			};
-			write!(f, "ReplayGain · {otherwise}{}", self.quality())
+			write!(f, "ReplayGain · {}{}", rest.otherwise(), self.quality())
 		} else {
 			f.write_str(self.quality())
 		}
@@ -148,13 +173,14 @@ impl fmt::Display for SignalPath {
 }
 
 impl SignalPath {
-	/// True if switching ReplayGain off would make this path bit-perfect.
-	fn is_bit_perfect_without_gain(&self) -> bool {
-		Self {
-			replay_gain: false,
-			..*self
+	/// `"otherwise "` if this path (the one with an effect such as ReplayGain switched off) is
+	/// bit-perfect, so the label says the effect is what stops it being bit-perfect.
+	fn otherwise(&self) -> &'static str {
+		if self.is_bit_perfect() {
+			"otherwise "
+		} else {
+			""
 		}
-		.is_bit_perfect()
 	}
 
 	/// What the path is like when the player changes nothing: `lossy source`, `bit-perfect`
@@ -308,8 +334,44 @@ mod tests {
 		path.background_music = true;
 		assert!(!path.is_unaltered());
 		assert!(!path.is_bit_perfect());
-		// It reshapes the volume over time, which matters more than a fixed volume change.
-		assert_eq!(path.to_string(), "background music");
+		// What else changes the samples comes before it, here the volume.
+		assert_eq!(path.to_string(), "volume scaled · background music");
+	}
+
+	#[test]
+	fn background_music_comes_after_replay_gain_and_the_bit_perfect_state() {
+		let out = output(44_100, 2, SampleFormat::I32);
+		let mut path = SignalPath::new(&source(44_100, 2, Some(16)), true, &out, 1.0, true);
+		path.background_music = true;
+		assert_eq!(path.to_string(), "otherwise bit-perfect · background music");
+		path.replay_gain = true;
+		assert_eq!(
+			path.to_string(),
+			"ReplayGain · otherwise bit-perfect · background music"
+		);
+		// Soft clipping isn't named.
+		path.soft_clipping = true;
+		assert_eq!(
+			path.to_string(),
+			"ReplayGain · otherwise bit-perfect · background music"
+		);
+
+		// Shared mode and lossy files say so in the same place.
+		let shared = SignalPath::new(&source(44_100, 2, Some(16)), true, &out, 1.0, false);
+		let lossy = SignalPath::new(&source(44_100, 2, None), false, &out, 1.0, true);
+		for (mut path, quality) in [(shared, "lossless to PipeWire"), (lossy, "lossy source")] {
+			path.replay_gain = true;
+			path.background_music = true;
+			assert_eq!(
+				path.to_string(),
+				format!("ReplayGain · {quality} · background music")
+			);
+			path.soft_clipping = true;
+			assert_eq!(
+				path.to_string(),
+				format!("ReplayGain · {quality} · background music")
+			);
+		}
 	}
 
 	#[test]
@@ -321,7 +383,17 @@ mod tests {
 		path.soft_clipping = true;
 		assert!(!path.is_unaltered());
 		assert!(!path.is_bit_perfect());
-		assert_eq!(path.to_string(), "soft clipping");
+		// Not named, but the label no longer says plain "bit-perfect".
+		assert_eq!(path.to_string(), "otherwise bit-perfect");
+
+		// With ReplayGain on too, the label is the same as without soft clipping.
+		path.replay_gain = true;
+		assert_eq!(path.to_string(), "ReplayGain · otherwise bit-perfect");
+
+		// Shared mode was never bit-perfect, so nothing changes there.
+		let mut shared = SignalPath::new(&source(44_100, 2, Some(16)), true, &out, 1.0, false);
+		shared.soft_clipping = true;
+		assert_eq!(shared.to_string(), "lossless to PipeWire");
 	}
 
 	#[test]
