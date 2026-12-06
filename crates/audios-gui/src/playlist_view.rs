@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use crate::ui::IconName;
-use crate::ui::button::Button;
+use crate::ui::button::{Button, ButtonCustomVariant};
 use crate::ui::text_input::{Input, InputEvent, InputState};
 use crate::ui::{
 	ActiveTheme, DRAG_THRESHOLD, MAX_EDGE_SCROLL_STEP, Tab, TabBar, TabHover, TabMove, Theme,
@@ -16,7 +16,7 @@ use gpui::{
 	FocusHandle, Focusable, FontWeight, Hsla, InteractiveElement, IntoElement, MouseButton,
 	MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Render, ScrollStrategy,
 	SharedString, StatefulInteractiveElement, Styled, Subscription, Task, UniformListScrollHandle,
-	Window, anchored, canvas, deferred, div, ease_in_out, point, prelude::FluentBuilder, px,
+	Window, anchored, black, canvas, deferred, div, ease_in_out, point, prelude::FluentBuilder, px,
 	relative, uniform_list,
 };
 
@@ -988,6 +988,12 @@ impl PlaylistView {
 		let playing = s.playing_playlist;
 		let transport = s.transport;
 		let primary = cx.theme().primary;
+		// The tab itself lightens on hover, so the close button darkens instead; a ghost button's
+		// own hover colour is the same as the tab's and would vanish against it.
+		let close_button_colors = ButtonCustomVariant::new()
+			.foreground(cx.theme().foreground)
+			.hover(black().opacity(0.25))
+			.active(black().opacity(0.4));
 		let tabs: Vec<Tab> = s
 			.session
 			.playlists
@@ -996,7 +1002,7 @@ impl PlaylistView {
 			.map(|(i, p)| {
 				let close = Button::new(("close-tab", i))
 					.icon(IconName::Close)
-					.ghost()
+					.custom(close_button_colors)
 					.xsmall()
 					// Pressing the close button shouldn't also pick up the tab for dragging.
 					.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())

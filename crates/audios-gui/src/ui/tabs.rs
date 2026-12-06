@@ -534,6 +534,7 @@ impl RenderOnce for TabBar {
 		let theme = cx.theme();
 		let (bar_bg, border, hover_fg) = (theme.tab_bar, theme.border, theme.foreground);
 		let drop_line = theme.primary;
+		let hover_bg = theme.list_hover;
 		let has_suffix = self.suffix.is_some();
 		let can_reorder = self.on_reorder.is_some();
 
@@ -570,7 +571,9 @@ impl RenderOnce for TabBar {
 					.border_l_1()
 					.border_r_1()
 					.border_color(colors.edge)
-					.when(!selected, |t| t.hover(|s| s.text_color(hover_fg)))
+					.when(!selected && !lifted, |t| {
+						t.hover(|s| s.bg(hover_bg).text_color(hover_fg))
+					})
 					.when(lifted, |t| t.shadow_md().cursor_grabbing())
 					// Every left press might start a drag; `follow_mouse` takes it from here.
 					.when(can_reorder, |t| {
