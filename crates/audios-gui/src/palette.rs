@@ -89,7 +89,7 @@ impl Palette {
 			Mode::Tracks => "Find a track (Enter plays, Ctrl+Enter adds to playlist)",
 			Mode::ExclusiveCard => "Sound card for exclusive (bit-perfect) output",
 			Mode::Theme => "Select a theme (↑/↓ to preview)",
-			Mode::VisualizerPreset => "Select a visualizer preset",
+			Mode::VisualizerPreset => "Select a visualizer",
 		};
 		let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
 		cx.subscribe(&input, |this, _, event: &InputEvent, cx| match event {

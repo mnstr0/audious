@@ -1,4 +1,4 @@
-//! The visualizer band under the toolbar. The View → Item Preset… picker chooses what it draws
+//! The visualizer band under the toolbar. View → Change Visualizer… picks what it draws
 //! (see [`VisualizerPreset`]):
 //!
 //! - **Blur Scope**, modelled on Audacious's Blur Scope. Audacious draws the waveform of the last
