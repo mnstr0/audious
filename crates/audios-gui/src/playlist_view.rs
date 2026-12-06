@@ -9,7 +9,7 @@ use crate::ui::button::Button;
 use crate::ui::text_input::{Input, InputEvent, InputState};
 use crate::ui::{
 	ActiveTheme, DRAG_THRESHOLD, MAX_EDGE_SCROLL_STEP, Tab, TabBar, TabHover, TabMove, Theme,
-	edge_scroll_speed, focus_line, h_flex, scrolled_by, v_flex,
+	edge_scroll_speed, focus_line, h_flex, mix, scrolled_by, v_flex,
 };
 use gpui::{
 	App, AppContext, ClickEvent, Context, DispatchPhase, Entity, FocusHandle, Focusable,
@@ -36,6 +36,16 @@ enum Column {
 }
 
 const ROW_HEIGHT: f32 = 28.0;
+
+/// How far an odd row's background is moved from the list background towards the text colour.
+/// Small, so the stripes are felt more than seen.
+const STRIPE_STRENGTH: f32 = 0.04;
+
+/// Whether `row` gets the tinted background. Counting starts at zero, so the first row is
+/// plain, the second tinted, and so on.
+fn is_striped(row: usize) -> bool {
+	row % 2 == 1
+}
 /// Widths of the DISC and TRACK columns, shared by the header and the rows so they line up.
 const DISC_WIDTH: f32 = 40.0;
 const TRACK_WIDTH: f32 = 48.0;
@@ -1258,6 +1268,10 @@ impl PlaylistView {
 					.relative()
 					.when(dragging, |d| d.cursor_grabbing())
 					.when(!dragging, |d| d.cursor_default())
+					// Painted first: selection and hover below replace it.
+					.when(is_striped(row), |d| {
+						d.bg(mix(theme.background, theme.foreground, STRIPE_STRENGTH))
+					})
 					.when(selected, |d| d.bg(theme.table_active))
 					.when(!selected && !dragging && !self.keyboard_nav, |d| {
 						d.hover(|d| d.bg(theme.table_hover))
@@ -1521,6 +1535,14 @@ mod tests {
 	use super::*;
 	use audios_library::{Index, Session, Settings, Track};
 	use std::sync::Arc;
+
+	#[test]
+	fn rows_alternate_between_plain_and_striped() {
+		assert!(!is_striped(0));
+		assert!(is_striped(1));
+		assert!(!is_striped(2));
+		assert!(is_striped(3));
+	}
 
 	#[test]
 	fn renamed_playlist_names_are_trimmed() {
