@@ -43,6 +43,11 @@ const STROKE: f32 = 1.5;
 const STROKE_GROWTH: f32 = 0.3;
 /// How much of its brightness a waveform keeps per step it ages.
 const FADE: f32 = 0.85;
+/// How long the flat centre line takes to fade away once playback is stopped and the trail has
+/// settled into it.
+const STOP_FADE: Duration = Duration::from_millis(400);
+/// How long the older trail lines take to fade away once playback is paused.
+const PAUSE_FADE: Duration = Duration::from_millis(300);
 /// Gap kept between the loudest peaks and the band's top and bottom edges (pixels).
 const MARGIN: f32 = 2.0;
 
@@ -70,6 +75,15 @@ pub struct VisualizerPanel {
 	angle: f32,
 	/// When the angle was last moved on; `None` while paused, so it doesn't jump on resume.
 	last_turn: Option<Instant>,
+	/// For Blur Scope: when playback stopped and the picture began fading away; `None` otherwise.
+	stopped_at: Option<Instant>,
+	/// For Blur Scope: how visible the whole picture is, from 1 (fully) to 0 (gone).
+	fade: f32,
+	/// For Blur Scope: when playback was paused; `None` otherwise.
+	paused_at: Option<Instant>,
+	/// For Blur Scope: how visible the older trail lines are, 1 (fully) to 0 (gone). Only the
+	/// newest waveform stays on screen once a pause has finished.
+	older_fade: f32,
 }
 
 /// A cover boiled down to a square grid of average colours, row by row from the top.
@@ -95,6 +109,10 @@ impl VisualizerPanel {
 			loading: None,
 			angle: 0.0,
 			last_turn: None,
+			stopped_at: None,
+			fade: 1.0,
+			paused_at: None,
+			older_fade: 1.0,
 		};
 		panel.load_art(cx);
 		panel
@@ -103,16 +121,44 @@ impl VisualizerPanel {
 	/// Take a new waveform for the frame drawn at `now`. Returns whether to keep animating.
 	fn advance(&mut self, now: Instant, cx: &Context<Self>) -> bool {
 		let state = self.state.read(cx);
-		let wave = if state.transport == Transport::Playing {
-			let mut wave = vec![0.0; SAMPLES];
-			if let Some(scope) = state.scope() {
-				scope.snapshot_smoothed(&mut wave);
+		if state.transport == Transport::Stopped {
+			// First settle into the flat centre line (as when paused), then fade that away.
+			if !is_settled(&self.history) {
+				return record_frame(&mut self.history, now, None);
 			}
-			Some(wave)
-		} else {
-			None
-		};
-		record_frame(&mut self.history, now, wave)
+			return self.fade_out(now);
+		}
+		self.stopped_at = None;
+		self.fade = 1.0;
+		if state.transport == Transport::Paused {
+			// Leave the history untouched so the newest waveform stays exactly where it was,
+			// and fade the older lines of the trail away.
+			let since = *self.paused_at.get_or_insert(now);
+			self.older_fade = linear_fade(now.saturating_duration_since(since), PAUSE_FADE);
+			return self.older_fade > 0.0;
+		}
+		self.paused_at = None;
+		self.older_fade = 1.0;
+		let mut wave = vec![0.0; SAMPLES];
+		if let Some(scope) = state.scope() {
+			scope.snapshot_smoothed(&mut wave);
+		}
+		record_frame(&mut self.history, now, Some(wave))
+	}
+
+	/// Once playback is stopped and the trail has settled, fade the picture away, then forget it. Returns whether
+	/// to keep animating. (Pausing does not come here: a paused picture stays on screen.)
+	fn fade_out(&mut self, now: Instant) -> bool {
+		if self.history.is_empty() {
+			return false; // nothing left to fade
+		}
+		let since = *self.stopped_at.get_or_insert(now);
+		self.fade = stop_fade(now.saturating_duration_since(since));
+		if self.fade <= 0.0 {
+			self.history.clear();
+			return false;
+		}
+		true
 	}
 
 	/// For Album Art: read the playing track's cover in the background, unless it is already
@@ -191,9 +237,13 @@ impl VisualizerPanel {
 		// The canvas paints later, after this function returns, so it gets its own copy of
 		// the waveforms, each with its age.
 		let waves = waves_with_ages(&self.history);
+		let fade = self.fade;
+		let older_fade = self.older_fade;
 		canvas(
 			|_, _, _| {},
-			move |bounds, _, window, _| paint_trail(bounds, &waves, colour, window),
+			move |bounds, _, window, _| {
+				paint_trail(bounds, &waves, older_fade, colour.opacity(fade), window)
+			},
 		)
 		.size_full()
 		.into_any_element()
@@ -290,6 +340,16 @@ fn waves_with_ages(history: &VecDeque<(Instant, Vec<f32>)>) -> Vec<(Duration, Ve
 		.collect()
 }
 
+/// How visible the picture still is (1 = fully, 0 = gone) `elapsed` after playback stopped.
+fn stop_fade(elapsed: Duration) -> f32 {
+	linear_fade(elapsed, STOP_FADE)
+}
+
+/// Fade straight from 1 to 0 over `total`, `elapsed` after the start.
+fn linear_fade(elapsed: Duration, total: Duration) -> f32 {
+	(1.0 - elapsed.as_secs_f32() / total.as_secs_f32()).clamp(0.0, 1.0)
+}
+
 /// True when nothing is left to fade out (every remembered waveform is a flat line).
 fn is_settled(history: &VecDeque<(Instant, Vec<f32>)>) -> bool {
 	history
@@ -298,16 +358,21 @@ fn is_settled(history: &VecDeque<(Instant, Vec<f32>)>) -> bool {
 }
 
 /// Draw the waveforms (each with its age) oldest first, so the newest ends up on top.
+/// Every waveform but the newest is made `older_fade` times as visible (1 = unchanged).
 fn paint_trail(
 	bounds: Bounds<Pixels>,
 	waves: &[(Duration, Vec<f32>)],
+	older_fade: f32,
 	colour: Hsla,
 	window: &mut Window,
 ) {
 	let width = f32::from(bounds.size.width);
 	let height = f32::from(bounds.size.height);
-	for (age, wave) in waves {
-		let (alpha, stroke) = trail_style(*age);
+	for (i, (age, wave)) in waves.iter().enumerate() {
+		let (mut alpha, stroke) = trail_style(*age);
+		if i + 1 < waves.len() {
+			alpha *= older_fade;
+		}
 		let mut path = PathBuilder::stroke(px(stroke));
 		for (j, (x, y)) in waveform_points(wave, width, height).into_iter().enumerate() {
 			let p = point(bounds.origin.x + px(x), bounds.origin.y + px(y));
@@ -589,6 +654,22 @@ mod tests {
 			record_frame(&mut history, start + Duration::from_millis(16), None),
 			"keeps animating while the old waveform fades"
 		);
+	}
+
+	#[test]
+	fn stopping_fades_the_picture_from_full_to_nothing() {
+		assert_eq!(stop_fade(Duration::ZERO), 1.0);
+		let half = stop_fade(STOP_FADE / 2);
+		assert!((half - 0.5).abs() < 1e-4, "halfway, got {half}");
+		assert_eq!(stop_fade(STOP_FADE), 0.0);
+		assert_eq!(stop_fade(STOP_FADE * 10), 0.0, "stays gone");
+	}
+
+	#[test]
+	fn the_pause_fade_runs_from_full_to_nothing() {
+		assert_eq!(linear_fade(Duration::ZERO, PAUSE_FADE), 1.0);
+		assert_eq!(linear_fade(PAUSE_FADE, PAUSE_FADE), 0.0);
+		assert_eq!(linear_fade(PAUSE_FADE * 5, PAUSE_FADE), 0.0, "stays gone");
 	}
 
 	#[test]
