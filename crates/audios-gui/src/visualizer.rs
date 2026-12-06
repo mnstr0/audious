@@ -5,7 +5,10 @@
 //!   512 samples into a pixel image, and before each new frame blurs and darkens the whole image,
 //!   so old waveforms smear and fade behind the new one. Blurring pixels would mean drawing on
 //!   the CPU, so this version gets the same look on the GPU instead: it remembers the last few
-//!   waveforms and redraws them every frame as lines, the older ones fainter and thicker.
+//!   waveforms and redraws them every frame, the older ones fainter and thicker. Like Audacious,
+//!   each waveform is drawn as one vertical run per column, from the previous sample's height to
+//!   this one. Each run is a plain rectangle (a GPUI quad), which the GPU draws far more cheaply
+//!   than an anti-aliased line (a path).
 //! - **Album Art**: the playing track's cover, blurred, turning like a record at 33⅓ rpm. GPUI
 //!   can't blur or rotate an image, so the cover is boiled down once per track (in the
 //!   background) to a small grid of colours. Each frame those colours are drawn as soft, blurred
@@ -21,8 +24,8 @@ use crate::ui::ActiveTheme;
 use audios_library::settings::VisualizerPreset;
 use gpui::{
 	AnyElement, Bounds, BoxShadow, ContentMask, Context, Corners, Entity, Hsla, Image, IntoElement,
-	ParentElement, PathBuilder, Pixels, Render, RenderImage, Rgba, Styled, Window, black, canvas,
-	div, fill, point, px, size,
+	ParentElement, Pixels, Render, RenderImage, Rgba, Styled, Window, black, canvas, div, fill,
+	point, px, size,
 };
 
 use crate::now_playing::image_format;
@@ -30,14 +33,17 @@ use crate::state::{AppState, Transport};
 
 /// Samples per waveform (the same as Audacious).
 const SAMPLES: usize = 512;
-/// A new waveform is taken on every display frame, and older ones are dropped after this long.
+/// Waveforms are dropped after this long. By then a waveform has faded to below
+/// [`MIN_ALPHA`] (0.85 to the power of 20 steps is about 0.04), so it can barely be seen.
 /// Counting in time rather than frames keeps the trail the same length on a 60 Hz and a 144 Hz
 /// monitor.
-const TRAIL_TIME: Duration = Duration::from_millis(450);
-/// Most waveforms ever kept, so a very fast monitor can't pile up hundreds of lines.
-const MAX_TRAIL: usize = 80;
-/// The fading below is described per "step" of this length (about one 60 Hz frame).
+const TRAIL_TIME: Duration = Duration::from_millis(320);
+/// The trail keeps at most one waveform per step of this length (about one 60 Hz frame), and the
+/// fading below is described per step. A faster monitor still refreshes the newest waveform on
+/// every frame, but doesn't add more lines to draw.
 const AGE_STEP: Duration = Duration::from_millis(16);
+/// Waveforms fainter than this aren't drawn at all.
+const MIN_ALPHA: f32 = 0.04;
 /// Line width of the newest waveform, and how much wider it gets per step it ages (pixels).
 const STROKE: f32 = 1.5;
 const STROKE_GROWTH: f32 = 0.3;
@@ -115,7 +121,7 @@ impl VisualizerPanel {
 		.detach();
 		let mut panel = Self {
 			state,
-			history: VecDeque::with_capacity(MAX_TRAIL),
+			history: VecDeque::new(),
 			art: None,
 			loading: None,
 			angle: 0.0,
@@ -334,8 +340,15 @@ impl Render for VisualizerPanel {
 }
 
 /// Add `wave`, taken at `now`, as the newest waveform. Waveforms older than [`TRAIL_TIME`] are
-/// dropped, and the oldest go once there are more than [`MAX_TRAIL`].
+/// dropped.
+///
+/// If the newest waveform was taken less than [`AGE_STEP`] after the one before it, `wave`
+/// replaces it instead of being added. So the waveforms kept are always at least one step
+/// apart, and a 144 Hz monitor draws no more lines than a 60 Hz one.
 fn push_wave(history: &mut VecDeque<(Instant, Vec<f32>)>, now: Instant, wave: Vec<f32>) {
+	if newest_is_too_close(history) {
+		history.pop_back();
+	}
 	history.push_back((now, wave));
 	while history
 		.front()
@@ -343,8 +356,16 @@ fn push_wave(history: &mut VecDeque<(Instant, Vec<f32>)>, now: Instant, wave: Ve
 	{
 		history.pop_front();
 	}
-	while history.len() > MAX_TRAIL {
-		history.pop_front();
+}
+
+/// Whether the newest waveform was taken less than [`AGE_STEP`] after the one before it.
+fn newest_is_too_close(history: &VecDeque<(Instant, Vec<f32>)>) -> bool {
+	let mut newest_first = history.iter().rev();
+	match (newest_first.next(), newest_first.next()) {
+		(Some((newest, _)), Some((before, _))) => {
+			newest.saturating_duration_since(*before) < AGE_STEP
+		}
+		_ => false,
 	}
 }
 
@@ -406,7 +427,8 @@ fn is_settled(history: &VecDeque<(Instant, Vec<f32>)>) -> bool {
 }
 
 /// Draw the waveforms (each with its age) oldest first, so the newest ends up on top.
-/// Every waveform but the newest is made `older_fade` times as visible (1 = unchanged).
+/// Every waveform but the newest is made `older_fade` times as visible (1 = unchanged), and
+/// any fainter than [`MIN_ALPHA`] is skipped.
 fn paint_trail(
 	bounds: Bounds<Pixels>,
 	waves: &[(Duration, Vec<f32>)],
@@ -416,25 +438,62 @@ fn paint_trail(
 ) {
 	let width = f32::from(bounds.size.width);
 	let height = f32::from(bounds.size.height);
+	let scale = window.scale_factor();
 	for (i, (age, wave)) in waves.iter().enumerate() {
 		let (mut alpha, stroke) = trail_style(*age);
 		if i + 1 < waves.len() {
 			alpha *= older_fade;
 		}
-		let mut path = PathBuilder::stroke(px(stroke));
-		for (j, (x, y)) in waveform_points(wave, width, height).into_iter().enumerate() {
-			let p = point(bounds.origin.x + px(x), bounds.origin.y + px(y));
-			if j == 0 {
-				path.move_to(p);
-			} else {
-				path.line_to(p);
-			}
+		let colour = colour.opacity(alpha);
+		if colour.a < MIN_ALPHA {
+			continue; // too faint to see, so not worth drawing
 		}
-		// Building only fails for a degenerate path (e.g. a zero-size band); skip it then.
-		if let Ok(path) = path.build() {
-			window.paint_path(path, colour.opacity(alpha));
+		for column in wave_columns(wave, width, height, stroke, scale) {
+			let corner = |x: f32, y: f32| point(bounds.origin.x + px(x), bounds.origin.y + px(y));
+			let rect = Bounds::from_corners(
+				corner(column.left, column.top),
+				corner(column.right, column.bottom),
+			);
+			window.paint_quad(fill(rect, colour));
 		}
 	}
+}
+
+/// One vertical run of a waveform, in pixels from the band's top-left corner.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Column {
+	left: f32,
+	right: f32,
+	top: f32,
+	bottom: f32,
+}
+
+/// The rectangles that draw one waveform in a band `width` × `height` pixels, left to right.
+///
+/// As in Audacious, neighbouring points are joined by a vertical run from one's height to the
+/// other's, instead of a slanted line. `stroke` makes each run that much taller (half above,
+/// half below), so older waveforms look thicker. Left and right edges are rounded to whole
+/// screen pixels (`scale` is the screen pixels per band pixel): neighbouring columns then meet
+/// exactly, with no half-covered pixel drawn twice, which would show as a faint seam.
+fn wave_columns(samples: &[f32], width: f32, height: f32, stroke: f32, scale: f32) -> Vec<Column> {
+	let snap = |x: f32| (x * scale).round() / scale;
+	let points = waveform_points(samples, width, height);
+	points
+		.windows(2)
+		.filter_map(|pair| {
+			let [(x0, y0), (x1, y1)] = [pair[0], pair[1]];
+			let (left, right) = (snap(x0), snap(x1));
+			if right <= left {
+				return None; // narrower than a screen pixel: the next column covers it
+			}
+			Some(Column {
+				left,
+				right,
+				top: (y0.min(y1) - stroke / 2.0).max(0.0),
+				bottom: (y0.max(y1) + stroke / 2.0).min(height),
+			})
+		})
+		.collect()
 }
 
 /// Where to draw each point of a waveform in a band `width` × `height` pixels, left to right.
@@ -657,6 +716,62 @@ mod tests {
 	}
 
 	#[test]
+	fn columns_cover_the_width_without_gaps_or_overlaps() {
+		let wave: Vec<f32> = (0..SAMPLES).map(|i| (i as f32 * 0.1).sin()).collect();
+		for (width, scale) in [(400.0, 1.0), (333.3, 1.0), (1000.0, 2.0), (250.0, 1.25)] {
+			let columns = wave_columns(&wave, width, 100.0, STROKE, scale);
+			assert_eq!(columns.first().map(|c| c.left), Some(0.0));
+			assert!(
+				columns
+					.last()
+					.is_some_and(|c| (c.right - width).abs() <= 0.5 / scale)
+			);
+			for pair in columns.windows(2) {
+				assert_eq!(pair[0].right, pair[1].left, "width {width}, scale {scale}");
+			}
+		}
+	}
+
+	#[test]
+	fn silence_is_a_band_stroke_tall_on_the_middle_line() {
+		let columns = wave_columns(&[0.0; SAMPLES], 400.0, 100.0, 4.0, 1.0);
+		assert!(!columns.is_empty());
+		assert!(columns.iter().all(|c| c.top == 48.0 && c.bottom == 52.0));
+	}
+
+	#[test]
+	fn a_jump_is_joined_by_a_run_covering_it() {
+		let columns = wave_columns(&[-1.0, 1.0], 400.0, 100.0, 2.0, 1.0);
+		assert_eq!(
+			columns,
+			[Column {
+				left: 0.0,
+				right: 400.0,
+				top: MARGIN - 1.0,
+				bottom: 100.0 - MARGIN + 1.0,
+			}]
+		);
+	}
+
+	#[test]
+	fn column_edges_land_on_whole_screen_pixels() {
+		for scale in [1.0, 2.0, 1.5] {
+			for c in wave_columns(&[0.0; SAMPLES], 333.3, 100.0, STROKE, scale) {
+				for edge in [c.left, c.right] {
+					let screen = edge * scale;
+					assert!((screen - screen.round()).abs() < 1e-3, "{edge} at {scale}");
+				}
+			}
+		}
+	}
+
+	#[test]
+	fn a_zero_size_band_has_no_columns() {
+		assert!(wave_columns(&[0.5; SAMPLES], 0.0, 100.0, STROKE, 1.0).is_empty());
+		assert!(wave_columns(&[0.5; SAMPLES], 400.0, 0.0, STROKE, 1.0).is_empty());
+	}
+
+	#[test]
 	fn older_waveforms_are_fainter_and_thicker() {
 		assert_eq!(trail_style(Duration::ZERO), (1.0, STROKE));
 		for ms in 1..=200 {
@@ -768,17 +883,66 @@ mod tests {
 		for hz in [60, 144] {
 			let interval = Duration::from_secs(1) / hz;
 			let span = trail_span(&trail_after_one_second(interval));
+			// Kept waveforms are at least one step apart (up to a frame more), so the oldest
+			// one left can be that much younger than the trail time.
 			assert!(
-				span <= TRAIL_TIME && span + interval > TRAIL_TIME,
+				span <= TRAIL_TIME && span + AGE_STEP + interval > TRAIL_TIME,
 				"{hz} Hz: the trail spans {span:?}"
 			);
 		}
 	}
 
+	/// The most waveforms the trail can hold when they are kept one step apart.
+	fn most_waveforms() -> usize {
+		(TRAIL_TIME.as_millis() / AGE_STEP.as_millis()) as usize + 1
+	}
+
 	#[test]
-	fn a_very_fast_monitor_keeps_at_most_max_trail_waveforms() {
-		let history = trail_after_one_second(Duration::from_millis(1));
-		assert_eq!(history.len(), MAX_TRAIL);
+	fn a_fast_monitor_draws_about_as_many_lines_as_a_60_hz_one() {
+		let at_60 = trail_after_one_second(Duration::from_secs(1) / 60).len();
+		for interval_ms in [1, 7, 10] {
+			let count = trail_after_one_second(Duration::from_millis(interval_ms)).len();
+			assert!(
+				count <= most_waveforms(),
+				"{interval_ms} ms: {count} waveforms"
+			);
+			// 60 Hz frames are 16.7 ms apart, a touch more than a step, so a very fast monitor
+			// (waveforms exactly a step apart) can fit one more in.
+			assert!(
+				count <= at_60 + 1,
+				"{interval_ms} ms: {count}, 60 Hz: {at_60}"
+			);
+		}
+		assert!(at_60 <= most_waveforms(), "60 Hz: {at_60} waveforms");
+	}
+
+	#[test]
+	fn kept_waveforms_are_at_least_one_step_apart() {
+		for interval_ms in [1, 7, 10, 17] {
+			let history = trail_after_one_second(Duration::from_millis(interval_ms));
+			let kept: Vec<Instant> = history.iter().map(|(taken, _)| *taken).collect();
+			// The newest may be closer: it is replaced every frame until its step is up.
+			let older = &kept[..kept.len() - 1];
+			for pair in older.windows(2) {
+				assert!(pair[1] - pair[0] >= AGE_STEP, "{interval_ms} ms");
+			}
+		}
+	}
+
+	#[test]
+	fn a_waveform_within_a_step_replaces_the_newest() {
+		let start = Instant::now();
+		let mut history = VecDeque::new();
+		push_wave(&mut history, start, vec![0.1; 4]);
+		push_wave(&mut history, start + Duration::from_millis(7), vec![0.2; 4]);
+		push_wave(
+			&mut history,
+			start + Duration::from_millis(14),
+			vec![0.3; 4],
+		);
+		assert_eq!(history.len(), 2, "the second waveform was replaced");
+		assert_eq!(history.back().map(|(_, wave)| wave[0]), Some(0.3));
+		assert_eq!(history.front().map(|(_, wave)| wave[0]), Some(0.1));
 	}
 
 	#[test]
