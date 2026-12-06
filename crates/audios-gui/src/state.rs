@@ -787,19 +787,6 @@ impl AppState {
 		self.session.playlists.len() - 1
 	}
 
-	/// Replace a playlist's contents outright (e.g. opening an album into a tab). If it was
-	/// the playing playlist, it no longer is: the engine keeps playing what it had.
-	pub fn set_tracks(&mut self, playlist: usize, tracks: Vec<PathBuf>) {
-		let Some(p) = self.session.playlists.get_mut(playlist) else {
-			return;
-		};
-		p.tracks = tracks;
-		self.edits += 1;
-		if self.playing_playlist == Some(playlist) {
-			self.playing_playlist = None;
-		}
-	}
-
 	/// Apply an edit to a playlist. `origin[new_row]` is the row each track came from (`None`
 	/// for newly added tracks). If this is the playing playlist, the engine queue is updated
 	/// so the current track keeps playing and the right track follows it.
@@ -926,6 +913,20 @@ impl AppState {
 		self.edits += 1;
 		self.session.active = self.session.playlists.len() - 1;
 		self.session.active
+	}
+
+	/// Open the playlist for an artist or album. If a tab called `name` already exists it
+	/// becomes the active tab and is left exactly as it was (nothing is created or replaced);
+	/// otherwise a new tab holding `tracks` is added. Only the name is compared, so a tab with
+	/// the same tracks under a different name does not count. Returns the tab's index.
+	pub fn open_or_create_playlist(&mut self, name: &str, tracks: Vec<PathBuf>) -> usize {
+		match self.session.playlists.iter().position(|p| p.name == name) {
+			Some(existing) => {
+				self.session.active = existing;
+				existing
+			}
+			None => self.new_playlist(name, tracks),
+		}
 	}
 
 	/// Add an empty tab named "Playlist N" (N = the new tab count) and make it active.
@@ -1569,6 +1570,36 @@ mod tests {
 	}
 
 	#[test]
+	fn opening_an_existing_playlist_creates_nothing() {
+		let mut s = AppState::new(Settings::default(), Session::default(), "Dracula".into());
+		let jazz = s.new_playlist("Jazz", vec![PathBuf::from("/edited")]);
+		s.new_playlist("Other", Vec::new());
+
+		let opened = s.open_or_create_playlist("Jazz", vec![PathBuf::from("/fresh")]);
+
+		assert_eq!(opened, jazz);
+		assert_eq!(s.session.active, jazz);
+		assert_eq!(s.session.playlists.len(), 2);
+		assert_eq!(
+			s.session.playlists[jazz].tracks,
+			vec![PathBuf::from("/edited")]
+		);
+	}
+
+	#[test]
+	fn same_tracks_under_a_different_name_still_creates_a_playlist() {
+		let mut s = AppState::new(Settings::default(), Session::default(), "Dracula".into());
+		let tracks = vec![PathBuf::from("/a"), PathBuf::from("/b")];
+		s.new_playlist("My mix", tracks.clone());
+
+		let opened = s.open_or_create_playlist("Some Album", tracks);
+
+		assert_eq!(s.session.playlists.len(), 2);
+		assert_eq!(s.session.playlists[opened].name, "Some Album");
+		assert_eq!(s.session.active, opened);
+	}
+
+	#[test]
 	fn events_drive_transport_and_now_playing() {
 		let mut s = AppState::new(Settings::default(), Session::default(), "Dracula".into());
 		let p = s.new_playlist("A", ["/a", "/b", "/m/a.flac"].map(PathBuf::from).to_vec());
@@ -1993,16 +2024,6 @@ mod tests {
 		// ...but a playlist edit is.
 		s.new_playlist("A", vec![]);
 		assert!(!s.unchanged_since_save());
-	}
-
-	#[test]
-	fn replacing_the_playing_playlist_detaches_it() {
-		let mut s = AppState::new(Settings::default(), Session::default(), "x".into());
-		let p = s.new_playlist("A", vec!["/a".into(), "/b".into()]);
-		s.start_queue(p, 0, None, false);
-		s.set_tracks(p, vec!["/c".into()]);
-		assert_eq!(s.playing_playlist, None);
-		assert_eq!(s.session.playlists[p].tracks, [PathBuf::from("/c")]);
 	}
 
 	#[test]

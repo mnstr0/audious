@@ -638,7 +638,8 @@ impl LibraryPanel {
 	}
 
 	/// Play row `index`, as a double-click (or Enter) does: an artist or album opens as its own
-	/// playlist (reusing a tab of the same name); a track is added to the current playlist.
+	/// playlist (an existing tab of the same name is opened as it is, not rebuilt); a track is
+	/// added to the current playlist.
 	fn activate(&mut self, index: usize, cx: &mut Context<Self>) {
 		let Some(&row) = self.rows.get(index) else {
 			return;
@@ -648,9 +649,7 @@ impl LibraryPanel {
 		self.state.update(cx, |s, cx| {
 			match row {
 				Row::Artist(_) | Row::Album(..) => {
-					let p = s.ensure_playlist(&name);
-					s.session.active = p;
-					s.set_tracks(p, paths);
+					let p = s.open_or_create_playlist(&name, paths);
 					s.play_playlist(p, 0);
 				}
 				Row::Track(..) => {
