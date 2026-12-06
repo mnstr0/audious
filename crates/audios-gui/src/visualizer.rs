@@ -55,6 +55,9 @@ const MARGIN: f32 = 2.0;
 const ART_GRID: usize = 16;
 /// Album Art: turntable speed, in turns per minute (33⅓).
 const RPM: f32 = 100.0 / 3.0;
+/// Album Art: how long the record takes to wind up from a stop to full speed, and to wind down
+/// to a halt again. (Pausing and resuming are instant.)
+const WIND_TIME: Duration = Duration::from_millis(1200);
 /// Album Art: each colour's circle is this many grid cells wide, so neighbours overlap...
 const BLOB_SIZE: f32 = 1.5;
 /// ...and is blurred by this many grid cells, so they melt into each other.
@@ -75,6 +78,14 @@ pub struct VisualizerPanel {
 	angle: f32,
 	/// When the angle was last moved on; `None` while paused, so it doesn't jump on resume.
 	last_turn: Option<Instant>,
+	/// For Album Art: how fast the record is turning, from 0 (still) to 1 (full speed).
+	speed: f32,
+	/// For Album Art: whether the speed is easing up or down (after a stop) instead of being at
+	/// full speed or still (play and pause).
+	easing: bool,
+	/// For Album Art: the cover last drawn, kept so it can keep turning while winding down (the
+	/// state forgets the track the moment playback stops).
+	shown: Option<Arc<ColourGrid>>,
 	/// For Blur Scope: when playback stopped and the picture began fading away; `None` otherwise.
 	stopped_at: Option<Instant>,
 	/// For Blur Scope: how visible the whole picture is, from 1 (fully) to 0 (gone).
@@ -109,6 +120,9 @@ impl VisualizerPanel {
 			loading: None,
 			angle: 0.0,
 			last_turn: None,
+			speed: 0.0,
+			easing: true,
+			shown: None,
 			stopped_at: None,
 			fade: 1.0,
 			paused_at: None,
@@ -199,19 +213,37 @@ impl VisualizerPanel {
 		.detach();
 	}
 
-	/// For Album Art: turn the record on by the time since the last frame. Returns whether to
-	/// keep animating (only while playing; a paused record stands still).
+	/// For Album Art: turn the record on by the time since the last frame. Playing winds it up
+	/// to full speed if it was stopped (or starts at full speed if it was only paused); stopping
+	/// winds it down; pausing halts it at once. Returns whether to keep animating.
 	fn turn(&mut self, cx: &Context<Self>) -> bool {
-		if self.state.read(cx).transport != Transport::Playing {
-			self.last_turn = None;
-			return false;
-		}
 		let now = Instant::now();
-		if let Some(last) = self.last_turn {
-			self.angle = turned(self.angle, now - last);
+		let elapsed = self.last_turn.map_or(Duration::ZERO, |last| now - last);
+		match self.state.read(cx).transport {
+			Transport::Paused => {
+				// Halt immediately, and resume at full speed.
+				self.speed = 1.0;
+				self.easing = false;
+				self.last_turn = None;
+				return false;
+			}
+			Transport::Playing => {
+				if self.easing {
+					self.speed = eased_speed(self.speed, elapsed, true);
+					self.easing = self.speed < 1.0;
+				} else {
+					self.speed = 1.0;
+				}
+			}
+			Transport::Stopped => {
+				self.easing = true;
+				self.speed = eased_speed(self.speed, elapsed, false);
+			}
 		}
-		self.last_turn = Some(now);
-		true
+		self.angle = turned(self.angle, elapsed.mul_f32(self.speed));
+		let moving = self.speed > 0.0 || self.state.read(cx).transport == Transport::Playing;
+		self.last_turn = moving.then_some(now);
+		moving
 	}
 
 	/// The playing track's cover grid, if it has been loaded and the track has one.
@@ -228,6 +260,12 @@ impl VisualizerPanel {
 	}
 
 	fn render_blur_scope(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+		// The album art record isn't drawn now, so keep its speed in step with playback: switching
+		// to it while music plays then starts at full speed, and only a real stop winds it up.
+		self.last_turn = None;
+		self.easing = self.state.read(cx).transport == Transport::Stopped;
+		self.speed = if self.easing { 0.0 } else { 1.0 };
+		self.shown = None;
 		let now = Instant::now();
 		if self.advance(now, cx) {
 			// Draw again on the next display frame (GPUI paces these to the monitor's refresh).
@@ -250,10 +288,20 @@ impl VisualizerPanel {
 	}
 
 	fn render_album_art(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-		let Some(grid) = self.current_art(cx) else {
-			self.last_turn = None;
-			return div().into_any_element(); // no cover (or nothing playing): an empty band
+		let winding_down = self.state.read(cx).transport == Transport::Stopped && self.speed > 0.0;
+		let grid = match self.current_art(cx) {
+			Some(grid) => grid,
+			// Stopped: the state has forgotten the track, but the record is still slowing down.
+			None if winding_down => match self.shown.clone() {
+				Some(grid) => grid,
+				None => return div().into_any_element(),
+			},
+			None => {
+				self.last_turn = None;
+				return div().into_any_element(); // no cover (or nothing playing): an empty band
+			}
 		};
+		self.shown = Some(grid.clone());
 		if self.turn(cx) {
 			window.request_animation_frame();
 		}
@@ -503,6 +551,16 @@ fn turned(angle: f32, elapsed: Duration) -> f32 {
 	(angle + turns * TAU) % TAU
 }
 
+/// The record's speed (0 to 1) after `elapsed` more time of winding up (`up`) or winding down.
+fn eased_speed(speed: f32, elapsed: Duration, up: bool) -> f32 {
+	let step = elapsed.as_secs_f32() / WIND_TIME.as_secs_f32();
+	if up {
+		(speed + step).min(1.0)
+	} else {
+		(speed - step).max(0.0)
+	}
+}
+
 /// Where the centre of each grid cell is, relative to the middle of a square of side `side`
 /// turned by `angle` (clockwise on screen, where y grows downwards). Row by row from the top,
 /// matching [`ColourGrid::colours`].
@@ -736,6 +794,14 @@ mod tests {
 			full < 1e-3 || TAU - full < 1e-3,
 			"back to the start, got {full}"
 		);
+	}
+
+	#[test]
+	fn the_record_winds_up_and_down_over_the_wind_time() {
+		assert_eq!(eased_speed(0.0, WIND_TIME / 2, true), 0.5);
+		assert_eq!(eased_speed(0.5, WIND_TIME, true), 1.0);
+		assert_eq!(eased_speed(1.0, WIND_TIME / 2, false), 0.5);
+		assert_eq!(eased_speed(0.5, WIND_TIME, false), 0.0);
 	}
 
 	#[test]
