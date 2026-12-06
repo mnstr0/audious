@@ -28,6 +28,9 @@ pub struct Theme {
 	pub muted_foreground: Hsla,
 	/// Accent colour: the playing track, the visualizer, links.
 	pub primary: Hsla,
+	/// A faint wash of the accent colour: the unplayed part of the seek bar, the selected tab.
+	/// Use it for any "soft accent" background so they all match.
+	pub primary_track: Hsla,
 	/// Background of secondary controls.
 	pub secondary: Hsla,
 	/// Lines between areas.
@@ -99,6 +102,10 @@ impl ActiveTheme for App {
 /// The text size used when the user's Zed settings don't choose one.
 const DEFAULT_FONT_SIZE: f32 = 16.0;
 
+/// How strong the soft accent wash (`Theme::primary_track`) is: 0.0 is invisible, 1.0 the full
+/// accent colour. This is the look of the seek bar's unplayed part.
+const PRIMARY_TRACK_OPACITY: f32 = 0.2;
+
 /// GPUI's name for the desktop's normal interface font.
 const SYSTEM_UI_FONT: &str = ".SystemUIFont";
 
@@ -147,6 +154,7 @@ impl Theme {
 			muted: element,
 			muted_foreground: muted_text,
 			primary: accent,
+			primary_track: accent.opacity(PRIMARY_TRACK_OPACITY),
 			secondary: element,
 			border,
 			sidebar: panel_bg,
@@ -154,7 +162,7 @@ impl Theme {
 			list_hover: hover,
 			list_active: selected,
 			tab_bar: pick(&["tab_bar.background"], panel_bg),
-			tab_active: pick(&["tab.active_background"], editor_bg),
+			tab_active: accent.opacity(PRIMARY_TRACK_OPACITY), // same as `primary_track`
 			table_head: pick(&["tab_bar.background"], panel_bg),
 			table_head_foreground: muted_text,
 			table_hover: hover,
@@ -234,6 +242,14 @@ mod tests {
 		assert_eq!(theme.sidebar, blue);
 		assert_eq!(theme.list_hover, green);
 		assert_eq!(theme.table_hover, green);
+	}
+
+	#[test]
+	fn selected_tab_matches_the_seek_bar_track() {
+		let red = hsla(0., 1., 0.5, 1.);
+		let theme = Theme::from_zed_colors(true, lookup(&[("text.accent", red)]));
+		assert_eq!(theme.primary_track, red.opacity(0.2));
+		assert_eq!(theme.tab_active, theme.primary_track);
 	}
 
 	#[test]

@@ -316,13 +316,13 @@ impl Slider {
 impl RenderOnce for Slider {
 	fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
 		let theme = cx.theme();
-		let (bar, thumb) = (theme.primary, theme.foreground);
+		let (bar, thumb, rest) = (theme.primary, theme.foreground, theme.primary_track);
 		let s = self.state.read(cx);
 		let filled = fraction(s.value, s.min, s.max);
 		let track = if s.vertical {
-			vertical_track(filled, bar, thumb, self.disabled)
+			vertical_track(filled, bar, rest, thumb, self.disabled)
 		} else {
-			horizontal_track(filled, bar, thumb, self.disabled)
+			horizontal_track(filled, bar, rest, thumb, self.disabled)
 		};
 		let slider = if s.vertical {
 			v_flex().relative().h_full().w(px(24.)).items_center()
@@ -378,13 +378,13 @@ fn handle(bar: Hsla, thumb: Hsla) -> gpui::Div {
 }
 
 /// A left-to-right track, filled up to `filled` (0.0 to 1.0), with the handle on the value.
-fn horizontal_track(filled: f32, bar: Hsla, thumb: Hsla, disabled: bool) -> AnyElement {
+fn horizontal_track(filled: f32, bar: Hsla, rest: Hsla, thumb: Hsla, disabled: bool) -> AnyElement {
 	div()
 		.relative()
 		.w_full()
 		.h(px(6.))
 		.rounded_full()
-		.bg(bar.opacity(0.2))
+		.bg(rest)
 		// The part left of the handle.
 		.child(
 			div()
@@ -409,13 +409,13 @@ fn horizontal_track(filled: f32, bar: Hsla, thumb: Hsla, disabled: bool) -> AnyE
 }
 
 /// A bottom-to-top track, filled up to `filled` (0.0 to 1.0), with the handle on the value.
-fn vertical_track(filled: f32, bar: Hsla, thumb: Hsla, disabled: bool) -> AnyElement {
+fn vertical_track(filled: f32, bar: Hsla, rest: Hsla, thumb: Hsla, disabled: bool) -> AnyElement {
 	div()
 		.relative()
 		.h_full()
 		.w(px(6.))
 		.rounded_full()
-		.bg(bar.opacity(0.2))
+		.bg(rest)
 		// The part below the handle.
 		.child(
 			div()
