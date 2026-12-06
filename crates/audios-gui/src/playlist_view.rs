@@ -1007,21 +1007,25 @@ impl PlaylistView {
 							cx.notify();
 						});
 					}));
-				// A fixed-size box, so the label doesn't shift when the marker changes.
-				let marker = h_flex().ml_2().size_4().justify_center();
-				let marker = match tab_marker(i, playing, transport) {
-					Some(icon) => marker.text_color(primary).child(icon),
-					None => marker,
-				};
+				// A fixed-size box for the marker icon. Tabs with no marker get no box at all, so
+				// they don't carry empty space before the label. The icons are drawn with about
+				// 3 px of blank margin inside their box, so pull the box 3 px left to line the
+				// visible shape up with where the label starts on the other tabs.
+				let marker = tab_marker(i, playing, transport).map(|icon| {
+					h_flex()
+						.ml(px(-3.))
+						.size_4()
+						.justify_center()
+						.text_color(primary)
+						.child(icon)
+				});
 				// The button has its own padding, so pull it 4 px towards the tab's right edge to
 				// sit as far from that edge as the marker does from the left.
-				// Only the hovered tab shows its close button. `invisible` hides it but keeps its
-				// space, so the label doesn't shift, and a hidden button can't be clicked.
-				let close = div()
-					.mr(px(-4.))
-					.when(self.hovered_tab != Some(i), |d| d.invisible())
-					.child(close);
-				let tab = Tab::new().prefix(marker);
+				let close = div().mr(px(-4.)).child(close);
+				let tab = match marker {
+					Some(marker) => Tab::new().prefix(marker),
+					None => Tab::new(),
+				};
 				match self.renaming.as_ref().filter(|r| r.playlist == i) {
 					// No close button while renaming: it sits beside the field's own clear
 					// button and is too easy to mistake for it.
