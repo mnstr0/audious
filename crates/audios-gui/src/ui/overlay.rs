@@ -9,14 +9,16 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use gpui::{
-	App, Context, Entity, FocusHandle, FontWeight, Global, Hsla, InteractiveElement, IntoElement,
-	KeyBinding, MouseButton, ParentElement, Render, StatefulInteractiveElement, Styled, WeakEntity,
-	Window, WindowId, actions, div, hsla, prelude::FluentBuilder, px, relative,
+	AnchoredPositionMode, Animation, AnimationExt, AnyElement, App, BoxShadow, Context, Entity,
+	FocusHandle, FontWeight, Global, Hsla, InteractiveElement, IntoElement, KeyBinding,
+	MouseButton, ParentElement, Render, StatefulInteractiveElement, Styled, WeakEntity, Window,
+	WindowId, actions, anchored, div, hsla, point, prelude::FluentBuilder, px, relative,
 };
 
 use super::button::Button;
 use super::dialog::{CloseHandler, Dialog};
 use super::notification::{Notification, NotificationKind, NotificationQueue};
+use super::spotlight::{SPOTLIGHT_DURATION, SPOTLIGHT_PADDING, spotlight_opacity, target_bounds};
 use super::{ActiveTheme, IconName, Theme, h_flex, v_flex};
 
 actions!(audios_ui, [CloseDialog]);
@@ -49,6 +51,11 @@ pub struct Overlay {
 	/// Keyboard focus for the dialog, so Esc reaches it.
 	focus: FocusHandle,
 	notifications: NotificationQueue,
+	/// The control being pointed out (see [`super::spotlight`]), if any.
+	spotlight: Option<&'static str>,
+	/// Counts spotlights shown. Each one gets a new animation id, so asking again while the
+	/// ring is still showing starts its animation over.
+	spotlights_shown: usize,
 }
 
 impl Overlay {
@@ -60,7 +67,64 @@ impl Overlay {
 			restore_focus: None,
 			focus: cx.focus_handle(),
 			notifications: NotificationQueue::default(),
+			spotlight: None,
+			spotlights_shown: 0,
 		}
+	}
+
+	/// Point out the control marked `spotlight_anchor(name)` with a glowing ring for a moment.
+	fn spotlight(&mut self, name: &'static str, cx: &mut Context<Self>) {
+		self.spotlight = Some(name);
+		self.spotlights_shown += 1;
+		let shown = self.spotlights_shown;
+		// Clear it once the animation is over, unless a newer spotlight has started since.
+		cx.spawn(async move |this, cx| {
+			cx.background_executor().timer(SPOTLIGHT_DURATION).await;
+			let _ = this.update(cx, |overlay, cx| {
+				if overlay.spotlights_shown == shown {
+					overlay.spotlight = None;
+					cx.notify();
+				}
+			});
+		})
+		.detach();
+		cx.notify();
+	}
+
+	/// The glowing ring around the spotlit control, placed in window coordinates. It has no
+	/// hitbox (no id, nothing listening), so clicks pass straight through it.
+	///
+	/// Returns an `AnyElement` (a boxed element of any kind) rather than `impl IntoElement`, so
+	/// the result doesn't keep `cx` borrowed and `render` can go on using it.
+	fn render_spotlight(&self, name: &str, theme: &Theme, cx: &App) -> Option<AnyElement> {
+		let bounds = target_bounds(name, cx)?;
+		let padding = px(SPOTLIGHT_PADDING);
+		let color = theme.primary;
+		Some(
+			anchored()
+				.position(point(bounds.origin.x - padding, bounds.origin.y - padding))
+				.position_mode(AnchoredPositionMode::Window)
+				.child(
+					div()
+						.w(bounds.size.width + padding * 2.)
+						.h(bounds.size.height + padding * 2.)
+						.border_2()
+						.border_color(color)
+						.rounded_md()
+						.shadow(vec![BoxShadow {
+							color: color.opacity(0.6),
+							offset: point(px(0.), px(0.)),
+							blur_radius: px(10.),
+							spread_radius: px(1.),
+						}])
+						.with_animation(
+							("spotlight", self.spotlights_shown),
+							Animation::new(SPOTLIGHT_DURATION),
+							|ring, progress| ring.opacity(spotlight_opacity(progress)),
+						),
+				)
+				.into_any_element(),
+		)
 	}
 
 	/// Show a dialog, replacing any that is open.
@@ -252,7 +316,11 @@ impl Render for Overlay {
 			.clone()
 			.map(|build| build(Dialog::new(), window, cx));
 		self.on_close = dialog.as_ref().and_then(|d| d.on_close.clone());
-		let showing = dialog.is_some() || !self.notifications.items().is_empty();
+		let spotlight = self
+			.spotlight
+			.and_then(|name| self.render_spotlight(name, &theme, cx));
+		let showing =
+			dialog.is_some() || !self.notifications.items().is_empty() || spotlight.is_some();
 		div()
 			// GPUI places absolute children relative to their direct parent, so the overlay must
 			// cover the whole window itself for the backdrop and the notification corner to have
@@ -262,6 +330,8 @@ impl Render for Overlay {
 			.when_some(dialog, |d, dialog| {
 				d.child(self.render_dialog(dialog, &theme, cx))
 			})
+			// After the dialog, so the ring shows above its dimmed backdrop.
+			.children(spotlight)
 			.when(!self.notifications.items().is_empty(), |d| {
 				d.child(self.render_notifications(&theme, cx))
 			})
@@ -301,6 +371,10 @@ pub trait WindowExt {
 
 	/// Show a notification in the top-right corner.
 	fn push_notification(&mut self, note: Notification, cx: &mut App);
+
+	/// Point out the control marked with `spotlight_anchor(name)` by drawing a glowing ring
+	/// around it for a moment, above any open dialog.
+	fn spotlight(&mut self, name: &'static str, cx: &mut App);
 }
 
 impl WindowExt for Window {
@@ -321,6 +395,13 @@ impl WindowExt for Window {
 		match overlay_for(self, cx) {
 			Some(overlay) => overlay.update(cx, |overlay, cx| overlay.push_notification(note, cx)),
 			None => log::warn!("no overlay registered for this window: {}", note.message),
+		}
+	}
+
+	fn spotlight(&mut self, name: &'static str, cx: &mut App) {
+		match overlay_for(self, cx) {
+			Some(overlay) => overlay.update(cx, |overlay, cx| overlay.spotlight(name, cx)),
+			None => log::warn!("no overlay registered for this window; spotlight not shown"),
 		}
 	}
 }

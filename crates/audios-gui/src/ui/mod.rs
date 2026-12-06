@@ -15,6 +15,7 @@ pub mod notification;
 pub mod overlay;
 pub mod setting;
 pub mod slider;
+mod spotlight;
 mod switch;
 mod tabs;
 mod text_edit;
@@ -36,6 +37,7 @@ pub use flex::{h_flex, v_flex};
 pub use focus_line::focus_line;
 pub use icon::{Icon, IconName};
 pub use overlay::{Overlay, WindowExt};
+pub use spotlight::spotlight_anchor;
 pub use switch::Switch;
 pub use tabs::{Tab, TabBar, TabHover, TabMove};
 // Drag helpers the tab bar shares with other draggable lists (the playlist rows).

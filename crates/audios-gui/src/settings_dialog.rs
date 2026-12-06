@@ -25,7 +25,7 @@ use crate::about_dialog;
 use crate::bridge;
 use crate::state::{AppState, can_start_replaygain_scan, replaygain_scan_text};
 use crate::theme::{self, ZedSettings, ZedTheme};
-use crate::workspace::Workspace;
+use crate::workspace::{OUTPUT_MODE_TARGET, Workspace};
 use audios_library::settings::{Repeat, ReplayGain};
 
 /// Fraction of the window the popup covers, in each direction. Using the same fraction for
@@ -330,11 +330,15 @@ fn audio_page(ctx: &Ctx) -> SettingPage {
 			SettingGroup::new()
 				.title("Exclusive (bit-perfect) output")
 				.description(
-					"Sends audio straight to the sound card, bypassing PipeWire, so the \
-					 file's sample rate and bit depth reach the DAC unchanged.",
+					"Switch between shared and exclusive output with the button in the \
+					 bottom-right corner of the window. Shared plays through PipeWire, so other \
+					 apps can make sound at the same time, but your music may be resampled. \
+					 Exclusive gives the sound card to Audios alone, so the file's sample rate \
+					 and bit depth reach the DAC unchanged (bit-perfect); other apps can't play \
+					 on that card while it's on.",
 				)
-				.item(exclusive_card_item(ctx))
-				.item(exclusive_switch_item(ctx)),
+				.item(show_output_mode_item())
+				.item(exclusive_card_item(ctx)),
 		)
 		.group(
 			SettingGroup::new()
@@ -550,24 +554,20 @@ fn exclusive_card_item(ctx: &Ctx) -> SettingItem {
 	)
 }
 
-fn exclusive_switch_item(ctx: &Ctx) -> SettingItem {
-	let (read, write) = (ctx.clone(), ctx.clone());
+/// A "Show me" button that makes the shared/exclusive button in the status bar glow for a
+/// moment, so it's easy to find.
+fn show_output_mode_item() -> SettingItem {
 	SettingItem::new(
-		"Use exclusive output",
-		SettingField::switch(
-			move |cx| read.state.read(cx).settings.exclusive,
-			move |on, cx| {
-				if on && write.state.read(cx).settings.exclusive_card.is_none() {
-					update_state(&write.state, cx, |s| {
-						s.push_error("Choose a sound card for exclusive output first")
-					});
-					return;
-				}
-				update_state(&write.state, cx, |s| s.settings.exclusive = on);
-				restart_engine_later(&write, cx);
-			},
-		),
+		"Where is the switch?",
+		SettingField::render(|_, _| {
+			Button::new("show-output-mode")
+				.label("Show Me")
+				.outline()
+				.small()
+				.on_click(|_, window, cx| window.spotlight(OUTPUT_MODE_TARGET, cx))
+		}),
 	)
+	.description("Points out the shared/exclusive button.")
 }
 
 /// Rebuilds the audio engine after an output setting changed (playback resumes where it was).

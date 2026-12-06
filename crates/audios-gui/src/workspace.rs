@@ -15,7 +15,10 @@ use crate::ui::IconName;
 use crate::ui::button::Button;
 use crate::ui::notification::Notification;
 use crate::ui::slider::{Slider, SliderEvent, SliderState};
-use crate::ui::{ActiveTheme, Overlay, Theme, TitleBar, Tooltip, WindowExt, h_flex, mix, v_flex};
+use crate::ui::{
+	ActiveTheme, Overlay, Theme, TitleBar, Tooltip, WindowExt, h_flex, mix, spotlight_anchor,
+	v_flex,
+};
 use gpui::{
 	Animation, AnimationExt, AnyElement, AnyView, App, AppContext, Context, CursorStyle,
 	DismissEvent, DragMoveEvent, EmptyView, Entity, ExternalPaths, FocusHandle, Focusable,
@@ -43,6 +46,9 @@ use audios_library::settings::Repeat;
 
 const SEEK_JUMP: Duration = Duration::from_secs(5);
 const VOLUME_STEP: f32 = 0.05;
+
+/// Spotlight name of the status-bar button that switches between shared and exclusive output.
+pub const OUTPUT_MODE_TARGET: &str = "output-mode-button";
 
 /// Which dock a resize handle belongs to; carried by GPUI while the handle is dragged.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -808,20 +814,26 @@ impl Workspace {
 			})
 			.when_some(playlist_info, |d, t| d.child(t))
 			.child(
-				Button::new("toggle-exclusive")
-					.label(match &s.exclusive {
-						Some(_) => format!(
-							"Exclusive: {}",
-							s.settings.exclusive_card.clone().unwrap_or_default()
-						),
-						None => "Shared output".to_string(),
-					})
-					.ghost()
-					.xsmall()
-					.tooltip("Toggle exclusive (bit-perfect) output")
-					.on_click(cx.listener(|this, _, window, cx| {
-						this.toggle_exclusive(&ToggleExclusive, window, cx)
-					})),
+				// Wrapped so Settings' "Show me" can find it and draw a ring around it.
+				div()
+					.relative()
+					.child(
+						Button::new("toggle-exclusive")
+							.label(match &s.exclusive {
+								Some(_) => format!(
+									"Exclusive: {}",
+									s.settings.exclusive_card.clone().unwrap_or_default()
+								),
+								None => "Shared output".to_string(),
+							})
+							.ghost()
+							.xsmall()
+							.tooltip("Toggle exclusive (bit-perfect) output")
+							.on_click(cx.listener(|this, _, window, cx| {
+								this.toggle_exclusive(&ToggleExclusive, window, cx)
+							})),
+					)
+					.child(spotlight_anchor(OUTPUT_MODE_TARGET)),
 			)
 			.child(
 				Button::new("toggle-now-playing")
