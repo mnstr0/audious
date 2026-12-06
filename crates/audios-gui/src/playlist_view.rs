@@ -1299,18 +1299,31 @@ fn track_row(
 	theme: &Theme,
 	fonts: &ScriptFonts,
 ) -> gpui::Div {
+	let row_number = format!("{}", row + 1);
 	let number: gpui::AnyElement = if playing {
 		let icon = if transport == Transport::Paused {
 			IconName::Pause
 		} else {
 			IconName::Play
 		};
+		// The number stays in the layout but is hidden, and the icon is centred on top of
+		// it, so the icon sits exactly where the (right-aligned) number would be.
 		div()
-			.text_color(theme.primary)
-			.child(icon)
+			.relative()
+			.child(div().invisible().child(row_number))
+			.child(
+				h_flex()
+					.absolute()
+					.top_0()
+					.left_0()
+					.size_full()
+					.justify_center()
+					.text_color(theme.primary)
+					.child(icon),
+			)
 			.into_any_element()
 	} else {
-		div().child(format!("{}", row + 1)).into_any_element()
+		div().child(row_number).into_any_element()
 	};
 	h_flex()
 		.w_full()
