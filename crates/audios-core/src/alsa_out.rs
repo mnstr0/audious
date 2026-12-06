@@ -288,7 +288,7 @@ impl Scratch {
 	fn fill(
 		&mut self,
 		parts: &mut Parts,
-		flush_seen: &mut u64,
+		state: &mut output::PeriodState,
 		format: &OutputFormat,
 		bytes: &mut Vec<u8>,
 	) {
@@ -296,15 +296,15 @@ impl Scratch {
 		let (consumer, shared) = (&mut parts.consumer, &parts.shared);
 		match self {
 			Scratch::I16(data) => {
-				output::fill_period(consumer, shared, flush_seen, data, channels);
+				output::fill_period(consumer, shared, state, data, channels);
 				encode_i16(data, bytes);
 			}
 			Scratch::I24(data) => {
-				output::fill_period(consumer, shared, flush_seen, data, channels);
+				output::fill_period(consumer, shared, state, data, channels);
 				encode_i24(data, format.packed, bytes);
 			}
 			Scratch::I32(data) => {
-				output::fill_period(consumer, shared, flush_seen, data, channels);
+				output::fill_period(consumer, shared, state, data, channels);
 				encode_i32(data, bytes);
 			}
 		}
@@ -389,10 +389,10 @@ fn write_loop(mut parts: Parts, format: OutputFormat, stop: &AtomicBool) {
 		return;
 	};
 	let mut bytes = Vec::new();
-	let mut flush_seen = 0u64;
+	let mut state = output::PeriodState::new(format.sample_rate, &parts.shared);
 
 	while !stop.load(Ordering::Relaxed) {
-		scratch.fill(&mut parts, &mut flush_seen, &format, &mut bytes);
+		scratch.fill(&mut parts, &mut state, &format, &mut bytes);
 		let frame_bytes = bytes.len() / period;
 		let started = Instant::now();
 		let written = write_all(&parts.pcm, &bytes, frame_bytes);

@@ -86,6 +86,10 @@ pub enum Command {
 	/// one track to the next. Heard once the half second or so already buffered has played.
 	/// Switching it off hands over the audio it was holding back, so nothing is skipped.
 	SetBackgroundMusic(bool),
+	/// Turn soft clipping on or off: samples near and above full scale are rounded off instead
+	/// of being cut off flat. Applied as the audio reaches the device, after the volume, so it
+	/// is heard at once.
+	SetSoftClipping(bool),
 }
 
 /// Repeat behavior (see [`Command::SetRepeat`]).
@@ -167,6 +171,8 @@ pub struct PlayerConfig {
 	pub equalizer: EqualizerSettings,
 	/// Whether background music starts on (see [`Command::SetBackgroundMusic`]).
 	pub background_music: bool,
+	/// Whether soft clipping starts on (see [`Command::SetSoftClipping`]).
+	pub soft_clipping: bool,
 }
 
 impl Default for PlayerConfig {
@@ -182,6 +188,7 @@ impl Default for PlayerConfig {
 			crossfade: None,
 			equalizer: EqualizerSettings::default(),
 			background_music: false,
+			soft_clipping: false,
 		}
 	}
 }
@@ -415,6 +422,9 @@ impl Engine {
 	) -> Self {
 		let mut shared = Shared::new(config.volume);
 		shared.scope = scope;
+		shared
+			.soft_clip
+			.store(config.soft_clipping, Ordering::Relaxed);
 		Self {
 			device,
 			shared: Arc::new(shared),
@@ -654,6 +664,12 @@ impl Engine {
 				}
 				self.emit_if_path_changed(before);
 			}
+			Command::SetSoftClipping(on) => {
+				let before = self.audible_path();
+				self.config.soft_clipping = on;
+				self.shared.soft_clip.store(on, Ordering::Relaxed);
+				self.emit_if_path_changed(before);
+			}
 			Command::SetRepeat(mode) => {
 				if mode == self.repeat {
 					return;
@@ -763,6 +779,7 @@ impl Engine {
 		path.replay_gain = self.replay_gain_factor(info) != 1.0;
 		path.equalizer = self.config.equalizer.alters_audio();
 		path.background_music = sink.background_music.is_enabled();
+		path.soft_clipping = self.config.soft_clipping;
 		Some(path)
 	}
 

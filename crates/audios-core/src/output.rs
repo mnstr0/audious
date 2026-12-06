@@ -317,6 +317,9 @@ pub struct Shared {
 	pub paused: AtomicBool,
 	/// `f32` bits of the linear volume.
 	pub volume: AtomicU32,
+	/// Round off samples near and above full scale instead of cutting them off flat (see
+	/// [`soft_clip`]).
+	pub soft_clip: AtomicBool,
 	/// Frames handed to the device since the output was opened.
 	pub frames_played: AtomicU64,
 	/// Incremented by the engine to ask the callback to discard everything in the ring buffer.
@@ -339,6 +342,61 @@ impl Shared {
 	pub fn volume(&self) -> f32 {
 		f32::from_bits(self.volume.load(Ordering::Relaxed))
 	}
+
+	/// What the output should do to every sample right now.
+	pub fn level(&self) -> Level {
+		Level {
+			volume: self.volume(),
+			soft_clip: self.soft_clip.load(Ordering::Relaxed),
+		}
+	}
+}
+
+/// What the output does to every sample on its way to the device: the volume, and whether
+/// samples near full scale are rounded off.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Level {
+	/// Linear volume, `1.0` = 100%.
+	pub volume: f32,
+	/// Round off samples near and above full scale (see [`soft_clip`]) rather than cutting
+	/// them off flat.
+	pub soft_clip: bool,
+}
+
+impl Level {
+	/// Full volume and no soft clipping: samples pass through untouched.
+	pub const UNTOUCHED: Self = Self {
+		volume: 1.0,
+		soft_clip: false,
+	};
+
+	/// One sample with the volume and soft clipping applied, ready for the device conversion.
+	fn apply(self, s: f32) -> f32 {
+		let s = s * self.volume;
+		let s = if self.soft_clip { soft_clip(s) } else { s };
+		to_device_range(s)
+	}
+}
+
+/// Soft clipping never changes a sample quieter than this: 0.8 of full scale, about -1.9 dBFS.
+const SOFT_CLIP_KNEE: f32 = 0.8;
+
+/// Round off a sample that is near or over full scale. Without this, a sample pushed past full
+/// scale (by the equalizer, a ReplayGain pre-amp or a loud lossy file) is cut off flat by the
+/// device conversion, which is heard as harsh distortion.
+///
+/// Below [`SOFT_CLIP_KNEE`] the sample is returned unchanged. Above it the curve bends smoothly
+/// towards full scale, so however far a sample goes over, it lands just inside. Audacious's soft
+/// clipping reshapes everything above 0.4 (about -8 dBFS); this leaves all but the loudest
+/// peaks alone.
+pub fn soft_clip(s: f32) -> f32 {
+	let level = s.abs();
+	if level <= SOFT_CLIP_KNEE {
+		return s;
+	}
+	let room = 1.0 - SOFT_CLIP_KNEE;
+	let rounded = SOFT_CLIP_KNEE + room * ((level - SOFT_CLIP_KNEE) / room).tanh();
+	rounded.copysign(s)
 }
 
 /// The two ways of reaching a sound card.
@@ -453,10 +511,10 @@ where
 	T: SizedSample + FromSample<f32> + Send + 'static,
 {
 	let channels = config.channels as usize;
-	let mut flush_seen = 0u64;
+	let mut state = PeriodState::new(config.sample_rate, &shared);
 
 	let callback = move |data: &mut [T], _: &cpal::OutputCallbackInfo| {
-		fill_period(&mut consumer, &shared, &mut flush_seen, data, channels);
+		fill_period(&mut consumer, &shared, &mut state, data, channels);
 	};
 
 	let err_fn = |e: cpal::Error| log::warn!("output stream: {e}");
@@ -465,46 +523,206 @@ where
 		.map_err(device_err)
 }
 
+/// Length of the short fades that keep pause, resume, seek and skip from clicking, in seconds.
+/// Far too short to hear as a fade, but long enough that the waveform no longer jumps.
+const DECLICK_SECONDS: f64 = 0.01;
+
+/// What an output remembers from one device buffer to the next: the last flush it handled, and
+/// the short fades that stop the sound from clicking when it is cut off or starts mid-track.
+///
+/// Stopping a waveform dead (or starting one part-way through) makes it jump to or from zero,
+/// which is heard as a click. So audio that is cut off (pause, seek, skip, stop) fades out over
+/// [`DECLICK_SECONDS`] first, and audio that resumes after one of those fades in. Track changes
+/// that happen by themselves (gapless or crossfaded) are not touched.
+pub(crate) struct PeriodState {
+	/// The last flush request handled.
+	flush_seen: u64,
+	/// True if the previous buffer was silent because playback was paused.
+	was_paused: bool,
+	/// Length of a fade, in frames.
+	fade_frames: usize,
+	/// Frames of fade-in still to apply to the audio that plays next. `0` = none.
+	fade_in_left: usize,
+}
+
+impl PeriodState {
+	/// State for a new output at `sample_rate`. An output opened while paused fades in when
+	/// playback resumes, since what is queued may start part-way through a track.
+	pub(crate) fn new(sample_rate: u32, shared: &Shared) -> Self {
+		let fade_frames = (f64::from(sample_rate) * DECLICK_SECONDS).round() as usize;
+		Self::with_fade_frames(fade_frames, shared)
+	}
+
+	/// State with fades of `fade_frames` frames (`0` turns them off).
+	fn with_fade_frames(fade_frames: usize, shared: &Shared) -> Self {
+		let paused = shared.paused.load(Ordering::Relaxed);
+		Self {
+			flush_seen: shared.flush_done.load(Ordering::Acquire),
+			was_paused: paused,
+			fade_frames,
+			fade_in_left: if paused { fade_frames } else { 0 },
+		}
+	}
+}
+
+/// Part of a fade: gives the gain for each frame of it.
+#[derive(Debug, Clone, Copy)]
+struct Ramp {
+	/// Frames of the fade already done before this part.
+	start: usize,
+	/// Length of the whole fade, in frames.
+	total: usize,
+	/// True for a fade-in (0 up to 1), false for a fade-out (1 down to 0).
+	rising: bool,
+}
+
+impl Ramp {
+	/// Gain for frame `frame` of this part. The curve is half a cosine wave, so it starts and
+	/// ends gently rather than with a corner (a corner can itself be heard as a faint click).
+	fn gain(&self, frame: usize) -> f32 {
+		let t = ((self.start + frame) as f32 + 0.5) / self.total.max(1) as f32;
+		let rise = 0.5 - 0.5 * (std::f32::consts::PI * t.min(1.0)).cos();
+		if self.rising { rise } else { 1.0 - rise }
+	}
+}
+
+/// Like [`read_into`], but moves at most `max_frames` frames and multiplies each by `ramp`'s
+/// gain. Returns the number of samples written.
+fn read_ramped<T>(
+	consumer: &mut rtrb::Consumer<f32>,
+	data: &mut [T],
+	channels: usize,
+	level: Level,
+	ramp: Ramp,
+	max_frames: usize,
+) -> usize
+where
+	T: SizedSample + FromSample<f32>,
+{
+	let frames = (data.len() / channels)
+		.min(consumer.slots() / channels)
+		.min(max_frames);
+	let n = frames * channels;
+	let Ok(chunk) = consumer.read_chunk(n) else {
+		return 0;
+	};
+	let (first, second) = chunk.as_slices();
+	for (i, (out, &s)) in data[..n]
+		.iter_mut()
+		.zip(first.iter().chain(second))
+		.enumerate()
+	{
+		*out = T::from_sample(level.apply(s * ramp.gain(i / channels)));
+	}
+	chunk.commit_all();
+	n
+}
+
+/// Fade out the audio about to be cut off: the next frames from the queue go into `data`,
+/// going from full level to silence. The fade fits in this one buffer (shorter if the buffer or
+/// the queue is), so the cut-off never has to wait. Returns the number of samples written; they
+/// count as played.
+fn fade_out<T>(
+	consumer: &mut rtrb::Consumer<f32>,
+	shared: &Shared,
+	state: &PeriodState,
+	data: &mut [T],
+	channels: usize,
+) -> usize
+where
+	T: SizedSample + FromSample<f32>,
+{
+	let frames = state
+		.fade_frames
+		.min(data.len() / channels)
+		.min(consumer.slots() / channels);
+	let ramp = Ramp {
+		start: 0,
+		total: frames,
+		rising: false,
+	};
+	let n = read_ramped(consumer, data, channels, shared.level(), ramp, frames);
+	shared
+		.frames_played
+		.fetch_add((n / channels) as u64, Ordering::Relaxed);
+	n
+}
+
 /// Fill one device buffer. Both outputs (the cpal callback and the ALSA writer thread) call
 /// this, so they behave the same:
 ///
-/// 1. if the engine asked for a flush (seek / stop), throw away everything queued;
-/// 2. if paused, output silence;
-/// 3. otherwise copy as many whole frames as are ready, pad the rest with silence, and count
-///    an underrun if the buffer was only partly filled.
-///
-/// `flush_seen` is the caller's memory of the last flush request it handled.
+/// 1. if the engine asked for a flush (seek / skip / stop), fade out what was playing, throw
+///    away the rest of the queue, and fade in whatever plays next;
+/// 2. if paused, output silence (after fading out what was playing, on the first paused
+///    buffer);
+/// 3. otherwise copy as many whole frames as are ready (fading them in after a pause or flush),
+///    pad the rest with silence, and count an underrun if the buffer was only partly filled.
 pub(crate) fn fill_period<T>(
 	consumer: &mut rtrb::Consumer<f32>,
 	shared: &Shared,
-	flush_seen: &mut u64,
+	state: &mut PeriodState,
 	data: &mut [T],
 	channels: usize,
 ) where
 	T: SizedSample + FromSample<f32>,
 {
 	let silence = T::from_sample(0.0f32);
+	let paused = shared.paused.load(Ordering::Relaxed);
 
-	// Discard queued audio if the engine asked for it (seek / stop).
+	// The engine asked for the queue to be thrown away (seek / skip / stop).
 	let flush = shared.flush_requested.load(Ordering::Acquire);
-	if flush != *flush_seen {
-		let n = consumer.slots();
-		if let Ok(chunk) = consumer.read_chunk(n) {
+	if flush != state.flush_seen {
+		// Audio that was being heard fades out instead of stopping dead. While paused,
+		// silence was playing, so there is nothing to fade (the fade-in is already set).
+		let n = if state.was_paused {
+			0
+		} else {
+			let n = fade_out(consumer, shared, state, data, channels);
+			// Whatever plays next starts part-way through, so it fades in. If nothing was
+			// playing (the queue was empty), the next track simply starts.
+			state.fade_in_left = if n > 0 { state.fade_frames } else { 0 };
+			n
+		};
+		data[n..].fill(silence);
+		let rest = consumer.slots();
+		if let Ok(chunk) = consumer.read_chunk(rest) {
 			chunk.commit_all();
 		}
-		*flush_seen = flush;
+		state.flush_seen = flush;
+		state.was_paused = paused;
 		shared.scope.clear();
 		shared.flush_done.store(flush, Ordering::Release);
-	}
-
-	if shared.paused.load(Ordering::Relaxed) {
-		data.fill(silence);
 		return;
 	}
 
+	if paused {
+		let n = if state.was_paused {
+			0
+		} else {
+			// Just paused: fade out, and fade back in on resume.
+			state.fade_in_left = state.fade_frames;
+			fade_out(consumer, shared, state, data, channels)
+		};
+		data[n..].fill(silence);
+		state.was_paused = true;
+		return;
+	}
+	state.was_paused = false;
+
 	let want = data.len();
+	let level = shared.level();
 	show_to_scope(consumer, &shared.scope, want, channels);
-	let n = read_into(consumer, data, channels, shared.volume());
+	let mut n = 0;
+	if state.fade_in_left > 0 {
+		let ramp = Ramp {
+			start: state.fade_frames - state.fade_in_left,
+			total: state.fade_frames,
+			rising: true,
+		};
+		n = read_ramped(consumer, data, channels, level, ramp, state.fade_in_left);
+		state.fade_in_left -= n / channels;
+	}
+	n += read_into(consumer, &mut data[n..], channels, level);
 	if n < want {
 		data[n..].fill(silence);
 		// A partially filled buffer means the decoder fell behind mid-stream (an empty one
@@ -530,8 +748,8 @@ fn show_to_scope(consumer: &mut rtrb::Consumer<f32>, scope: &Scope, want: usize,
 }
 
 /// Move as many whole frames as fit from the ring buffer into the device buffer `data`,
-/// converting each sample to the device's sample type `T`. Returns the number of samples
-/// written; the rest of `data` is left untouched.
+/// applying `level` and converting each sample to the device's sample type `T`. Returns the
+/// number of samples written; the rest of `data` is left untouched.
 ///
 /// This is the last thing that happens to the audio before the sound card. It lives outside the
 /// stream callback so tests can run it without audio hardware (see `tests/bit_perfect.rs`).
@@ -539,7 +757,7 @@ pub fn read_into<T>(
 	consumer: &mut rtrb::Consumer<f32>,
 	data: &mut [T],
 	channels: usize,
-	volume: f32,
+	level: Level,
 ) -> usize
 where
 	T: SizedSample + FromSample<f32>,
@@ -553,18 +771,18 @@ where
 	// What's stored in a ring buffer can wrap around its end, so it arrives as two slices.
 	let (first, second) = chunk.as_slices();
 	let (out_first, out_second) = data[..n].split_at_mut(first.len());
-	convert(first, out_first, volume);
-	convert(second, out_second, volume);
+	convert(first, out_first, level);
+	convert(second, out_second, level);
 	chunk.commit_all();
 	n
 }
 
 /// Convert pipeline samples to device samples, one for one.
-fn convert<T>(src: &[f32], out: &mut [T], volume: f32)
+fn convert<T>(src: &[f32], out: &mut [T], level: Level)
 where
 	T: SizedSample + FromSample<f32>,
 {
-	if volume == 1.0 {
+	if level == Level::UNTOUCHED {
 		// Bit-perfect path: no arithmetic on the samples (the clamp never changes a sample
 		// that came from a 16- or 24-bit source).
 		for (o, &s) in out.iter_mut().zip(src) {
@@ -572,7 +790,7 @@ where
 		}
 	} else {
 		for (o, &s) in out.iter_mut().zip(src) {
-			*o = T::from_sample(to_device_range(s * volume));
+			*o = T::from_sample(level.apply(s));
 		}
 	}
 }
@@ -638,7 +856,7 @@ mod tests {
 		for v in [1, 2, 3, 4, 5, 6] {
 			producer.push(sample(v)).expect("room");
 		}
-		assert_eq!(read_into(&mut consumer, &mut data, 2, 1.0), 6);
+		assert_eq!(read_into(&mut consumer, &mut data, 2, Level::UNTOUCHED), 6);
 		assert_eq!(data[..6], [1, 2, 3, 4, 5, 6]);
 
 		// Seven samples in stereo are three frames and half of a fourth.
@@ -647,16 +865,16 @@ mod tests {
 		}
 		let mut data = [0i16; 8];
 		assert_eq!(
-			read_into(&mut consumer, &mut data, 2, 1.0),
+			read_into(&mut consumer, &mut data, 2, Level::UNTOUCHED),
 			6,
 			"whole frames only"
 		);
 		assert_eq!(data, [10, -11, 12, -13, 14, -15, 0, 0]);
 
 		// The half frame waits for its other channel.
-		assert_eq!(read_into(&mut consumer, &mut data, 2, 1.0), 0);
+		assert_eq!(read_into(&mut consumer, &mut data, 2, Level::UNTOUCHED), 0);
 		producer.push(sample(-17)).expect("room");
-		assert_eq!(read_into(&mut consumer, &mut data, 2, 1.0), 2);
+		assert_eq!(read_into(&mut consumer, &mut data, 2, Level::UNTOUCHED), 2);
 		assert_eq!(data[..2], [16, -17]);
 	}
 
@@ -667,7 +885,7 @@ mod tests {
 			producer.push(sample(v)).expect("room");
 		}
 		let mut data = [0i16; 4];
-		assert_eq!(read_into(&mut consumer, &mut data, 2, 1.0), 4);
+		assert_eq!(read_into(&mut consumer, &mut data, 2, Level::UNTOUCHED), 4);
 		assert_eq!(data, [1, 2, 3, 4]);
 		assert_eq!(consumer.slots(), 2, "the rest stays queued");
 	}
@@ -678,7 +896,8 @@ mod tests {
 	fn fill_period_pauses_pads_and_flushes() {
 		let (mut producer, mut consumer) = rtrb::RingBuffer::<f32>::new(16);
 		let shared = Shared::new(1.0);
-		let mut flush_seen = 0u64;
+		// Fades off, so the plain steps are visible (the fades have their own tests).
+		let mut state = PeriodState::with_fade_frames(0, &shared);
 		for v in [1, 2, 3, 4, 5, 6] {
 			producer.push(sample(v)).expect("room");
 		}
@@ -686,26 +905,26 @@ mod tests {
 		// Paused: silence, and nothing is taken from the queue.
 		shared.paused.store(true, Ordering::Relaxed);
 		let mut data = [9i16; 4];
-		fill_period(&mut consumer, &shared, &mut flush_seen, &mut data, 2);
+		fill_period(&mut consumer, &shared, &mut state, &mut data, 2);
 		assert_eq!(data, [0; 4]);
 		assert_eq!(consumer.slots(), 6);
 		assert_eq!(shared.frames_played.load(Ordering::Relaxed), 0);
 
 		// Playing: a full buffer, counted as two stereo frames.
 		shared.paused.store(false, Ordering::Relaxed);
-		fill_period(&mut consumer, &shared, &mut flush_seen, &mut data, 2);
+		fill_period(&mut consumer, &shared, &mut state, &mut data, 2);
 		assert_eq!(data, [1, 2, 3, 4]);
 		assert_eq!(shared.frames_played.load(Ordering::Relaxed), 2);
 		assert_eq!(shared.underruns.load(Ordering::Relaxed), 0);
 
 		// Only one frame left: the rest is silence and counts as an underrun.
-		fill_period(&mut consumer, &shared, &mut flush_seen, &mut data, 2);
+		fill_period(&mut consumer, &shared, &mut state, &mut data, 2);
 		assert_eq!(data, [5, 6, 0, 0]);
 		assert_eq!(shared.frames_played.load(Ordering::Relaxed), 3);
 		assert_eq!(shared.underruns.load(Ordering::Relaxed), 1);
 
 		// Nothing queued at all is just idle, not an underrun.
-		fill_period(&mut consumer, &shared, &mut flush_seen, &mut data, 2);
+		fill_period(&mut consumer, &shared, &mut state, &mut data, 2);
 		assert_eq!(data, [0; 4]);
 		assert_eq!(shared.underruns.load(Ordering::Relaxed), 1);
 
@@ -714,7 +933,7 @@ mod tests {
 			producer.push(sample(v)).expect("room");
 		}
 		shared.flush_requested.store(1, Ordering::Release);
-		fill_period(&mut consumer, &shared, &mut flush_seen, &mut data, 2);
+		fill_period(&mut consumer, &shared, &mut state, &mut data, 2);
 		assert_eq!(data, [0; 4]);
 		assert_eq!(shared.flush_done.load(Ordering::Acquire), 1);
 		assert_eq!(shared.frames_played.load(Ordering::Relaxed), 3);
@@ -725,21 +944,275 @@ mod tests {
 	fn fill_period_feeds_the_scope() {
 		let (mut producer, mut consumer) = rtrb::RingBuffer::<f32>::new(16);
 		let shared = Shared::new(1.0);
-		let mut flush_seen = 0u64;
+		let mut state = PeriodState::with_fade_frames(0, &shared);
 		for v in [0.5, 0.25, -0.5, -0.25] {
 			producer.push(v).expect("room");
 		}
 		let mut data = [0.0f32; 4];
-		fill_period(&mut consumer, &shared, &mut flush_seen, &mut data, 2);
+		fill_period(&mut consumer, &shared, &mut state, &mut data, 2);
 		assert_eq!(data, [0.5, 0.25, -0.5, -0.25], "playback is unchanged");
 		let mut seen = [0.0; 2];
 		shared.scope.snapshot(&mut seen);
 		assert_eq!(seen, [0.375, -0.375]);
 
 		shared.flush_requested.store(1, Ordering::Release);
-		fill_period(&mut consumer, &shared, &mut flush_seen, &mut data, 2);
+		fill_period(&mut consumer, &shared, &mut state, &mut data, 2);
 		shared.scope.snapshot(&mut seen);
 		assert_eq!(seen, [0.0, 0.0]);
+	}
+
+	/// Level of the test samples: below full scale, which the device range clamp would change.
+	const LEVEL: f32 = 0.5;
+
+	/// A mono queue of `n` samples at [`LEVEL`], so each played sample shows the fade's gain.
+	fn level_queue(n: usize) -> (rtrb::Producer<f32>, rtrb::Consumer<f32>) {
+		let (mut producer, consumer) = rtrb::RingBuffer::<f32>::new(64);
+		for _ in 0..n {
+			producer.push(LEVEL).expect("room");
+		}
+		(producer, consumer)
+	}
+
+	fn falls(samples: &[f32]) -> bool {
+		samples.windows(2).all(|w| w[0] > w[1])
+	}
+
+	fn rises(samples: &[f32]) -> bool {
+		samples.windows(2).all(|w| w[0] < w[1])
+	}
+
+	#[test]
+	fn ramps_go_smoothly_between_silence_and_full_level() {
+		let fade_in = Ramp {
+			start: 0,
+			total: 100,
+			rising: true,
+		};
+		let fade_out = Ramp {
+			rising: false,
+			..fade_in
+		};
+		let ins: Vec<f32> = (0..100).map(|i| fade_in.gain(i)).collect();
+		let outs: Vec<f32> = (0..100).map(|i| fade_out.gain(i)).collect();
+		assert!(rises(&ins) && falls(&outs));
+		assert!(
+			ins[0] < 0.001 && ins[99] > 0.999,
+			"starts near 0, ends near 1"
+		);
+		assert!(
+			outs[0] > 0.999 && outs[99] < 0.001,
+			"starts near 1, ends near 0"
+		);
+	}
+
+	#[test]
+	fn pausing_fades_out_and_resuming_fades_in() {
+		let (_producer, mut consumer) = level_queue(20);
+		let shared = Shared::new(1.0);
+		let mut state = PeriodState::with_fade_frames(4, &shared);
+		let mut data = [9.0f32; 6];
+
+		// The first paused buffer fades out over four frames, then is silent.
+		shared.paused.store(true, Ordering::Relaxed);
+		fill_period(&mut consumer, &shared, &mut state, &mut data, 1);
+		assert!(
+			falls(&data[..4]) && data[0] > 0.9 * LEVEL,
+			"fade-out {data:?}"
+		);
+		assert_eq!(data[4..], [0.0, 0.0]);
+		assert_eq!(shared.frames_played.load(Ordering::Relaxed), 4);
+
+		// Later paused buffers are silent and take nothing.
+		fill_period(&mut consumer, &shared, &mut state, &mut data, 1);
+		assert_eq!(data, [0.0; 6]);
+		assert_eq!(consumer.slots(), 16);
+
+		// Resuming fades in over four frames, then plays at full level.
+		shared.paused.store(false, Ordering::Relaxed);
+		fill_period(&mut consumer, &shared, &mut state, &mut data, 1);
+		assert!(
+			rises(&data[..4]) && data[0] < 0.1 * LEVEL,
+			"fade-in {data:?}"
+		);
+		assert_eq!(data[4..], [LEVEL, LEVEL]);
+	}
+
+	#[test]
+	fn a_flush_fades_out_what_was_playing_and_fades_in_what_follows() {
+		let (mut producer, mut consumer) = level_queue(20);
+		let shared = Shared::new(1.0);
+		let mut state = PeriodState::with_fade_frames(4, &shared);
+		let mut data = [9.0f32; 6];
+		fill_period(&mut consumer, &shared, &mut state, &mut data, 1);
+		assert_eq!(data, [LEVEL; 6], "plain playback is untouched");
+
+		shared.flush_requested.store(1, Ordering::Release);
+		fill_period(&mut consumer, &shared, &mut state, &mut data, 1);
+		assert!(
+			falls(&data[..4]) && data[0] > 0.9 * LEVEL,
+			"fade-out {data:?}"
+		);
+		assert_eq!(data[4..], [0.0, 0.0]);
+		assert_eq!(consumer.slots(), 0, "the rest of the queue is thrown away");
+		assert_eq!(shared.flush_done.load(Ordering::Acquire), 1);
+		assert_eq!(shared.frames_played.load(Ordering::Relaxed), 10);
+
+		// The audio from the new position fades in.
+		for _ in 0..6 {
+			producer.push(LEVEL).expect("room");
+		}
+		fill_period(&mut consumer, &shared, &mut state, &mut data, 1);
+		assert!(
+			rises(&data[..4]) && data[0] < 0.1 * LEVEL,
+			"fade-in {data:?}"
+		);
+		assert_eq!(data[4..], [LEVEL, LEVEL]);
+	}
+
+	#[test]
+	fn a_flush_while_idle_lets_the_next_track_start_untouched() {
+		let (mut producer, mut consumer) = level_queue(0);
+		let shared = Shared::new(1.0);
+		let mut state = PeriodState::with_fade_frames(4, &shared);
+		let mut data = [9.0f32; 6];
+		shared.flush_requested.store(1, Ordering::Release);
+		fill_period(&mut consumer, &shared, &mut state, &mut data, 1);
+		assert_eq!(data, [0.0; 6]);
+
+		for _ in 0..6 {
+			producer.push(LEVEL).expect("room");
+		}
+		fill_period(&mut consumer, &shared, &mut state, &mut data, 1);
+		assert_eq!(data, [LEVEL; 6], "a track started from idle isn't faded in");
+	}
+
+	#[test]
+	fn seeking_while_paused_fades_in_on_resume() {
+		let (mut producer, mut consumer) = level_queue(10);
+		let shared = Shared::new(1.0);
+		shared.paused.store(true, Ordering::Relaxed);
+		// Opened while paused: nothing has been heard, so there is nothing to fade out.
+		let mut state = PeriodState::with_fade_frames(4, &shared);
+		let mut data = [9.0f32; 6];
+		fill_period(&mut consumer, &shared, &mut state, &mut data, 1);
+		assert_eq!(data, [0.0; 6]);
+
+		shared.flush_requested.store(1, Ordering::Release);
+		fill_period(&mut consumer, &shared, &mut state, &mut data, 1);
+		assert_eq!(data, [0.0; 6], "silence was playing: no fade-out");
+		assert_eq!(shared.frames_played.load(Ordering::Relaxed), 0);
+
+		for _ in 0..6 {
+			producer.push(LEVEL).expect("room");
+		}
+		shared.paused.store(false, Ordering::Relaxed);
+		fill_period(&mut consumer, &shared, &mut state, &mut data, 1);
+		assert!(
+			rises(&data[..4]) && data[0] < 0.1 * LEVEL,
+			"fade-in {data:?}"
+		);
+		assert_eq!(data[4..], [LEVEL, LEVEL]);
+	}
+
+	#[test]
+	fn a_fade_in_can_span_several_buffers() {
+		let resume_with = |sizes: &[usize]| -> Vec<f32> {
+			let (_producer, mut consumer) = level_queue(12);
+			let shared = Shared::new(1.0);
+			shared.paused.store(true, Ordering::Relaxed);
+			let mut state = PeriodState::with_fade_frames(6, &shared);
+			shared.paused.store(false, Ordering::Relaxed);
+			let mut out = Vec::new();
+			for &size in sizes {
+				let mut data = vec![9.0f32; size];
+				fill_period(&mut consumer, &shared, &mut state, &mut data, 1);
+				out.extend(data);
+			}
+			out
+		};
+		let whole = resume_with(&[8]);
+		assert_eq!(resume_with(&[2, 3, 3]), whole);
+		assert!(rises(&whole[..6]));
+		assert_eq!(whole[6..], [LEVEL, LEVEL]);
+	}
+
+	#[test]
+	fn fades_keep_stereo_frames_together() {
+		let (mut producer, mut consumer) = rtrb::RingBuffer::<f32>::new(16);
+		for _ in 0..4 {
+			producer.push(1.0).expect("room");
+			producer.push(-1.0).expect("room");
+		}
+		let shared = Shared::new(1.0);
+		let mut state = PeriodState::with_fade_frames(4, &shared);
+		shared.paused.store(true, Ordering::Relaxed);
+		let mut data = [9.0f32; 8];
+		fill_period(&mut consumer, &shared, &mut state, &mut data, 2);
+		for frame in data.chunks(2) {
+			assert_eq!(frame[0], -frame[1], "both channels get the same gain");
+		}
+	}
+
+	#[test]
+	fn soft_clipping_leaves_samples_below_the_knee_alone() {
+		for s in [0.0f32, 0.1, -0.4, 0.79, -SOFT_CLIP_KNEE, SOFT_CLIP_KNEE] {
+			assert_eq!(soft_clip(s), s, "sample {s}");
+		}
+	}
+
+	#[test]
+	fn soft_clipping_rounds_overs_off_just_inside_full_scale() {
+		let mut last = SOFT_CLIP_KNEE;
+		for i in 1..=400 {
+			let s = SOFT_CLIP_KNEE + i as f32 * 0.01;
+			let y = soft_clip(s);
+			assert!(y >= last, "keeps rising: {s} gave {y}, below {last}");
+			assert!(y <= 1.0, "never past full scale: {s} gave {y}");
+			assert_eq!(soft_clip(-s), -y, "the same for negative samples");
+			last = y;
+		}
+		// A sample just over full scale is turned down a little, not cut off.
+		let y = soft_clip(1.0);
+		assert!(y > 0.9 && y < 0.99, "1.0 became {y}");
+	}
+
+	#[test]
+	fn soft_clipping_has_no_corner_at_the_knee() {
+		// Just above the knee, the output follows the input almost exactly (slope 1).
+		let s = SOFT_CLIP_KNEE + 0.001;
+		assert!((soft_clip(s) - s).abs() < 1e-5);
+	}
+
+	#[test]
+	fn soft_clipping_applies_after_the_volume() {
+		let (mut producer, mut consumer) = rtrb::RingBuffer::<f32>::new(4);
+		producer.push(1.5).expect("room");
+		producer.push(1.5).expect("room");
+		let mut data = [0.0f32; 2];
+		let level = Level {
+			volume: 0.5,
+			soft_clip: true,
+		};
+		read_into(&mut consumer, &mut data, 1, level);
+		// Turned down to 0.75 first, which is below the knee: nothing to round off.
+		assert_eq!(data, [0.75, 0.75]);
+	}
+
+	#[test]
+	fn the_output_soft_clips_when_asked() {
+		let (mut producer, mut consumer) = rtrb::RingBuffer::<f32>::new(8);
+		let shared = Shared::new(1.0);
+		let mut state = PeriodState::with_fade_frames(0, &shared);
+		let mut data = [0.0f32; 2];
+		for on in [false, true] {
+			shared.soft_clip.store(on, Ordering::Relaxed);
+			producer.push(1.2).expect("room");
+			producer.push(-1.2).expect("room");
+			fill_period(&mut consumer, &shared, &mut state, &mut data, 2);
+			let expected = if on { soft_clip(1.2) } else { MAX_SAMPLE };
+			assert!(expected < MAX_SAMPLE || !on);
+			assert_eq!(data[0], expected, "soft clipping {on}");
+		}
 	}
 
 	#[test]
@@ -749,7 +1222,11 @@ mod tests {
 			producer.push(sample(v)).expect("room");
 		}
 		let mut data = [0i16; 2];
-		assert_eq!(read_into(&mut consumer, &mut data, 2, 0.5), 2);
+		let half_volume = Level {
+			volume: 0.5,
+			soft_clip: false,
+		};
+		assert_eq!(read_into(&mut consumer, &mut data, 2, half_volume), 2);
 		assert_eq!(data, [500, -1000]);
 	}
 }

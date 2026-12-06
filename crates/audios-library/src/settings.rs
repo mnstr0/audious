@@ -48,6 +48,8 @@ pub struct Settings {
 	pub equalizer_gains_db: Vec<f32>,
 	/// Keep the volume even within and between tracks (the background music effect).
 	pub background_music: bool,
+	/// Round off samples near full scale instead of cutting them off flat (soft clipping).
+	pub soft_clipping: bool,
 	pub left_dock: Dock,
 	pub right_dock: Dock,
 	/// Whether the visualizer band under the toolbar is shown.
@@ -181,6 +183,7 @@ impl Default for Settings {
 			equalizer_preamp_db: 0.0,
 			equalizer_gains_db: Vec::new(),
 			background_music: false,
+			soft_clipping: false,
 			left_dock: Dock {
 				visible: true,
 				width: 260.0,
@@ -286,6 +289,7 @@ mod tests {
 			equalizer_preamp_db: -3.0,
 			equalizer_gains_db: vec![6.0, 5.0, 4.0, 2.0, 0.0, 0.0, 0.0, 0.0, 0.0, -1.5],
 			background_music: true,
+			soft_clipping: true,
 			visualizer_preset: VisualizerPreset::AlbumArt,
 			resume: Some(Resume {
 				playlist: 1,
@@ -334,6 +338,7 @@ mod tests {
 			!s.background_music,
 			"background music is off until turned on"
 		);
+		assert!(!s.soft_clipping, "soft clipping is off until turned on");
 		assert_eq!(
 			s.now_playing_strip_height, None,
 			"never resized: default height"

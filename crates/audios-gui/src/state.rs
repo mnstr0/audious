@@ -639,6 +639,12 @@ impl AppState {
 		self.send(Command::SetBackgroundMusic(on));
 	}
 
+	/// Turn soft clipping on or off and tell the engine.
+	pub fn set_soft_clipping(&mut self, on: bool) {
+		self.settings.soft_clipping = on;
+		self.send(Command::SetSoftClipping(on));
+	}
+
 	/// Turn the equalizer on or off and tell the engine.
 	pub fn set_equalizer(&mut self, on: bool) {
 		self.settings.equalizer = on;

@@ -55,6 +55,7 @@ pub fn start_player(state: &Entity<AppState>, cx: &mut App) {
 		crossfade: engine_crossfade(&settings),
 		equalizer: engine_equalizer(&settings),
 		background_music: settings.background_music,
+		soft_clipping: settings.soft_clipping,
 		..Default::default()
 	};
 	let player = match Player::new(config) {

@@ -139,12 +139,22 @@ where
 		while !pending.is_empty() {
 			let (_, rest) = producer.push_partial_slice(pending);
 			pending = rest;
-			let n = output::read_into(&mut consumer, &mut device, channels, 1.0);
+			let n = output::read_into(
+				&mut consumer,
+				&mut device,
+				channels,
+				output::Level::UNTOUCHED,
+			);
 			out.extend_from_slice(&device[..n]);
 		}
 	}
 	loop {
-		let n = output::read_into(&mut consumer, &mut device, channels, 1.0);
+		let n = output::read_into(
+			&mut consumer,
+			&mut device,
+			channels,
+			output::Level::UNTOUCHED,
+		);
 		if n == 0 {
 			break;
 		}

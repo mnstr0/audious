@@ -34,6 +34,9 @@ pub struct SignalPath {
 	/// Background music is evening out the volume, so every sample is multiplied. `new` sets it
 	/// to `false`; the engine fills it in.
 	pub background_music: bool,
+	/// Soft clipping is on, so samples near full scale are rounded off. `new` sets it to
+	/// `false`; the engine fills it in.
+	pub soft_clipping: bool,
 	/// The previous track is being mixed in during a crossfade. `new` sets it to `false`; the
 	/// engine sets it for as long as the fade is heard.
 	pub crossfade: bool,
@@ -73,6 +76,7 @@ impl SignalPath {
 			replay_gain: false,
 			equalizer: false,
 			background_music: false,
+			soft_clipping: false,
 			crossfade: false,
 			exclusive,
 			device: output.check,
@@ -90,6 +94,7 @@ impl SignalPath {
 			&& !self.replay_gain
 			&& !self.equalizer
 			&& !self.background_music
+			&& !self.soft_clipping
 			&& !self.crossfade
 			&& self.device != DeviceCheck::Mismatch
 	}
@@ -124,6 +129,8 @@ impl fmt::Display for SignalPath {
 			f.write_str("background music")
 		} else if self.volume_scaled {
 			f.write_str("volume scaled")
+		} else if self.soft_clipping {
+			f.write_str("soft clipping")
 		} else if self.replay_gain {
 			// ReplayGain is often left on for good, so keep saying what the path would be
 			// without it: lossy, lossless to PipeWire, or bit-perfect.
@@ -303,6 +310,18 @@ mod tests {
 		assert!(!path.is_bit_perfect());
 		// It reshapes the volume over time, which matters more than a fixed volume change.
 		assert_eq!(path.to_string(), "background music");
+	}
+
+	#[test]
+	fn soft_clipping_is_not_bit_perfect() {
+		let out = output(44_100, 2, SampleFormat::I32);
+		let mut path = SignalPath::new(&source(44_100, 2, Some(16)), true, &out, 1.0, true);
+		assert!(!path.soft_clipping, "off unless the engine says otherwise");
+		assert!(path.is_bit_perfect());
+		path.soft_clipping = true;
+		assert!(!path.is_unaltered());
+		assert!(!path.is_bit_perfect());
+		assert_eq!(path.to_string(), "soft clipping");
 	}
 
 	#[test]

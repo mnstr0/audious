@@ -8,9 +8,10 @@
 
 use std::collections::VecDeque;
 
-/// A sample this close to zero counts as silent: -60 dBFS, below what is heard at normal
-/// listening levels, but above the noise floor of most recordings' "digital silence".
-const SILENCE_THRESHOLD: f32 = 0.001;
+/// A sample this close to zero counts as silent: -40 dBFS (`10^(-40/20)`), the default of
+/// Audacious's Silence Removal effect. Low enough to keep quiet music, high enough to trim the
+/// hiss and the faint end of a fade-out, so tracks follow each other without dead air.
+const SILENCE_THRESHOLD: f32 = 0.01;
 
 /// At most this many seconds of silence are held back while waiting to see if the track ends.
 /// Longer silences let their oldest frames through, so only the last stretch of a very long
@@ -127,6 +128,14 @@ mod tests {
 		assert_eq!(out, [0.5, 0.0, 0.2, 0.2]);
 		assert_eq!(s.take_leading_skipped(), 2);
 		assert_eq!(s.take_leading_skipped(), 0, "the count is reset once taken");
+	}
+
+	#[test]
+	fn the_threshold_is_audacious_default_of_minus_40_db() {
+		// -46 dB counts as silence, -34 dB as audio; the level is the same on either sign.
+		assert!(!is_audible(&[0.005, -0.005]));
+		assert!(is_audible(&[0.02, 0.0]));
+		assert!(is_audible(&[0.0, -0.02]));
 	}
 
 	#[test]

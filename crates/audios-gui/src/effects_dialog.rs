@@ -1,5 +1,5 @@
 //! The Effects popup (Output → Effects…): playback effects such as skipping silence,
-//! crossfade and background music. It is its own popup, separate from Settings.
+//! crossfade, background music and soft clipping. It is its own popup, separate from Settings.
 //!
 //! Changes apply straight away and are saved with the rest of the settings on exit.
 
@@ -14,7 +14,7 @@ use crate::ui::setting::{
 /// Width of the popup, in pixels.
 const DIALOG_WIDTH: f32 = 560.0;
 /// Height of the popup's content, in pixels.
-const CONTENT_HEIGHT: f32 = 400.0;
+const CONTENT_HEIGHT: f32 = 510.0;
 
 /// Shortest and longest crossfade the length field allows, in seconds.
 const CROSSFADE_SECONDS: NumberFieldOptions = NumberFieldOptions {
@@ -41,7 +41,8 @@ fn body(state: &Entity<AppState>) -> impl IntoElement + use<> {
 				.item(skip_silence_item(state))
 				.item(crossfade_item(state))
 				.item(crossfade_seconds_item(state))
-				.item(background_music_item(state)),
+				.item(background_music_item(state))
+				.item(soft_clipping_item(state)),
 		),
 	)
 }
@@ -114,6 +115,22 @@ fn background_music_item(state: &Entity<AppState>) -> SettingItem {
 		"Keeps the volume even, within each track and from one track to the next: quiet \
 		 passages are turned up and loud ones down. Good for music in the background. \
 		 Playback isn't bit-perfect while it is on.",
+	)
+}
+
+fn soft_clipping_item(state: &Entity<AppState>) -> SettingItem {
+	let (read, write) = (state.clone(), state.clone());
+	SettingItem::new(
+		"Soft clipping",
+		SettingField::switch(
+			move |cx| read.read(cx).settings.soft_clipping,
+			move |on, cx| update_state(&write, cx, |s| s.set_soft_clipping(on)),
+		),
+	)
+	.description(
+		"Rounds off the loudest peaks instead of cutting them off flat, so equalizer boosts \
+		 and loud recordings don't crackle. Quieter sound is left alone. Playback isn't \
+		 bit-perfect while it is on.",
 	)
 }
 
