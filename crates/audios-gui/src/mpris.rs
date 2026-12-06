@@ -13,6 +13,8 @@ use futures::channel::mpsc::{UnboundedSender, unbounded};
 use gpui::{App, AsyncApp, Entity, WeakEntity};
 use mpris_server::{LoopStatus, Metadata, PlaybackStatus, Player, Time, TrackId};
 
+use audios_library::settings::Repeat;
+
 use crate::state::{AppState, Transport};
 
 /// A request from a media controller.
@@ -28,6 +30,8 @@ enum Remote {
 	/// Absolute position.
 	SetPosition(Time),
 	SetVolume(f64),
+	SetShuffle(bool),
+	SetLoopStatus(LoopStatus),
 	Raise,
 	Quit,
 }
@@ -45,6 +49,8 @@ struct Snapshot {
 	status: Transport,
 	position: Duration,
 	volume: f32,
+	shuffle: bool,
+	repeat: Repeat,
 	seek_generation: u64,
 }
 
@@ -64,6 +70,8 @@ impl Snapshot {
 			status: s.transport,
 			position: s.position,
 			volume: s.settings.volume,
+			shuffle: s.settings.shuffle,
+			repeat: s.settings.repeat,
 			seek_generation: s.seek_generation,
 		}
 	}
@@ -82,6 +90,24 @@ fn status(t: Transport) -> PlaybackStatus {
 		Transport::Playing => PlaybackStatus::Playing,
 		Transport::Paused => PlaybackStatus::Paused,
 		Transport::Stopped => PlaybackStatus::Stopped,
+	}
+}
+
+/// The MPRIS name for a repeat mode.
+fn loop_status(r: Repeat) -> LoopStatus {
+	match r {
+		Repeat::Off => LoopStatus::None,
+		Repeat::All => LoopStatus::Playlist,
+		Repeat::One => LoopStatus::Track,
+	}
+}
+
+/// The repeat mode for an MPRIS loop status (the reverse of [`loop_status`]).
+fn repeat(l: LoopStatus) -> Repeat {
+	match l {
+		LoopStatus::None => Repeat::Off,
+		LoopStatus::Playlist => Repeat::All,
+		LoopStatus::Track => Repeat::One,
 	}
 }
 
@@ -168,7 +194,6 @@ async fn build_player(tx: UnboundedSender<Remote>) -> mpris_server::zbus::Result
 		.can_go_previous(true)
 		.can_seek(true)
 		.can_control(true)
-		.loop_status(LoopStatus::None)
 		.build()
 		.await?;
 
@@ -196,6 +221,14 @@ async fn build_player(tx: UnboundedSender<Remote>) -> mpris_server::zbus::Result
 	{
 		let send = send.clone();
 		player.connect_set_position(move |_, _, at| send(Remote::SetPosition(at)));
+	}
+	{
+		let send = send.clone();
+		player.connect_set_shuffle(move |_, on| send(Remote::SetShuffle(on)));
+	}
+	{
+		let send = send.clone();
+		player.connect_set_loop_status(move |_, l| send(Remote::SetLoopStatus(l)));
 	}
 	player.connect_set_volume(move |_, v| send(Remote::SetVolume(v)));
 	Ok(player)
@@ -235,6 +268,10 @@ fn apply(state: &WeakEntity<AppState>, cmd: Remote, cx: &mut AsyncApp) -> anyhow
 			}
 			Remote::SetPosition(at) => s.seek(to_duration(at)),
 			Remote::SetVolume(v) => s.set_volume(v as f32),
+			// Skip unchanged values: re-shuffling would needlessly re-order the queue.
+			Remote::SetShuffle(on) if on != s.settings.shuffle => s.set_shuffle(on),
+			Remote::SetLoopStatus(l) if repeat(l) != s.settings.repeat => s.set_repeat(repeat(l)),
+			Remote::SetShuffle(_) | Remote::SetLoopStatus(_) => {}
 			Remote::Raise | Remote::Quit => unreachable!("handled above"),
 		}
 		cx.notify();
@@ -258,6 +295,12 @@ async fn publish(
 	}
 	if last.is_none_or(|l| (l.volume - now.volume).abs() > f32::EPSILON) {
 		player.set_volume(now.volume as f64).await?;
+	}
+	if last.is_none_or(|l| l.shuffle != now.shuffle) {
+		player.set_shuffle(now.shuffle).await?;
+	}
+	if last.is_none_or(|l| l.repeat != now.repeat) {
+		player.set_loop_status(loop_status(now.repeat)).await?;
 	}
 	if last.is_some_and(|l| l.seek_generation != now.seek_generation) {
 		player.seeked(to_time(now.position)).await?;
@@ -300,4 +343,20 @@ fn metadata(s: &Snapshot, art: Option<PathBuf>) -> Metadata {
 	}
 	m = m.url(format!("file://{}", path.display()));
 	m.build()
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	/// Every repeat mode survives a trip to MPRIS and back, and Off means no looping.
+	#[test]
+	fn repeat_round_trips_through_loop_status() {
+		for r in [Repeat::Off, Repeat::All, Repeat::One] {
+			assert_eq!(repeat(loop_status(r)), r);
+		}
+		assert_eq!(loop_status(Repeat::Off), LoopStatus::None);
+		assert_eq!(loop_status(Repeat::All), LoopStatus::Playlist);
+		assert_eq!(loop_status(Repeat::One), LoopStatus::Track);
+	}
 }
