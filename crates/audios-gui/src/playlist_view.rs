@@ -1025,9 +1025,9 @@ impl PlaylistView {
 						.text_color(primary)
 						.child(icon)
 				});
-				// The button has its own padding, so pull it 4 px towards the tab's right edge to
+				// The button has its own padding, so pull it 6 px towards the tab's right edge to
 				// sit as far from that edge as the marker does from the left.
-				let close = div().mr(px(-4.)).child(close);
+				let close = div().mr(px(-6.)).child(close);
 				let tab = match marker {
 					Some(marker) => Tab::new().prefix(marker),
 					None => Tab::new(),
