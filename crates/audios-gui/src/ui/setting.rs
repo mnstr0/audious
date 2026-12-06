@@ -301,6 +301,7 @@ impl RenderOnce for Settings {
 		let open = window.use_keyed_state(self.id.clone(), cx, |_, _| OpenPage(first));
 		let selected = open.read(cx).0.min(self.pages.len().saturating_sub(1));
 
+		let show_sidebar = self.pages.len() > 1;
 		let sidebar = v_flex()
 			.w(self.sidebar_width)
 			.h_full()
@@ -358,10 +359,11 @@ impl RenderOnce for Settings {
 						))
 				});
 
+		// A form with a single page has nothing to switch between, so it skips the sidebar.
 		h_flex()
 			.size_full()
 			.items_start()
-			.child(sidebar)
+			.when(show_sidebar, |row| row.child(sidebar))
 			.child(content)
 	}
 }

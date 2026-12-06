@@ -86,9 +86,6 @@ pub fn dialog_size(window_width: f32, window_height: f32) -> (f32, f32) {
 	(width, height)
 }
 
-/// Title of the Effects page, which Output → Effects… opens directly.
-pub const EFFECTS_PAGE: &str = "Effects";
-
 /// Title of the Audio page, which holds the ReplayGain settings that Output → ReplayGain…
 /// opens directly.
 pub const AUDIO_PAGE: &str = "Audio";
@@ -150,7 +147,6 @@ fn build_settings(ctx: &Ctx, page: Option<&'static str>) -> Settings {
 		.page(library_page(ctx))
 		.page(appearance_page(ctx))
 		.page(audio_page(ctx))
-		.page(effects_page(ctx))
 		.page(playlist_page(ctx))
 		.page(song_info_page())
 		.page(about_page());
@@ -583,82 +579,6 @@ fn restart_engine_later(ctx: &Ctx, cx: &mut App) {
 	});
 }
 
-// ----- Effects -----
-
-fn effects_page(ctx: &Ctx) -> SettingPage {
-	SettingPage::new(EFFECTS_PAGE).group(
-		SettingGroup::new()
-			.title("Playback effects")
-			.item(skip_silence_item(ctx))
-			.item(crossfade_item(ctx))
-			.item(crossfade_seconds_item(ctx)),
-	)
-}
-
-fn crossfade_item(ctx: &Ctx) -> SettingItem {
-	let (read, write) = (ctx.state.clone(), ctx.state.clone());
-	SettingItem::new(
-		"Crossfade",
-		SettingField::switch(
-			move |cx| read.read(cx).settings.crossfade,
-			move |on, cx| update_state(&write, cx, |s| s.set_crossfade(on)),
-		),
-	)
-	.description(
-		"When a track ends, fades it out while the next one fades in. Skipping to another \
-		 track changes at once. Tracks at a different sample rate from the one playing \
-		 follow without a fade. Playback isn't bit-perfect during a fade.",
-	)
-}
-
-/// Shortest and longest crossfade the length field allows, in seconds.
-const CROSSFADE_SECONDS: NumberFieldOptions = NumberFieldOptions {
-	min: 1.0,
-	max: 12.0,
-	step: 1.0,
-};
-
-fn crossfade_seconds_item(ctx: &Ctx) -> SettingItem {
-	let (read, write) = (ctx.state.clone(), ctx.state.clone());
-	SettingItem::new(
-		"Crossfade length (s)",
-		SettingField::number_input(
-			CROSSFADE_SECONDS,
-			move |cx| f64::from(read.read(cx).settings.crossfade_seconds),
-			move |seconds, cx| {
-				let seconds = crossfade_seconds(seconds);
-				update_state(&write, cx, |s| s.set_crossfade_seconds(seconds))
-			},
-		),
-	)
-	.description("How long the two tracks overlap.")
-}
-
-/// A crossfade length from the number field: whole seconds within the field's range.
-fn crossfade_seconds(value: f64) -> u32 {
-	if !value.is_finite() {
-		return CROSSFADE_SECONDS.min as u32;
-	}
-	value
-		.round()
-		.clamp(CROSSFADE_SECONDS.min, CROSSFADE_SECONDS.max) as u32
-}
-
-fn skip_silence_item(ctx: &Ctx) -> SettingItem {
-	let (read, write) = (ctx.state.clone(), ctx.state.clone());
-	SettingItem::new(
-		"Skip silence",
-		SettingField::switch(
-			move |cx| read.read(cx).settings.skip_silence,
-			move |on, cx| update_state(&write, cx, |s| s.set_skip_silence(on)),
-		),
-	)
-	.description(
-		"Skips the quiet stretch at the start and end of each track, so there is no dead air \
-		 between songs. Quiet passages inside a track are kept.",
-	)
-}
-
 // ----- Playlist -----
 
 fn playlist_page(ctx: &Ctx) -> SettingPage {
@@ -971,15 +891,6 @@ mod tests {
 		assert_eq!(dialog_size(400.0, 300.0), (360.0, 280.0));
 		// Smaller than the minimum: never bigger than the window itself.
 		assert_eq!(dialog_size(300.0, 200.0), (300.0, 200.0));
-	}
-
-	#[test]
-	fn crossfade_lengths_are_whole_seconds_within_range() {
-		assert_eq!(crossfade_seconds(4.4), 4);
-		assert_eq!(crossfade_seconds(4.6), 5);
-		assert_eq!(crossfade_seconds(0.0), 1);
-		assert_eq!(crossfade_seconds(99.0), 12);
-		assert_eq!(crossfade_seconds(f64::NAN), 1);
 	}
 
 	#[test]

@@ -30,6 +30,7 @@ use gpui::{
 use crate::about_dialog;
 use crate::actions::*;
 use crate::bridge;
+use crate::effects_dialog;
 use crate::equalizer_dialog;
 use crate::format;
 use crate::keybinds_dialog;
@@ -1475,9 +1476,7 @@ impl Render for Workspace {
 				settings_dialog::open(this.state.clone(), workspace, None, window, cx)
 			}))
 			.on_action(cx.listener(|this, _: &OpenEffects, window, cx| {
-				let workspace = cx.entity().downgrade();
-				let page = Some(settings_dialog::EFFECTS_PAGE);
-				settings_dialog::open(this.state.clone(), workspace, page, window, cx)
+				effects_dialog::open(this.state.clone(), window, cx)
 			}))
 			.on_action(cx.listener(|this, _: &OpenReplayGain, window, cx| {
 				let workspace = cx.entity().downgrade();
