@@ -7,11 +7,18 @@
 //! first samples.
 //!
 //! Both work on samples after channel remapping and ReplayGain (each track keeps its own gain)
-//! and before resampling, so the outgoing and incoming tracks must share a sample rate.
+//! and before resampling, so the tail must be at the incoming track's sample rate. When the next
+//! track needs the output reopened at another sample rate or channel count, a [`HeldTail`]
+//! keeps the tail while that happens and then converts it to the new format.
 
 use std::collections::VecDeque;
 use std::f32::consts::FRAC_PI_2;
 use std::time::Duration;
+
+use crate::error::Result;
+use crate::format::remap_channels;
+use crate::output::{DECLICK_SECONDS, Ramp};
+use crate::resample::Resampler;
 
 /// Holding starts this long before the fade is due. The exact end of a track is only known once
 /// it has been decoded, and the duration in the file can be a little off, so the hold starts
@@ -178,6 +185,87 @@ impl Fade {
 	}
 }
 
+/// A track's tail, kept back while the output is reopened for a next track with another sample
+/// rate or channel count, so it can still be faded into that track afterwards.
+///
+/// The reopen leaves a short silence in the middle of the outgoing track's ending. So the
+/// audio isn't cut off mid-waveform (heard as a click), the old stream ends with a
+/// [`DECLICK_SECONDS`] fade-out and the held part starts with an equally short fade-in.
+pub(crate) struct HeldTail {
+	/// Interleaved samples, at `sample_rate` with `channels` channels.
+	samples: Vec<f32>,
+	channels: usize,
+	sample_rate: u32,
+}
+
+impl HeldTail {
+	/// Split `tail` (`channels` channels at `sample_rate`) for an output about to be reopened.
+	/// Returns the first [`DECLICK_SECONDS`], faded out, to play at the very end of the old
+	/// stream, and the rest to hold. The held part is `None` if the tail is too short to hold
+	/// anything.
+	pub(crate) fn split(
+		mut tail: Vec<f32>,
+		channels: usize,
+		sample_rate: u32,
+	) -> (Vec<f32>, Option<Self>) {
+		let channels = channels.max(1);
+		let frames = (tail.len() / channels).min(declick_frames(sample_rate));
+		let rest = tail.split_off(frames * channels);
+		declick(&mut tail, channels, false);
+		let held = (!rest.is_empty()).then_some(Self {
+			samples: rest,
+			channels,
+			sample_rate,
+		});
+		(tail, held)
+	}
+
+	/// The held tail, ready to mix into the next track: converted to `sample_rate` and
+	/// `channels`, and starting with a [`DECLICK_SECONDS`] fade-in, since the new stream picks
+	/// the waveform up part-way through.
+	pub(crate) fn convert(self, sample_rate: u32, channels: usize) -> Result<Vec<f32>> {
+		let channels = channels.max(1);
+		let mut samples = if self.sample_rate == sample_rate {
+			self.samples
+		} else {
+			// The whole tail is converted at once, so the resampler is flushed at its end.
+			let mut resampler = Resampler::new(self.sample_rate, sample_rate, self.channels)?;
+			let mut out = Vec::new();
+			resampler.process(&self.samples, &mut out)?;
+			resampler.flush(&mut out)?;
+			out
+		};
+		if self.channels != channels {
+			let mut remapped = Vec::new();
+			remap_channels(&samples, self.channels, channels, &mut remapped);
+			samples = remapped;
+		}
+		let frames = (samples.len() / channels).min(declick_frames(sample_rate));
+		declick(&mut samples[..frames * channels], channels, true);
+		Ok(samples)
+	}
+}
+
+/// Number of frames in [`DECLICK_SECONDS`] at `sample_rate`.
+fn declick_frames(sample_rate: u32) -> usize {
+	(f64::from(sample_rate) * DECLICK_SECONDS).round() as usize
+}
+
+/// Fade the whole of `samples` (interleaved, `channels` channels) in (`rising`) or out.
+fn declick(samples: &mut [f32], channels: usize, rising: bool) {
+	let ramp = Ramp {
+		start: 0,
+		total: samples.len() / channels,
+		rising,
+	};
+	for (i, frame) in samples.chunks_mut(channels).enumerate() {
+		let gain = ramp.gain(i);
+		for sample in frame {
+			*sample *= gain;
+		}
+	}
+}
+
 /// Gains `(fade_out, fade_in)` for frame `frame` of a `total`-frame fade. This is an
 /// "equal-power" curve (a quarter of a cosine and a sine): the combined loudness stays even
 /// through the fade, where straight lines would dip in the middle.
@@ -316,6 +404,78 @@ mod tests {
 		assert!(fade.is_done());
 		first.extend(second);
 		assert_eq!(first, whole);
+	}
+
+	/// `frames` frames of a 440 Hz sine with peak 0.5 at `rate`, the same on `channels` channels.
+	fn sine(rate: u32, frames: usize, channels: usize) -> Vec<f32> {
+		(0..frames)
+			.flat_map(|i| {
+				let t = i as f32 / rate as f32;
+				let s = 0.5 * (std::f32::consts::TAU * 440.0 * t).sin();
+				std::iter::repeat_n(s, channels)
+			})
+			.collect()
+	}
+
+	fn rms(samples: &[f32]) -> f32 {
+		(samples.iter().map(|s| s * s).sum::<f32>() / samples.len() as f32).sqrt()
+	}
+
+	#[test]
+	fn a_held_tail_ends_the_old_stream_with_a_short_fade_out() {
+		// 1 kHz mono: 10 ms is 10 frames.
+		let (head, held) = HeldTail::split(vec![1.0; 30], 1, 1_000);
+		assert_eq!(head.len(), 10);
+		assert!(head.windows(2).all(|w| w[0] > w[1]), "fades out: {head:?}");
+		assert!(head[0] > 0.9 && head[9] < 0.1);
+		let held = held.expect("20 frames held");
+		assert_eq!(held.samples, vec![1.0; 20], "the held part is untouched");
+	}
+
+	#[test]
+	fn a_tail_shorter_than_the_fade_is_not_held() {
+		let (head, held) = HeldTail::split(vec![1.0; 6], 1, 1_000);
+		assert_eq!(head.len(), 6);
+		assert!(held.is_none());
+	}
+
+	#[test]
+	fn a_held_tail_in_the_same_format_only_gets_a_short_fade_in() {
+		let (_, held) = HeldTail::split(vec![1.0; 60], 2, 1_000);
+		let out = held.expect("held").convert(1_000, 2).expect("converts");
+		assert_eq!(out.len(), 40, "20 stereo frames, as held");
+		let left: Vec<f32> = out.iter().step_by(2).copied().collect();
+		assert!(left[..10].windows(2).all(|w| w[0] < w[1]), "fades in");
+		assert!(left[0] < 0.1);
+		assert_eq!(left[10..], [1.0; 10], "the rest is untouched");
+		assert_eq!(out[0], out[1], "both channels get the same gain");
+	}
+
+	#[test]
+	fn a_held_tail_is_converted_to_the_new_sample_rate() {
+		let tail = sine(44_100, 44_100 + 441, 2);
+		let (_, held) = HeldTail::split(tail, 2, 44_100);
+		let out = held.expect("held").convert(96_000, 2).expect("converts");
+		let frames = out.len() / 2;
+		assert!(
+			frames.abs_diff(96_000) < 100,
+			"one second in, about one second out: {frames} frames"
+		);
+		// Same tone, same level: compare the middle of each, away from the fades.
+		let before = rms(&sine(44_100, 44_100, 2)[20_000..40_000]);
+		let after = rms(&out[40_000..80_000]);
+		assert!(
+			(after / before - 1.0).abs() < 0.02,
+			"level {before} became {after}"
+		);
+	}
+
+	#[test]
+	fn a_held_tail_is_remapped_to_the_new_channel_count() {
+		let (_, held) = HeldTail::split(vec![0.5; 30], 1, 1_000);
+		let out = held.expect("held").convert(1_000, 2).expect("converts");
+		assert_eq!(out.len(), 40, "mono became stereo");
+		assert_eq!(out[38..], [0.5, 0.5], "mono is played on both channels");
 	}
 
 	#[test]

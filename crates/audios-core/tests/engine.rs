@@ -443,11 +443,13 @@ fn crossfade_starts_the_next_track_early() {
 	assert!((2.5..3.7).contains(&secs), "next track after {secs:.2} s");
 }
 
-/// A track at a different sample rate needs the output reopened, so it doesn't crossfade: it
-/// starts once the current track has played to the end.
+/// A track at a different sample rate needs the output reopened, but it still crossfades: the
+/// outgoing tail is held while the device reopens, then converted to the new rate and mixed in.
+/// So a 5 s track with a 2 s crossfade hands over after about 3 s plus the time the reopen takes,
+/// well before the old track's end, and the new track starts out crossfading.
 #[test]
 #[ignore = "needs an audio output device"]
-fn crossfade_skips_a_sample_rate_change() {
+fn crossfade_reaches_across_a_sample_rate_change() {
 	if !have_files() {
 		return;
 	}
@@ -461,9 +463,22 @@ fn crossfade_skips_a_sample_rate_change() {
 	})
 	.unwrap();
 	assert_eq!(started(&p, 5.0).0, 0);
-	let (secs, index) = seconds_until_next_start(&p);
-	assert_eq!(index, 1);
-	assert!(secs > 4.5, "next track after {secs:.2} s");
+	let before = Instant::now();
+	match wait_for(&p, 8.0, |e| matches!(e, Event::TrackStarted { .. })) {
+		Event::TrackStarted {
+			index,
+			output,
+			path,
+			..
+		} => {
+			let secs = before.elapsed().as_secs_f64();
+			assert_eq!(index, 1);
+			assert_eq!(output.sample_rate, 96_000, "the output was reopened");
+			assert!(path.crossfade, "the new track starts crossfading");
+			assert!((2.5..4.0).contains(&secs), "next track after {secs:.2} s");
+		}
+		_ => unreachable!(),
+	}
 }
 
 /// While a crossfade is heard the signal path says so; once it is over the engine reports the

@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 use crossbeam_channel::{Receiver, RecvTimeoutError, Sender};
 
 use crate::background_music::BackgroundMusic;
-use crate::crossfade::{Fade, TailHold};
+use crate::crossfade::{Fade, HeldTail, TailHold};
 use crate::decode::{Decoder, TrackInfo};
 use crate::equalizer::{Equalizer, EqualizerSettings};
 use crate::error::{Error, Result};
@@ -74,9 +74,9 @@ pub enum Command {
 	SetSkipSilence(bool),
 	/// Crossfade length, or `None` for no crossfade. When a track ends by itself, its last
 	/// seconds are mixed into the start of the next one. Skipping (Next, Previous, seeking or
-	/// picking a track) changes track at once. The next track only crossfades if it has the same
-	/// sample rate and channel count as the open output; otherwise the output is reopened
-	/// between the two as usual.
+	/// picking a track) changes track at once. If the next track has another sample rate or
+	/// channel count, the output is reopened during the fade: the outgoing tail is held, then
+	/// converted to the new format and mixed in, with a short silence while the device reopens.
 	SetCrossfade(Option<Duration>),
 	/// Change the equalizer. Like ReplayGain, the change is heard once the half second or so
 	/// already buffered has played. While it is off or completely flat the samples are left
@@ -411,6 +411,9 @@ struct Engine {
 	preloads: Vec<Preload>,
 	/// The previous track's tail, being mixed into the start of the track now decoding.
 	fade: Option<Fade>,
+	/// The previous track's tail, kept while the output is reopened for a next track with
+	/// another sample rate or channel count, then faded into it (see [`Engine::place_held_tail`]).
+	held_tail: Option<HeldTail>,
 }
 
 impl Engine {
@@ -450,6 +453,7 @@ impl Engine {
 			measured_gains: Arc::default(),
 			preloads: Vec::new(),
 			fade: None,
+			held_tail: None,
 		}
 	}
 
@@ -843,6 +847,7 @@ impl Engine {
 	fn clear_tracks(&mut self) {
 		self.decoding = None;
 		self.waiting = None;
+		self.held_tail = None;
 		self.follow = None;
 		self.audible = None;
 	}
@@ -948,6 +953,7 @@ impl Engine {
 		self.flush();
 		self.decoding = None;
 		self.waiting = None;
+		self.held_tail = None;
 		let (dec, actual) =
 			match open_at(&mut self.preloads, &self.measured_gains, &path, Some(pos)) {
 				Ok(v) => v,
@@ -1051,6 +1057,38 @@ impl Engine {
 			sink.equalizer.process(&mut self.pending[start..]);
 			let ready = sink.background_music.process(&mut self.pending[start..]);
 			self.pending.truncate(start + ready);
+		}
+	}
+
+	/// Put a held tail (see [`HeldTail`]) to use once what follows it is known: crossfade it into
+	/// the track that has just started decoding, or play it on its own if nothing follows. Keeps
+	/// holding it while the next track still waits for the output to reopen.
+	fn place_held_tail(&mut self) {
+		if self.waiting.is_some() {
+			return;
+		}
+		let Some(held) = self.held_tail.take() else {
+			return;
+		};
+		// No output (it couldn't be reopened): there is nowhere to play the tail.
+		let Some(sink) = self.sink.as_ref() else {
+			return;
+		};
+		let rate = sink.source.sample_rate;
+		let channels = sink.output.format.channels as usize;
+		let tail = match held.convert(rate, channels) {
+			Ok(tail) => tail,
+			Err(e) => {
+				self.emit_error(None, e);
+				return;
+			}
+		};
+		if self.decoding.is_some() {
+			// The track that just started becomes audible where the fade begins.
+			self.mark_crossfade(tail.len() / channels);
+			self.fade = Some(Fade::new(tail, channels));
+		} else {
+			self.push_to_pipeline(&tail);
 		}
 	}
 
@@ -1267,6 +1305,7 @@ impl Engine {
 		let Some(current) = self.current_id() else {
 			// Nothing playing; a waiting decoder (if any) belongs to the old queue.
 			self.waiting = None;
+			self.held_tail = None;
 			return;
 		};
 		let len = self.queue.len();
@@ -1329,6 +1368,8 @@ impl Engine {
 				log::debug!("queue update: wrong track waiting, replacing it");
 				self.waiting = None;
 				self.open_next(next);
+				// A tail held for the old waiting track goes to the new one instead.
+				self.place_held_tail();
 			}
 			return;
 		}
@@ -1527,9 +1568,17 @@ impl Engine {
 				let channels = self.output_channels(d.dec.info());
 				self.mark_crossfade(tail.len() / channels);
 				self.fade = Some(Fade::new(tail, channels));
+			} else if self.waiting.is_some() {
+				// The next track needs the output reopened (another sample rate or channel
+				// count). Play a short fade-out so the old stream doesn't stop dead, and hold
+				// the rest to fade into the next track once the new stream is open.
+				let channels = self.output_channels(d.dec.info());
+				let rate = d.dec.info().spec.sample_rate;
+				let (head, held) = HeldTail::split(tail, channels, rate);
+				self.push_to_pipeline(&head);
+				self.held_tail = held;
 			} else {
-				// Nothing to fade into here (end of the queue, or the next track needs the
-				// output reopened): play the tail as it is.
+				// Nothing to fade into (end of the queue): play the tail as it is.
 				self.push_to_pipeline(&tail);
 			}
 		}
@@ -1604,6 +1653,7 @@ impl Engine {
 			self.audible = None;
 			if let Some((index, dec)) = self.waiting.take() {
 				self.start_track(Some(index), dec, Duration::ZERO);
+				self.place_held_tail();
 			} else {
 				self.stop();
 				self.emit(Event::QueueFinished);

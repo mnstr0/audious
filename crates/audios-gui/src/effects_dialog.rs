@@ -81,8 +81,9 @@ fn crossfade_item(state: &Entity<AppState>) -> SettingItem {
 	)
 	.description(
 		"When a track ends, fades it out while the next one fades in. Skipping to another \
-		 track changes at once. Tracks at a different sample rate from the one playing \
-		 follow without a fade. Playback isn't bit-perfect during a fade.",
+		 track changes at once. Before a track at a different sample rate there is a short \
+		 pause in the fade while the output switches over. Playback isn't bit-perfect during \
+		 a fade.",
 	)
 }
 

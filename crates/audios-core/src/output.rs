@@ -525,7 +525,7 @@ where
 
 /// Length of the short fades that keep pause, resume, seek and skip from clicking, in seconds.
 /// Far too short to hear as a fade, but long enough that the waveform no longer jumps.
-const DECLICK_SECONDS: f64 = 0.01;
+pub(crate) const DECLICK_SECONDS: f64 = 0.01;
 
 /// What an output remembers from one device buffer to the next: the last flush it handled, and
 /// the short fades that stop the sound from clicking when it is cut off or starts mid-track.
@@ -567,19 +567,19 @@ impl PeriodState {
 
 /// Part of a fade: gives the gain for each frame of it.
 #[derive(Debug, Clone, Copy)]
-struct Ramp {
+pub(crate) struct Ramp {
 	/// Frames of the fade already done before this part.
-	start: usize,
+	pub(crate) start: usize,
 	/// Length of the whole fade, in frames.
-	total: usize,
+	pub(crate) total: usize,
 	/// True for a fade-in (0 up to 1), false for a fade-out (1 down to 0).
-	rising: bool,
+	pub(crate) rising: bool,
 }
 
 impl Ramp {
 	/// Gain for frame `frame` of this part. The curve is half a cosine wave, so it starts and
 	/// ends gently rather than with a corner (a corner can itself be heard as a faint click).
-	fn gain(&self, frame: usize) -> f32 {
+	pub(crate) fn gain(&self, frame: usize) -> f32 {
 		let t = ((self.start + frame) as f32 + 0.5) / self.total.max(1) as f32;
 		let rise = 0.5 - 0.5 * (std::f32::consts::PI * t.min(1.0)).cos();
 		if self.rising { rise } else { 1.0 - rise }
