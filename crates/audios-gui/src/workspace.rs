@@ -887,6 +887,9 @@ impl Workspace {
 				// Listened for here so the event carries this band's position (see
 				// `resize_visualizer`).
 				.on_drag_move(cx.listener(Self::resize_visualizer))
+				// Clicking here must not move keyboard focus off the playlist or library (which
+				// would hide their accent line and replay its flash when focus returns).
+				.on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
 				.child(
 					AnyView::from(self.visualizer.clone())
 						.cached(StyleRefinement::default().size_full()),
@@ -934,6 +937,8 @@ impl Workspace {
 						.w(px(right_width))
 						.border_l_1()
 						.border_color(theme.sidebar_border)
+						// Same as the strip: a click here keeps focus where it was.
+						.on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
 						.child(cached_now_playing(&self.now_playing)),
 				)
 			})
@@ -967,6 +972,9 @@ impl Workspace {
 			// Listened for here so the event carries this strip's position (see
 			// `resize_strip`).
 			.on_drag_move(cx.listener(Self::resize_strip))
+			// Clicking here must not move keyboard focus off the playlist or library (which
+			// would hide their accent line and replay its flash when focus returns).
+			.on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
 			.child(cached_now_playing(&self.now_playing))
 			.child(height_resize_handle(
 				"resize-now-playing-strip",
