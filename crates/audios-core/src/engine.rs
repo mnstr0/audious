@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 
 use crossbeam_channel::{Receiver, RecvTimeoutError, Sender};
 
+use crate::background_music::BackgroundMusic;
 use crate::crossfade::{Fade, TailHold};
 use crate::decode::{Decoder, TrackInfo};
 use crate::equalizer::{Equalizer, EqualizerSettings};
@@ -81,6 +82,10 @@ pub enum Command {
 	/// already buffered has played. While it is off or completely flat the samples are left
 	/// untouched, so bit-perfect output is kept.
 	SetEqualizer(EqualizerSettings),
+	/// Turn background music on or off: the volume is kept even, within each track and from
+	/// one track to the next. Heard once the half second or so already buffered has played.
+	/// Switching it off hands over the audio it was holding back, so nothing is skipped.
+	SetBackgroundMusic(bool),
 }
 
 /// Repeat behavior (see [`Command::SetRepeat`]).
@@ -116,7 +121,7 @@ pub enum Event {
 		path: SignalPath,
 	},
 	/// The signal path of the playing track changed (volume moved to or away from 100%, or
-	/// ReplayGain or the equalizer was turned on or off).
+	/// ReplayGain, the equalizer or background music was turned on or off).
 	PathChanged(SignalPath),
 	Position {
 		position: Duration,
@@ -160,6 +165,8 @@ pub struct PlayerConfig {
 	pub crossfade: Option<Duration>,
 	/// Equalizer settings to start with (see [`Command::SetEqualizer`]).
 	pub equalizer: EqualizerSettings,
+	/// Whether background music starts on (see [`Command::SetBackgroundMusic`]).
+	pub background_music: bool,
 }
 
 impl Default for PlayerConfig {
@@ -174,6 +181,7 @@ impl Default for PlayerConfig {
 			skip_silence: false,
 			crossfade: None,
 			equalizer: EqualizerSettings::default(),
+			background_music: false,
 		}
 	}
 }
@@ -302,14 +310,22 @@ impl Drop for Player {
 }
 
 /// An open output stream plus everything needed to feed it.
+///
+/// When replacing an open sink with a new one, pass the background music memory on (see
+/// [`Engine::ensure_sink`]): take [`BackgroundMusic::memory`] from the old sink and give it to
+/// the new one with [`BackgroundMusic::carry_on_from`]. Otherwise the levelling quietly starts
+/// over, and the volume surges for a moment at the change.
 struct Sink {
 	output: Output,
 	producer: rtrb::Producer<f32>,
 	/// The source spec this sink was opened for.
 	source: StreamSpec,
 	resampler: Option<Resampler>,
-	/// Runs on the output stream, after the resampler (see [`Engine::equalize_from`]).
+	/// Runs on the output stream, after the resampler (see [`Engine::apply_output_effects`]).
 	equalizer: Equalizer,
+	/// Runs on the output stream, after the equalizer. Holds back a little audio while it
+	/// measures ahead (see [`Engine::background_music_backlog`]).
+	background_music: BackgroundMusic,
 }
 
 /// A track instance being decoded. `id` distinguishes instances even when the same file is
@@ -629,6 +645,15 @@ impl Engine {
 				}
 				self.emit_if_path_changed(before);
 			}
+			Command::SetBackgroundMusic(on) => {
+				let before = self.audible_path();
+				self.config.background_music = on;
+				if let Some(sink) = self.sink.as_mut() {
+					// Turning it off hands back the audio it held, queued after what is pending.
+					sink.background_music.set_enabled(on, &mut self.pending);
+				}
+				self.emit_if_path_changed(before);
+			}
 			Command::SetRepeat(mode) => {
 				if mode == self.repeat {
 					return;
@@ -737,6 +762,7 @@ impl Engine {
 		);
 		path.replay_gain = self.replay_gain_factor(info) != 1.0;
 		path.equalizer = self.config.equalizer.alters_audio();
+		path.background_music = sink.background_music.is_enabled();
 		Some(path)
 	}
 
@@ -782,6 +808,7 @@ impl Engine {
 			r.reset();
 		}
 		sink.equalizer.reset();
+		sink.background_music.reset();
 		let req = self.shared.flush_requested.fetch_add(1, Ordering::AcqRel) + 1;
 		let started = Instant::now();
 		let deadline = started + FLUSH_TIMEOUT;
@@ -845,7 +872,10 @@ impl Engine {
 		self.boundaries.push_back(Boundary {
 			id,
 			// Audio of the previous track still inside the resampler plays first.
-			frame: self.frames_pushed + self.pending_frames() + self.resampler_backlog(),
+			frame: self.frames_pushed
+				+ self.pending_frames()
+				+ self.resampler_backlog()
+				+ self.background_music_backlog(),
 			index,
 			info: dec.info().clone(),
 			base_pos,
@@ -872,9 +902,14 @@ impl Engine {
 		{
 			return true;
 		}
+		// The new stream's background music carries on from what the old one measured.
+		let loudness = self.sink.as_ref().and_then(|s| s.background_music.memory());
 		self.sink = None;
 		match self.open_sink(spec) {
-			Ok(sink) => {
+			Ok(mut sink) => {
+				if let Some(memory) = loudness {
+					sink.background_music.carry_on_from(memory);
+				}
 				self.sink = Some(sink);
 				true
 			}
@@ -984,18 +1019,21 @@ impl Engine {
 				Ok(())
 			}
 		};
-		self.equalize_from(start);
+		self.apply_output_effects(start);
 		if let Err(e) = res {
 			self.emit_error(None, e);
 		}
 	}
 
-	/// Run the equalizer on the samples added to `pending` from index `start` on. Called
-	/// wherever audio enters `pending`, so every sample is equalized exactly once, at the
-	/// output's sample rate.
-	fn equalize_from(&mut self, start: usize) {
+	/// Run the output effects (the equalizer, then background music) on the samples added to
+	/// `pending` from index `start` on. Called wherever audio enters `pending`, so every sample
+	/// goes through them exactly once, at the output's sample rate. Background music may hold
+	/// some of the new samples back, so `pending` can end up shorter.
+	fn apply_output_effects(&mut self, start: usize) {
 		if let Some(sink) = self.sink.as_mut() {
 			sink.equalizer.process(&mut self.pending[start..]);
+			let ready = sink.background_music.process(&mut self.pending[start..]);
+			self.pending.truncate(start + ready);
 		}
 	}
 
@@ -1109,12 +1147,18 @@ impl Engine {
 			format.sample_rate,
 			format.channels as usize,
 		);
+		let background_music = BackgroundMusic::new(
+			self.config.background_music,
+			format.sample_rate,
+			format.channels as usize,
+		);
 		Ok(Sink {
 			output,
 			producer,
 			source: spec,
 			resampler,
 			equalizer,
+			background_music,
 		})
 	}
 
@@ -1339,6 +1383,13 @@ impl Engine {
 			.map_or(0, |r| r.pending_output_frames())
 	}
 
+	/// Output frames background music is holding back while it measures ahead.
+	fn background_music_backlog(&self) -> u64 {
+		self.sink
+			.as_ref()
+			.map_or(0, |s| s.background_music.held_frames())
+	}
+
 	fn pending_frames(&self) -> u64 {
 		let ch = self
 			.sink
@@ -1415,7 +1466,7 @@ impl Engine {
 						}
 					};
 					// `pending` was empty before this chunk, so all of it is new.
-					sink.equalizer.process(&mut self.pending);
+					self.apply_output_effects(0);
 					self.skip_start(id, skipped, rate);
 					if let Err(e) = res {
 						self.emit_error(None, e);
@@ -1473,10 +1524,15 @@ impl Engine {
 			let start = self.pending.len();
 			let res = r.flush(&mut self.pending);
 			r.reset();
-			self.equalize_from(start);
+			self.apply_output_effects(start);
 			if let Err(e) = res {
 				self.emit_error(None, e);
 			}
+		}
+		// Background music holds back its last few milliseconds the same way; hand them over
+		// after everything else (including what the resampler just flushed through it).
+		if !continued && let Some(sink) = self.sink.as_mut() {
+			sink.background_music.drain(&mut self.pending);
 		}
 	}
 

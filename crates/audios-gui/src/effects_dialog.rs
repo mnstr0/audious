@@ -1,5 +1,5 @@
-//! The Effects popup (Output → Effects…): playback effects such as skipping silence and
-//! crossfade. It is its own popup, separate from Settings.
+//! The Effects popup (Output → Effects…): playback effects such as skipping silence,
+//! crossfade and background music. It is its own popup, separate from Settings.
 //!
 //! Changes apply straight away and are saved with the rest of the settings on exit.
 
@@ -14,7 +14,7 @@ use crate::ui::setting::{
 /// Width of the popup, in pixels.
 const DIALOG_WIDTH: f32 = 560.0;
 /// Height of the popup's content, in pixels.
-const CONTENT_HEIGHT: f32 = 300.0;
+const CONTENT_HEIGHT: f32 = 400.0;
 
 /// Shortest and longest crossfade the length field allows, in seconds.
 const CROSSFADE_SECONDS: NumberFieldOptions = NumberFieldOptions {
@@ -40,7 +40,8 @@ fn body(state: &Entity<AppState>) -> impl IntoElement + use<> {
 			SettingGroup::new()
 				.item(skip_silence_item(state))
 				.item(crossfade_item(state))
-				.item(crossfade_seconds_item(state)),
+				.item(crossfade_seconds_item(state))
+				.item(background_music_item(state)),
 		),
 	)
 }
@@ -98,6 +99,22 @@ fn crossfade_seconds_item(state: &Entity<AppState>) -> SettingItem {
 		),
 	)
 	.description("How long the two tracks overlap.")
+}
+
+fn background_music_item(state: &Entity<AppState>) -> SettingItem {
+	let (read, write) = (state.clone(), state.clone());
+	SettingItem::new(
+		"Background music",
+		SettingField::switch(
+			move |cx| read.read(cx).settings.background_music,
+			move |on, cx| update_state(&write, cx, |s| s.set_background_music(on)),
+		),
+	)
+	.description(
+		"Keeps the volume even, within each track and from one track to the next: quiet \
+		 passages are turned up and loud ones down. Good for music in the background. \
+		 Playback isn't bit-perfect while it is on.",
+	)
 }
 
 /// A crossfade length from the number field: whole seconds within the field's range.

@@ -2,6 +2,7 @@
 
 #[cfg(target_os = "linux")]
 pub mod alsa_out;
+mod background_music;
 pub mod codecs;
 mod crossfade;
 pub mod decode;

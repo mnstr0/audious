@@ -633,6 +633,12 @@ impl AppState {
 		self.send(Command::SetCrossfade(engine_crossfade(&self.settings)));
 	}
 
+	/// Turn background music on or off and tell the engine.
+	pub fn set_background_music(&mut self, on: bool) {
+		self.settings.background_music = on;
+		self.send(Command::SetBackgroundMusic(on));
+	}
+
 	/// Turn the equalizer on or off and tell the engine.
 	pub fn set_equalizer(&mut self, on: bool) {
 		self.settings.equalizer = on;

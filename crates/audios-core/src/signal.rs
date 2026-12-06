@@ -31,6 +31,9 @@ pub struct SignalPath {
 	/// The equalizer is changing the sound, so every sample is filtered. `new` sets it to
 	/// `false`; the engine fills it in, since only it knows the equalizer settings.
 	pub equalizer: bool,
+	/// Background music is evening out the volume, so every sample is multiplied. `new` sets it
+	/// to `false`; the engine fills it in.
+	pub background_music: bool,
 	/// The previous track is being mixed in during a crossfade. `new` sets it to `false`; the
 	/// engine sets it for as long as the fade is heard.
 	pub crossfade: bool,
@@ -69,6 +72,7 @@ impl SignalPath {
 			volume_scaled: volume != 1.0,
 			replay_gain: false,
 			equalizer: false,
+			background_music: false,
 			crossfade: false,
 			exclusive,
 			device: output.check,
@@ -85,6 +89,7 @@ impl SignalPath {
 			&& !self.volume_scaled
 			&& !self.replay_gain
 			&& !self.equalizer
+			&& !self.background_music
 			&& !self.crossfade
 			&& self.device != DeviceCheck::Mismatch
 	}
@@ -115,6 +120,8 @@ impl fmt::Display for SignalPath {
 			f.write_str("channels dropped")
 		} else if self.equalizer {
 			f.write_str("equalizer")
+		} else if self.background_music {
+			f.write_str("background music")
 		} else if self.volume_scaled {
 			f.write_str("volume scaled")
 		} else if self.replay_gain {
@@ -281,6 +288,21 @@ mod tests {
 		assert!(!path.is_bit_perfect());
 		// Changing the sound matters more than a volume change, so it is named first.
 		assert_eq!(path.to_string(), "equalizer");
+	}
+
+	#[test]
+	fn background_music_is_not_bit_perfect() {
+		let out = output(44_100, 2, SampleFormat::I32);
+		let mut path = SignalPath::new(&source(44_100, 2, Some(16)), true, &out, 0.5, true);
+		assert!(
+			!path.background_music,
+			"off unless the engine says otherwise"
+		);
+		path.background_music = true;
+		assert!(!path.is_unaltered());
+		assert!(!path.is_bit_perfect());
+		// It reshapes the volume over time, which matters more than a fixed volume change.
+		assert_eq!(path.to_string(), "background music");
 	}
 
 	#[test]

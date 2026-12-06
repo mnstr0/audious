@@ -46,6 +46,8 @@ pub struct Settings {
 	/// array so a file with the wrong number of values still loads: missing bands are 0 dB and
 	/// extra ones are ignored.
 	pub equalizer_gains_db: Vec<f32>,
+	/// Keep the volume even within and between tracks (the background music effect).
+	pub background_music: bool,
 	pub left_dock: Dock,
 	pub right_dock: Dock,
 	/// Whether the visualizer band under the toolbar is shown.
@@ -178,6 +180,7 @@ impl Default for Settings {
 			equalizer: false,
 			equalizer_preamp_db: 0.0,
 			equalizer_gains_db: Vec::new(),
+			background_music: false,
 			left_dock: Dock {
 				visible: true,
 				width: 260.0,
@@ -282,6 +285,7 @@ mod tests {
 			equalizer: true,
 			equalizer_preamp_db: -3.0,
 			equalizer_gains_db: vec![6.0, 5.0, 4.0, 2.0, 0.0, 0.0, 0.0, 0.0, 0.0, -1.5],
+			background_music: true,
 			visualizer_preset: VisualizerPreset::AlbumArt,
 			resume: Some(Resume {
 				playlist: 1,
@@ -326,6 +330,10 @@ mod tests {
 		assert!(!s.equalizer, "equalizer is off until turned on");
 		assert_eq!(s.equalizer_preamp_db, 0.0, "no equalizer preamp by default");
 		assert!(s.equalizer_gains_db.is_empty(), "flat equalizer by default");
+		assert!(
+			!s.background_music,
+			"background music is off until turned on"
+		);
 		assert_eq!(
 			s.now_playing_strip_height, None,
 			"never resized: default height"

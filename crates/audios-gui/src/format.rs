@@ -386,6 +386,7 @@ mod tests {
 			volume_scaled: false,
 			replay_gain: false,
 			equalizer: false,
+			background_music: false,
 			crossfade: false,
 			exclusive,
 			device: if exclusive {
