@@ -69,8 +69,9 @@ pub(crate) fn current_layout(window: &Window) -> LayoutClass {
 	LayoutClass::from_size(f32::from(size.width), f32::from(size.height))
 }
 
-/// How long the elapsed time takes to fade between colours on play and pause.
-const ELAPSED_FADE: Duration = Duration::from_millis(400);
+/// How long the elapsed time (and the now-playing title) takes to fade between colours on play
+/// and pause.
+pub(crate) const ELAPSED_FADE: Duration = Duration::from_millis(400);
 
 /// The toolbar's elapsed time. It fades to the visualiser's colour (`theme.primary`) when
 /// playback starts and back to the normal text colour when it pauses or stops.
@@ -430,15 +431,14 @@ impl Workspace {
 		} else {
 			IconName::Play
 		};
-		let now_text: SharedString = match s.now_labels() {
-			Some(labels) => {
-				let title = labels.title.unwrap_or_default();
-				match labels.artist {
-					Some(a) => format!("{title} — {a}").into(),
-					None => title.into(),
-				}
-			}
-			None => "audios".into(),
+		// The title is drawn on its own so only it gets the playback colour; the artist, with
+		// its " — " separator, follows after it in the normal text colour.
+		let (now_title, now_artist): (SharedString, Option<SharedString>) = match s.now_labels() {
+			Some(labels) => (
+				labels.title.unwrap_or_default().into(),
+				labels.artist.map(|a| format!(" — {a}").into()),
+			),
+			None => ("audios".into(), None),
 		};
 		// Elapsed and total time for the playing track. Elapsed follows the seek slider while
 		// it is dragged.
@@ -448,6 +448,13 @@ impl Workspace {
 			(elapsed, total)
 		});
 		let playing = s.transport == Transport::Playing;
+		// The title follows the elapsed time's colours (see `elapsed_time`); with nothing loaded
+		// it stays muted.
+		let (title_from, title_to) = match (s.now.is_some(), playing) {
+			(false, _) => (theme.muted_foreground, theme.muted_foreground),
+			(true, true) => (theme.foreground, theme.primary),
+			(true, false) => (theme.primary, theme.foreground),
+		};
 		let volume = s.settings.volume;
 		let volume_icon = if volume == 0.0 {
 			IconName::VolumeX
@@ -504,12 +511,27 @@ impl Workspace {
 							// It still shrinks (and truncates with "…") when space runs out.
 							.flex_shrink()
 							.min_w_0()
-							.truncate()
+							.flex()
+							.overflow_hidden()
 							.text_sm()
 							.cursor_pointer()
 							.when(s.now.is_some(), |d| d.font_weight(FontWeight::MEDIUM))
-							.when(s.now.is_none(), |d| d.text_color(theme.muted_foreground))
-							.child(now_text)
+							.child(div().min_w_0().truncate().child(now_title).with_animation(
+								("now-title-fade", usize::from(playing)),
+								Animation::new(ELAPSED_FADE).with_easing(ease_in_out),
+								move |d, progress| {
+									d.text_color(mix(title_from, title_to, progress))
+								},
+							))
+							.when_some(now_artist, |d, artist| {
+								d.child(
+									div()
+										.min_w_0()
+										.truncate()
+										.text_color(theme.foreground)
+										.child(artist),
+								)
+							})
 							.on_click(cx.listener(|this, _, _, cx| {
 								this.playlist.update(cx, |p, cx| p.scroll_to_playing(cx));
 							})),
