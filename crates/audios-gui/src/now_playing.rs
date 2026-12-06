@@ -392,6 +392,7 @@ impl Render for NowPlayingPanel {
 		let tooltip_now = now.clone();
 		let tooltip_exclusive = s.exclusive.clone();
 		let tooltip_volume = s.settings.volume;
+		let tooltip_roots = s.settings.music_roots.clone();
 		let path_row = h_flex()
 			.gap_2()
 			.text_xs()
@@ -415,6 +416,7 @@ impl Render for NowPlayingPanel {
 							&tooltip_now,
 							tooltip_exclusive.as_ref(),
 							tooltip_volume,
+							&tooltip_roots,
 						);
 						audio_tooltip(rows).build(window, cx)
 					}),

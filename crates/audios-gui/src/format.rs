@@ -1,5 +1,6 @@
 //! Text formatting shared by views.
 
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use audios_core::{ExclusiveInfo, MeasuredParts, ReplayGainTags, StreamSpec};
@@ -155,6 +156,7 @@ pub fn audio_details(
 	now: &NowPlaying,
 	exclusive: Option<&ExclusiveInfo>,
 	volume: f32,
+	music_roots: &[PathBuf],
 ) -> Vec<(&'static str, String)> {
 	let info = &now.info;
 	let out = &now.output;
@@ -233,8 +235,27 @@ pub fn audio_details(
 			format!("{percent}% (scales samples, not bit-perfect)")
 		},
 	));
-	rows.push(("File", info.path.display().to_string()));
+	rows.push(("File", library_path(&info.path, music_roots)));
 	rows
+}
+
+/// `path` shown from its library folder's name down, e.g. `Music/Artist/Album/01.flac`, so
+/// the library is clear when several are added. With several matching folders the deepest one
+/// wins. A file in none of the folders is shown in full.
+fn library_path(path: &Path, music_roots: &[PathBuf]) -> String {
+	let best = music_roots
+		.iter()
+		.filter(|root| path.starts_with(root))
+		.max_by_key(|root| root.components().count());
+	match best {
+		Some(root) => {
+			// A root such as `/` has no name; then only the relative part is left to show.
+			let name = root.file_name().map(Path::new).unwrap_or(Path::new(""));
+			let relative = path.strip_prefix(root).unwrap_or(path);
+			name.join(relative).display().to_string()
+		}
+		None => path.display().to_string(),
+	}
 }
 
 /// The file's ReplayGain values: a "Track gain" and an "Album gain" row when it has them, or
@@ -422,7 +443,12 @@ mod tests {
 		let card = ExclusiveInfo {
 			card: "USB DAC".into(),
 		};
-		let rows = audio_details(&flac_now(clean_path(true), Some(882)), Some(&card), 1.0);
+		let rows = audio_details(
+			&flac_now(clean_path(true), Some(882)),
+			Some(&card),
+			1.0,
+			&[],
+		);
 		assert_eq!(row(&rows, "Status"), Some("bit-perfect"));
 		assert_eq!(
 			row(&rows, "Codec"),
@@ -444,13 +470,34 @@ mod tests {
 	}
 
 	#[test]
+	fn library_path_starts_at_its_library_folder_name() {
+		let roots = [PathBuf::from("/other"), PathBuf::from("/music")];
+		let path = Path::new("/music/Artist/Album/01.flac");
+		assert_eq!(library_path(path, &roots), "music/Artist/Album/01.flac");
+	}
+
+	#[test]
+	fn library_path_keeps_full_path_outside_the_library() {
+		let roots = [PathBuf::from("/music")];
+		let path = Path::new("/elsewhere/a.flac");
+		assert_eq!(library_path(path, &roots), "/elsewhere/a.flac");
+	}
+
+	#[test]
+	fn library_path_prefers_the_deepest_folder() {
+		let roots = [PathBuf::from("/music"), PathBuf::from("/music/Jazz")];
+		let path = Path::new("/music/Jazz/a.flac");
+		assert_eq!(library_path(path, &roots), "Jazz/a.flac");
+	}
+
+	#[test]
 	fn audio_details_shared_resampled_quiet() {
 		let path = SignalPath {
 			resampling: Some((44_100, 48_000)),
 			volume_scaled: true,
 			..clean_path(false)
 		};
-		let rows = audio_details(&flac_now(path, None), None, 0.5);
+		let rows = audio_details(&flac_now(path, None), None, 0.5, &[]);
 		assert_eq!(row(&rows, "Status"), Some("resampling 44.1 kHz → 48 kHz"));
 		assert_eq!(row(&rows, "Resampling"), Some("44.1 kHz → 48 kHz"));
 		assert_eq!(row(&rows, "Device"), Some("shared (PipeWire)"));
@@ -473,7 +520,7 @@ mod tests {
 			volume_scaled: true,
 			..clean_path(true)
 		};
-		let rows = audio_details(&flac_now(path, None), Some(&card), 0.5);
+		let rows = audio_details(&flac_now(path, None), Some(&card), 0.5, &[]);
 		assert_eq!(row(&rows, "Status"), Some("volume scaled"));
 		assert_eq!(
 			row(&rows, "Volume"),
@@ -490,7 +537,7 @@ mod tests {
 			album_gain: Some(1.2),
 			album_peak: Some(1.0),
 		};
-		let rows = audio_details(&now, None, 1.0);
+		let rows = audio_details(&now, None, 1.0, &[]);
 		assert_eq!(row(&rows, "Track gain"), Some("-6.54 dB · peak 0.988547"));
 		assert_eq!(row(&rows, "Album gain"), Some("+1.20 dB · peak 1.000000"));
 		assert_eq!(row(&rows, "ReplayGain"), None, "only for untagged files");
@@ -498,7 +545,7 @@ mod tests {
 
 	#[test]
 	fn audio_details_untagged_file_says_so() {
-		let rows = audio_details(&flac_now(clean_path(false), None), None, 1.0);
+		let rows = audio_details(&flac_now(clean_path(false), None), None, 1.0, &[]);
 		assert_eq!(row(&rows, "ReplayGain"), Some("not tagged or measured"));
 		assert_eq!(row(&rows, "Track gain"), None);
 		assert_eq!(row(&rows, "Album gain"), None);
@@ -508,7 +555,7 @@ mod tests {
 	fn audio_details_track_gain_only() {
 		let mut now = flac_now(clean_path(false), None);
 		now.info.replay_gain.track_gain = Some(-3.0);
-		let rows = audio_details(&now, None, 1.0);
+		let rows = audio_details(&now, None, 1.0, &[]);
 		assert_eq!(row(&rows, "Track gain"), Some("-3.00 dB"));
 		assert_eq!(row(&rows, "Album gain"), None);
 	}
@@ -526,7 +573,7 @@ mod tests {
 			track: true,
 			album: true,
 		};
-		let rows = audio_details(&now, None, 1.0);
+		let rows = audio_details(&now, None, 1.0, &[]);
 		assert_eq!(
 			row(&rows, "Track gain"),
 			Some("-8.60 dB · peak 0.991203 (measured)")
@@ -552,7 +599,7 @@ mod tests {
 			track: false,
 			album: true,
 		};
-		let rows = audio_details(&now, None, 1.0);
+		let rows = audio_details(&now, None, 1.0, &[]);
 		assert_eq!(row(&rows, "Track gain"), Some("-3.00 dB"), "from the tags");
 		assert_eq!(row(&rows, "Album gain"), Some("-4.00 dB (measured)"));
 	}
@@ -567,7 +614,7 @@ mod tests {
 			device: DeviceCheck::Mismatch,
 			..clean_path(true)
 		};
-		let rows = audio_details(&flac_now(path, None), Some(&card), 1.0);
+		let rows = audio_details(&flac_now(path, None), Some(&card), 1.0, &[]);
 		assert_eq!(row(&rows, "Status"), Some("device mismatch"));
 		assert_eq!(
 			row(&rows, "Device check"),

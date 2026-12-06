@@ -685,7 +685,12 @@ impl Workspace {
 			}
 			let ok = n.path.is_unaltered();
 			// Inputs for the hover tooltip; its rows are only built when it opens.
-			let details = (n.clone(), s.exclusive.clone(), s.settings.volume);
+			let details = (
+				n.clone(),
+				s.exclusive.clone(),
+				s.settings.volume,
+				s.settings.music_roots.clone(),
+			);
 			(t, if ok { theme.success } else { theme.warning }, details)
 		});
 		let playlist_info = s.session.playlists.get(s.session.active).map(|p| {
@@ -744,8 +749,9 @@ impl Workspace {
 						.child(text)
 						// Hover for every audio detail (codec, rates, device, buffer, ...).
 						.tooltip(move |window, cx| {
-							let (now, exclusive, volume) = &details;
-							let rows = format::audio_details(now, exclusive.as_ref(), *volume);
+							let (now, exclusive, volume, roots) = &details;
+							let rows =
+								format::audio_details(now, exclusive.as_ref(), *volume, roots);
 							audio_tooltip(rows).build(window, cx)
 						}),
 				)
