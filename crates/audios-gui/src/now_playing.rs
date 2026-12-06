@@ -436,6 +436,9 @@ impl Render for NowPlayingPanel {
 				d.child(label_value("Bitrate", format::bitrate(kbps), true, cx))
 			})
 			.when_some(genre, |d, g| d.child(label_value("Genre", g, false, cx)))
+			.when_some(info.duration, |d, length| {
+				d.child(label_value("Length", format::time(length), true, cx))
+			})
 			.when_some(size, |d, bytes| {
 				d.child(label_value("Size", format::file_size(bytes), true, cx))
 			});
