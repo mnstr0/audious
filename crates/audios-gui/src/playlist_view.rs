@@ -680,10 +680,9 @@ impl PlaylistView {
 			self.hovered_tab = None;
 			self.hover_switch = None;
 		}
-		// Redraw so the drop line moves between the list and the tab.
-		if self.press.as_ref().is_some_and(|p| p.dragging) {
-			cx.notify();
-		}
+		// Redraw so the close button follows the mouse (and, while dragging, so the drop line
+		// moves between the list and the tab).
+		cx.notify();
 	}
 
 	/// The hover timer ran out: show playlist `index` if tracks are still being dragged over it.
@@ -984,7 +983,12 @@ impl PlaylistView {
 				};
 				// The button has its own padding, so pull it 4 px towards the tab's right edge to
 				// sit as far from that edge as the marker does from the left.
-				let close = div().mr(px(-4.)).child(close);
+				// Only the hovered tab shows its close button. `invisible` hides it but keeps its
+				// space, so the label doesn't shift, and a hidden button can't be clicked.
+				let close = div()
+					.mr(px(-4.))
+					.when(self.hovered_tab != Some(i), |d| d.invisible())
+					.child(close);
 				let tab = Tab::new().prefix(marker);
 				match self.renaming.as_ref().filter(|r| r.playlist == i) {
 					// No close button while renaming: it sits beside the field's own clear
