@@ -12,17 +12,19 @@ use crate::ui::{
 	edge_scroll_speed, focus_line, h_flex, mix, scrolled_by, v_flex,
 };
 use gpui::{
-	App, AppContext, ClickEvent, Context, DispatchPhase, Entity, FocusHandle, Focusable,
-	FontWeight, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent,
-	MouseUpEvent, ParentElement, Render, ScrollStrategy, SharedString, StatefulInteractiveElement,
-	Styled, Subscription, Task, UniformListScrollHandle, Window, anchored, canvas, deferred, div,
-	point, prelude::FluentBuilder, px, relative, uniform_list,
+	Animation, AnimationExt, App, AppContext, ClickEvent, Context, DispatchPhase, Entity,
+	FocusHandle, Focusable, FontWeight, Hsla, InteractiveElement, IntoElement, MouseButton,
+	MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Render, ScrollStrategy,
+	SharedString, StatefulInteractiveElement, Styled, Subscription, Task, UniformListScrollHandle,
+	Window, anchored, canvas, deferred, div, ease_in_out, point, prelude::FluentBuilder, px,
+	relative, uniform_list,
 };
 
 use crate::actions::*;
 use crate::format;
 use crate::script_fonts::{ScriptFonts, text_cell};
 use crate::state::{AppState, Transport, index_after_move};
+use crate::workspace::ELAPSED_FADE;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Column {
@@ -268,6 +270,35 @@ fn number_cell(width: f32, text: SharedString, theme: &Theme) -> gpui::Div {
 		.font_family(theme.mono_font_family.clone())
 		.text_color(theme.muted_foreground)
 		.child(text)
+}
+
+/// Fades `element`'s text colour to `lit` while `playing` and to `dim` when not, with the same
+/// fade as the toolbar's elapsed time.
+///
+/// GPUI keeps an animation's progress per element id. The id includes `playing`, so each
+/// play/pause switch gives a new id and the fade starts over from the other colour. `name` must
+/// differ between the cells of one row.
+fn glow<E>(element: E, name: &'static str, playing: bool, lit: Hsla, dim: Hsla) -> impl IntoElement
+where
+	E: Styled + IntoElement + 'static,
+{
+	let (from, to) = if playing { (dim, lit) } else { (lit, dim) };
+	element.with_animation(
+		(name, usize::from(playing)),
+		Animation::new(ELAPSED_FADE).with_easing(ease_in_out),
+		move |d, progress| d.text_color(mix(from, to, progress)),
+	)
+}
+
+/// Fades `element`'s text from `dim` up to `lit` once, when it first appears. Used on the playing
+/// row's text, which is only drawn as "playing" after a track switch, so every switch spins the
+/// values up to the glow. Because the animation's id never changes, pausing and resuming doesn't
+/// replay it. `name` must differ between the cells of one row.
+fn spin_up<E>(element: E, name: &'static str, lit: Hsla, dim: Hsla) -> impl IntoElement
+where
+	E: Styled + IntoElement + 'static,
+{
+	glow(element, name, true, lit, dim)
 }
 
 /// Which marker a playlist tab shows in front of its name.
@@ -1338,12 +1369,32 @@ fn track_row(
 					.left_0()
 					.size_full()
 					.justify_center()
+					// The icon keeps glowing while paused, unlike the other mono cells.
 					.text_color(theme.primary)
 					.child(icon),
 			)
 			.into_any_element()
 	} else {
 		div().child(row_number).into_any_element()
+	};
+	// The monospaced cells of the playing row glow in the accent colour while playing and
+	// fade to muted when paused. Other rows keep them muted.
+	let lit = transport == Transport::Playing;
+	let mono = |name: &'static str, cell: gpui::Div| -> gpui::AnyElement {
+		if playing {
+			glow(cell, name, lit, theme.primary, theme.muted_foreground).into_any_element()
+		} else {
+			cell.into_any_element()
+		}
+	};
+	// Title, artist and album of the playing row spin up to the glow on every track switch.
+	let spun = |name: &'static str, cell: gpui::Div, text: SharedString| -> gpui::AnyElement {
+		let cell = text_cell(cell, text, fonts);
+		if playing {
+			spin_up(cell, name, theme.primary, theme.muted_foreground).into_any_element()
+		} else {
+			cell.into_any_element()
+		}
 	};
 	h_flex()
 		.w_full()
@@ -1354,45 +1405,42 @@ fn track_row(
 		.when(playing, |d| {
 			d.text_color(theme.primary).font_weight(FontWeight::MEDIUM)
 		})
-		.child(number_cell(DISC_WIDTH, text.disc, theme))
-		.child(number_cell(TRACK_WIDTH, text.track, theme))
-		.child(
+		.child(mono("disc", number_cell(DISC_WIDTH, text.disc, theme)))
+		.child(mono("track", number_cell(TRACK_WIDTH, text.track, theme)))
+		.child(mono(
+			"number",
 			h_flex()
 				.w(px(40.))
 				.justify_end()
 				.text_xs()
-				.text_color(if playing {
-					theme.primary
-				} else {
-					theme.muted_foreground
-				})
+				.text_color(theme.muted_foreground)
 				.font_family(theme.mono_font_family.clone())
 				.child(number),
-		)
-		.child(text_cell(
+		))
+		.child(spun(
+			"title",
 			div().flex_1().min_w_0().truncate(),
 			text.title,
-			fonts,
 		))
-		.child(text_cell(
+		.child(spun(
+			"artist",
 			div()
 				.w(relative(0.24))
 				.min_w_0()
 				.truncate()
 				.when(!playing, |d| d.text_color(theme.muted_foreground)),
 			text.artist,
-			fonts,
 		))
-		.child(text_cell(
+		.child(spun(
+			"album",
 			div()
 				.w(relative(0.24))
 				.min_w_0()
 				.truncate()
 				.when(!playing, |d| d.text_color(theme.muted_foreground)),
 			text.album,
-			fonts,
 		))
-		.child(number_cell(64., text.length, theme))
+		.child(mono("length", number_cell(64., text.length, theme)))
 }
 
 impl Focusable for PlaylistView {
