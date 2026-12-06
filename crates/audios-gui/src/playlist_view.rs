@@ -266,7 +266,7 @@ fn number_cell(width: f32, text: SharedString, theme: &Theme) -> gpui::Div {
 	div()
 		.w(px(width))
 		.text_right()
-		.text_xs()
+		.text_sm()
 		.font_family(theme.mono_font_family.clone())
 		.text_color(theme.muted_foreground)
 		.child(text)
@@ -1412,7 +1412,7 @@ fn track_row(
 			h_flex()
 				.w(px(40.))
 				.justify_end()
-				.text_xs()
+				.text_sm()
 				.text_color(theme.muted_foreground)
 				.font_family(theme.mono_font_family.clone())
 				.child(number),

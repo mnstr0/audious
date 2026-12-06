@@ -828,7 +828,7 @@ impl LibraryPanel {
 						d.child(
 							div()
 								.flex_shrink_0()
-								.text_xs()
+								.text_sm()
 								.font_family(mono_font.clone())
 								.text_color(muted)
 								.child(text),
