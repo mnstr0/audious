@@ -425,13 +425,16 @@ impl Render for NowPlayingPanel {
 		// wrapper) is left to the signal-path tooltip, as for FLAC it would just repeat "FLAC".
 		let stream_rows = v_flex()
 			.gap_1()
+			.child(label_value("Output", output, true, cx))
 			.child(label_value(
 				"Format",
 				format::stream(&info.codec, &info.spec),
 				true,
 				cx,
 			))
-			.child(label_value("Output", output, true, cx))
+			.when_some(info.bitrate_kbps, |d, kbps| {
+				d.child(label_value("Bitrate", format::bitrate(kbps), true, cx))
+			})
 			.when_some(genre, |d, g| d.child(label_value("Genre", g, false, cx)))
 			.when_some(size, |d, bytes| {
 				d.child(label_value("Size", format::file_size(bytes), true, cx))
