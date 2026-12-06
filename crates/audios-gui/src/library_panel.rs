@@ -12,14 +12,14 @@ use std::sync::Arc;
 use crate::ui::IconName;
 use crate::ui::button::{Button, ButtonCustomVariant};
 use crate::ui::menu::{PopupMenu, PopupMenuItem};
-use crate::ui::text_input::{Input, InputEvent, InputState};
+use crate::ui::text_input::{Input, InputEvent, InputState, MoveDown};
 use crate::ui::{ActiveTheme, focus_line, h_flex, v_flex};
 use audios_library::{AlbumNode, ArtistNode, Index, ScanPhase, ScanProgress};
 use gpui::{
 	App, AppContext, ClickEvent, Context, Corner, Entity, FocusHandle, Focusable, FontWeight,
-	InteractiveElement, IntoElement, ParentElement, Render, ScrollStrategy, SharedString,
-	StatefulInteractiveElement, Styled, UniformListScrollHandle, Window, div,
-	prelude::FluentBuilder, px, uniform_list,
+	InteractiveElement, IntoElement, KeyDownEvent, Keystroke, ParentElement, Render,
+	ScrollStrategy, SharedString, StatefulInteractiveElement, Styled, UniformListScrollHandle,
+	Window, div, prelude::FluentBuilder, px, uniform_list,
 };
 
 use crate::actions::{
@@ -100,8 +100,6 @@ pub struct LibraryPanel {
 	level: ViewLevel,
 	sort: SortOrder,
 	filter: Entity<InputState>,
-	/// The playlist's keyboard focus, handed back when Esc leaves the filter.
-	playlist_focus: FocusHandle,
 	/// The panel's own keyboard focus, taken when a row is clicked, so ↑/↓, Enter and
 	/// Ctrl+Enter work on the library.
 	focus: FocusHandle,
@@ -265,13 +263,8 @@ impl LibraryData {
 }
 
 impl LibraryPanel {
-	/// A library panel. `playlist_focus` is where keyboard focus goes when Esc leaves the filter.
-	pub fn new(
-		state: Entity<AppState>,
-		playlist_focus: FocusHandle,
-		window: &mut Window,
-		cx: &mut Context<Self>,
-	) -> Self {
+	/// A library panel.
+	pub fn new(state: Entity<AppState>, window: &mut Window, cx: &mut Context<Self>) -> Self {
 		let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter library…"));
 		cx.subscribe_in(
 			&filter,
@@ -284,9 +277,9 @@ impl LibraryPanel {
 						this.selected = None;
 						cx.notify();
 					}
-					// Esc leaves the filter but keeps its text; the playlist gets the keyboard back,
-					// so shortcuts work again.
-					InputEvent::Escape => window.focus(&this.playlist_focus),
+					// Esc leaves the filter but keeps its text; the library list gets the keyboard
+					// back, so ↑/↓ and Enter work on the filtered rows.
+					InputEvent::Escape => this.take_focus(window, cx),
 					InputEvent::PressEnter { .. } => {}
 				}
 			},
@@ -309,7 +302,6 @@ impl LibraryPanel {
 			level: ViewLevel::default(),
 			sort: SortOrder::default(),
 			filter,
-			playlist_focus,
 			focus: cx.focus_handle(),
 			focus_flash: 0,
 			query: String::new(),
@@ -1050,6 +1042,64 @@ impl LibraryPanel {
 	}
 }
 
+/// What a key press in the library panel should do to the filter box.
+#[derive(Debug, PartialEq)]
+enum TypeAhead<'a> {
+	/// Add this text to the filter.
+	Insert(&'a str),
+	/// Delete the filter's last character.
+	Backspace,
+	/// Leave the key alone.
+	Ignore,
+}
+
+/// Decide whether a key press should start (or edit) a library search.
+/// Shift is fine (capital letters); Ctrl, Alt and Super mean a shortcut, not typing.
+fn type_ahead(keystroke: &Keystroke) -> TypeAhead<'_> {
+	let modifiers = &keystroke.modifiers;
+	if modifiers.control || modifiers.alt || modifiers.platform {
+		return TypeAhead::Ignore;
+	}
+	if keystroke.key == "backspace" {
+		return TypeAhead::Backspace;
+	}
+	match keystroke.key_char.as_deref() {
+		Some(text) if !text.is_empty() && !text.chars().any(char::is_control) => {
+			TypeAhead::Insert(text)
+		}
+		_ => TypeAhead::Ignore,
+	}
+}
+
+impl LibraryPanel {
+	/// Typing while the panel (not its filter box) has the keyboard moves the keyboard to the
+	/// filter and adds the key there, so a search can start without clicking the box.
+	fn on_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+		// Once the filter has the keyboard it does its own typing; the key still bubbles up
+		// to the panel, so step aside.
+		if self.filter.focus_handle(cx).is_focused(window) {
+			return;
+		}
+		match type_ahead(&event.keystroke) {
+			TypeAhead::Insert(text) => {
+				self.filter.update(cx, |filter, cx| {
+					filter.append(text, cx);
+					filter.focus(window);
+				});
+				cx.stop_propagation();
+			}
+			TypeAhead::Backspace if !self.filter.read(cx).value().is_empty() => {
+				self.filter.update(cx, |filter, cx| {
+					filter.backspace_at_end(cx);
+					filter.focus(window);
+				});
+				cx.stop_propagation();
+			}
+			TypeAhead::Backspace | TypeAhead::Ignore => {}
+		}
+	}
+}
+
 impl Focusable for LibraryPanel {
 	fn focus_handle(&self, _: &App) -> FocusHandle {
 		self.focus.clone()
@@ -1071,10 +1121,14 @@ impl Render for LibraryPanel {
 			.size_full()
 			.track_focus(&self.focus)
 			.key_context(LIBRARY_CONTEXT)
+			.on_key_down(cx.listener(Self::on_key_down))
 			.on_action(cx.listener(|this, _: &ShowFocus, _, cx| {
 				this.focus_flash += 1;
 				cx.notify();
 			}))
+			// ↓ in the filter box (it reports MoveDown, which bubbles up to here) moves into the
+			// list and highlights the first result.
+			.on_action(cx.listener(|this, _: &MoveDown, window, cx| this.take_focus(window, cx)))
 			.on_action(cx.listener(|this, _: &SelectUp, _, cx| this.move_selection(-1, cx)))
 			.on_action(cx.listener(|this, _: &ExpandSelected, _, cx| this.expand_selected(cx)))
 			.on_action(cx.listener(|this, _: &CollapseSelected, _, cx| this.collapse_selected(cx)))
@@ -1181,6 +1235,49 @@ fn step_selection(current: Option<usize>, delta: isize, len: usize) -> Option<us
 #[cfg(test)]
 mod tests {
 	use super::*;
+
+	/// A key press as the window would report it: `source` like "shift-a", plus the
+	/// character it types (`Keystroke::parse` doesn't fill that in).
+	fn key(source: &str, typed: Option<&str>) -> Keystroke {
+		let mut keystroke = Keystroke::parse(source).expect("valid keystroke in test");
+		keystroke.key_char = typed.map(str::to_owned);
+		keystroke
+	}
+
+	#[test]
+	fn letters_start_a_search() {
+		assert_eq!(type_ahead(&key("a", Some("a"))), TypeAhead::Insert("a"));
+		assert_eq!(
+			type_ahead(&key("shift-a", Some("A"))),
+			TypeAhead::Insert("A")
+		);
+		assert_eq!(type_ahead(&key("7", Some("7"))), TypeAhead::Insert("7"));
+	}
+
+	#[test]
+	fn letters_used_as_shortcuts_elsewhere_still_type() {
+		for letter in ["m", "s", "r"] {
+			assert_eq!(
+				type_ahead(&key(letter, Some(letter))),
+				TypeAhead::Insert(letter)
+			);
+		}
+	}
+
+	#[test]
+	fn shortcuts_and_control_keys_are_ignored() {
+		assert_eq!(type_ahead(&key("ctrl-a", None)), TypeAhead::Ignore);
+		assert_eq!(type_ahead(&key("alt-x", Some("x"))), TypeAhead::Ignore);
+		assert_eq!(type_ahead(&key("super-f", Some("f"))), TypeAhead::Ignore);
+		assert_eq!(type_ahead(&key("tab", Some("\t"))), TypeAhead::Ignore);
+		assert_eq!(type_ahead(&key("escape", None)), TypeAhead::Ignore);
+	}
+
+	#[test]
+	fn backspace_edits_the_search() {
+		assert_eq!(type_ahead(&key("backspace", None)), TypeAhead::Backspace);
+		assert_eq!(type_ahead(&key("ctrl-backspace", None)), TypeAhead::Ignore);
+	}
 
 	#[test]
 	fn selection_moves_and_stops_at_the_ends() {

@@ -245,8 +245,7 @@ impl Workspace {
 	pub fn new(state: Entity<AppState>, window: &mut Window, cx: &mut Context<Self>) -> Self {
 		let playlist = cx.new(|cx| PlaylistView::new(state.clone(), cx));
 		let playlist_focus = playlist.focus_handle(cx);
-		let library =
-			cx.new(|cx| LibraryPanel::new(state.clone(), playlist_focus.clone(), window, cx));
+		let library = cx.new(|cx| LibraryPanel::new(state.clone(), window, cx));
 		let now_playing = cx.new(|cx| NowPlayingPanel::new(state.clone(), cx));
 		let visualizer = cx.new(|cx| VisualizerPanel::new(state.clone(), cx));
 		let menu_bar = cx.new(|_| MenuBar::new(state.clone(), playlist_focus));

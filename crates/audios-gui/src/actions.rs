@@ -84,6 +84,8 @@ actions!(
 pub const CONTEXT: &str = "Workspace";
 /// Single-key shortcuts (Space, M, S, ...) are off while typing in a text field.
 const NOT_TYPING: &str = "Workspace && !AudiosInput";
+/// Letter shortcuts (M, S, R) are also off in the library, where typing starts a search.
+const NOT_TYPING_OR_LIBRARY: &str = "Workspace && !AudiosInput && !Library";
 /// The library panel's key context, active while it has keyboard focus.
 pub const LIBRARY_CONTEXT: &str = "Library";
 
@@ -97,7 +99,7 @@ pub fn bind_keys(cx: &mut App) {
 		KeyBinding::new("left", SeekBackward, Some(NOT_TYPING)),
 		KeyBinding::new("ctrl-up", VolumeUp, Some(NOT_TYPING)),
 		KeyBinding::new("ctrl-down", VolumeDown, Some(NOT_TYPING)),
-		KeyBinding::new("m", ToggleMute, Some(NOT_TYPING)),
+		KeyBinding::new("m", ToggleMute, Some(NOT_TYPING_OR_LIBRARY)),
 		KeyBinding::new("ctrl-t", NewPlaylist, Some(CONTEXT)),
 		KeyBinding::new("ctrl-w", ClosePlaylist, Some(CONTEXT)),
 		KeyBinding::new("ctrl-shift-t", ReopenClosedPlaylist, Some(CONTEXT)),
@@ -126,8 +128,8 @@ pub fn bind_keys(cx: &mut App) {
 		KeyBinding::new("up", SelectUp, Some(NOT_TYPING)),
 		KeyBinding::new("down", SelectDown, Some(NOT_TYPING)),
 		KeyBinding::new("ctrl-o", OpenFiles, Some(CONTEXT)),
-		KeyBinding::new("s", ToggleShuffle, Some(NOT_TYPING)),
-		KeyBinding::new("r", CycleRepeat, Some(NOT_TYPING)),
+		KeyBinding::new("s", ToggleShuffle, Some(NOT_TYPING_OR_LIBRARY)),
+		KeyBinding::new("r", CycleRepeat, Some(NOT_TYPING_OR_LIBRARY)),
 		KeyBinding::new("ctrl-k ctrl-t", SelectTheme, Some(CONTEXT)),
 		KeyBinding::new("ctrl-,", OpenSettings, Some(CONTEXT)),
 		KeyBinding::new("ctrl-q", Quit, None),

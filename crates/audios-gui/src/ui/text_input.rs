@@ -166,6 +166,23 @@ impl InputState {
 		self.edit_and_report(cx, |e| e.set_text(text.as_ref()));
 	}
 
+	/// Add `text` at the end, as if typed there. Sends `InputEvent::Change`.
+	pub fn append(&mut self, text: &str, cx: &mut Context<Self>) {
+		self.edit_and_report(cx, |e| {
+			e.move_to(e.text().len());
+			e.replace(None, text);
+		});
+	}
+
+	/// Delete the last character, as if Backspace were pressed at the end.
+	/// Sends `InputEvent::Change` if anything was deleted.
+	pub fn backspace_at_end(&mut self, cx: &mut Context<Self>) {
+		self.edit_and_report(cx, |e| {
+			e.move_to(e.text().len());
+			e.backspace();
+		});
+	}
+
 	/// Select all the text, so typing replaces it.
 	pub fn select_all(&mut self, cx: &mut Context<Self>) {
 		self.edit.select_all();
