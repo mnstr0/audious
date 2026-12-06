@@ -68,6 +68,9 @@ pub struct PlaylistView {
 	keyboard_nav: bool,
 	/// Counts Tab presses; a new number restarts the focus line's fade.
 	focus_flash: usize,
+	/// True while the keyboard is on the playlist tabs instead of the rows: ←/→ then switch
+	/// tab. Up from the first row enters it; Down or a click on a row leaves it.
+	tabs_focused: bool,
 	/// The playlist tab under the mouse, if any.
 	hovered_tab: Option<usize>,
 	/// Opens the hovered tab after `HOVER_SWITCH_DELAY` while tracks are dragged over it.
@@ -363,6 +366,7 @@ impl PlaylistView {
 			block_click: false,
 			keyboard_nav: false,
 			focus_flash: 0,
+			tabs_focused: false,
 			hovered_tab: None,
 			hover_switch: None,
 			renaming: None,
@@ -463,6 +467,7 @@ impl PlaylistView {
 				self.selection = BTreeSet::from([row]);
 				self.cursor = Some(row);
 				self.anchor = Some(row);
+				self.tabs_focused = false;
 			}
 		}
 		cx.notify();
@@ -513,6 +518,7 @@ impl PlaylistView {
 			self.anchor = Some(row);
 		}
 		self.cursor = Some(row);
+		self.tabs_focused = false;
 		cx.notify();
 	}
 
@@ -797,6 +803,22 @@ impl PlaylistView {
 
 	fn move_cursor(&mut self, delta: isize, extend: bool, cx: &mut Context<Self>) {
 		let len = self.len(cx);
+		// Up from the first row (or from an empty list) moves to the tabs; the selection is
+		// cleared so Enter and Delete can't act on a row while the tabs have the keyboard.
+		if delta < 0 && !extend && !self.tabs_focused && matches!(self.cursor, None | Some(0)) {
+			self.clear_selection();
+			self.tabs_focused = true;
+			cx.notify();
+			return;
+		}
+		// Up on the tabs stays there; Down goes back to the first row.
+		if self.tabs_focused {
+			if delta > 0 {
+				self.tabs_focused = false;
+			} else {
+				return;
+			}
+		}
 		if len == 0 {
 			return;
 		}
@@ -817,6 +839,32 @@ impl PlaylistView {
 		cx.notify();
 	}
 
+	/// ←/→ while the tabs have the keyboard: open the previous or next playlist (both loop round
+	/// past either end). Anywhere else the key isn't ours, so it carries on to its usual job
+	/// (seeking).
+	fn step_tab(&mut self, forward: bool, cx: &mut Context<Self>) {
+		if !self.tabs_focused {
+			cx.propagate();
+			return;
+		}
+		let (active, count) = {
+			let s = self.state.read(cx);
+			(s.session.active, s.session.playlists.len())
+		};
+		// Past either end, loop round to the other. `%` gives the remainder, so `count % count`
+		// is 0 (last tab → first); stepping back adds `count` first so 0 - 1 can't go below zero.
+		let count = count.max(1);
+		let next = if forward {
+			(active + 1) % count
+		} else {
+			(active + count - 1) % count
+		};
+		self.state.update(cx, |s, cx| {
+			s.session.active = next;
+			cx.notify();
+		});
+	}
+
 	fn play_selected(&mut self, _: &PlaySelected, _: &mut Window, cx: &mut Context<Self>) {
 		let Some(row) = self.cursor.or(self.selection.first().copied()) else {
 			return;
@@ -829,6 +877,19 @@ impl PlaylistView {
 	}
 
 	fn remove_selected(&mut self, _: &RemoveSelected, _: &mut Window, cx: &mut Context<Self>) {
+		// With the keyboard on the tabs, Delete closes the selected playlist (Ctrl+Shift+T
+		// brings it back). The tabs keep the keyboard, so Delete can close several in a row.
+		if self.tabs_focused {
+			let active = self.state.read(cx).session.active;
+			self.state.update(cx, |s, cx| {
+				s.close_playlist(active);
+				cx.notify();
+			});
+			if self.state.read(cx).session.playlists.is_empty() {
+				self.tabs_focused = false;
+			}
+			return;
+		}
 		if self.selection.is_empty() {
 			return;
 		}
@@ -943,6 +1004,7 @@ impl PlaylistView {
 			.collect();
 		TabBar::new("playlist-tabs")
 			.selected_index(s.session.active)
+			.focused(self.tabs_focused)
 			.children(tabs)
 			.on_click(cx.listener(|this, index: &usize, _, cx| {
 				let index = *index;
@@ -1363,6 +1425,8 @@ impl Render for PlaylistView {
 				this.focus_flash += 1;
 				cx.notify();
 			}))
+			.on_action(cx.listener(|this, _: &SeekForward, _, cx| this.step_tab(true, cx)))
+			.on_action(cx.listener(|this, _: &SeekBackward, _, cx| this.step_tab(false, cx)))
 			.on_action(cx.listener(Self::play_selected))
 			.on_action(cx.listener(Self::remove_selected))
 			.on_action(cx.listener(Self::select_all))

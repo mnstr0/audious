@@ -129,6 +129,8 @@ pub struct TabBar {
 	on_hover: Option<TabHoverHandler>,
 	/// A tab to mark as the place something being dragged will land.
 	drop_target: Option<usize>,
+	/// Whether the keyboard is on the tab bar, which marks the selected tab.
+	focused: bool,
 	suffix: Option<AnyElement>,
 }
 
@@ -145,6 +147,7 @@ impl TabBar {
 			on_reorder: None,
 			on_hover: None,
 			drop_target: None,
+			focused: false,
 			suffix: None,
 		}
 	}
@@ -213,6 +216,13 @@ impl TabBar {
 		self
 	}
 
+	/// Mark the selected tab with a coloured line along its bottom, to show that the keyboard
+	/// is on the tab bar.
+	pub fn focused(mut self, focused: bool) -> Self {
+		self.focused = focused;
+		self
+	}
+
 	/// Something drawn after the tabs, outside the scrolling area.
 	pub fn suffix(mut self, suffix: impl IntoElement) -> Self {
 		self.suffix = Some(suffix.into_any_element());
@@ -273,6 +283,8 @@ struct TabBarState {
 	/// When the bar last scrolled by itself during a drag, to scroll by the time passed since.
 	/// `None` when it isn't edge scrolling.
 	last_edge_scroll: Option<Instant>,
+	/// The tab that was selected last frame, to notice when the selection moves.
+	last_selected: Option<usize>,
 }
 
 impl TabBarState {
@@ -487,6 +499,14 @@ impl RenderOnce for TabBar {
 		let state = window.use_keyed_state(self.id.clone(), cx, |_, _| TabBarState::default());
 		let scroll = state.read(cx).scroll.clone();
 		let tab_count = self.tabs.len();
+		// When the selection moves (e.g. with the arrow keys), scroll the bar the least that
+		// brings the selected tab into view. Nothing happens if it is already visible.
+		if state.read(cx).last_selected != self.selected {
+			if let Some(selected) = self.selected {
+				scroll.scroll_to_item(selected);
+			}
+			state.update(cx, |s, _| s.last_selected = self.selected);
+		}
 		// The press in progress, if it has become a drag of one of today's tabs.
 		let drag = state
 			.read(cx)
@@ -534,7 +554,7 @@ impl RenderOnce for TabBar {
 				let has_click_handler = on_click.is_some() || on_double_click.is_some();
 				let on_middle_click = self.on_middle_click.clone();
 				let on_hover = self.on_hover.clone();
-				let is_drop_target = self.drop_target == Some(index);
+				let is_drop_target = self.drop_target == Some(index) || (self.focused && selected);
 				let press_state = state.clone();
 				h_flex()
 					.id(("tab", index))
