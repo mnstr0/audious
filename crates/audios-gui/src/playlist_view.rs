@@ -985,8 +985,10 @@ impl PlaylistView {
 				// The button has its own padding, so pull it 4 px towards the tab's right edge to
 				// sit as far from that edge as the marker does from the left.
 				let close = div().mr(px(-4.)).child(close);
-				let tab = Tab::new().prefix(marker).suffix(close);
+				let tab = Tab::new().prefix(marker);
 				match self.renaming.as_ref().filter(|r| r.playlist == i) {
+					// No close button while renaming: it sits beside the field's own clear
+					// button and is too easy to mistake for it.
 					Some(rename) => {
 						let chars = rename.input.read(cx).value().chars().count();
 						tab.label_element(
@@ -998,7 +1000,7 @@ impl PlaylistView {
 								.child(Input::new(&rename.input).small()),
 						)
 					}
-					None => tab.label(p.name.clone()),
+					None => tab.label(p.name.clone()).suffix(close),
 				}
 			})
 			.collect();
