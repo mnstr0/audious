@@ -149,6 +149,9 @@ fn cached_now_playing(panel: &Entity<NowPlayingPanel>) -> impl IntoElement {
 	AnyView::from(panel.clone()).cached(StyleRefinement::default().size_full())
 }
 
+/// Thickness of every draggable resize strip (pixels). Wider means an easier target to grab.
+const RESIZE_HANDLE: f32 = 8.0;
+
 /// A thin draggable strip along the bottom edge of the visualizer band, drawn over it.
 fn visualizer_resize_handle(cx: &App) -> impl IntoElement {
 	div()
@@ -157,7 +160,7 @@ fn visualizer_resize_handle(cx: &App) -> impl IntoElement {
 		.bottom_0()
 		.left_0()
 		.w_full()
-		.h(px(4.))
+		.h(px(RESIZE_HANDLE))
 		.cursor(CursorStyle::ResizeUpDown)
 		.hover(|d| d.bg(cx.theme().border))
 		// Dragging shows nothing extra; the band itself follows the mouse.
@@ -178,7 +181,7 @@ fn height_resize_handle<T: 'static>(
 		.absolute()
 		.left_0()
 		.w_full()
-		.h(px(4.))
+		.h(px(RESIZE_HANDLE))
 		.cursor(CursorStyle::ResizeUpDown)
 		.hover(|d| d.bg(cx.theme().border))
 		// Dragging shows nothing extra; the panel itself follows the mouse.
@@ -198,7 +201,7 @@ fn resize_handle(side: DockSide, cx: &App) -> impl IntoElement {
 	};
 	div()
 		.id(id)
-		.w(px(4.))
+		.w(px(RESIZE_HANDLE))
 		.h_full()
 		.flex_shrink_0()
 		.cursor(CursorStyle::ResizeLeftRight)
