@@ -8,8 +8,8 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Duration;
 
-use futures::StreamExt;
 use futures::channel::mpsc::{UnboundedSender, unbounded};
+use futures::{FutureExt, StreamExt};
 use gpui::{App, AsyncApp, Entity, WeakEntity};
 use mpris_server::{LoopStatus, Metadata, PlaybackStatus, Player, Time, TrackId};
 
@@ -228,7 +228,15 @@ async fn build_player(tx: UnboundedSender<Remote>) -> mpris_server::zbus::Result
 	}
 	{
 		let send = send.clone();
-		player.connect_set_loop_status(move |_, l| send(Remote::SetLoopStatus(l)));
+		player.connect_set_loop_status(move |player, l| {
+			// After this callback the D-Bus library announces the property's *stored* value.
+			// Our own update arrives later (through the app state), so without this the
+			// announcement could carry the old value and land after the new one, leaving the
+			// controller showing the wrong mode. `set_loop_status` stores the value before its
+			// first wait, so polling it once is enough to record it now.
+			let _ = player.set_loop_status(l).now_or_never();
+			send(Remote::SetLoopStatus(l));
+		});
 	}
 	player.connect_set_volume(move |_, v| send(Remote::SetVolume(v)));
 	Ok(player)
