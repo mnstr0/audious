@@ -1,0 +1,1910 @@
+//! The playback engine: a dedicated thread that decodes, converts and feeds the output.
+//!
+//! ```text
+//!  Player (any thread) --Command--> engine thread --f32 ring buffer--> cpal RT callback
+//!                      <--Event---
+//! ```
+
+use std::collections::{HashMap, VecDeque};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+use crossbeam_channel::{Receiver, RecvTimeoutError, Sender};
+
+use crate::background_music::BackgroundMusic;
+use crate::crossfade::{Fade, HeldTail, TailHold};
+use crate::decode::{Decoder, TrackInfo};
+use crate::equalizer::{Equalizer, EqualizerSettings};
+use crate::error::{Error, Result};
+use crate::extra_stereo::{ExtraStereo, ExtraStereoSettings};
+use crate::format::{StreamSpec, remap_channels};
+use crate::output::{self, DeviceCheck, Output, OutputFormat, Shared};
+use crate::preload::Preload;
+use crate::replay_gain::{ReplayGainSettings, ReplayGainTags};
+use crate::resample::Resampler;
+use crate::scope::Scope;
+use crate::signal::SignalPath;
+use crate::silence::SilenceSkipper;
+
+/// Requests sent to the engine.
+#[derive(Debug, Clone)]
+pub enum Command {
+	/// Append files to the queue. Starts playback if the engine is idle.
+	Enqueue(Vec<PathBuf>),
+	/// Replace the queue and start playing entry `start`, optionally at `position`.
+	SetQueue {
+		paths: Vec<PathBuf>,
+		start: usize,
+		position: Option<Duration>,
+	},
+	/// The queue was edited (reordered, items added or removed) while playing. Swaps in the new
+	/// queue without interrupting the current track. `playing` says where that track is now.
+	UpdateQueue {
+		paths: Vec<PathBuf>,
+		playing: PlayingIndex,
+	},
+	Play,
+	Pause,
+	TogglePause,
+	/// Stop playback and release the audio device. The queue is kept.
+	Stop,
+	Next,
+	/// Restart the current track, or go to the previous one if near the start.
+	Previous,
+	/// Seek within the current track.
+	Seek(Duration),
+	/// Linear gain in `0.0..=1.0`. Anything other than 1.0 disables bit-perfect output (the
+	/// engine reports that with [`Event::PathChanged`]).
+	SetVolume(f32),
+	/// What happens when a track ends: stop at the end of the queue, wrap around, or repeat
+	/// the track. Both repeats are gapless.
+	SetRepeat(RepeatMode),
+	/// Change how ReplayGain is applied. Takes effect from the next decoded audio, so the
+	/// change is heard after the half second or so already buffered has played.
+	SetReplayGain(ReplayGainSettings),
+	/// ReplayGain values measured by the library's ReplayGain scan, by file. When a file is
+	/// opened, any values its tags lack are taken from here; tags always win. Takes effect from
+	/// the next file opened. Shared (`Arc`) because the map can hold thousands of files.
+	SetMeasuredGains(Arc<HashMap<PathBuf, ReplayGainTags>>),
+	/// Turn skip silence on or off: the quiet stretch at the start and end of each track is
+	/// dropped. Applies to the playing track straight away (its end, and the start of tracks
+	/// after it).
+	SetSkipSilence(bool),
+	/// Crossfade length, or `None` for no crossfade. When a track ends by itself, its last
+	/// seconds are mixed into the start of the next one. Skipping (Next, Previous, seeking or
+	/// picking a track) changes track at once. If the next track has another sample rate or
+	/// channel count, the output is reopened during the fade: the outgoing tail is held, then
+	/// converted to the new format and mixed in, with a short silence while the device reopens.
+	SetCrossfade(Option<Duration>),
+	/// Change the equalizer. Like ReplayGain, the change is heard once the half second or so
+	/// already buffered has played. While it is off or completely flat the samples are left
+	/// untouched, so bit-perfect output is kept.
+	SetEqualizer(EqualizerSettings),
+	/// Change the extra stereo effect (a wider or narrower stereo image). Heard once the half
+	/// second or so already buffered has played. While it is off, at intensity 1, or the music
+	/// isn't stereo, the samples are left untouched, so bit-perfect output is kept.
+	SetExtraStereo(ExtraStereoSettings),
+	/// Turn background music on or off: the volume is kept even, within each track and from
+	/// one track to the next. Heard once the half second or so already buffered has played.
+	/// Switching it off hands over the audio it was holding back, so nothing is skipped.
+	SetBackgroundMusic(bool),
+	/// Turn soft clipping on or off: samples near and above full scale are rounded off instead
+	/// of being cut off flat. Applied as the audio reaches the device, after the volume, so it
+	/// is heard at once.
+	SetSoftClipping(bool),
+}
+
+/// Repeat behavior (see [`Command::SetRepeat`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum RepeatMode {
+	#[default]
+	Off,
+	/// After the last track, start again from the first.
+	All,
+	/// Repeat the current track.
+	One,
+}
+
+/// Where the currently playing track is in an updated queue (see [`Command::UpdateQueue`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PlayingIndex {
+	/// The playing track is now at this index.
+	At(usize),
+	/// The playing track was removed. It plays to the end, then playback continues at `next`
+	/// (normally the track that followed it).
+	Removed { next: usize },
+}
+
+/// Notifications from the engine.
+#[derive(Debug, Clone)]
+pub enum Event {
+	/// A track became audible.
+	TrackStarted {
+		index: usize,
+		info: Box<TrackInfo>,
+		output: OutputFormat,
+		/// What happens to this track's samples on the way to the device.
+		path: SignalPath,
+	},
+	/// The signal path of the playing track changed (volume moved to or away from 100%, or
+	/// ReplayGain, the equalizer or background music was turned on or off).
+	PathChanged(SignalPath),
+	Position {
+		position: Duration,
+		duration: Option<Duration>,
+		/// Buffer underruns since the output was opened.
+		underruns: u64,
+	},
+	Paused(bool),
+	Stopped,
+	/// Every queued track has finished playing.
+	QueueFinished,
+	Error {
+		path: Option<PathBuf>,
+		message: String,
+	},
+	/// A file couldn't be read because its network location is unreachable (network or
+	/// server down). Sent instead of [`Event::Error`] so the UI can explain it as an outage.
+	Unreachable {
+		path: PathBuf,
+		message: String,
+	},
+	/// The engine set the volume itself (linear, 0.0 to 1.0), so the UI's slider should move
+	/// to match. Sent when exclusive mode starts on a card with its own volume control: the
+	/// slider takes the card's current level, so the card never jumps to the slider's.
+	VolumeChanged(f32),
+}
+
+#[derive(Debug, Clone)]
+pub struct PlayerConfig {
+	/// Output device selector (see [`output::find_device`]). `None` = system default.
+	pub device: Option<String>,
+	pub volume: f32,
+	/// Ring buffer length in milliseconds.
+	pub buffer_ms: u32,
+	/// Play exclusively to this ALSA card (index, id or name substring), bypassing the sound
+	/// server. Overrides `device`. Linux only.
+	pub exclusive: Option<String>,
+	/// How often [`Event::Position`] is sent while playing.
+	pub position_interval: Duration,
+	/// ReplayGain settings to start with (see [`Command::SetReplayGain`]).
+	pub replay_gain: ReplayGainSettings,
+	/// Whether skip silence starts on (see [`Command::SetSkipSilence`]).
+	pub skip_silence: bool,
+	/// Crossfade length to start with (see [`Command::SetCrossfade`]).
+	pub crossfade: Option<Duration>,
+	/// Equalizer settings to start with (see [`Command::SetEqualizer`]).
+	pub equalizer: EqualizerSettings,
+	/// Extra stereo settings to start with (see [`Command::SetExtraStereo`]).
+	pub extra_stereo: ExtraStereoSettings,
+	/// Whether background music starts on (see [`Command::SetBackgroundMusic`]).
+	pub background_music: bool,
+	/// Whether soft clipping starts on (see [`Command::SetSoftClipping`]).
+	pub soft_clipping: bool,
+}
+
+impl Default for PlayerConfig {
+	fn default() -> Self {
+		Self {
+			device: None,
+			volume: 1.0,
+			buffer_ms: 500,
+			exclusive: None,
+			position_interval: Duration::from_millis(100),
+			replay_gain: ReplayGainSettings::default(),
+			skip_silence: false,
+			crossfade: None,
+			equalizer: EqualizerSettings::default(),
+			extra_stereo: ExtraStereoSettings::default(),
+			background_music: false,
+			soft_clipping: false,
+		}
+	}
+}
+
+/// Handle to the engine thread. Dropping it shuts the engine down.
+pub struct Player {
+	commands: Option<Sender<Command>>,
+	events: Receiver<Event>,
+	thread: Option<JoinHandle<()>>,
+	exclusive: Option<ExclusiveInfo>,
+	/// The audio being played, for visualizers.
+	scope: Arc<Scope>,
+}
+
+/// Details of an exclusive-mode session.
+#[derive(Debug, Clone)]
+pub struct ExclusiveInfo {
+	/// Human-readable card description.
+	pub card: String,
+	/// The card's full name (e.g. `Schiit Bifrost 2 Unison USB`), the same from one session
+	/// to the next. Used to remember settings per card.
+	pub name: String,
+	/// The card's own volume control that the volume slider moves (e.g. `PCM`), so the samples
+	/// stay untouched. `None` if the card has none and the volume is applied in software.
+	pub hardware_volume: Option<String>,
+}
+
+impl Player {
+	pub fn new(mut config: PlayerConfig) -> Result<Self> {
+		let (cmd_tx, cmd_rx) = crossbeam_channel::unbounded();
+		let (evt_tx, evt_rx) = crossbeam_channel::unbounded();
+		// `Arc` lets the engine thread (which writes the scope) and the UI (which reads it)
+		// share one scope; it is freed when both have let go of it.
+		let scope = Arc::new(Scope::new());
+		let engine_scope = scope.clone();
+
+		// Only work out which card is meant here; taking it from the sound server can block, so
+		// that happens on the engine thread.
+		#[cfg(target_os = "linux")]
+		let (exclusive, card) = match config.exclusive.as_deref() {
+			Some(sel) => {
+				let card = crate::exclusive::resolve_card(sel)?;
+				config.device = Some(card.hw_device_id());
+				let info = ExclusiveInfo {
+					card: card.to_string(),
+					name: card.name.clone(),
+					hardware_volume: crate::hw_volume::control_name(card.index),
+				};
+				(Some(info), Some(card))
+			}
+			None => (None, None),
+		};
+		#[cfg(not(target_os = "linux"))]
+		let exclusive = match config.exclusive {
+			Some(_) => return Err(Error::Unsupported("exclusive mode is Linux-only".into())),
+			None => None,
+		};
+
+		// Resolve the device up front so a bad selector is reported to the caller.
+		output::find_device(config.device.as_deref())?;
+		let thread = std::thread::Builder::new()
+			.name("audious-engine".into())
+			.spawn(move || {
+				// Exclusive mode: take the card from the sound server before touching it. The
+				// reservation is declared before the engine, so it is dropped after the engine
+				// has closed its stream, and the server only gets the card back once we're done.
+				#[cfg(target_os = "linux")]
+				let _reservation = match card.as_ref().map(crate::exclusive::Reservation::acquire) {
+					Some(Ok(reservation)) => Some(reservation),
+					Some(Err(e)) => {
+						let _ = evt_tx.send(Event::Error {
+							path: None,
+							message: format!("{e}; trying to open the card anyway"),
+						});
+						None
+					}
+					None => None,
+				};
+				// cpal devices/streams aren't Send on every platform, so they live on this thread.
+				let device = match output::find_device(config.device.as_deref()) {
+					Ok(d) => d,
+					Err(e) => {
+						let _ = evt_tx.send(Event::Error {
+							path: None,
+							message: e.to_string(),
+						});
+						return;
+					}
+				};
+				Engine::new(device, config, evt_tx, engine_scope).run(cmd_rx);
+			})
+			.map_err(|e| Error::Device(format!("failed to spawn engine thread: {e}")))?;
+		Ok(Self {
+			commands: Some(cmd_tx),
+			events: evt_rx,
+			thread: Some(thread),
+			exclusive,
+			scope,
+		})
+	}
+
+	/// Set when playing in exclusive mode.
+	pub fn exclusive(&self) -> Option<&ExclusiveInfo> {
+		self.exclusive.as_ref()
+	}
+
+	pub fn send(&self, cmd: Command) -> Result<()> {
+		self.commands
+			.as_ref()
+			.ok_or(Error::EngineGone)?
+			.send(cmd)
+			.map_err(|_| Error::EngineGone)
+	}
+
+	/// The most recent audio sent to the sound card, for visualizers. Stays valid across
+	/// tracks and output changes for the life of this player.
+	pub fn scope(&self) -> Arc<Scope> {
+		self.scope.clone()
+	}
+
+	pub fn events(&self) -> &Receiver<Event> {
+		&self.events
+	}
+}
+
+impl Drop for Player {
+	fn drop(&mut self) {
+		// Closing the channel tells the engine to exit.
+		self.commands.take();
+		if let Some(t) = self.thread.take() {
+			let _ = t.join();
+		}
+	}
+}
+
+/// An open output stream plus everything needed to feed it.
+///
+/// When replacing an open sink with a new one, pass the background music memory on (see
+/// [`Engine::ensure_sink`]): take [`BackgroundMusic::memory`] from the old sink and give it to
+/// the new one with [`BackgroundMusic::carry_on_from`]. Otherwise the levelling quietly starts
+/// over, and the volume surges for a moment at the change.
+struct Sink {
+	output: Output,
+	producer: rtrb::Producer<f32>,
+	/// The source spec this sink was opened for.
+	source: StreamSpec,
+	resampler: Option<Resampler>,
+	/// Runs on the output stream, after the resampler (see [`Engine::apply_output_effects`]).
+	equalizer: Equalizer,
+	/// Runs on the output stream, after the equalizer and before background music.
+	extra_stereo: ExtraStereo,
+	/// Runs on the output stream, after extra stereo. Holds back a little audio while it
+	/// measures ahead (see [`Engine::background_music_backlog`]).
+	background_music: BackgroundMusic,
+}
+
+/// A track instance being decoded. `id` distinguishes instances even when the same file is
+/// queued twice; `index` is its queue position (`None` once removed from the queue).
+struct Decoding {
+	id: u64,
+	index: Option<usize>,
+	dec: Decoder,
+	/// Trims this track's leading and trailing silence (passes everything when skip silence
+	/// is off).
+	silence: SilenceSkipper,
+	/// Holds back this track's last seconds for a crossfade (passes everything when crossfade
+	/// is off).
+	tail: TailHold,
+}
+
+/// A point in the output stream where a new track becomes audible.
+struct Boundary {
+	id: u64,
+	frame: u64,
+	index: Option<usize>,
+	info: TrackInfo,
+	base_pos: Duration,
+	/// Output frames after `frame` during which the previous track's tail is mixed in. `0`
+	/// when the track doesn't start with a crossfade.
+	crossfade_frames: u64,
+}
+
+/// The track currently coming out of the speakers.
+struct Audible {
+	id: u64,
+	index: Option<usize>,
+	info: TrackInfo,
+	start_frame: u64,
+	base_pos: Duration,
+	/// While a crossfade into this track is being heard: the output frame where it ends.
+	crossfade_until: Option<u64>,
+}
+
+struct Engine {
+	device: cpal::Device,
+	config: PlayerConfig,
+	shared: Arc<Shared>,
+	events: Sender<Event>,
+	/// In exclusive mode, the sound card's own volume control, if it has one. The volume
+	/// slider moves it, so the samples stay untouched (see [`crate::hw_volume`]). Dropping it
+	/// puts the control back to how it was found.
+	#[cfg(target_os = "linux")]
+	hw_volume: Option<crate::hw_volume::HardwareVolume>,
+
+	queue: Vec<PathBuf>,
+	sink: Option<Sink>,
+	/// The track being decoded. When gapless, this runs ahead of the audible track.
+	decoding: Option<Decoding>,
+	/// Next track opened but needing a different output config; starts once the ring drains.
+	waiting: Option<(usize, Decoder)>,
+	/// Queue index to continue at after the current track, overriding "current + 1". Set when the
+	/// playing track was removed from the queue.
+	follow: Option<usize>,
+	repeat: RepeatMode,
+	/// The last position sent while paused (so a paused position is reported once, not 10×/s).
+	last_sent_position: Option<Duration>,
+	/// Converted samples not yet in the ring buffer.
+	pending: Vec<f32>,
+	pending_off: usize,
+	stage: Vec<f32>,
+	frames_pushed: u64,
+	/// True when the last `fill` stopped because the ring buffer was full. The engine can then
+	/// wait a little longer before topping it up again (fewer wake-ups while paused or playing).
+	ring_full: bool,
+	boundaries: VecDeque<Boundary>,
+	audible: Option<Audible>,
+	next_id: u64,
+	last_position: Instant,
+	/// Underruns already reported in the log (see [`Engine::log_new_underruns`]).
+	underruns_logged: u64,
+	/// See [`Command::SetMeasuredGains`].
+	measured_gains: Arc<HashMap<PathBuf, ReplayGainTags>>,
+	/// Background copies into memory of the current track and the one after it, so a slow disk
+	/// or network can't interrupt playback. See [`Engine::keep_next_preloaded`].
+	preloads: Vec<Preload>,
+	/// The previous track's tail, being mixed into the start of the track now decoding.
+	fade: Option<Fade>,
+	/// The previous track's tail, kept while the output is reopened for a next track with
+	/// another sample rate or channel count, then faded into it (see [`Engine::place_held_tail`]).
+	held_tail: Option<HeldTail>,
+}
+
+impl Engine {
+	fn new(
+		device: cpal::Device,
+		config: PlayerConfig,
+		events: Sender<Event>,
+		scope: Arc<Scope>,
+	) -> Self {
+		let mut shared = Shared::new(config.volume);
+		shared.scope = scope;
+		shared
+			.soft_clip
+			.store(config.soft_clipping, Ordering::Relaxed);
+		#[cfg(target_os = "linux")]
+		let hw_volume = if config.exclusive.is_some() {
+			config
+				.device
+				.as_deref()
+				.and_then(output::raw_card_index)
+				.and_then(crate::hw_volume::HardwareVolume::open)
+		} else {
+			None
+		};
+		let engine = Self {
+			device,
+			shared: Arc::new(shared),
+			config,
+			events,
+			#[cfg(target_os = "linux")]
+			hw_volume,
+			queue: Vec::new(),
+			sink: None,
+			decoding: None,
+			waiting: None,
+			follow: None,
+			repeat: RepeatMode::Off,
+			last_sent_position: None,
+			pending: Vec::new(),
+			pending_off: 0,
+			stage: Vec::new(),
+			frames_pushed: 0,
+			ring_full: false,
+			boundaries: VecDeque::new(),
+			audible: None,
+			next_id: 0,
+			last_position: Instant::now(),
+			underruns_logged: 0,
+			measured_gains: Arc::default(),
+			preloads: Vec::new(),
+			fade: None,
+			held_tail: None,
+		};
+		engine.adopt_card_volume();
+		engine
+	}
+
+	/// In exclusive mode on a card with its own volume control, take the card's current level
+	/// as the volume (and tell the UI), instead of setting the card to the slider's level: a
+	/// slider left at 100% would otherwise send the card to full volume without warning.
+	fn adopt_card_volume(&self) {
+		#[cfg(target_os = "linux")]
+		if let Some(level) = self.hw_volume.as_ref().and_then(|hw| hw.level()) {
+			// The card covers the whole level by itself: the samples are untouched.
+			self.shared
+				.volume
+				.store(1.0f32.to_bits(), Ordering::Relaxed);
+			self.emit(Event::VolumeChanged(level));
+		}
+	}
+
+	/// Set the volume to `volume` (0.0 to 1.0): on the card's own control in exclusive mode
+	/// (see [`crate::hw_volume`]), otherwise by scaling the samples.
+	fn set_volume(&mut self, volume: f32) {
+		let volume = volume.clamp(0.0, 1.0);
+		let was_full = self.shared.volume() == 1.0;
+		let software = self.card_volume(volume);
+		self.shared
+			.volume
+			.store(software.to_bits(), Ordering::Relaxed);
+		// Crossing 100% in software switches between untouched and scaled samples.
+		if was_full != (software == 1.0)
+			&& let Some(path) = self.audible_path()
+		{
+			self.emit(Event::PathChanged(path));
+		}
+	}
+
+	/// Move the card's own volume control to `volume`, if there is one, and return the gain
+	/// software still has to apply (all of `volume` without a control).
+	fn card_volume(&self, volume: f32) -> f32 {
+		#[cfg(target_os = "linux")]
+		if let Some(hw) = &self.hw_volume {
+			return hw.set(volume);
+		}
+		volume
+	}
+
+	fn run(mut self, commands: Receiver<Command>) {
+		loop {
+			let timeout = self.wait_time();
+			match commands.recv_timeout(timeout) {
+				Ok(cmd) => {
+					// Take everything already waiting, so a burst of seeks (an arrow key held
+					// down) is carried out as one jump instead of a backlog.
+					let mut batch = vec![cmd];
+					batch.extend(commands.try_iter());
+					for cmd in coalesce_seeks(batch) {
+						self.handle(cmd);
+					}
+				}
+				Err(RecvTimeoutError::Timeout) => {}
+				Err(RecvTimeoutError::Disconnected) => break,
+			}
+			self.pump();
+			self.tick();
+			self.keep_next_preloaded();
+		}
+	}
+
+	/// Once the current track is fully copied into memory, start copying the next one, so it
+	/// can begin gaplessly even if the disk or network is slow by then. Copies of any other
+	/// track are dropped, which keeps memory use to about two files. Copying one file at a time
+	/// gives the current track all the bandwidth first.
+	fn keep_next_preloaded(&mut self) {
+		let next = self.next_index().and_then(|i| self.queue.get(i));
+		// Like `current_path`, but borrowing the path instead of copying it: this runs on every
+		// pass of the engine loop.
+		let current = match &self.audible {
+			Some(a) => Some(a.info.path.as_path()),
+			None => self.decoding.as_ref().map(|d| d.dec.info().path.as_path()),
+		};
+		self.preloads
+			.retain(|p| Some(p.path()) == current || Some(p.path()) == next.map(PathBuf::as_path));
+		let Some(next) = next else {
+			return;
+		};
+		let current_done = self
+			.preloads
+			.iter()
+			.find(|p| Some(p.path()) == current)
+			.is_none_or(Preload::is_finished);
+		let next_started = self.preloads.iter().any(|p| p.path() == next);
+		if current_done && !next_started {
+			self.preloads.push(Preload::start(next));
+		}
+	}
+
+	/// How long to wait for a command before doing housekeeping again. Commands always wake the
+	/// engine at once; this only paces refilling the ring buffer.
+	fn wait_time(&self) -> Duration {
+		let ms = if self.sink.is_none() {
+			200 // nothing playing
+		} else if self.ring_full {
+			// Buffer full (or paused). Waiting at most a quarter of the buffer length leaves plenty
+			// of audio queued, so the output never runs dry.
+			20.min(self.config.buffer_ms.max(50) as u64 / 4)
+		} else {
+			5 // buffer has room: keep decoding
+		};
+		Duration::from_millis(ms)
+	}
+
+	/// Diagnostic: log when the output had to play silence because the buffer ran short
+	/// (usually the decoder falling behind, e.g. a slow read). Logged here rather than in the
+	/// audio thread, which must never wait on anything.
+	fn log_new_underruns(&mut self, underruns: u64) {
+		if underruns > self.underruns_logged {
+			log::warn!(
+				"output ran short and played silence (underruns since the output opened: {underruns}; buffer {} ms)",
+				self.config.buffer_ms
+			);
+			self.underruns_logged = underruns;
+		}
+	}
+
+	fn emit(&self, event: Event) {
+		let _ = self.events.send(event);
+	}
+
+	fn emit_error(&self, path: Option<PathBuf>, err: impl std::fmt::Display) {
+		self.emit(Event::Error {
+			path,
+			message: err.to_string(),
+		});
+	}
+
+	/// Report that `path` couldn't be opened or read, as [`Event::Unreachable`] if the cause is
+	/// a network outage, otherwise as [`Event::Error`].
+	fn emit_file_error(&self, path: PathBuf, err: Error) {
+		if err.is_unreachable() {
+			self.emit(Event::Unreachable {
+				path,
+				message: err.to_string(),
+			});
+		} else {
+			self.emit_error(Some(path), err);
+		}
+	}
+
+	fn handle(&mut self, cmd: Command) {
+		match cmd {
+			Command::Enqueue(paths) => {
+				let first_new = self.queue.len();
+				self.queue.extend(paths);
+				if first_new == self.queue.len() {
+					return;
+				}
+				if self.is_idle() {
+					self.play_from(first_new, None);
+				} else {
+					// The last track may already be fully decoded; line up the new ones.
+					self.prepare_next();
+				}
+			}
+			Command::SetQueue {
+				paths,
+				start,
+				position,
+			} => {
+				self.queue = paths;
+				self.play_from(start, position);
+			}
+			Command::UpdateQueue { paths, playing } => self.update_queue(paths, playing),
+			Command::Play => {
+				if self.is_idle() && !self.queue.is_empty() {
+					self.play_from(0, None);
+				}
+				self.set_paused(false);
+			}
+			Command::Pause => self.set_paused(true),
+			Command::TogglePause => {
+				let paused = self.shared.paused.load(Ordering::Relaxed);
+				self.set_paused(!paused);
+			}
+			Command::Stop => {
+				self.stop();
+				self.emit(Event::Stopped);
+			}
+			Command::Next => {
+				// With "repeat one" the lined-up track is the same one; Next still moves on.
+				let next = match self.repeat {
+					RepeatMode::One => self.current_index().and_then(|i| self.step_forward(i)),
+					_ => self.next_index(),
+				};
+				if let Some(next) = next {
+					self.play_from(next, None);
+				}
+			}
+			Command::Previous => {
+				if self.current_id().is_none() {
+					return;
+				}
+				if self.position().is_some_and(|p| p > Duration::from_secs(3)) {
+					self.restart_current_at(Duration::ZERO);
+				} else if let Some(idx) = self.current_index() {
+					self.play_from(idx.saturating_sub(1), None);
+				} else if let Some(next) = self.next_index() {
+					// The playing track was removed: go to the one before where it was.
+					self.play_from(next.saturating_sub(1), None);
+				}
+			}
+			Command::Seek(pos) => self.seek(pos),
+			Command::SetVolume(v) => self.set_volume(v),
+			Command::SetMeasuredGains(gains) => self.measured_gains = gains,
+			Command::SetSkipSilence(on) => {
+				self.config.skip_silence = on;
+				if let Some(d) = self.decoding.as_mut() {
+					d.silence.set_enabled(on);
+				}
+			}
+			Command::SetCrossfade(fade) => {
+				self.config.crossfade = fade;
+				if let Some(d) = self.decoding.as_mut() {
+					d.tail.set_fade(fade);
+				}
+			}
+			Command::SetReplayGain(settings) => {
+				let before = self.audible_path();
+				self.config.replay_gain = settings;
+				self.emit_if_path_changed(before);
+			}
+			Command::SetEqualizer(settings) => {
+				let before = self.audible_path();
+				self.config.equalizer = settings;
+				if let Some(sink) = self.sink.as_mut() {
+					sink.equalizer.set(settings);
+				}
+				self.emit_if_path_changed(before);
+			}
+			Command::SetExtraStereo(settings) => {
+				let before = self.audible_path();
+				self.config.extra_stereo = settings;
+				if let Some(sink) = self.sink.as_mut() {
+					sink.extra_stereo.set(settings);
+				}
+				self.emit_if_path_changed(before);
+			}
+			Command::SetBackgroundMusic(on) => {
+				let before = self.audible_path();
+				self.config.background_music = on;
+				if let Some(sink) = self.sink.as_mut() {
+					// Turning it off hands back the audio it held, queued after what is pending.
+					sink.background_music.set_enabled(on, &mut self.pending);
+				}
+				self.emit_if_path_changed(before);
+			}
+			Command::SetSoftClipping(on) => {
+				let before = self.audible_path();
+				self.config.soft_clipping = on;
+				self.shared.soft_clip.store(on, Ordering::Relaxed);
+				self.emit_if_path_changed(before);
+			}
+			Command::SetRepeat(mode) => {
+				if mode == self.repeat {
+					return;
+				}
+				self.repeat = mode;
+				// The track lined up after the current one may now be wrong; re-run the queue
+				// logic, which replaces it if needed.
+				if let Some(i) = self.current_index() {
+					self.update_queue(self.queue.clone(), PlayingIndex::At(i));
+				}
+			}
+		}
+	}
+
+	/// Tell the UI about the playing track's signal path if it differs from `before`.
+	fn emit_if_path_changed(&self, before: Option<SignalPath>) {
+		let after = self.audible_path();
+		if after != before
+			&& let Some(path) = after
+		{
+			self.emit(Event::PathChanged(path));
+		}
+	}
+
+	/// The next queue entry after `index` when moving forward, wrapping with "repeat all".
+	fn step_forward(&self, index: usize) -> Option<usize> {
+		if index + 1 < self.queue.len() {
+			Some(index + 1)
+		} else if self.repeat == RepeatMode::All && !self.queue.is_empty() {
+			Some(0)
+		} else {
+			None
+		}
+	}
+
+	/// The entry that plays after `index` finishes, under the current repeat mode.
+	fn successor(&self, index: usize) -> Option<usize> {
+		match self.repeat {
+			RepeatMode::One => Some(index),
+			_ => self.step_forward(index),
+		}
+	}
+
+	fn set_paused(&mut self, paused: bool) {
+		let was = self.shared.paused.swap(paused, Ordering::Relaxed);
+		if was != paused {
+			self.emit(Event::Paused(paused));
+		}
+	}
+
+	fn is_idle(&self) -> bool {
+		self.decoding.is_none() && self.waiting.is_none() && self.audible.is_none()
+	}
+
+	/// The track the listener perceives as current: the audible one, or the one being decoded
+	/// before it becomes audible (at startup).
+	fn current_id(&self) -> Option<u64> {
+		self.audible
+			.as_ref()
+			.map(|a| a.id)
+			.or(self.decoding.as_ref().map(|d| d.id))
+	}
+
+	fn current_index(&self) -> Option<usize> {
+		match &self.audible {
+			Some(a) => a.index,
+			None => self.decoding.as_ref().and_then(|d| d.index),
+		}
+	}
+
+	fn current_path(&self) -> Option<PathBuf> {
+		match &self.audible {
+			Some(a) => Some(a.info.path.clone()),
+			None => self.decoding.as_ref().map(|d| d.dec.info().path.clone()),
+		}
+	}
+
+	/// The track that follows the current one, if any.
+	fn next_index(&self) -> Option<usize> {
+		let current = self.current_id()?;
+		if let Some(f) = self.follow {
+			return Some(f);
+		}
+		if let Some(d) = self.decoding.as_ref().filter(|d| d.id != current) {
+			return d.index;
+		}
+		if let Some((i, _)) = &self.waiting {
+			return Some(*i);
+		}
+		self.current_index().and_then(|i| self.successor(i))
+	}
+
+	fn frames_played(&self) -> u64 {
+		self.shared.frames_played.load(Ordering::Relaxed)
+	}
+
+	/// What the open output does to `info`'s samples right now. `None` if no output is open.
+	fn signal_path(&self, info: &TrackInfo) -> Option<SignalPath> {
+		let sink = self.sink.as_ref()?;
+		let mut path = SignalPath::new(
+			&info.spec,
+			info.lossless,
+			&sink.output.format,
+			self.shared.volume(),
+			self.config.exclusive.is_some(),
+		);
+		path.replay_gain = self.replay_gain_factor(info) != 1.0;
+		path.equalizer = self.config.equalizer.alters_audio();
+		path.extra_stereo =
+			self.config.extra_stereo.alters_audio() && sink.output.format.channels == 2;
+		path.background_music = sink.background_music.is_enabled();
+		path.soft_clipping = self.config.soft_clipping;
+		Some(path)
+	}
+
+	/// The signal path of the track being heard, if any.
+	fn audible_path(&self) -> Option<SignalPath> {
+		let audible = self.audible.as_ref()?;
+		let mut path = self.signal_path(&audible.info)?;
+		path.crossfade = audible.crossfade_until.is_some();
+		Some(path)
+	}
+
+	/// What ReplayGain multiplies `info`'s samples by (`1.0` = unchanged).
+	fn replay_gain_factor(&self, info: &TrackInfo) -> f32 {
+		info.replay_gain.factor(self.config.replay_gain)
+	}
+
+	fn position(&self) -> Option<Duration> {
+		let a = self.audible.as_ref()?;
+		let rate = self.sink.as_ref()?.output.format.sample_rate as f64;
+		let frames = self.frames_played().saturating_sub(a.start_frame);
+		Some(a.base_pos + Duration::from_secs_f64(frames as f64 / rate))
+	}
+
+	/// Discard everything queued for output, including audio held inside the resampler.
+	fn flush(&mut self) {
+		self.pending.clear();
+		self.pending_off = 0;
+		self.boundaries.clear();
+		self.fade = None;
+		// A crossfade being heard is cut short: the track now plays on its own.
+		if self
+			.audible
+			.as_mut()
+			.is_some_and(|a| a.crossfade_until.take().is_some())
+			&& let Some(path) = self.audible_path()
+		{
+			self.emit(Event::PathChanged(path));
+		}
+		let Some(sink) = self.sink.as_mut() else {
+			return;
+		};
+		if let Some(r) = sink.resampler.as_mut() {
+			r.reset();
+		}
+		sink.equalizer.reset();
+		sink.extra_stereo.reset();
+		sink.background_music.reset();
+		let req = self.shared.flush_requested.fetch_add(1, Ordering::AcqRel) + 1;
+		let started = Instant::now();
+		let deadline = started + FLUSH_TIMEOUT;
+		while self.shared.flush_done.load(Ordering::Acquire) < req && Instant::now() < deadline {
+			std::thread::sleep(Duration::from_millis(1));
+		}
+		log_slow_flush(
+			started.elapsed(),
+			self.shared.flush_done.load(Ordering::Acquire) >= req,
+		);
+		self.frames_pushed = self.frames_played();
+	}
+
+	/// Forget every track: the one playing, the one being decoded and any lined up next.
+	fn clear_tracks(&mut self) {
+		self.decoding = None;
+		self.waiting = None;
+		self.held_tail = None;
+		self.follow = None;
+		self.audible = None;
+	}
+
+	fn stop(&mut self) {
+		self.flush();
+		self.clear_tracks();
+		self.sink = None;
+	}
+
+	/// Start playing queue entry `index` (skipping unplayable files), optionally at `start`.
+	fn play_from(&mut self, mut index: usize, start: Option<Duration>) {
+		self.flush();
+		self.clear_tracks();
+		while index < self.queue.len() {
+			match open_at(
+				&mut self.preloads,
+				&self.measured_gains,
+				&self.queue[index],
+				start,
+			) {
+				Ok((dec, pos)) => {
+					self.start_track(Some(index), dec, pos);
+					return;
+				}
+				Err(e) => {
+					self.emit_file_error(self.queue[index].clone(), e);
+					index += 1;
+				}
+			}
+		}
+		self.stop();
+		self.emit(Event::QueueFinished);
+	}
+
+	/// Begin decoding `dec` as a new track instance, reconfiguring the output if its format
+	/// differs. It becomes audible (and is announced) when playback reaches its first sample.
+	fn start_track(&mut self, index: Option<usize>, dec: Decoder, base_pos: Duration) {
+		if !self.ensure_sink(dec.info()) {
+			return;
+		}
+		self.next_id += 1;
+		let id = self.next_id;
+		self.boundaries.push_back(Boundary {
+			id,
+			// Audio of the previous track still inside the resampler plays first.
+			frame: self.frames_pushed
+				+ self.pending_frames()
+				+ self.resampler_backlog()
+				+ self.background_music_backlog(),
+			index,
+			info: dec.info().clone(),
+			base_pos,
+			crossfade_frames: 0,
+		});
+		let silence = self.silence_skipper(dec.info(), base_pos);
+		let tail = self.tail_hold(dec.info(), base_pos);
+		self.decoding = Some(Decoding {
+			id,
+			index,
+			dec,
+			silence,
+			tail,
+		});
+	}
+
+	/// Make sure the open output can play `info`'s format, reopening it if not.
+	fn ensure_sink(&mut self, info: &TrackInfo) -> bool {
+		let spec = info.spec;
+		if self
+			.sink
+			.as_ref()
+			.is_some_and(|s| s.source.is_compatible(&spec))
+		{
+			return true;
+		}
+		// The new stream's background music carries on from what the old one measured.
+		let loudness = self.sink.as_ref().and_then(|s| s.background_music.memory());
+		self.sink = None;
+		match self.open_sink(spec) {
+			Ok(mut sink) => {
+				if let Some(memory) = loudness {
+					sink.background_music.carry_on_from(memory);
+				}
+				self.sink = Some(sink);
+				true
+			}
+			Err(e) => {
+				self.emit_error(Some(info.path.clone()), e);
+				false
+			}
+		}
+	}
+
+	/// Re-decode the current track from `pos`, discarding everything buffered (including any
+	/// pre-rolled next track). Works from the file path, so it's correct even if the track has
+	/// moved in or been removed from the queue.
+	fn restart_current_at(&mut self, pos: Duration) {
+		let (Some(id), Some(path)) = (self.current_id(), self.current_path()) else {
+			return;
+		};
+		let index = self.current_index();
+		self.flush();
+		self.decoding = None;
+		self.waiting = None;
+		self.held_tail = None;
+		let (dec, actual) =
+			match open_at(&mut self.preloads, &self.measured_gains, &path, Some(pos)) {
+				Ok(v) => v,
+				Err(e) => {
+					self.emit_file_error(path, e);
+					self.audible = None;
+					match self.follow.take().or(index.map(|i| i + 1)) {
+						Some(next) => self.play_from(next, None),
+						None => self.stop(),
+					}
+					return;
+				}
+			};
+		if !self.ensure_sink(dec.info()) {
+			return;
+		}
+		match self.audible.as_mut() {
+			// Same track instance keeps playing from the new position: no announcement.
+			Some(a) => {
+				a.base_pos = actual;
+				a.start_frame = self.frames_pushed;
+			}
+			None => self.boundaries.push_back(Boundary {
+				id,
+				frame: self.frames_pushed,
+				index,
+				info: dec.info().clone(),
+				base_pos: actual,
+				crossfade_frames: 0,
+			}),
+		}
+		let silence = self.silence_skipper(dec.info(), actual);
+		let tail = self.tail_hold(dec.info(), actual);
+		self.decoding = Some(Decoding {
+			id,
+			index,
+			dec,
+			silence,
+			tail,
+		});
+	}
+
+	/// A silence skipper for a track starting at `start`. Leading silence is only trimmed when
+	/// the track plays from the beginning, not after a seek.
+	fn silence_skipper(&self, info: &TrackInfo, start: Duration) -> SilenceSkipper {
+		SilenceSkipper::new(
+			self.config.skip_silence,
+			start.is_zero(),
+			self.output_channels(info),
+			info.spec.sample_rate,
+		)
+	}
+
+	/// A crossfade tail hold for a track decoded from `start`.
+	fn tail_hold(&self, info: &TrackInfo, start: Duration) -> TailHold {
+		TailHold::new(
+			self.config.crossfade,
+			start,
+			info.duration,
+			self.output_channels(info),
+			info.spec.sample_rate,
+		)
+	}
+
+	/// Channels after remapping: the open output's, or the file's when no output is open.
+	fn output_channels(&self, info: &TrackInfo) -> usize {
+		self.sink
+			.as_ref()
+			.map_or(info.spec.channels, |s| s.output.format.channels) as usize
+	}
+
+	/// Send `samples` (already remapped and with gain applied) on towards the output, through
+	/// the resampler if there is one.
+	fn push_to_pipeline(&mut self, samples: &[f32]) {
+		if samples.is_empty() {
+			return;
+		}
+		let Some(sink) = self.sink.as_mut() else {
+			return;
+		};
+		let start = self.pending.len();
+		let res = match sink.resampler.as_mut() {
+			Some(r) => r.process(samples, &mut self.pending),
+			None => {
+				self.pending.extend_from_slice(samples);
+				Ok(())
+			}
+		};
+		self.apply_output_effects(start);
+		if let Err(e) = res {
+			self.emit_error(None, e);
+		}
+	}
+
+	/// Run the output effects (the equalizer, extra stereo, then background music) on the samples added to
+	/// `pending` from index `start` on. Called wherever audio enters `pending`, so every sample
+	/// goes through them exactly once, at the output's sample rate. Background music may hold
+	/// some of the new samples back, so `pending` can end up shorter.
+	fn apply_output_effects(&mut self, start: usize) {
+		if let Some(sink) = self.sink.as_mut() {
+			sink.equalizer.process(&mut self.pending[start..]);
+			sink.extra_stereo.process(&mut self.pending[start..]);
+			let ready = sink.background_music.process(&mut self.pending[start..]);
+			self.pending.truncate(start + ready);
+		}
+	}
+
+	/// Put a held tail (see [`HeldTail`]) to use once what follows it is known: crossfade it into
+	/// the track that has just started decoding, or play it on its own if nothing follows. Keeps
+	/// holding it while the next track still waits for the output to reopen.
+	fn place_held_tail(&mut self) {
+		if self.waiting.is_some() {
+			return;
+		}
+		let Some(held) = self.held_tail.take() else {
+			return;
+		};
+		// No output (it couldn't be reopened): there is nowhere to play the tail.
+		let Some(sink) = self.sink.as_ref() else {
+			return;
+		};
+		let rate = sink.source.sample_rate;
+		let channels = sink.output.format.channels as usize;
+		let tail = match held.convert(rate, channels) {
+			Ok(tail) => tail,
+			Err(e) => {
+				self.emit_error(None, e);
+				return;
+			}
+		};
+		if self.decoding.is_some() {
+			// The track that just started becomes audible where the fade begins.
+			self.mark_crossfade(tail.len() / channels);
+			self.fade = Some(Fade::new(tail, channels));
+		} else {
+			self.push_to_pipeline(&tail);
+		}
+	}
+
+	/// Record on the track just lined up that it starts with a crossfade lasting `frames`
+	/// frames of the source (converted here to output frames), so the signal path can say so.
+	fn mark_crossfade(&mut self, frames: usize) {
+		let Some(sink) = self.sink.as_ref() else {
+			return;
+		};
+		let source_rate = u64::from(sink.source.sample_rate.max(1));
+		let output_frames = frames as u64 * u64::from(sink.output.format.sample_rate) / source_rate;
+		let next_id = self.decoding.as_ref().map(|d| d.id);
+		if let Some(b) = self.boundaries.back_mut().filter(|b| Some(b.id) == next_id) {
+			b.crossfade_frames = output_frames;
+		}
+	}
+
+	/// Leading silence of track `id` was skipped: move its start position on by `frames` (at
+	/// the file's `sample_rate`), so the position shown matches the file.
+	fn skip_start(&mut self, id: u64, frames: u64, sample_rate: u32) {
+		if frames == 0 || sample_rate == 0 {
+			return;
+		}
+		let skipped = Duration::from_secs_f64(frames as f64 / f64::from(sample_rate));
+		if let Some(b) = self.boundaries.iter_mut().find(|b| b.id == id) {
+			b.base_pos += skipped;
+		} else if let Some(a) = self.audible.as_mut().filter(|a| a.id == id) {
+			a.base_pos += skipped;
+		}
+	}
+
+	fn open_sink(&mut self, spec: StreamSpec) -> Result<Sink> {
+		self.try_open_sink(spec).map_err(|e| self.explain_busy(e))
+	}
+
+	/// If the exclusive card is held by another process, say who instead of a generic error.
+	fn explain_busy(&self, err: Error) -> Error {
+		#[cfg(target_os = "linux")]
+		if let Some(card) = self
+			.config
+			.exclusive
+			.as_deref()
+			.and_then(|sel| crate::exclusive::resolve_card(sel).ok())
+			&& let Some(h) = crate::exclusive::holder(card.index)
+			&& h.pid != std::process::id()
+		{
+			return Error::DeviceBusy {
+				device: card.to_string(),
+				holder: Some(h.to_string()),
+			};
+		}
+		err
+	}
+
+	/// In exclusive mode, ask the kernel what the sound card was really set to and compare that
+	/// with what we asked for. The stream must already be open.
+	fn verify_device(&self, format: &OutputFormat) -> DeviceCheck {
+		#[cfg(target_os = "linux")]
+		if self.config.exclusive.is_some()
+			&& let Some(card) = self
+				.config
+				.device
+				.as_deref()
+				.and_then(output::raw_card_index)
+			&& let Some(actual) = crate::exclusive::hw_params(card)
+		{
+			if actual.matches(format) {
+				log::info!("ALSA confirms the sound card is running at {actual}");
+				return DeviceCheck::Confirmed;
+			}
+			self.emit_error(
+				None,
+				format!(
+					"the sound card is running at {actual}, not the requested {format}; \
+					 playback is not bit-perfect"
+				),
+			);
+			return DeviceCheck::Mismatch;
+		}
+		// Only Linux has a kernel report to read.
+		#[cfg(not(target_os = "linux"))]
+		let _ = format;
+		DeviceCheck::Unverified
+	}
+
+	fn try_open_sink(&mut self, spec: StreamSpec) -> Result<Sink> {
+		// Fresh counters for the new stream.
+		self.shared.frames_played.store(0, Ordering::Relaxed);
+		self.shared.underruns.store(0, Ordering::Relaxed);
+		self.underruns_logged = 0;
+		self.frames_pushed = 0;
+		let (mut output, producer) = self.open_output(&spec)?;
+		let format = output.format;
+		output.format.check = self.verify_device(&output.format);
+		let resampler = if format.sample_rate != spec.sample_rate {
+			log::warn!(
+				"device can't run at {} Hz; resampling to {} Hz (not bit-perfect)",
+				spec.sample_rate,
+				format.sample_rate
+			);
+			Some(Resampler::new(
+				spec.sample_rate,
+				format.sample_rate,
+				format.channels as usize,
+			)?)
+		} else {
+			None
+		};
+		let equalizer = Equalizer::new(
+			self.config.equalizer,
+			format.sample_rate,
+			format.channels as usize,
+		);
+		let extra_stereo = ExtraStereo::new(
+			self.config.extra_stereo,
+			format.sample_rate,
+			format.channels as usize,
+		);
+		let background_music = BackgroundMusic::new(
+			self.config.background_music,
+			format.sample_rate,
+			format.channels as usize,
+		);
+		Ok(Sink {
+			output,
+			producer,
+			source: spec,
+			resampler,
+			equalizer,
+			extra_stereo,
+			background_music,
+		})
+	}
+
+	/// Open the device and the ring buffer that feeds it. Exclusive mode talks to ALSA directly
+	/// (so packed 24-bit works); everything else goes through cpal.
+	fn open_output(&self, spec: &StreamSpec) -> Result<(Output, rtrb::Producer<f32>)> {
+		#[cfg(target_os = "linux")]
+		if let Some(name) = self.exclusive_pcm_name() {
+			let (pcm, format) = crate::alsa_out::configure(name, spec)?;
+			let (producer, consumer) = self.ring_buffer(&format);
+			let output = Output::from_alsa(pcm, format, consumer, self.shared.clone());
+			return Ok((output, producer));
+		}
+		let format = output::choose_format(&self.device, spec)?;
+		let (producer, consumer) = self.ring_buffer(&format);
+		let output = Output::open(&self.device, format, consumer, self.shared.clone())?;
+		Ok((output, producer))
+	}
+
+	/// The queue between the engine and the output, sized from `buffer_ms`.
+	fn ring_buffer(&self, format: &OutputFormat) -> (rtrb::Producer<f32>, rtrb::Consumer<f32>) {
+		let capacity = (format.sample_rate as usize * format.channels as usize)
+			* self.config.buffer_ms.max(50) as usize
+			/ 1000;
+		rtrb::RingBuffer::new(capacity)
+	}
+
+	/// In exclusive mode, the ALSA name of the raw card (`hw:CARD=<n>,DEV=0`): the device id set
+	/// by `Player::new`, without its `alsa:` prefix.
+	#[cfg(target_os = "linux")]
+	fn exclusive_pcm_name(&self) -> Option<&str> {
+		self.config.exclusive.as_ref()?;
+		let name = self.config.device.as_deref()?.strip_prefix("alsa:")?;
+		name.starts_with("hw:").then_some(name)
+	}
+
+	fn seek(&mut self, pos: Duration) {
+		let Some(current) = self.current_id() else {
+			return;
+		};
+		let decoding_current = self.decoding.as_ref().is_some_and(|d| d.id == current);
+		if !decoding_current {
+			// The decoder already moved on to the next track (gapless pre-roll), or finished.
+			self.restart_current_at(pos);
+			return;
+		}
+		self.flush();
+		let d = self.decoding.as_mut().expect("checked above");
+		let actual = match d.dec.seek(pos) {
+			Ok(t) => t,
+			Err(e) => {
+				let path = d.dec.info().path.clone();
+				self.emit_file_error(path, e);
+				return;
+			}
+		};
+		// A shared borrow this time, so `self` can be read alongside it.
+		let d = self.decoding.as_ref().expect("checked above");
+		let silence = self.silence_skipper(d.dec.info(), actual);
+		// Anything held for a crossfade is from before the seek: start holding afresh.
+		let tail = self.tail_hold(d.dec.info(), actual);
+		let d = self.decoding.as_mut().expect("checked above");
+		d.silence = silence;
+		d.tail = tail;
+		match self.audible.as_mut() {
+			Some(a) => {
+				a.base_pos = actual;
+				a.start_frame = self.frames_pushed;
+			}
+			// Not audible yet (startup): the flush dropped its boundary, so add it back.
+			None => {
+				let d = self.decoding.as_ref().expect("checked above");
+				self.boundaries.push_back(Boundary {
+					id: d.id,
+					frame: self.frames_pushed,
+					index: d.index,
+					info: d.dec.info().clone(),
+					base_pos: actual,
+					crossfade_frames: 0,
+				});
+			}
+		}
+	}
+
+	/// Swap in an edited queue without interrupting the current track.
+	fn update_queue(&mut self, paths: Vec<PathBuf>, playing: PlayingIndex) {
+		self.queue = paths;
+		self.follow = None;
+		let Some(current) = self.current_id() else {
+			// Nothing playing; a waiting decoder (if any) belongs to the old queue.
+			self.waiting = None;
+			self.held_tail = None;
+			return;
+		};
+		let len = self.queue.len();
+		let (new_index, next) = match playing {
+			PlayingIndex::At(i) => (Some(i), self.successor(i).unwrap_or(len)),
+			PlayingIndex::Removed { next } if next >= len && self.repeat == RepeatMode::All => {
+				(None, 0)
+			}
+			PlayingIndex::Removed { next } => (None, next),
+		};
+
+		// Re-label everything that belongs to the current track instance.
+		if let Some(a) = self.audible.as_mut().filter(|a| a.id == current) {
+			a.index = new_index;
+		}
+		if let Some(d) = self.decoding.as_mut().filter(|d| d.id == current) {
+			d.index = new_index;
+		}
+		for b in self.boundaries.iter_mut().filter(|b| b.id == current) {
+			b.index = new_index;
+		}
+
+		let expected_next = self.queue.get(next).cloned();
+		let preroll_id = self
+			.decoding
+			.as_ref()
+			.filter(|d| d.id != current)
+			.map(|d| d.id);
+		if let Some(pre_id) = preroll_id {
+			// The next track's audio is already buffered behind the current one.
+			let pre_path = self.decoding.as_ref().map(|d| d.dec.info().path.clone());
+			if pre_path == expected_next {
+				log::debug!("queue update: pre-rolled track still next, relabelled");
+				if let Some(d) = self.decoding.as_mut() {
+					d.index = Some(next);
+				}
+				for b in self.boundaries.iter_mut().filter(|b| b.id == pre_id) {
+					b.index = Some(next);
+				}
+			} else {
+				// Wrong track buffered: re-decode the current one from where it is now, which
+				// drops the pre-roll. Costs a few milliseconds of re-buffering.
+				let pos = self.position().unwrap_or_default();
+				log::debug!(
+					"queue update: wrong track pre-rolled, re-decoding current from {pos:?}"
+				);
+				if new_index.is_none() {
+					self.follow = Some(next);
+				}
+				self.restart_current_at(pos);
+			}
+			return;
+		}
+
+		if let Some((i, dec)) = self.waiting.as_mut() {
+			if Some(&dec.info().path) == expected_next.as_ref() {
+				log::debug!("queue update: waiting track still next, relabelled");
+				*i = next;
+			} else {
+				log::debug!("queue update: wrong track waiting, replacing it");
+				self.waiting = None;
+				self.open_next(next);
+				// A tail held for the old waiting track goes to the new one instead.
+				self.place_held_tail();
+			}
+			return;
+		}
+
+		if self.decoding.is_some() {
+			log::debug!("queue update: current track still decoding, next = {next}");
+			// Still decoding the current track; it continues at `next` when it ends.
+			if new_index.is_none() {
+				self.follow = Some(next);
+			}
+		} else {
+			log::debug!("queue update: current track fully decoded, lining up {next}");
+			// The current track is fully decoded and nothing follows yet (e.g. it was the last
+			// one and tracks were just added after it).
+			self.open_next(next);
+		}
+	}
+
+	/// If the current track is fully decoded and nothing is lined up after it, line up the next.
+	fn prepare_next(&mut self) {
+		if self.decoding.is_none()
+			&& self.waiting.is_none()
+			&& self.audible.is_some()
+			&& let Some(next) = self.next_index()
+		{
+			self.follow = None;
+			self.open_next(next);
+		}
+	}
+
+	/// Line up queue entry `from` (skipping unplayable files) to follow the current track:
+	/// gaplessly if its format matches the open output, otherwise after the output drains.
+	/// Returns true if the next track continues gaplessly through the open output.
+	fn open_next(&mut self, from: usize) -> bool {
+		// Try each entry at most once; with "repeat all", wrap past the end.
+		let len = self.queue.len();
+		let wrap = self.repeat == RepeatMode::All;
+		let candidates = (from..len).chain(if wrap { 0..from.min(len) } else { 0..0 });
+		for from in candidates {
+			match open_at(
+				&mut self.preloads,
+				&self.measured_gains,
+				&self.queue[from],
+				None,
+			) {
+				Ok((dec, _)) => {
+					let compatible = self
+						.sink
+						.as_ref()
+						.is_some_and(|s| s.source.is_compatible(&dec.info().spec));
+					if compatible {
+						self.start_track(Some(from), dec, Duration::ZERO);
+					} else {
+						self.waiting = Some((from, dec));
+					}
+					return compatible;
+				}
+				Err(e) => self.emit_file_error(self.queue[from].clone(), e),
+			}
+		}
+		false
+	}
+
+	/// Output frames of earlier audio still inside the resampler (0 without one).
+	fn resampler_backlog(&self) -> u64 {
+		self.sink
+			.as_ref()
+			.and_then(|s| s.resampler.as_ref())
+			.map_or(0, |r| r.pending_output_frames())
+	}
+
+	/// Output frames background music is holding back while it measures ahead.
+	fn background_music_backlog(&self) -> u64 {
+		self.sink
+			.as_ref()
+			.map_or(0, |s| s.background_music.held_frames())
+	}
+
+	fn pending_frames(&self) -> u64 {
+		let ch = self
+			.sink
+			.as_ref()
+			.map_or(1, |s| s.output.format.channels as usize);
+		((self.pending.len() - self.pending_off) / ch) as u64
+	}
+
+	/// Move decoded audio into the ring buffer until it's full, then make sure the device runs.
+	fn pump(&mut self) {
+		self.fill();
+		// Start only after the ring is primed (or the decoder is done), to avoid an initial
+		// underrun.
+		if let Some(sink) = self.sink.as_mut()
+			&& let Err(e) = sink.output.start()
+		{
+			self.emit_error(None, e);
+			self.stop();
+		}
+	}
+
+	fn fill(&mut self) {
+		self.ring_full = false;
+		loop {
+			let Some(sink) = self.sink.as_mut() else {
+				return;
+			};
+			let ch = sink.output.format.channels as usize;
+
+			if self.pending_off < self.pending.len() {
+				let (pushed, rest) = sink
+					.producer
+					.push_partial_slice(&self.pending[self.pending_off..]);
+				self.pending_off += pushed.len();
+				self.frames_pushed += (pushed.len() / ch) as u64;
+				if !rest.is_empty() {
+					self.ring_full = true;
+					return;
+				}
+			}
+			self.pending.clear();
+			self.pending_off = 0;
+
+			let Some(d) = self.decoding.as_mut() else {
+				return;
+			};
+			let src_ch = d.dec.info().spec.channels as usize;
+			// Worked out per track, before resampling, so at a gapless join each track gets
+			// its own gain from its first sample.
+			let gain = d.dec.info().replay_gain.factor(self.config.replay_gain);
+			match d.dec.next_chunk() {
+				Ok(Some(chunk)) => {
+					self.stage.clear();
+					remap_channels(chunk.samples, src_ch, ch, &mut self.stage);
+					d.silence.apply(&mut self.stage);
+					let (id, skipped) = (d.id, d.silence.take_leading_skipped());
+					let rate = d.dec.info().spec.sample_rate;
+					apply_gain(&mut self.stage, gain);
+					// Mix in the previous track's tail, then hold back this track's own.
+					if let Some(fade) = self.fade.as_mut() {
+						fade.mix(&mut self.stage);
+						if fade.is_done() {
+							self.fade = None;
+						}
+					}
+					d.tail.apply(&mut self.stage);
+					let res = match sink.resampler.as_mut() {
+						// The whole chunk was skipped or held back: nothing to resample yet.
+						Some(_) if self.stage.is_empty() => Ok(()),
+						Some(r) => r.process(&self.stage, &mut self.pending),
+						None => {
+							std::mem::swap(&mut self.stage, &mut self.pending);
+							Ok(())
+						}
+					};
+					// `pending` was empty before this chunk, so all of it is new.
+					self.apply_output_effects(0);
+					self.skip_start(id, skipped, rate);
+					if let Err(e) = res {
+						self.emit_error(None, e);
+						self.finish_decoder();
+					}
+				}
+				Ok(None) => self.finish_decoder(),
+				Err(e) => {
+					let path = d.dec.info().path.clone();
+					self.emit_file_error(path, e);
+					self.finish_decoder();
+				}
+			}
+		}
+	}
+
+	/// The current decoder hit end of stream: line up the next track.
+	fn finish_decoder(&mut self) {
+		let Some(mut d) = self.decoding.take() else {
+			return;
+		};
+		let mut tail = d.tail.take();
+		// This track ended before the fade into it was over (a very short track): the rest of
+		// the previous track's tail plays after it.
+		if let Some(fade) = self.fade.take() {
+			tail.extend(fade.finish());
+		}
+		let crossfade = self.config.crossfade.is_some() && !tail.is_empty();
+		if !crossfade {
+			// Must be queued before the next track starts, which counts what is ahead of it.
+			self.push_to_pipeline(&tail);
+		}
+		let next = match self.follow.take() {
+			Some(next) => Some(next),
+			None => d.index.and_then(|i| self.successor(i)),
+		};
+		let continued = next.is_some_and(|next| self.open_next(next));
+		if crossfade {
+			if continued {
+				// The next track becomes audible where the fade begins.
+				let channels = self.output_channels(d.dec.info());
+				self.mark_crossfade(tail.len() / channels);
+				self.fade = Some(Fade::new(tail, channels));
+			} else if self.waiting.is_some() {
+				// The next track needs the output reopened (another sample rate or channel
+				// count). Play a short fade-out so the old stream doesn't stop dead, and hold
+				// the rest to fade into the next track once the new stream is open.
+				let channels = self.output_channels(d.dec.info());
+				let rate = d.dec.info().spec.sample_rate;
+				let (head, held) = HeldTail::split(tail, channels, rate);
+				self.push_to_pipeline(&head);
+				self.held_tail = held;
+			} else {
+				// Nothing to fade into (end of the queue): play the tail as it is.
+				self.push_to_pipeline(&tail);
+			}
+		}
+		// When the next track carries straight on through the same output, the resampler keeps
+		// running: flushing and resetting it at the join breaks the waveform, which is heard as
+		// a click. Flush only when the stream really ends here (end of queue, a format change,
+		// or the next file couldn't be opened).
+		if !continued && let Some(r) = self.sink.as_mut().and_then(|s| s.resampler.as_mut()) {
+			let start = self.pending.len();
+			let res = r.flush(&mut self.pending);
+			r.reset();
+			self.apply_output_effects(start);
+			if let Err(e) = res {
+				self.emit_error(None, e);
+			}
+		}
+		// Background music holds back its last few milliseconds the same way; hand them over
+		// after everything else (including what the resampler just flushed through it).
+		if !continued && let Some(sink) = self.sink.as_mut() {
+			sink.background_music.drain(&mut self.pending);
+		}
+	}
+
+	/// Housekeeping: track transitions, drain detection, position updates.
+	fn tick(&mut self) {
+		let Some(sink) = self.sink.as_ref() else {
+			return;
+		};
+		let played = self.frames_played();
+
+		while self.boundaries.front().is_some_and(|b| played >= b.frame) {
+			let b = self.boundaries.pop_front().expect("checked");
+			// Tracks removed from the queue before becoming audible aren't announced.
+			// The path is worked out per track: tracks sharing one output stream gaplessly can
+			// still differ in bit depth.
+			if let Some(index) = b.index
+				&& let Some(mut path) = self.signal_path(&b.info)
+			{
+				path.crossfade = b.crossfade_frames > 0;
+				self.emit(Event::TrackStarted {
+					index,
+					info: Box::new(b.info.clone()),
+					output: sink.output.format,
+					path,
+				});
+			}
+			self.audible = Some(Audible {
+				id: b.id,
+				index: b.index,
+				info: b.info,
+				start_frame: b.frame,
+				base_pos: b.base_pos,
+				crossfade_until: (b.crossfade_frames > 0).then(|| b.frame + b.crossfade_frames),
+			});
+			self.last_position = Instant::now() - self.config.position_interval;
+		}
+
+		// The crossfade into the playing track is over: it now plays on its own.
+		if self
+			.audible
+			.as_mut()
+			.is_some_and(|a| a.crossfade_until.take_if(|end| played >= *end).is_some())
+			&& let Some(path) = self.audible_path()
+		{
+			self.emit(Event::PathChanged(path));
+		}
+
+		let drained = self.decoding.is_none()
+			&& self.pending_off >= self.pending.len()
+			&& played >= self.frames_pushed;
+		if drained {
+			self.audible = None;
+			if let Some((index, dec)) = self.waiting.take() {
+				self.start_track(Some(index), dec, Duration::ZERO);
+				self.place_held_tail();
+			} else {
+				self.stop();
+				self.emit(Event::QueueFinished);
+			}
+			return;
+		}
+
+		if self.last_position.elapsed() >= self.config.position_interval
+			&& let Some(position) = self.position()
+			&& (!self.shared.paused.load(Ordering::Relaxed)
+				|| self.last_sent_position != Some(position))
+		{
+			self.last_position = Instant::now();
+			self.last_sent_position = Some(position);
+			let underruns = self.shared.underruns.load(Ordering::Relaxed);
+			self.log_new_underruns(underruns);
+			self.emit(Event::Position {
+				position,
+				duration: self.audible.as_ref().and_then(|a| a.info.duration),
+				underruns,
+			});
+		}
+	}
+}
+
+/// How long a flush (track change, seek, stop) waits for the output to confirm it has thrown
+/// away the queued audio.
+const FLUSH_TIMEOUT: Duration = Duration::from_millis(500);
+
+/// A flush confirmed slower than this is logged. The output normally answers within one
+/// period (about 20 ms).
+const SLOW_FLUSH: Duration = Duration::from_millis(50);
+
+/// Diagnostic: log a flush that took long enough to be heard as a gap. `confirmed` is false
+/// when the output never answered and the engine gave up at [`FLUSH_TIMEOUT`].
+fn log_slow_flush(waited: Duration, confirmed: bool) {
+	if !confirmed {
+		log::warn!(
+			"flush: the audio output didn't confirm within {} ms; carrying on anyway",
+			FLUSH_TIMEOUT.as_millis()
+		);
+	} else if waited > SLOW_FLUSH {
+		log::warn!(
+			"flush: the audio output took {} ms to confirm",
+			waited.as_millis()
+		);
+	}
+}
+
+/// Multiply every sample by `gain`. A gain of exactly 1.0 leaves the samples untouched, so
+/// bit-perfect playback is kept when ReplayGain is off or a file has no ReplayGain tags.
+fn apply_gain(samples: &mut [f32], gain: f32) {
+	if gain == 1.0 {
+		return;
+	}
+	for s in samples {
+		*s *= gain;
+	}
+}
+
+/// Open `path`, seeking to `start`. Returns the decoder and the position it starts at.
+/// The decoder reads from the file straight away, and from memory as soon as the background copy
+/// in `preloads` has reached the bytes it needs (starting that copy if there isn't one yet).
+/// ReplayGain values the file's tags lack are filled in from `measured_gains`.
+///
+/// This takes the two engine fields it needs rather than the whole engine, so callers can pass
+/// a path borrowed from `self.queue` at the same time.
+fn open_at(
+	preloads: &mut Vec<Preload>,
+	measured_gains: &HashMap<PathBuf, ReplayGainTags>,
+	path: &Path,
+	start: Option<Duration>,
+) -> Result<(Decoder, Duration)> {
+	let mut dec = Decoder::open_preloaded(path, preload_for(preloads, path))?;
+	if let Some(measured) = measured_gains.get(path) {
+		dec.fill_missing_replay_gain(measured);
+	}
+	let pos = match start {
+		Some(pos) => dec.seek(pos)?,
+		None => Duration::ZERO,
+	};
+	Ok((dec, pos))
+}
+
+/// The background copy of `path` in `preloads`, starting one if there is none.
+fn preload_for<'a>(preloads: &'a mut Vec<Preload>, path: &Path) -> &'a Preload {
+	let index = match preloads.iter().position(|p| p.path() == path) {
+		Some(index) => index,
+		None => {
+			preloads.push(Preload::start(path));
+			preloads.len() - 1
+		}
+	};
+	&preloads[index]
+}
+
+/// Drops every seek that is immediately followed by another seek: only the last of a run of
+/// seeks matters, and each one costs a buffer flush and a decoder jump. Everything else, and
+/// the order of what is kept, is unchanged.
+fn coalesce_seeks(commands: Vec<Command>) -> Vec<Command> {
+	let mut kept: Vec<Command> = Vec::with_capacity(commands.len());
+	for cmd in commands {
+		if matches!(cmd, Command::Seek(_)) && matches!(kept.last(), Some(Command::Seek(_))) {
+			kept.pop();
+		}
+		kept.push(cmd);
+	}
+	kept
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	fn seek(secs: u64) -> Command {
+		Command::Seek(Duration::from_secs(secs))
+	}
+
+	/// A short description of each command, for comparing results.
+	fn names(commands: &[Command]) -> Vec<String> {
+		commands
+			.iter()
+			.map(|c| match c {
+				Command::Seek(d) => format!("seek {}", d.as_secs()),
+				Command::Play => "play".into(),
+				Command::Next => "next".into(),
+				other => format!("{other:?}"),
+			})
+			.collect()
+	}
+
+	#[test]
+	fn gain_scales_samples_and_unity_leaves_them_alone() {
+		let mut samples = [0.5, -0.25, 1.0];
+		apply_gain(&mut samples, 1.0);
+		assert_eq!(samples, [0.5, -0.25, 1.0]);
+		apply_gain(&mut samples, 0.5);
+		assert_eq!(samples, [0.25, -0.125, 0.5]);
+	}
+
+	#[test]
+	fn a_run_of_seeks_becomes_the_last_one() {
+		let kept = coalesce_seeks(vec![seek(5), seek(10), seek(15)]);
+		assert_eq!(names(&kept), ["seek 15"]);
+	}
+
+	#[test]
+	fn seeks_around_other_commands_are_kept() {
+		let kept = coalesce_seeks(vec![
+			seek(5),
+			Command::Next,
+			seek(10),
+			seek(20),
+			Command::Play,
+		]);
+		assert_eq!(names(&kept), ["seek 5", "next", "seek 20", "play"]);
+	}
+
+	#[test]
+	fn nothing_to_coalesce_leaves_the_batch_alone() {
+		let kept = coalesce_seeks(vec![Command::Play, seek(3)]);
+		assert_eq!(names(&kept), ["play", "seek 3"]);
+	}
+}

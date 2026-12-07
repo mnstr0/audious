@@ -1,14 +1,14 @@
 # Third-party notices
 
-Audios itself is licensed under either of the MIT licence ([`LICENSE-MIT`](LICENSE-MIT)) or the
+Audious itself is licensed under either of the MIT licence ([`LICENSE-MIT`](LICENSE-MIT)) or the
 Apache Licence 2.0 ([`LICENSE-APACHE`](LICENSE-APACHE)), at your option. It also contains, or is
 built with, work from the projects below, each under its own licence. This file lists the parts
-taken from Audacious and Zed, plus the bundled icons. The Rust crates Audios depends on carry
+taken from Audacious and Zed, plus the bundled icons. The Rust crates Audious depends on carry
 their own licence files.
 
 ## Background Music effect (from audacious-plugins)
 
-`crates/audios-core/src/background_music.rs` is a port of the "Background Music" effect from
+`crates/audious-core/src/background_music.rs` is a port of the "Background Music" effect from
 [audacious-plugins](https://github.com/audacious-media-player/audacious-plugins)
 (`src/background_music/`).
 
@@ -32,7 +32,7 @@ the use of this software.
 
 ## One Dark colours (from Zed)
 
-The fallback theme in `crates/audios-gui/src/theme.rs` uses colours from One Dark in
+The fallback theme in `crates/audious-gui/src/theme.rs` uses colours from One Dark in
 [Zed](https://github.com/zed-industries/zed)'s `assets/themes/one/one.json`.
 
 ```
@@ -61,7 +61,7 @@ SOFTWARE.
 
 ## GPUI (from Zed)
 
-Audios is built with [GPUI](https://github.com/zed-industries/zed/tree/main/crates/gpui), used
+Audious is built with [GPUI](https://github.com/zed-industries/zed/tree/main/crates/gpui), used
 unmodified as the `gpui` crate (and its `gpui_*` helper crates), version 0.2.2.
 
 ```
@@ -84,9 +84,9 @@ The full Apache Licence 2.0 text is in [`LICENSE-APACHE`](LICENSE-APACHE).
 
 ## Lucide icons
 
-Most icons in `crates/audios-gui/assets/icons/` are from [Lucide](https://lucide.dev). The full
+Most icons in `crates/audious-gui/assets/icons/` are from [Lucide](https://lucide.dev). The full
 licence, including which icons come from the Feather project, is in
-[`crates/audios-gui/assets/icons/LICENSE-LUCIDE`](crates/audios-gui/assets/icons/LICENSE-LUCIDE).
+[`crates/audious-gui/assets/icons/LICENSE-LUCIDE`](crates/audious-gui/assets/icons/LICENSE-LUCIDE).
 
 ```
 ISC License
@@ -141,5 +141,5 @@ licence terms apply. They are listed for credit:
 - Extra Stereo (`extra_stereo.rs`), after the Extra Stereo plugin.
 - Blur Scope visualizer (`visualizer.rs`), after the Blur Scope plugin. Audacious's Blur Scope
   is under the GPL; none of its code is used.
-- Zed's multi-pane layout, command palette and theme format, which Audios reads from your own
+- Zed's multi-pane layout, command palette and theme format, which Audious reads from your own
   Zed installation at run time.

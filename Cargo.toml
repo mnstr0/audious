@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/audios-core", "crates/audios-library", "crates/audios-cli", "crates/audios-gui"]
+members = ["crates/audious-core", "crates/audious-library", "crates/audious-cli", "crates/audious-gui"]
 # Patched third-party crates (see vendor/README.md); not part of our own code.
 exclude = ["vendor"]
 
@@ -10,8 +10,8 @@ edition = "2024"
 license = "MIT OR Apache-2.0"
 
 [workspace.dependencies]
-audios-core = { path = "crates/audios-core" }
-audios-library = { path = "crates/audios-library" }
+audious-core = { path = "crates/audious-core" }
+audious-library = { path = "crates/audious-library" }
 symphonia = { version = "0.6", features = ["all"] }
 cpal = "0.18"
 rubato = "5"
@@ -26,7 +26,7 @@ serde = { version = "1", features = ["derive"] }
 dirs = "6"
 tempfile = "3"
 # Zed's official GPUI. Pinned exactly: it is pre-1.0 and its API changes between releases.
-# The widgets (buttons, menus, inputs, ...) are our own, in crates/audios-gui/src/ui/.
+# The widgets (buttons, menus, inputs, ...) are our own, in crates/audious-gui/src/ui/.
 gpui = "=0.2.2"
 # Same image crate GPUI uses; lets us make smaller, smoothly filtered copies of album covers.
 # No codecs needed here (GPUI decodes the files).
@@ -55,7 +55,7 @@ opt-level = 2
 xattr = { path = "vendor/xattr" }
 # Gapless AAC in MP4/M4A: the reader applies the edit list and the AAC decoder trims what it
 # marks. TO REVERT once a symphonia release does both (check with the test
-# `aac_in_mp4_decodes_to_the_exact_length` in crates/audios-core/tests/decode.rs): bump
+# `aac_in_mp4_decodes_to_the_exact_length` in crates/audious-core/tests/decode.rs): bump
 # `symphonia` in [workspace.dependencies], delete these two lines and the two folders in
 # vendor/, run `cargo update -p symphonia`, and make sure that test still passes. Details in
 # vendor/README.md.

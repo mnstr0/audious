@@ -529,11 +529,11 @@ dependencies = [
 ]
 
 [[package]]
-name = "audios-cli"
+name = "audious-cli"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "audios-core",
+ "audious-core",
  "clap",
  "crossbeam-channel",
  "ctrlc",
@@ -542,7 +542,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "audios-core"
+name = "audious-core"
 version = "0.1.0"
 dependencies = [
  "alsa",
@@ -560,12 +560,12 @@ dependencies = [
 ]
 
 [[package]]
-name = "audios-gui"
+name = "audious-gui"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "audios-core",
- "audios-library",
+ "audious-core",
+ "audious-library",
  "ctrlc",
  "dirs 6.0.0",
  "env_logger",
@@ -579,10 +579,10 @@ dependencies = [
 ]
 
 [[package]]
-name = "audios-library"
+name = "audious-library"
 version = "0.1.0"
 dependencies = [
- "audios-core",
+ "audious-core",
  "dirs 6.0.0",
  "ebur128",
  "lofty",

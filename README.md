@@ -1,24 +1,24 @@
-# Audios
+# Audious
 
 A local hi-res music player for Linux, written in Rust. It offers bit-perfect output, an exclusive mode for direct DAC access, a library scanner, playlist management and a Wayland-native desktop GUI.
 
 <p align="center">
-	<img src="assets/screenshots/audios-gui.png" alt="The audios desktop player: a waveform visualiser across the top, the library tree on the left, playlist tabs in the centre and the now-playing panel with album art and bit-perfect output details on the right" width="100%">
+	<img src="assets/screenshots/audious-gui.png" alt="The audious desktop player: a waveform visualiser across the top, the library tree on the left, playlist tabs in the centre and the now-playing panel with album art and bit-perfect output details on the right" width="100%">
 </p>
 
 ## Project status
 
 - **Fully vibecoded.** Every line of this app was written by an AI coding agent ([Claude Code](https://claude.ai/code)), steered by a human who describes what they want, tests the result and asks for changes. No code was hand-written. Read and use it with that in mind.
-- **Active development.** Audios is a work in progress. Features are added and changed often, things may be rough or broken, and settings or file formats may change between versions. Bug reports and feedback are welcome.
+- **Active development.** Audious is a work in progress. Features are added and changed often, things may be rough or broken, and settings or file formats may change between versions. Bug reports and feedback are welcome.
 
 ## Acknowledgements
 
-Audios would not be possible without these free and open source projects:
+Audious would not be possible without these free and open source projects:
 
 - **[Audacious](https://github.com/audacious-media-player/audacious)**, the lightweight audio player whose playlist-first design, audio engine conventions and playlist UI shaped this app.
-- **[Zed](https://github.com/zed-industries/zed)**, the code editor. Audios is built on its GPU-accelerated UI framework, GPUI, and borrows its multi-pane layout, command palette and colour themes.
+- **[Zed](https://github.com/zed-industries/zed)**, the code editor. Audious is built on its GPU-accelerated UI framework, GPUI, and borrows its multi-pane layout, command palette and colour themes.
 
-Thank you to everyone who builds and maintains them. Audios also stands on many other open source crates, listed under [Tech stack](#tech-stack).
+Thank you to everyone who builds and maintains them. Audious also stands on many other open source crates, listed under [Tech stack](#tech-stack).
 
 ## Features
 
@@ -51,9 +51,9 @@ Thank you to everyone who builds and maintains them. Audios also stands on many 
 
 **Terminal player**
 
-- `audios devices` lists output devices and the formats they support
-- `audios info file.flac` shows stream details and metadata
-- `audios play file1.flac file2.mp3` plays files from the terminal
+- `audious devices` lists output devices and the formats they support
+- `audious info file.flac` shows stream details and metadata
+- `audious play file1.flac file2.mp3` plays files from the terminal
   - While playing: `p` / `space` (pause), `n` (next), `b` (back), `s <sec>` (seek), `v <0-1>` (volume), `q` (quit)
 
 ## Getting started
@@ -73,7 +73,7 @@ The GUI draws on the GPU through Vulkan, so you also need a Vulkan driver for yo
 
 ```bash
 git clone <this repository>
-cd audios
+cd audious
 cargo build --release
 ```
 
@@ -81,22 +81,22 @@ This produces two programs:
 
 | Program | What it is |
 |---|---|
-| `target/release/audios-gui` | The desktop player |
-| `target/release/audios` | The terminal player |
+| `target/release/audious-gui` | The desktop player |
+| `target/release/audious` | The terminal player |
 
 ### Run
 
 ```bash
-cargo run --release --bin audios-gui                 # desktop player
-cargo run --release --bin audios -- play song.flac   # terminal player
-cargo run --release --bin audios -- devices          # list output devices
+cargo run --release --bin audious-gui                 # desktop player
+cargo run --release --bin audious -- play song.flac   # terminal player
+cargo run --release --bin audious -- devices          # list output devices
 ```
 
 ### Exclusive mode (terminal)
 
 ```bash
-cargo run --release --bin audios -- play -x ~/Music/album.flac        # pick a card interactively
-cargo run --release --bin audios -- play -x USB ~/Music/album.flac    # or name it (index, short id or name part)
+cargo run --release --bin audious -- play -x ~/Music/album.flac        # pick a card interactively
+cargo run --release --bin audious -- play -x USB ~/Music/album.flac    # or name it (index, short id or name part)
 ```
 
 This suspends PipeWire's sink for that card (or switches the card's profile off) so the DAC receives raw samples. The previous state is restored when the player exits. In the GUI, the status bar button switches between shared and exclusive output.
@@ -108,15 +108,15 @@ This suspends PipeWire's sink for that card (or switches the card's profile off)
 ./scripts/install-desktop.sh --remove   # uninstall
 ```
 
-This puts `audios-gui` in `~/.local/bin` and adds an app-menu launcher with its icon. While running, the player registers with MPRIS, so the Plasma media widget, the lock screen and your media keys control it. You can also drag files or folders onto the playlist, or press `Ctrl + O`.
+This puts `audious-gui` in `~/.local/bin` and adds an app-menu launcher with its icon. While running, the player registers with MPRIS, so the Plasma media widget, the lock screen and your media keys control it. You can also drag files or folders onto the playlist, or press `Ctrl + O`.
 
 ### GPU rendering
 
 There is no OpenGL fallback. With only a software Vulkan driver (`vulkan-swrast`) the app still runs, but shows a warning and may be slow.
 
 ```bash
-RUST_LOG=info cargo run --release --bin audios-gui   # logs the GPU in use
-ZED_DEVICE_ID=0x1234 cargo run --bin audios-gui      # force a specific GPU (PCI id)
+RUST_LOG=info cargo run --release --bin audious-gui   # logs the GPU in use
+ZED_DEVICE_ID=0x1234 cargo run --bin audious-gui      # force a specific GPU (PCI id)
 ```
 
 ## Keyboard shortcuts (GUI)
@@ -139,14 +139,14 @@ ZED_DEVICE_ID=0x1234 cargo run --bin audios-gui      # force a specific GPU (PCI
 
 In the library (click a row first): `↑` / `↓` move the highlight, `Enter` plays it, `Ctrl + Enter` adds it to the current playlist, and `Esc` leaves the filter.
 
-The full list lives in [`crates/audios-gui/src/actions.rs`](crates/audios-gui/src/actions.rs).
+The full list lives in [`crates/audious-gui/src/actions.rs`](crates/audious-gui/src/actions.rs).
 
 ## Configuration and data
 
 | Location | Contents |
 |---|---|
-| `~/.config/audios/settings.json` | Music folders, theme, output device, window size, volume |
-| `~/.local/share/audios/playlists/` | Playlists and session state |
+| `~/.config/audious/settings.json` | Music folders, theme, output device, window size, volume |
+| `~/.local/share/audious/playlists/` | Playlists and session state |
 
 Both are created on first use. A corrupt settings file is saved as `settings.json.bad` so it can be recovered.
 
@@ -156,10 +156,10 @@ A Cargo workspace of four crates:
 
 | Crate | Purpose |
 |---|---|
-| `audios-core` | Decoding and playback engine |
-| `audios-library` | Library scanning, tags, search, playlists, settings |
-| `audios-gui` | Desktop player, with our own widget kit in `src/ui/` |
-| `audios-cli` | Terminal player |
+| `audious-core` | Decoding and playback engine |
+| `audious-library` | Library scanning, tags, search, playlists, settings |
+| `audious-gui` | Desktop player, with our own widget kit in `src/ui/` |
+| `audious-cli` | Terminal player |
 
 ## Tech stack
 

@@ -1,0 +1,36 @@
+//! `audious-core`: decoding and playback engine for the `audious` player.
+
+#[cfg(target_os = "linux")]
+pub mod alsa_out;
+mod background_music;
+pub mod codecs;
+mod crossfade;
+pub mod decode;
+pub mod engine;
+pub mod equalizer;
+pub mod error;
+#[cfg(target_os = "linux")]
+pub mod exclusive;
+pub mod extra_stereo;
+pub mod format;
+#[cfg(target_os = "linux")]
+mod hw_volume;
+pub mod netfs;
+pub mod output;
+mod preload;
+pub mod replay_gain;
+pub mod resample;
+pub mod scope;
+pub mod signal;
+mod silence;
+
+pub use decode::{Decoder, TrackInfo};
+pub use engine::{Command, Event, ExclusiveInfo, Player, PlayerConfig, PlayingIndex, RepeatMode};
+pub use equalizer::EqualizerSettings;
+pub use error::{Error, Result};
+pub use extra_stereo::ExtraStereoSettings;
+pub use format::StreamSpec;
+pub use output::{DeviceCheck, OutputFormat};
+pub use replay_gain::{MeasuredParts, ReplayGainMode, ReplayGainSettings, ReplayGainTags};
+pub use scope::Scope;
+pub use signal::SignalPath;

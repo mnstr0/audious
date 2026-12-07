@@ -1,0 +1,1780 @@
+//! The center pane: playlist tabs and the track table (Audacious's playlist, Zed's look).
+
+use std::cell::Cell;
+use std::collections::BTreeSet;
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+use crate::ui::IconName;
+use crate::ui::button::{Button, ButtonCustomVariant};
+use crate::ui::text_input::{Input, InputEvent, InputState};
+use crate::ui::{
+	ActiveTheme, DRAG_THRESHOLD, MAX_EDGE_SCROLL_STEP, Scrollbar, Tab, TabBar, TabHover, TabMove,
+	Theme, edge_scroll_speed, focus_line, h_flex, mix, scrolled_by, v_flex,
+};
+use gpui::{
+	Animation, AnimationExt, App, AppContext, ClickEvent, Context, DispatchPhase, Entity,
+	FocusHandle, Focusable, FontWeight, Hsla, InteractiveElement, IntoElement, MouseButton,
+	MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Render, ScrollStrategy,
+	SharedString, StatefulInteractiveElement, Styled, Subscription, Task, UniformListScrollHandle,
+	Window, anchored, black, canvas, deferred, div, ease_in_out, point, prelude::FluentBuilder, px,
+	relative, uniform_list,
+};
+
+use crate::actions::*;
+use crate::format;
+use crate::script_fonts::{ScriptFonts, text_cell};
+use crate::state::{AppState, Transport, index_after_move};
+use crate::workspace::ELAPSED_FADE;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Column {
+	Number,
+	Title,
+	Artist,
+	Album,
+	Disc,
+	Track,
+	Length,
+}
+
+const ROW_HEIGHT: f32 = 28.0;
+
+/// How far an odd row's background is moved from the list background towards the text colour.
+/// Small, so the stripes are felt more than seen.
+const STRIPE_STRENGTH: f32 = 0.04;
+
+/// Whether `row` gets the tinted background. Counting starts at zero, so the first row is
+/// plain, the second tinted, and so on.
+fn is_striped(row: usize) -> bool {
+	row % 2 == 1
+}
+/// Widths of the DISC and TRACK columns, shared by the header and the rows so they line up.
+const DISC_WIDTH: f32 = 40.0;
+const TRACK_WIDTH: f32 = 48.0;
+/// How long dragged tracks must be held over another playlist's tab before that playlist opens,
+/// so tabs the mouse merely passes over on its way don't flash open.
+const HOVER_SWITCH_DELAY: Duration = Duration::from_millis(500);
+
+pub struct PlaylistView {
+	state: Entity<AppState>,
+	focus: FocusHandle,
+	scroll: UniformListScrollHandle,
+	/// True while the scrollbar is being dragged; rows then show no hover highlight.
+	scrollbar_drag: Rc<Cell<bool>>,
+	selection: BTreeSet<usize>,
+	/// Shift-click / shift-arrow range anchor, and the keyboard cursor.
+	anchor: Option<usize>,
+	cursor: Option<usize>,
+	/// The playlist the selection belongs to; cleared on tab switch.
+	shown: usize,
+	sort: Option<(Column, bool)>,
+	/// What the view last drew from the app state; used to skip redraws when only the
+	/// playback position changed.
+	drawn: DrawnState,
+	/// A left press on a row, from mouse-down until release; it may become a drag.
+	press: Option<RowPress>,
+	/// Set when a drag ends, so the release that dropped the rows isn't also taken as a click
+	/// on the row under the mouse. Cleared on the next press.
+	block_click: bool,
+	/// True after an arrow key moved the selection, until the mouse moves again. Hides the
+	/// hover highlight meanwhile, so the row the pointer happens to rest on doesn't look
+	/// selected.
+	keyboard_nav: bool,
+	/// Counts Tab presses; a new number restarts the focus line's fade.
+	focus_flash: usize,
+	/// True while the keyboard is on the playlist tabs instead of the rows: ←/→ then switch
+	/// tab. Up from the first row enters it; Down or a click on a row leaves it.
+	tabs_focused: bool,
+	/// The playlist tab under the mouse, if any.
+	hovered_tab: Option<usize>,
+	/// Opens the hovered tab after `HOVER_SWITCH_DELAY` while tracks are dragged over it.
+	/// Setting this to `None` drops the `Task`, which cancels the timer.
+	hover_switch: Option<Task<()>>,
+	/// The playlist tab whose name is being edited in place, if any.
+	renaming: Option<TabRename>,
+}
+
+/// A playlist name being edited in its tab.
+struct TabRename {
+	/// The playlist being renamed.
+	playlist: usize,
+	/// The text field drawn in the tab instead of the name.
+	input: Entity<InputState>,
+	/// Listeners for the field's Enter/Esc and for it losing focus. Dropping a `Subscription`
+	/// stops its listener, so these end when the rename does.
+	_subscriptions: Vec<Subscription>,
+}
+
+/// Width of the rename field for a name of `chars` characters, in pixels: roughly as wide as
+/// the name, within sensible limits. The field scrolls if the name is longer.
+fn rename_field_width(chars: usize) -> f32 {
+	(chars as f32 * 7.5 + 24.0).clamp(100.0, 320.0)
+}
+
+/// The name to keep after editing a playlist name to `typed`: the typed text without spaces
+/// at either end, or `None` (keep the old name) if nothing is left.
+fn new_playlist_name(typed: &str) -> Option<String> {
+	let name = typed.trim();
+	(!name.is_empty()).then(|| name.to_string())
+}
+
+/// Where dragged tracks would go if the mouse button were released now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DropTarget {
+	/// Into the shown playlist, in the gap above row `gap` (`gap` = row count: at the end).
+	Gap(usize),
+	/// Onto playlist tab `index`: to the end of that playlist.
+	Tab(usize),
+}
+
+/// One left press on a track row, which becomes a drag once the mouse moves far enough.
+/// Positions are window y coordinates in pixels.
+#[derive(Debug, Clone)]
+struct RowPress {
+	/// The playlist the rows were picked up from. It stays the same if another tab opens
+	/// during the drag.
+	playlist: usize,
+	/// The rows that move if this becomes a drag, in order: the whole selection if the pressed
+	/// row was selected, otherwise just the pressed row.
+	rows: Vec<usize>,
+	/// The row the mouse went down on; the see-through copy under the mouse shows this track.
+	grabbed: usize,
+	/// Where the mouse was when the button went down.
+	start_y: f32,
+	/// Where the mouse is now.
+	mouse_x: f32,
+	mouse_y: f32,
+	/// Where in the grabbed row the mouse went down, from the row's top-left corner, so the
+	/// copy stays held at that same spot instead of jumping to put its corner at the mouse.
+	grab_x: f32,
+	grab_y: f32,
+	/// The list's width at the press; the copy is drawn as wide as a real row.
+	row_width: f32,
+	/// Whether the mouse has moved far enough for this to be a drag rather than a click.
+	dragging: bool,
+	/// The app state's edit counter at the press. If the playlist changes during the drag
+	/// (tracks added or removed), `rows` no longer point at the right tracks.
+	edits: u64,
+	/// When the list last scrolled by itself because the mouse was near its top or bottom.
+	last_edge_scroll: Option<Instant>,
+}
+
+/// The parts of the app state the playlist view shows. If none of these changed, the view
+/// doesn't need to redraw.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct DrawnState {
+	active: usize,
+	playlist_count: usize,
+	edits: u64,
+	playing_playlist: Option<usize>,
+	playing_row: Option<usize>,
+	transport: Transport,
+}
+
+impl DrawnState {
+	fn of(s: &AppState) -> Self {
+		Self {
+			active: s.session.active,
+			playlist_count: s.session.playlists.len(),
+			edits: s.edits(),
+			playing_playlist: s.playing_playlist,
+			playing_row: s.playing_row(s.session.active),
+			transport: s.transport,
+		}
+	}
+}
+
+/// One row's display text.
+struct RowText {
+	title: SharedString,
+	artist: SharedString,
+	album: SharedString,
+	/// Disc and track number from the file's tags; empty when the tag is missing.
+	disc: SharedString,
+	track: SharedString,
+	length: SharedString,
+}
+
+/// Display text for one playlist row: library tags if known, else the file and folder name.
+fn row_text(s: &AppState, path: &std::path::Path) -> RowText {
+	match s.track(path) {
+		Some(t) => RowText {
+			title: t.display_title().into(),
+			artist: t.display_artist().to_string().into(),
+			album: t.display_album().to_string().into(),
+			disc: tag_number(t.disc_no),
+			track: tag_number(t.track_no),
+			length: if t.duration_ms > 0 {
+				format::time(t.duration()).into()
+			} else {
+				"".into()
+			},
+		},
+		None => RowText {
+			title: path
+				.file_stem()
+				.map(|f| f.to_string_lossy().into_owned())
+				.unwrap_or_default()
+				.into(),
+			artist: "".into(),
+			album: path
+				.parent()
+				.and_then(|p| p.file_name())
+				.map(|f| f.to_string_lossy().into_owned())
+				.unwrap_or_default()
+				.into(),
+			disc: "".into(),
+			track: "".into(),
+			length: "".into(),
+		},
+	}
+}
+
+/// A disc or track number for its column: `3`, or empty when the file has no such tag.
+fn tag_number(n: Option<u32>) -> SharedString {
+	n.map(|n| n.to_string()).unwrap_or_default().into()
+}
+
+/// Sort key for the disc and track columns. The DISC column sorts by disc, then track, so each
+/// disc stays in order; TRACK sorts by track, then disc. Missing numbers sort last.
+fn number_sort_key(s: &AppState, path: &std::path::Path, column: Column) -> (u32, u32) {
+	let Some(t) = s.track(path) else {
+		return (u32::MAX, u32::MAX);
+	};
+	let disc = t.disc_no.unwrap_or(u32::MAX);
+	let track = t.track_no.unwrap_or(u32::MAX);
+	match column {
+		Column::Track => (track, disc),
+		_ => (disc, track),
+	}
+}
+
+/// Sort key for the text columns: the lower-cased text, then disc and track number so equal
+/// values keep album order. Files not in the library sort by their path.
+fn text_sort_key(s: &AppState, path: &std::path::Path, column: Column) -> (String, u32, u32) {
+	let Some(t) = s.track(path) else {
+		return (path.to_string_lossy().to_lowercase(), 0, 0);
+	};
+	let text = match column {
+		Column::Artist => t.display_artist().to_lowercase(),
+		Column::Album => t.display_album().to_lowercase(),
+		_ => t.display_title().to_lowercase(),
+	};
+	(text, t.disc_no.unwrap_or(0), t.track_no.unwrap_or(0))
+}
+
+/// A small right-aligned cell in the monospace font, for the disc, track and length columns.
+fn number_cell(width: f32, text: SharedString, theme: &Theme) -> gpui::Div {
+	div()
+		.w(px(width))
+		.text_right()
+		.text_sm()
+		.font_family(theme.mono_font_family.clone())
+		.text_color(theme.muted_foreground)
+		.child(text)
+}
+
+/// Fades `element`'s text colour to `lit` while `playing` and to `dim` when not, with the same
+/// fade as the toolbar's elapsed time.
+///
+/// GPUI keeps an animation's progress per element id. The id includes `playing`, so each
+/// play/pause switch gives a new id and the fade starts over from the other colour. `name` must
+/// differ between the cells of one row.
+fn glow<E>(element: E, name: &'static str, playing: bool, lit: Hsla, dim: Hsla) -> impl IntoElement
+where
+	E: Styled + IntoElement + 'static,
+{
+	let (from, to) = if playing { (dim, lit) } else { (lit, dim) };
+	element.with_animation(
+		(name, usize::from(playing)),
+		Animation::new(ELAPSED_FADE).with_easing(ease_in_out),
+		move |d, progress| d.text_color(mix(from, to, progress)),
+	)
+}
+
+/// Fades `element`'s text from `dim` up to `lit` once, when it first appears. Used on the playing
+/// row's text, which is only drawn as "playing" after a track switch, so every switch spins the
+/// values up to the glow. Because the animation's id never changes, pausing and resuming doesn't
+/// replay it. `name` must differ between the cells of one row.
+fn spin_up<E>(element: E, name: &'static str, lit: Hsla, dim: Hsla) -> impl IntoElement
+where
+	E: Styled + IntoElement + 'static,
+{
+	glow(element, name, true, lit, dim)
+}
+
+/// The icon a playlist tab shows in front of its name: only the playing playlist has one, and
+/// it matches playback (play, pause or stop). Other playlists show nothing.
+fn tab_marker(index: usize, playing: Option<usize>, transport: Transport) -> Option<IconName> {
+	if playing != Some(index) {
+		return None;
+	}
+	let icon = match transport {
+		Transport::Playing => IconName::Play,
+		Transport::Paused => IconName::Pause,
+		Transport::Stopped => IconName::Square,
+	};
+	Some(icon)
+}
+
+/// Which gap between rows is nearest to `content_y`, a distance in pixels from the top of the
+/// first row (so it doesn't change when the list scrolls). Gap 0 is above the first row and gap
+/// `row_count` is below the last one; positions outside the list snap to those ends.
+fn gap_at(content_y: f32, row_count: usize) -> usize {
+	(content_y / ROW_HEIGHT)
+		.round()
+		.clamp(0.0, row_count as f32) as usize
+}
+
+/// Whether dropping `moved` (sorted row numbers) into `gap` would change the playlist. It
+/// wouldn't if the rows are already side by side and the gap is just above, inside or just
+/// below them.
+fn drop_changes_order(moved: &[usize], gap: usize) -> bool {
+	let (Some(&first), Some(&last)) = (moved.first(), moved.last()) else {
+		return false;
+	};
+	let side_by_side = last - first + 1 == moved.len();
+	!(side_by_side && first <= gap && gap <= last + 1)
+}
+
+/// The playlist order after dropping `moved` (sorted row numbers) into `gap`, in the form
+/// `AppState::rearrange` takes: `order[new_row] = old_row`. The moved rows stay in their
+/// order and land together where the gap was; the other rows keep theirs.
+fn order_after_drop(row_count: usize, moved: &[usize], gap: usize) -> Vec<usize> {
+	// One flag per row, so checking a row is instant even in a huge playlist.
+	let mut is_moved = vec![false; row_count];
+	for &row in moved {
+		if let Some(flag) = is_moved.get_mut(row) {
+			*flag = true;
+		}
+	}
+	let gap = gap.min(row_count);
+	let above = (0..gap).filter(|&r| !is_moved[r]);
+	let below = (gap..row_count).filter(|&r| !is_moved[r]);
+	above
+		.chain(moved.iter().copied().filter(|&r| r < row_count))
+		.chain(below)
+		.collect()
+}
+
+/// The row the first moved track ends up on after `order_after_drop`: the gap, less the moved
+/// rows that were above it (they no longer take up space there).
+fn first_row_after_drop(moved: &[usize], gap: usize) -> usize {
+	gap - moved.iter().filter(|&&r| r < gap).count()
+}
+
+impl PlaylistView {
+	pub fn new(state: Entity<AppState>, cx: &mut Context<Self>) -> Self {
+		// The app state changes about ten times a second while music plays (the playback
+		// position), which this view doesn't show. Only redraw when something it shows changed.
+		cx.observe(&state, |this, state, cx| {
+			let active = state.read(cx).session.active;
+			if active != this.shown {
+				this.shown = active;
+				// The selection belongs to the old tab. A drag in progress carries on: it
+				// remembers which playlist its rows came from.
+				this.clear_selection();
+			}
+			let drawn = DrawnState::of(state.read(cx));
+			// A playlist opened or closed: the renamed tab's position may now belong to another
+			// playlist, so stop editing rather than rename the wrong one.
+			if drawn.playlist_count != this.drawn.playlist_count {
+				this.renaming = None;
+			}
+			if drawn != this.drawn {
+				this.drawn = drawn;
+				cx.notify();
+			}
+		})
+		.detach();
+		Self {
+			shown: state.read(cx).session.active,
+			drawn: DrawnState::of(state.read(cx)),
+			state,
+			focus: cx.focus_handle(),
+			scroll: UniformListScrollHandle::new(),
+			scrollbar_drag: Rc::new(Cell::new(false)),
+			selection: BTreeSet::new(),
+			anchor: None,
+			cursor: None,
+			sort: None,
+			press: None,
+			block_click: false,
+			keyboard_nav: false,
+			focus_flash: 0,
+			tabs_focused: false,
+			hovered_tab: None,
+			hover_switch: None,
+			renaming: None,
+		}
+	}
+
+	/// Start editing the name of playlist `playlist` in its tab. The whole name is selected,
+	/// so typing replaces it.
+	pub fn start_rename(&mut self, playlist: usize, window: &mut Window, cx: &mut Context<Self>) {
+		if self.renaming.as_ref().map(|r| r.playlist) == Some(playlist) {
+			return;
+		}
+		// Save a rename still open on another tab first.
+		self.finish_rename(true, window, cx);
+		let Some(name) = self
+			.state
+			.read(cx)
+			.session
+			.playlists
+			.get(playlist)
+			.map(|p| p.name.clone())
+		else {
+			return;
+		};
+		let input = cx.new(|cx| {
+			let mut input = InputState::new(window, cx);
+			input.set_value(&name, window, cx);
+			input.select_all(cx);
+			input
+		});
+		let keys = cx.subscribe_in(&input, window, |this, _, event: &InputEvent, window, cx| {
+			match event {
+				// Redraw so the field's width follows the text.
+				InputEvent::Change => cx.notify(),
+				InputEvent::PressEnter { .. } => this.finish_rename(true, window, cx),
+				InputEvent::Escape => this.finish_rename(false, window, cx),
+			}
+		});
+		// Clicking anywhere else saves the name, like Enter.
+		let focus = input.focus_handle(cx);
+		let blur = cx.on_blur(&focus, window, |this, window, cx| {
+			this.finish_rename(true, window, cx)
+		});
+		input.update(cx, |input, _| input.focus(window));
+		self.renaming = Some(TabRename {
+			playlist,
+			input,
+			_subscriptions: vec![keys, blur],
+		});
+		cx.notify();
+	}
+
+	/// Stop editing a playlist name, saving it if `save` is true. Does nothing if no name is
+	/// being edited.
+	fn finish_rename(&mut self, save: bool, window: &mut Window, cx: &mut Context<Self>) {
+		let Some(rename) = self.renaming.take() else {
+			return;
+		};
+		let typed = rename.input.read(cx).value();
+		if let (true, Some(name)) = (save, new_playlist_name(typed)) {
+			self.state.update(cx, |s, cx| {
+				s.rename_playlist(rename.playlist, name);
+				cx.notify();
+			});
+		}
+		// After Enter or Esc the keyboard goes back to the track list. After a click elsewhere
+		// the field has already lost focus to whatever was clicked; leave it there.
+		if rename.input.focus_handle(cx).is_focused(window) {
+			window.focus(&self.focus);
+		}
+		cx.notify();
+	}
+
+	fn clear_selection(&mut self) {
+		self.selection.clear();
+		self.anchor = None;
+		self.cursor = None;
+	}
+
+	fn len(&self, cx: &App) -> usize {
+		let s = self.state.read(cx);
+		s.session
+			.playlists
+			.get(s.session.active)
+			.map_or(0, |p| p.tracks.len())
+	}
+
+	pub fn scroll_to_playing(&mut self, cx: &mut Context<Self>) {
+		let s = self.state.read(cx);
+		if let Some(playing) = s.playing_playlist {
+			let row = s.playing_row(playing);
+			self.state.update(cx, |s, cx| {
+				s.session.active = playing;
+				cx.notify();
+			});
+			if let Some(row) = row {
+				self.scroll.scroll_to_item(row, ScrollStrategy::Center);
+				self.selection = BTreeSet::from([row]);
+				self.cursor = Some(row);
+				self.anchor = Some(row);
+				self.tabs_focused = false;
+			}
+		}
+		cx.notify();
+	}
+
+	// ----- Mouse -----
+
+	fn click_row(
+		&mut self,
+		row: usize,
+		event: &ClickEvent,
+		window: &mut Window,
+		cx: &mut Context<Self>,
+	) {
+		// The release that ended a drag isn't a click on the row it happened over.
+		if self.block_click {
+			return;
+		}
+		window.focus(&self.focus);
+		let clicks = match event {
+			ClickEvent::Mouse(m) => m.down.click_count,
+			_ => 1,
+		};
+		if clicks >= 2 {
+			let playlist = self.state.read(cx).session.active;
+			self.state.update(cx, |s, cx| {
+				s.play_playlist(playlist, row);
+				cx.notify();
+			});
+			return;
+		}
+		let m = event.modifiers();
+		if m.shift
+			&& let Some(anchor) = self.anchor
+		{
+			let (a, b) = (anchor.min(row), anchor.max(row));
+			if !m.control {
+				self.selection.clear();
+			}
+			self.selection.extend(a..=b);
+		} else if m.control {
+			if !self.selection.remove(&row) {
+				self.selection.insert(row);
+			}
+			self.anchor = Some(row);
+		} else {
+			self.selection = BTreeSet::from([row]);
+			self.anchor = Some(row);
+		}
+		self.cursor = Some(row);
+		self.tabs_focused = false;
+		cx.notify();
+	}
+
+	/// The left button went down on `row`. Remember it: if the mouse then moves far enough
+	/// with the button held, the press becomes a drag (see `drag_to`).
+	fn press_row(&mut self, row: usize, event: &MouseDownEvent, cx: &mut Context<Self>) {
+		self.block_click = false;
+		// Shift and Ctrl clicks change the selection; they never pick rows up.
+		if event.modifiers.shift || event.modifiers.control {
+			self.press = None;
+			return;
+		}
+		// Grabbing a selected row moves the whole selection; any other row moves on its own.
+		let rows = if self.selection.contains(&row) {
+			self.selection.iter().copied().collect()
+		} else {
+			vec![row]
+		};
+		let (x, y) = (f32::from(event.position.x), f32::from(event.position.y));
+		// The row's top-left corner on screen: the list's corner, moved down past the rows
+		// above it and back up by however far the list is scrolled (the offset is negative).
+		let handle = self.scroll.0.borrow().base_handle.clone();
+		let view = handle.bounds();
+		let row_left = f32::from(view.origin.x);
+		let row_top =
+			f32::from(view.origin.y) + f32::from(handle.offset().y) + row as f32 * ROW_HEIGHT;
+		self.press = Some(RowPress {
+			playlist: self.state.read(cx).session.active,
+			rows,
+			grabbed: row,
+			start_y: y,
+			mouse_x: x,
+			mouse_y: y,
+			grab_x: x - row_left,
+			grab_y: y - row_top,
+			row_width: f32::from(view.size.width),
+			dragging: false,
+			edits: self.state.read(cx).edits(),
+			last_edge_scroll: None,
+		});
+	}
+
+	/// The mouse moved to (`x`, `y`) (window pixels) with the left button held.
+	fn drag_to(&mut self, x: f32, y: f32, cx: &mut Context<Self>) {
+		let Some(press) = self.press.as_mut() else {
+			return;
+		};
+		press.mouse_x = x;
+		press.mouse_y = y;
+		if (y - press.start_y).abs() >= DRAG_THRESHOLD {
+			press.dragging = true;
+		}
+		if press.dragging {
+			// Redraw so the drop line and the track copy follow the mouse.
+			cx.notify();
+		}
+	}
+
+	/// The left button was released. If rows were being dragged, put them where they were
+	/// dropped: moved within their playlist, or moved to another one (copied if `copy`, i.e.
+	/// Ctrl was held on release).
+	fn drop_rows(&mut self, copy: bool, cx: &mut Context<Self>) {
+		// Work out the target before the press is taken; it is part of the calculation.
+		let target = self.drop_target(cx);
+		self.hover_switch = None;
+		let Some(press) = self.press.take() else {
+			return;
+		};
+		if !press.dragging {
+			// A plain click; the row's click handler deals with it.
+			return;
+		}
+		self.block_click = true;
+		cx.notify();
+		// If tracks were added or removed, or tabs opened or closed, during the drag, the
+		// remembered rows are stale.
+		if press.edits != self.state.read(cx).edits() {
+			return;
+		}
+		let shown = self.state.read(cx).session.active;
+		match target {
+			None => {}
+			Some(DropTarget::Gap(gap)) if shown == press.playlist => {
+				self.reorder_rows(&press.rows, gap, cx);
+			}
+			Some(DropTarget::Gap(gap)) => {
+				self.transfer_rows(&press, shown, Some(gap), copy, cx);
+			}
+			Some(DropTarget::Tab(tab)) => {
+				self.transfer_rows(&press, tab, None, copy, cx);
+			}
+		}
+	}
+
+	/// Move `rows` of the shown playlist to `gap` within it, and keep them selected.
+	fn reorder_rows(&mut self, rows: &[usize], gap: usize, cx: &mut Context<Self>) {
+		let order = order_after_drop(self.len(cx), rows, gap);
+		let first = first_row_after_drop(rows, gap);
+		let playlist = self.state.read(cx).session.active;
+		self.state.update(cx, |s, cx| {
+			s.rearrange(playlist, &order);
+			cx.notify();
+		});
+		self.select_range(first, rows.len());
+	}
+
+	/// Move (or with `copy`, copy) the dragged rows into playlist `to` at row `at` (or the
+	/// end). If `to` is the shown playlist, the new tracks become the selection.
+	fn transfer_rows(
+		&mut self,
+		press: &RowPress,
+		to: usize,
+		at: Option<usize>,
+		copy: bool,
+		cx: &mut Context<Self>,
+	) {
+		let first = self.state.update(cx, |s, cx| {
+			cx.notify();
+			s.transfer_rows(press.playlist, &press.rows, to, at, copy)
+		});
+		let shown = self.state.read(cx).session.active;
+		if let Some(first) = first
+			&& to == shown
+		{
+			self.select_range(first, press.rows.len());
+		} else if shown == press.playlist && !copy {
+			// The selected rows just left this playlist.
+			self.clear_selection();
+		}
+	}
+
+	/// Select `count` rows starting at `first`, with the keyboard cursor on the first.
+	fn select_range(&mut self, first: usize, count: usize) {
+		self.selection = (first..first + count).collect();
+		self.anchor = Some(first);
+		self.cursor = Some(first);
+	}
+
+	/// The mouse entered or left a playlist tab. While tracks are dragged over another
+	/// playlist's tab, open that playlist after a short wait, so they can be dropped into it.
+	fn hover_tab(&mut self, hover: TabHover, cx: &mut Context<Self>) {
+		let TabHover { index, hovered } = hover;
+		if hovered {
+			self.hovered_tab = Some(index);
+			self.hover_switch = None;
+			let dragging = self.press.as_ref().is_some_and(|p| p.dragging);
+			if dragging && index != self.state.read(cx).session.active {
+				// `spawn` runs this in the background; `this` is a weak handle, so a closed
+				// window isn't kept alive by the timer. Replacing or clearing `hover_switch`
+				// drops the task, which cancels it.
+				self.hover_switch = Some(cx.spawn(async move |this, cx| {
+					cx.background_executor().timer(HOVER_SWITCH_DELAY).await;
+					let _ = this.update(cx, |this, cx| this.open_tab_while_dragging(index, cx));
+				}));
+			}
+		} else if self.hovered_tab == Some(index) {
+			// Only forget the tab if it's the one we were on: when the mouse crosses from one
+			// tab straight to the next, the "entered" event can arrive before the "left" one.
+			self.hovered_tab = None;
+			self.hover_switch = None;
+		}
+		// Redraw so the close button follows the mouse (and, while dragging, so the drop line
+		// moves between the list and the tab).
+		cx.notify();
+	}
+
+	/// The hover timer ran out: show playlist `index` if tracks are still being dragged over it.
+	fn open_tab_while_dragging(&mut self, index: usize, cx: &mut Context<Self>) {
+		self.hover_switch = None;
+		let dragging = self.press.as_ref().is_some_and(|p| p.dragging);
+		if !dragging || self.hovered_tab != Some(index) {
+			return;
+		}
+		self.state.update(cx, |s, cx| {
+			if index < s.session.playlists.len() {
+				s.session.active = index;
+				cx.notify();
+			}
+		});
+	}
+
+	/// The gap between rows nearest to window position `mouse_y`, or `None` if the list hasn't
+	/// been drawn yet.
+	fn gap_under(&self, mouse_y: f32, cx: &App) -> Option<usize> {
+		// An empty playlist draws a hint instead of the list; the only place to drop is row 0.
+		let row_count = self.len(cx);
+		if row_count == 0 {
+			return Some(0);
+		}
+		// `base_handle` is the list's scroll position and on-screen area. Cloning it only
+		// copies a pointer to the shared state, and lets go of the `borrow()` straight away.
+		let handle = self.scroll.0.borrow().base_handle.clone();
+		let view = handle.bounds();
+		if view.size.height <= px(0.) {
+			return None;
+		}
+		// The scroll offset is 0 at the top and negative further down, so subtracting it adds
+		// the height of the rows scrolled out of sight above.
+		let content_y = mouse_y - f32::from(view.origin.y) - f32::from(handle.offset().y);
+		Some(gap_at(content_y, row_count))
+	}
+
+	/// Where the dragged rows would go if released now, or `None` when nothing is being
+	/// dragged or dropping wouldn't change anything.
+	fn drop_target(&self, cx: &App) -> Option<DropTarget> {
+		let press = self.press.as_ref().filter(|p| p.dragging)?;
+		// Over a tab, the rows go to that playlist; its own tab is not a target.
+		if let Some(tab) = self.hovered_tab {
+			return (tab != press.playlist).then_some(DropTarget::Tab(tab));
+		}
+		let gap = self.gap_under(press.mouse_y, cx)?;
+		let shown = self.state.read(cx).session.active;
+		// Into another playlist, every gap is a change.
+		let changes = shown != press.playlist || drop_changes_order(&press.rows, gap);
+		changes.then_some(DropTarget::Gap(gap))
+	}
+
+	/// While rows are dragged with the mouse near the top or bottom of the list (or past it),
+	/// scroll the list that way. Returns true if it should run again next frame.
+	fn edge_scroll(&mut self) -> bool {
+		let Some(press) = self.press.as_mut().filter(|p| p.dragging) else {
+			return false;
+		};
+		let handle = self.scroll.0.borrow().base_handle.clone();
+		let view = handle.bounds();
+		let top = f32::from(view.origin.y);
+		let speed = edge_scroll_speed(press.mouse_y, top, top + f32::from(view.size.height));
+		if speed == 0.0 {
+			press.last_edge_scroll = None;
+			return false;
+		}
+		// The first frame only starts the clock; after that, move by the time that passed, so
+		// the speed is the same at any refresh rate.
+		let now = Instant::now();
+		let seconds = press
+			.last_edge_scroll
+			.map_or(0.0, |last| now.duration_since(last).as_secs_f32())
+			.min(MAX_EDGE_SCROLL_STEP);
+		press.last_edge_scroll = Some(now);
+		let offset = handle.offset();
+		let before = f32::from(offset.y);
+		let max_scroll = f32::from(handle.max_offset().height);
+		let y = scrolled_by(before, speed * seconds, max_scroll);
+		handle.set_offset(point(offset.x, px(y)));
+		y != before || seconds == 0.0
+	}
+
+	fn sort_by(&mut self, column: Column, cx: &mut Context<Self>) {
+		let ascending = !matches!(self.sort, Some((c, true)) if c == column);
+		self.sort = Some((column, ascending));
+		let s = self.state.read(cx);
+		let playlist = s.session.active;
+		let Some(p) = s.session.playlists.get(playlist) else {
+			return;
+		};
+		let mut order: Vec<usize> = (0..p.tracks.len()).collect();
+		match column {
+			// Rows are already in number order; only the direction changes below.
+			Column::Number => {}
+			Column::Length => {
+				order.sort_by_key(|&i| s.track(&p.tracks[i]).map_or(0, |t| t.duration_ms));
+			}
+			Column::Title | Column::Artist | Column::Album => {
+				order.sort_by_cached_key(|&i| text_sort_key(s, &p.tracks[i], column));
+			}
+			Column::Disc | Column::Track => {
+				order.sort_by_key(|&i| number_sort_key(s, &p.tracks[i], column));
+			}
+		}
+		if !ascending {
+			order.reverse();
+		}
+		self.state.update(cx, |s, cx| {
+			s.rearrange(playlist, &order);
+			cx.notify();
+		});
+		self.clear_selection();
+	}
+
+	// ----- Keyboard -----
+
+	fn move_cursor(&mut self, delta: isize, extend: bool, cx: &mut Context<Self>) {
+		let len = self.len(cx);
+		// Up from the first row (or from an empty list) moves to the tabs; the selection is
+		// cleared so Enter and Delete can't act on a row while the tabs have the keyboard.
+		if delta < 0 && !extend && !self.tabs_focused && matches!(self.cursor, None | Some(0)) {
+			self.clear_selection();
+			self.tabs_focused = true;
+			cx.notify();
+			return;
+		}
+		// Up on the tabs stays there; Down goes back to the first row.
+		if self.tabs_focused {
+			if delta > 0 {
+				self.tabs_focused = false;
+			} else {
+				return;
+			}
+		}
+		if len == 0 {
+			return;
+		}
+		let row = match self.cursor {
+			Some(c) => (c as isize + delta).clamp(0, len as isize - 1) as usize,
+			None => 0,
+		};
+		if extend {
+			let anchor = *self.anchor.get_or_insert(row);
+			self.selection = (anchor.min(row)..=anchor.max(row)).collect();
+		} else {
+			self.selection = BTreeSet::from([row]);
+			self.anchor = Some(row);
+		}
+		self.cursor = Some(row);
+		self.keyboard_nav = true;
+		self.scroll.scroll_to_item(row, follow_strategy(delta < 0));
+		cx.notify();
+	}
+
+	/// ←/→ while the tabs have the keyboard: open the previous or next playlist (both loop round
+	/// past either end). Anywhere else the key isn't ours, so it carries on to its usual job
+	/// (seeking).
+	fn step_tab(&mut self, forward: bool, cx: &mut Context<Self>) {
+		if !self.tabs_focused {
+			cx.propagate();
+			return;
+		}
+		let (active, count) = {
+			let s = self.state.read(cx);
+			(s.session.active, s.session.playlists.len())
+		};
+		// Past either end, loop round to the other. `%` gives the remainder, so `count % count`
+		// is 0 (last tab → first); stepping back adds `count` first so 0 - 1 can't go below zero.
+		let count = count.max(1);
+		let next = if forward {
+			(active + 1) % count
+		} else {
+			(active + count - 1) % count
+		};
+		self.state.update(cx, |s, cx| {
+			s.session.active = next;
+			cx.notify();
+		});
+	}
+
+	fn play_selected(&mut self, _: &PlaySelected, _: &mut Window, cx: &mut Context<Self>) {
+		let Some(row) = self.cursor.or(self.selection.first().copied()) else {
+			return;
+		};
+		let playlist = self.state.read(cx).session.active;
+		self.state.update(cx, |s, cx| {
+			s.play_playlist(playlist, row);
+			cx.notify();
+		});
+	}
+
+	fn remove_selected(&mut self, _: &RemoveSelected, _: &mut Window, cx: &mut Context<Self>) {
+		// With the keyboard on the tabs, Delete closes the selected playlist (Ctrl+Shift+T
+		// brings it back). The tabs keep the keyboard, so Delete can close several in a row.
+		if self.tabs_focused {
+			let active = self.state.read(cx).session.active;
+			self.state.update(cx, |s, cx| {
+				s.close_playlist(active);
+				cx.notify();
+			});
+			if self.state.read(cx).session.playlists.is_empty() {
+				self.tabs_focused = false;
+			}
+			return;
+		}
+		if self.selection.is_empty() {
+			return;
+		}
+		let rows: Vec<usize> = self.selection.iter().copied().collect();
+		let playlist = self.state.read(cx).session.active;
+		self.state.update(cx, |s, cx| {
+			s.remove_rows(playlist, &rows);
+			cx.notify();
+		});
+		// Keep a cursor near where the removed rows were.
+		let next = rows[0].min(self.len(cx).saturating_sub(1));
+		self.selection = if self.len(cx) > 0 {
+			BTreeSet::from([next])
+		} else {
+			BTreeSet::new()
+		};
+		self.cursor = self.selection.first().copied();
+		self.anchor = self.cursor;
+	}
+
+	fn select_all(&mut self, _: &SelectAll, _: &mut Window, cx: &mut Context<Self>) {
+		self.selection = (0..self.len(cx)).collect();
+		cx.notify();
+	}
+
+	/// Move the selected rows up or down by one, keeping them selected.
+	fn move_selection(&mut self, up: bool, cx: &mut Context<Self>) {
+		let len = self.len(cx);
+		if self.selection.is_empty()
+			|| (up && self.selection.first() == Some(&0))
+			|| (!up && self.selection.last() == Some(&(len - 1)))
+		{
+			return;
+		}
+		let mut order: Vec<usize> = (0..len).collect();
+		let rows: Vec<usize> = self.selection.iter().copied().collect();
+		if up {
+			for &r in &rows {
+				order.swap(r - 1, r);
+			}
+		} else {
+			for &r in rows.iter().rev() {
+				order.swap(r, r + 1);
+			}
+		}
+		let playlist = self.state.read(cx).session.active;
+		self.state.update(cx, |s, cx| {
+			s.rearrange(playlist, &order);
+			cx.notify();
+		});
+		let shift = |r: usize| if up { r - 1 } else { r + 1 };
+		self.selection = rows.iter().map(|&r| shift(r)).collect();
+		self.cursor = self.cursor.map(shift);
+		self.anchor = self.anchor.map(shift);
+		if let Some(c) = self.cursor {
+			self.scroll.scroll_to_item(c, follow_strategy(up));
+		}
+	}
+
+	// ----- Rendering -----
+
+	fn render_tabs(&self, cx: &mut Context<Self>) -> impl IntoElement {
+		let s = self.state.read(cx);
+		let playing = s.playing_playlist;
+		let transport = s.transport;
+		let primary = cx.theme().primary;
+		// The tab itself lightens on hover, so the close button darkens instead; a ghost button's
+		// own hover colour is the same as the tab's and would vanish against it.
+		let close_button_colors = ButtonCustomVariant::new()
+			.foreground(cx.theme().foreground)
+			.hover(black().opacity(0.25))
+			.active(black().opacity(0.4));
+		let tabs: Vec<Tab> = s
+			.session
+			.playlists
+			.iter()
+			.enumerate()
+			.map(|(i, p)| {
+				let close = Button::new(("close-tab", i))
+					.icon(IconName::Close)
+					.custom(close_button_colors)
+					.xsmall()
+					// Pressing the close button shouldn't also pick up the tab for dragging.
+					.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+					.on_click(cx.listener(move |this, _, _, cx| {
+						cx.stop_propagation();
+						this.state.update(cx, |s, cx| {
+							s.close_playlist(i);
+							cx.notify();
+						});
+					}));
+				// A fixed-size box for the marker icon. Tabs with no marker get no box at all, so
+				// they don't carry empty space before the label. The icons are drawn with about
+				// 3 px of blank margin inside their box, so pull the box 3 px left to line the
+				// visible shape up with where the label starts on the other tabs.
+				let marker = tab_marker(i, playing, transport).map(|icon| {
+					h_flex()
+						.ml(px(-3.))
+						.size_4()
+						.justify_center()
+						.text_color(primary)
+						.child(icon)
+				});
+				// The button has its own padding, so pull it 6 px towards the tab's right edge to
+				// sit as far from that edge as the marker does from the left.
+				let close = div().mr(px(-6.)).child(close);
+				let tab = match marker {
+					Some(marker) => Tab::new().prefix(marker),
+					None => Tab::new(),
+				};
+				match self.renaming.as_ref().filter(|r| r.playlist == i) {
+					// No close button while renaming: it sits beside the field's own clear
+					// button and is too easy to mistake for it.
+					Some(rename) => {
+						let chars = rename.input.read(cx).value().chars().count();
+						tab.label_element(
+							div()
+								.w(px(rename_field_width(chars)))
+								// Pressing in the field places the cursor; it shouldn't also
+								// pick up the tab for dragging or count as a click on the tab.
+								.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+								.child(Input::new(&rename.input).small()),
+						)
+					}
+					None => tab.label(p.name.clone()).suffix(close),
+				}
+			})
+			.collect();
+		TabBar::new("playlist-tabs")
+			.selected_index(s.session.active)
+			.focused(self.tabs_focused)
+			.children(tabs)
+			.on_click(cx.listener(|this, index: &usize, _, cx| {
+				let index = *index;
+				this.state.update(cx, |s, cx| {
+					s.session.active = index;
+					cx.notify();
+				});
+			}))
+			// Double-clicking a tab edits its name in place.
+			.on_double_click(cx.listener(|this, index: &usize, window, cx| {
+				this.start_rename(*index, window, cx);
+			}))
+			// Dragging a tab moves the playlist to where it was dropped.
+			.on_reorder(cx.listener(|this, tab_move: &TabMove, _, cx| {
+				let TabMove { from, to } = *tab_move;
+				// The shown playlist may change position but is still the same playlist, so
+				// follow it; otherwise the selection would be cleared as if the tab changed.
+				this.shown = index_after_move(this.shown, from, to);
+				if let Some(rename) = this.renaming.as_mut() {
+					rename.playlist = index_after_move(rename.playlist, from, to);
+				}
+				this.state.update(cx, |s, cx| {
+					s.move_playlist(from, to);
+					cx.notify();
+				});
+			}))
+			// Dragged tracks: hovering a tab opens it, and the tab they'd be dropped on is marked.
+			.on_hover(cx.listener(|this, hover: &TabHover, _, cx| this.hover_tab(*hover, cx)))
+			.drop_target(match self.drop_target(cx) {
+				Some(DropTarget::Tab(tab)) => Some(tab),
+				_ => None,
+			})
+			// Middle-clicking a tab closes it, just like its close button.
+			.on_middle_click(cx.listener(|this, index: &usize, _, cx| {
+				let index = *index;
+				this.state.update(cx, |s, cx| {
+					s.close_playlist(index);
+					cx.notify();
+				});
+			}))
+			.suffix(
+				Button::new("new-playlist")
+					.icon(IconName::Plus)
+					.ghost()
+					.small()
+					.tooltip("New playlist (Ctrl+T)")
+					.on_click(cx.listener(|this, _, _, cx| {
+						this.state.update(cx, |s, cx| {
+							s.new_numbered_playlist();
+							cx.notify();
+						});
+					})),
+			)
+	}
+
+	fn render_header(&self, cx: &mut Context<Self>) -> impl IntoElement {
+		let theme = cx.theme();
+		let sort = self.sort;
+		let header =
+			|id: &'static str, label: &'static str, column: Column, cx: &mut Context<Self>| {
+				let arrow = match sort {
+					Some((c, true)) if c == column => Some("↑"),
+					Some((c, false)) if c == column => Some("↓"),
+					_ => None,
+				};
+				// The sort arrow hangs just past the label's right edge, outside the layout, so
+				// showing or hiding it never moves the label. Right-aligned headers use
+				// `justify_end` rather than `text_right`: with no wrapping, GPUI's text alignment
+				// moved the label sideways when hovering changed its colour.
+				let label = div().relative().child(label).when_some(arrow, |d, arrow| {
+					d.child(
+						div()
+							.absolute()
+							.top_0()
+							.left(relative(1.0))
+							.pl_0p5()
+							.child(arrow),
+					)
+				});
+				div()
+					.id(id)
+					// A flex row sizes the label box to its text (instead of stretching it across
+					// the column), so the arrow lands right after the label in every column.
+					.flex()
+					.cursor_pointer()
+					.whitespace_nowrap()
+					.hover(|d| d.text_color(cx.theme().foreground))
+					.child(label)
+					.on_click(cx.listener(move |this, _, _, cx| this.sort_by(column, cx)))
+			};
+		h_flex()
+			.h(px(26.))
+			.px_3()
+			.gap_3()
+			.flex_shrink_0()
+			.text_xs()
+			.font_weight(FontWeight::MEDIUM)
+			.text_color(theme.table_head_foreground)
+			.bg(theme.table_head)
+			.border_b_1()
+			.border_color(theme.border)
+			.child(
+				header("h-disc", "DISC", Column::Disc, cx)
+					.w(px(DISC_WIDTH))
+					.justify_end(),
+			)
+			.child(
+				header("h-track", "TRACK", Column::Track, cx)
+					.w(px(TRACK_WIDTH))
+					.justify_end(),
+			)
+			.child(
+				header("h-num", "#", Column::Number, cx)
+					.w(px(40.))
+					.justify_end(),
+			)
+			.child(
+				header("h-title", "TITLE", Column::Title, cx)
+					.flex_1()
+					.min_w_0(),
+			)
+			.child(
+				header("h-artist", "ARTIST", Column::Artist, cx)
+					.w(relative(0.24))
+					.min_w_0(),
+			)
+			.child(
+				header("h-album", "ALBUM", Column::Album, cx)
+					.w(relative(0.24))
+					.min_w_0(),
+			)
+			.child(
+				header("h-len", "LENGTH", Column::Length, cx)
+					.w(px(64.))
+					.justify_end(),
+			)
+	}
+
+	/// While tracks are dragged, a see-through copy of the grabbed track that follows the
+	/// mouse, drawn above everything in the window so it stays visible over the tabs and other
+	/// panels. When several tracks are dragged, a badge says how many.
+	fn render_drag_copy(&self, cx: &App) -> Option<impl IntoElement + use<>> {
+		let press = self.press.as_ref().filter(|p| p.dragging)?;
+		let s = self.state.read(cx);
+		// If the playlist changed during the drag, the drop will be cancelled, and the row
+		// number may no longer be that track; show nothing rather than something wrong.
+		if press.edits != s.edits() {
+			return None;
+		}
+		let path = s
+			.session
+			.playlists
+			.get(press.playlist)?
+			.tracks
+			.get(press.grabbed)?;
+		let text = row_text(s, path);
+		let playing = s.playing_row(press.playlist) == Some(press.grabbed);
+		let theme = cx.theme();
+		let fonts = ScriptFonts::current(cx);
+		let row = track_row(press.grabbed, text, playing, s.transport, theme, &fonts)
+			.w(px(press.row_width))
+			.bg(theme.table_active)
+			.border_1()
+			.border_color(theme.primary)
+			.rounded_md()
+			.shadow_lg()
+			// See-through, so the drop line and the rows beneath stay visible.
+			.opacity(0.75);
+		let count = press.rows.len();
+		let row = row.when(count > 1, |row| {
+			row.relative().child(
+				div()
+					.absolute()
+					.top(px(-8.))
+					.right(px(-8.))
+					.px_1p5()
+					.rounded_full()
+					.bg(theme.primary)
+					.text_color(theme.background)
+					.text_xs()
+					.font_weight(FontWeight::BOLD)
+					.child(format!("{count} tracks")),
+			)
+		});
+		let corner = point(
+			px(press.mouse_x - press.grab_x),
+			px(press.mouse_y - press.grab_y),
+		);
+		// `deferred` paints it after everything else (on top); `anchored` places it at a
+		// window position and keeps it inside the window.
+		Some(deferred(
+			anchored().position(corner).snap_to_window().child(row),
+		))
+	}
+
+	fn render_rows(
+		&mut self,
+		range: std::ops::Range<usize>,
+		cx: &mut Context<Self>,
+	) -> Vec<gpui::AnyElement> {
+		// Fonts for titles in scripts the UI font lacks (Japanese, Arabic, ...).
+		let fonts = ScriptFonts::current(cx);
+		let drop_gap = match self.drop_target(cx) {
+			Some(DropTarget::Gap(gap)) => Some(gap),
+			_ => None,
+		};
+		let s = self.state.read(cx);
+		let dragging = self.press.as_ref().is_some_and(|p| p.dragging);
+		// The rows being dragged, if they come from the playlist shown here.
+		let dragged: &[usize] = match &self.press {
+			Some(press) if press.dragging && press.playlist == s.session.active => &press.rows,
+			_ => &[],
+		};
+		let row_count = s
+			.session
+			.playlists
+			.get(s.session.active)
+			.map_or(0, |p| p.tracks.len());
+		let playlist = s.session.active;
+		let playing_row = s.playing_row(playlist);
+		let transport = s.transport;
+		let paths: &[PathBuf] = s
+			.session
+			.playlists
+			.get(playlist)
+			.map(|p| &p.tracks[range.start.min(p.tracks.len())..range.end.min(p.tracks.len())])
+			.unwrap_or_default();
+		let theme = cx.theme();
+		paths
+			.iter()
+			.enumerate()
+			.map(|(offset, path)| {
+				let row = range.start + offset;
+				let text = row_text(s, path);
+				let selected = self.selection.contains(&row);
+				let playing = playing_row == Some(row);
+				// `binary_search` works because the dragged rows are sorted.
+				let lifted = dragged.binary_search(&row).is_ok();
+				// The drop line sits along the top of the row below the gap; the gap after
+				// the last row has no row below it, so it goes along that row's bottom.
+				let line_above = drop_gap == Some(row);
+				let line_below = drop_gap == Some(row_count) && row + 1 == row_count;
+				track_row(row, text, playing, transport, theme, &fonts)
+					.id(("row", row))
+					.relative()
+					.when(dragging, |d| d.cursor_grabbing())
+					.when(!dragging, |d| d.cursor_default())
+					// Painted first: selection and hover below replace it.
+					.when(is_striped(row), |d| {
+						d.bg(mix(theme.background, theme.foreground, STRIPE_STRENGTH))
+					})
+					.when(selected, |d| d.bg(theme.table_active))
+					.when(
+						!selected && !dragging && !self.keyboard_nav && !self.scrollbar_drag.get(),
+						|d| d.hover(|d| d.bg(theme.table_hover)),
+					)
+					// Rows being moved fade, so the drop line stands out.
+					.when(lifted, |d| d.opacity(0.5))
+					.when(line_above || line_below, |d| {
+						d.child(
+							div()
+								.absolute()
+								.left_0()
+								.w_full()
+								.h(px(2.))
+								.bg(theme.primary)
+								.when(line_above, |line| line.top_0())
+								.when(line_below, |line| line.bottom_0()),
+						)
+					})
+					// Every left press might start a drag; the window-wide listeners added in
+					// `follow_mouse` take it from there.
+					.on_mouse_down(
+						MouseButton::Left,
+						cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+							this.press_row(row, ev, cx)
+						}),
+					)
+					.on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
+						this.click_row(row, ev, window, cx)
+					}))
+					.into_any_element()
+			})
+			.collect()
+	}
+}
+
+/// One track row's contents: disc, track, row number (or a play/pause icon on the playing
+/// track), title, artist, album and length, in the header's columns. The list rows and the
+/// see-through copy that follows the mouse during a drag are both built with this, so they
+/// always look alike.
+fn track_row(
+	row: usize,
+	text: RowText,
+	playing: bool,
+	transport: Transport,
+	theme: &Theme,
+	fonts: &ScriptFonts,
+) -> gpui::Div {
+	let row_number = format!("{}", row + 1);
+	let number: gpui::AnyElement = if playing {
+		let icon = if transport == Transport::Paused {
+			IconName::Pause
+		} else {
+			IconName::Play
+		};
+		// The number stays in the layout but is hidden, and the icon is centred on top of
+		// it, so the icon sits exactly where the (right-aligned) number would be.
+		div()
+			.relative()
+			.child(div().invisible().child(row_number))
+			.child(
+				h_flex()
+					.absolute()
+					.top_0()
+					.left_0()
+					.size_full()
+					.justify_center()
+					// The icon keeps glowing while paused, unlike the other mono cells.
+					.text_color(theme.primary)
+					.child(icon),
+			)
+			.into_any_element()
+	} else {
+		div().child(row_number).into_any_element()
+	};
+	// The monospaced cells of the playing row glow in the accent colour while playing and
+	// fade to muted when paused. Other rows keep them muted.
+	let lit = transport == Transport::Playing;
+	let mono = |name: &'static str, cell: gpui::Div| -> gpui::AnyElement {
+		if playing {
+			glow(cell, name, lit, theme.primary, theme.muted_foreground).into_any_element()
+		} else {
+			cell.into_any_element()
+		}
+	};
+	// Title, artist and album of the playing row spin up to the glow on every track switch.
+	let spun = |name: &'static str, cell: gpui::Div, text: SharedString| -> gpui::AnyElement {
+		let cell = text_cell(cell, text, fonts);
+		if playing {
+			spin_up(cell, name, theme.primary, theme.muted_foreground).into_any_element()
+		} else {
+			cell.into_any_element()
+		}
+	};
+	h_flex()
+		.w_full()
+		.h(px(ROW_HEIGHT))
+		.px_3()
+		.gap_3()
+		.text_sm()
+		.when(playing, |d| {
+			d.text_color(theme.primary).font_weight(FontWeight::MEDIUM)
+		})
+		.child(mono("disc", number_cell(DISC_WIDTH, text.disc, theme)))
+		.child(mono("track", number_cell(TRACK_WIDTH, text.track, theme)))
+		.child(mono(
+			"number",
+			h_flex()
+				.w(px(40.))
+				.justify_end()
+				.text_sm()
+				.text_color(theme.muted_foreground)
+				.font_family(theme.mono_font_family.clone())
+				.child(number),
+		))
+		.child(spun(
+			"title",
+			div().flex_1().min_w_0().truncate(),
+			text.title,
+		))
+		.child(spun(
+			"artist",
+			div()
+				.w(relative(0.24))
+				.min_w_0()
+				.truncate()
+				.when(!playing, |d| d.text_color(theme.muted_foreground)),
+			text.artist,
+		))
+		.child(spun(
+			"album",
+			div()
+				.w(relative(0.24))
+				.min_w_0()
+				.truncate()
+				.when(!playing, |d| d.text_color(theme.muted_foreground)),
+			text.album,
+		))
+		.child(mono("length", number_cell(64., text.length, theme)))
+}
+
+impl Focusable for PlaylistView {
+	fn focus_handle(&self, _: &App) -> FocusHandle {
+		self.focus.clone()
+	}
+}
+
+impl Render for PlaylistView {
+	fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+		// While rows are dragged near the top or bottom of the list, keep scrolling and draw
+		// again next frame, even if the mouse doesn't move.
+		if self.edge_scroll() {
+			window.request_animation_frame();
+		}
+		let view = cx.entity();
+		// The accent line shows while this list (not a text field inside it) has the keyboard.
+		let focused = self.focus.is_focused(window);
+		let theme = cx.theme().clone();
+		let count = self.len(cx);
+		let has_playlists = !self.state.read(cx).session.playlists.is_empty();
+
+		let body: gpui::AnyElement = if count == 0 {
+			let hint = if has_playlists {
+				"Empty playlist. Double-click an album or track in the library to add it."
+			} else {
+				"No playlists. Double-click an album in the library, or press Ctrl+T."
+			};
+			v_flex()
+				.flex_1()
+				.items_center()
+				.justify_center()
+				.text_sm()
+				.text_color(theme.muted_foreground)
+				.child(hint)
+				.into_any_element()
+		} else {
+			div()
+				.relative()
+				.flex_1()
+				.min_h_0()
+				.child(
+					uniform_list(
+						"playlist-rows",
+						count,
+						cx.processor(|this, range, _window, cx| this.render_rows(range, cx)),
+					)
+					.track_scroll(self.scroll.clone())
+					.size_full(),
+				)
+				.child(Scrollbar::new(
+					"playlist-scrollbar",
+					&self.scroll,
+					&self.scrollbar_drag,
+				))
+				.into_any_element()
+		};
+
+		v_flex()
+			.id("playlist-view")
+			.key_context("Playlist")
+			.track_focus(&self.focus)
+			.size_full()
+			.min_w_0()
+			.bg(theme.background)
+			// Moving the mouse brings the hover highlight back after arrow-key navigation.
+			.on_mouse_move(cx.listener(|this, _: &MouseMoveEvent, _, cx| {
+				if this.keyboard_nav {
+					this.keyboard_nav = false;
+					cx.notify();
+				}
+			}))
+			.on_action(cx.listener(|this, _: &ShowFocus, _, cx| {
+				this.focus_flash += 1;
+				cx.notify();
+			}))
+			.on_action(cx.listener(|this, _: &SeekForward, _, cx| this.step_tab(true, cx)))
+			.on_action(cx.listener(|this, _: &SeekBackward, _, cx| this.step_tab(false, cx)))
+			.on_action(cx.listener(Self::play_selected))
+			.on_action(cx.listener(Self::remove_selected))
+			.on_action(cx.listener(Self::select_all))
+			.on_action(cx.listener(|this, _: &SelectUp, _, cx| this.move_cursor(-1, false, cx)))
+			.on_action(cx.listener(|this, _: &SelectDown, _, cx| this.move_cursor(1, false, cx)))
+			.on_action(
+				cx.listener(|this, _: &MoveSelectionUp, _, cx| this.move_selection(true, cx)),
+			)
+			.on_action(
+				cx.listener(|this, _: &MoveSelectionDown, _, cx| this.move_selection(false, cx)),
+			)
+			.when(has_playlists, |d| d.child(self.render_tabs(cx)))
+			.when(count > 0, |d| d.child(self.render_header(cx)))
+			.child(body)
+			.children(self.render_drag_copy(cx))
+			// An invisible layer that, while a row is pressed, follows the mouse anywhere in
+			// the window, so a drag keeps working when the mouse leaves the list.
+			.child(
+				canvas(
+					|_, _, _| {},
+					move |_, _, window, _| follow_mouse(&view, window),
+				)
+				.absolute()
+				.size_full(),
+			)
+			.when(focused, |d| d.child(focus_line(self.focus_flash, cx)))
+	}
+}
+
+/// Listen to every mouse move and release in the window, not just those over the rows. Like
+/// the tab bar, these are added on every frame (GPUI clears them each frame) and do nothing
+/// unless a row was pressed.
+fn follow_mouse(view: &Entity<PlaylistView>, window: &mut Window) {
+	let moving = view.clone();
+	window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
+		if phase != DispatchPhase::Bubble {
+			return;
+		}
+		moving.update(cx, |this, cx| {
+			if event.pressed_button == Some(MouseButton::Left) {
+				this.drag_to(f32::from(event.position.x), f32::from(event.position.y), cx);
+			} else if this.press.take().is_some() {
+				// The release happened somewhere we didn't hear about (e.g. outside the
+				// window); give up on the drag rather than leave it stuck.
+				cx.notify();
+			}
+		});
+	});
+	let releasing = view.clone();
+	window.on_mouse_event(move |event: &MouseUpEvent, phase, _, cx| {
+		// The capture phase runs before any element's click handler, so the drop happens (and
+		// `block_click` is set) before the row under the mouse sees the release as a click.
+		if phase != DispatchPhase::Capture || event.button != MouseButton::Left {
+			return;
+		}
+		releasing.update(cx, |this, cx| this.drop_rows(event.modifiers.control, cx));
+	});
+}
+
+/// How to scroll so a row the keyboard moved to stays in view. GPUI only scrolls when the row
+/// is off screen; then moving up puts it at the top edge and moving down at the bottom edge,
+/// so the list moves one row at a time instead of jumping.
+fn follow_strategy(moving_up: bool) -> ScrollStrategy {
+	if moving_up {
+		ScrollStrategy::Top
+	} else {
+		ScrollStrategy::Bottom
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+	use audious_library::{Index, Session, Settings, Track};
+	use std::sync::Arc;
+
+	#[test]
+	fn rows_alternate_between_plain_and_striped() {
+		assert!(!is_striped(0));
+		assert!(is_striped(1));
+		assert!(!is_striped(2));
+		assert!(is_striped(3));
+	}
+
+	#[test]
+	fn renamed_playlist_names_are_trimmed() {
+		assert_eq!(new_playlist_name("  Jazz  "), Some("Jazz".to_string()));
+		assert_eq!(
+			new_playlist_name("Late night"),
+			Some("Late night".to_string())
+		);
+	}
+
+	#[test]
+	fn a_blank_name_keeps_the_old_one() {
+		assert_eq!(new_playlist_name(""), None);
+		assert_eq!(new_playlist_name("   "), None);
+	}
+
+	#[test]
+	fn rename_field_grows_with_the_name_within_limits() {
+		assert_eq!(rename_field_width(0), 100.0, "never too narrow to click");
+		assert!(rename_field_width(20) > rename_field_width(15));
+		assert_eq!(rename_field_width(500), 320.0, "long names scroll instead");
+	}
+
+	/// A library track with only a path, disc and track number.
+	fn track(path: &str, disc: Option<u32>, number: Option<u32>) -> Track {
+		Track {
+			path: path.into(),
+			mtime_ns: 0,
+			size: 0,
+			title: None,
+			artist: None,
+			album: None,
+			album_artist: None,
+			genre: None,
+			track_no: number,
+			disc_no: disc,
+			year: None,
+			duration_ms: 0,
+			sample_rate: None,
+			bit_depth: None,
+			channels: None,
+			bitrate_kbps: None,
+			replay_gain: Default::default(),
+		}
+	}
+
+	/// Sort `paths` the way clicking `column`'s header would (ascending).
+	fn sorted(s: &AppState, paths: &[&str], column: Column) -> Vec<String> {
+		let mut paths = paths.to_vec();
+		paths.sort_by_key(|p| number_sort_key(s, std::path::Path::new(p), column));
+		paths.into_iter().map(String::from).collect()
+	}
+
+	#[test]
+	fn tag_numbers_are_plain_or_empty() {
+		assert_eq!(tag_number(Some(3)).as_ref(), "3");
+		assert_eq!(tag_number(Some(12)).as_ref(), "12");
+		assert_eq!(tag_number(None).as_ref(), "");
+	}
+
+	#[test]
+	fn disc_and_track_columns_sort_by_their_own_number_first() {
+		let mut s = AppState::new(Settings::default(), Session::default(), "x".into());
+		s.set_library(Arc::new(Index::new(
+			vec![],
+			vec![
+				track("/d2t1", Some(2), Some(1)),
+				track("/d1t2", Some(1), Some(2)),
+				track("/d1t1", Some(1), Some(1)),
+				track("/untagged", None, None),
+			],
+		)));
+		// "/outside" isn't in the library, so it has no numbers either.
+		let paths = ["/untagged", "/d2t1", "/outside", "/d1t2", "/d1t1"];
+		assert_eq!(
+			sorted(&s, &paths, Column::Disc),
+			["/d1t1", "/d1t2", "/d2t1", "/untagged", "/outside"]
+		);
+		assert_eq!(
+			sorted(&s, &paths, Column::Track),
+			["/d1t1", "/d2t1", "/d1t2", "/untagged", "/outside"]
+		);
+	}
+
+	#[test]
+	fn playing_tab_icon_follows_transport() {
+		let p = Some(0);
+		assert!(matches!(
+			tab_marker(0, p, Transport::Playing),
+			Some(IconName::Play)
+		));
+		assert!(matches!(
+			tab_marker(0, p, Transport::Paused),
+			Some(IconName::Pause)
+		));
+		assert!(matches!(
+			tab_marker(0, p, Transport::Stopped),
+			Some(IconName::Square)
+		));
+	}
+
+	#[test]
+	fn gap_is_the_nearest_row_boundary() {
+		let row = ROW_HEIGHT;
+		assert_eq!(gap_at(0.0, 5), 0, "top of the first row");
+		assert_eq!(gap_at(row * 0.4, 5), 0, "upper part of row 0");
+		assert_eq!(gap_at(row * 0.6, 5), 1, "lower part of row 0");
+		assert_eq!(gap_at(row * 2.0, 5), 2);
+		assert_eq!(gap_at(-50.0, 5), 0, "above the list");
+		assert_eq!(gap_at(row * 40.0, 5), 5, "below the last row");
+	}
+
+	#[test]
+	fn dropping_rows_next_to_themselves_changes_nothing() {
+		// Rows 2 and 3 together: the gaps above, between and below them are no-ops.
+		assert!(!drop_changes_order(&[2, 3], 2));
+		assert!(!drop_changes_order(&[2, 3], 3));
+		assert!(!drop_changes_order(&[2, 3], 4));
+		assert!(drop_changes_order(&[2, 3], 1));
+		assert!(drop_changes_order(&[2, 3], 5));
+		// Rows with a gap between them get gathered together wherever they're dropped.
+		assert!(drop_changes_order(&[1, 3], 2));
+		assert!(!drop_changes_order(&[], 0));
+	}
+
+	#[test]
+	fn one_row_moves_down_and_up() {
+		// [A B C D E]: drag B (row 1) below D (gap 4) gives [A C D B E].
+		assert_eq!(order_after_drop(5, &[1], 4), [0, 2, 3, 1, 4]);
+		assert_eq!(first_row_after_drop(&[1], 4), 3);
+		// Drag D (row 3) above B (gap 1) gives [A D B C E].
+		assert_eq!(order_after_drop(5, &[3], 1), [0, 3, 1, 2, 4]);
+		assert_eq!(first_row_after_drop(&[3], 1), 1);
+		// Drag A to the very end.
+		assert_eq!(order_after_drop(5, &[0], 5), [1, 2, 3, 4, 0]);
+		assert_eq!(first_row_after_drop(&[0], 5), 4);
+	}
+
+	#[test]
+	fn scattered_rows_land_together_in_order() {
+		// [A B C D E F]: drag B and E (rows 1, 4) to the gap above D (gap 3): [A C B E D F].
+		assert_eq!(order_after_drop(6, &[1, 4], 3), [0, 2, 1, 4, 3, 5]);
+		assert_eq!(first_row_after_drop(&[1, 4], 3), 2);
+		// Dropped at the top: [B E A C D F].
+		assert_eq!(order_after_drop(6, &[1, 4], 0), [1, 4, 0, 2, 3, 5]);
+		assert_eq!(first_row_after_drop(&[1, 4], 0), 0);
+	}
+
+	#[test]
+	fn drop_order_moves_the_playlist_tracks() {
+		// The drop goes through AppState::rearrange, which also keeps the playing track playing
+		// (tested in state.rs, `playlist_edits_track_the_playing_row`).
+		let mut s = AppState::new(Settings::default(), Session::default(), "x".into());
+		let p = s.new_playlist("P", vec!["/a".into(), "/b".into(), "/c".into()]);
+		s.rearrange(p, &order_after_drop(3, &[0], 3)); // drag "/a" to the end
+		let tracks: Vec<&str> = s.session.playlists[p]
+			.tracks
+			.iter()
+			.map(|t| t.to_str().expect("test paths are UTF-8"))
+			.collect();
+		assert_eq!(tracks, ["/b", "/c", "/a"]);
+	}
+
+	#[test]
+	fn other_tabs_show_no_marker() {
+		assert!(tab_marker(1, Some(0), Transport::Playing).is_none());
+		assert!(tab_marker(0, None, Transport::Stopped).is_none());
+	}
+}

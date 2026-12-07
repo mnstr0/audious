@@ -1,0 +1,480 @@
+//! User settings, `~/.config/audious/settings.json`.
+
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+use crate::error::{Error, Result, io_err};
+use crate::paths::write_atomic;
+
+/// The extra stereo intensity a new settings file starts with (the same default as Audacious).
+const DEFAULT_EXTRA_STEREO_INTENSITY: f32 = 2.5;
+
+/// Every field has a default, and unknown fields are ignored, so settings files survive
+/// upgrades in both directions.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+	/// Folders scanned into the library.
+	pub music_roots: Vec<PathBuf>,
+	/// Zed theme name. `None` follows the theme in Zed's own settings.
+	pub theme: Option<String>,
+	pub volume: f32,
+	/// Output device selector (see `audious devices`). `None` = system default.
+	pub output_device: Option<String>,
+	/// ALSA card for exclusive mode (e.g. `USB`). Remembered even when exclusive mode is off.
+	pub exclusive_card: Option<String>,
+	pub exclusive: bool,
+	/// Sound cards (by full name, e.g. `Schiit Bifrost 2 Unison USB`) whose volume is fixed at
+	/// 100% in exclusive mode, when they have no volume control of their own, so playback
+	/// stays bit-perfect and the amplifier sets the volume. Remembered per card.
+	pub fixed_volume_cards: Vec<String>,
+	pub shuffle: bool,
+	pub repeat: Repeat,
+	/// Which ReplayGain value evens out loudness between tracks, if any.
+	pub replay_gain: ReplayGain,
+	/// With ReplayGain on, lower the gain when it would make a track clip.
+	pub replay_gain_prevent_clipping: bool,
+	/// With ReplayGain on, extra gain in dB added to every file.
+	pub replay_gain_preamp_db: f32,
+	/// With ReplayGain on, gain in dB for files without ReplayGain tags.
+	pub replay_gain_untagged_db: f32,
+	/// Skip the silence at the start and end of each track.
+	pub skip_silence: bool,
+	/// Fade each track into the next.
+	pub crossfade: bool,
+	/// Crossfade length in seconds.
+	pub crossfade_seconds: u32,
+	/// Whether the equalizer is on.
+	pub equalizer: bool,
+	/// Equalizer preamp in dB.
+	pub equalizer_preamp_db: f32,
+	/// Equalizer band gains in dB, lowest band first. Kept as a list rather than a fixed-size
+	/// array so a file with the wrong number of values still loads: missing bands are 0 dB and
+	/// extra ones are ignored.
+	pub equalizer_gains_db: Vec<f32>,
+	/// Whether the extra stereo effect (a wider stereo image) is on.
+	pub extra_stereo: bool,
+	/// How far extra stereo pushes the channels apart: 1 is unchanged, 0 is mono, 5 is the
+	/// widest.
+	pub extra_stereo_intensity: f32,
+	/// Keep the volume even within and between tracks (the background music effect).
+	pub background_music: bool,
+	/// Round off samples near full scale instead of cutting them off flat (soft clipping).
+	pub soft_clipping: bool,
+	pub left_dock: Dock,
+	pub right_dock: Dock,
+	/// Whether the visualizer band under the toolbar is shown.
+	pub visualizer: bool,
+	/// Visualizer band height in pixels, once the user has dragged it. `None` uses the
+	/// layout's default height.
+	pub visualizer_height: Option<f32>,
+	/// Which visualizer the band draws.
+	pub visualizer_preset: VisualizerPreset,
+	/// Limit the visualizer to 60 frames per second instead of the monitor's refresh rate.
+	pub visualizer_60fps: bool,
+	/// Portrait windows only: show the now-playing strip above the seek bar instead of at
+	/// the top.
+	pub now_playing_at_bottom: bool,
+	/// Portrait windows only: now-playing strip height in pixels, once the user has dragged
+	/// it. `None` uses the default height.
+	pub now_playing_strip_height: Option<f32>,
+	/// Portrait windows only: library strip height in pixels, once the user has dragged it.
+	/// `None` uses a share of the window height.
+	pub portrait_library_height: Option<f32>,
+	pub window: Option<WindowSize>,
+	/// Playlist column widths in pixels, by column id.
+	pub columns: Vec<(String, f32)>,
+	/// Where playback was when the app last closed.
+	pub resume: Option<Resume>,
+}
+
+/// Repeat mode, saved as `"off"`, `"all"` or `"one"`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Repeat {
+	#[default]
+	Off,
+	All,
+	One,
+}
+
+/// ReplayGain mode, saved as `"off"`, `"track"`, `"album"` or `"automatic"`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ReplayGain {
+	#[default]
+	Off,
+	/// Each track's own gain: every song plays at about the same loudness.
+	Track,
+	/// The album's gain: albums match each other, songs within one keep their differences.
+	Album,
+	/// Album gain normally, track gain while shuffling (when songs from different albums
+	/// play next to each other). Same idea as Audacious's "Based on shuffle".
+	Automatic,
+}
+
+impl ReplayGain {
+	/// Every mode, in the order they are listed in the settings dropdown.
+	pub const ALL: [ReplayGain; 4] = [
+		ReplayGain::Off,
+		ReplayGain::Track,
+		ReplayGain::Album,
+		ReplayGain::Automatic,
+	];
+}
+
+/// A visualizer the band can draw, saved as e.g. `"blur-scope"`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum VisualizerPreset {
+	/// The waveform with a fading, smeared trail behind it (like Audacious's Blur Scope).
+	#[default]
+	BlurScope,
+	/// The playing track's album art, blurred and turning like a record at 33⅓ rpm.
+	/// Replaced the old plain oscilloscope, so a saved `"oscilloscope"` loads as this.
+	#[serde(alias = "oscilloscope")]
+	AlbumArt,
+}
+
+impl VisualizerPreset {
+	/// Every preset, in the order they are listed in the picker.
+	pub const ALL: [VisualizerPreset; 2] =
+		[VisualizerPreset::BlurScope, VisualizerPreset::AlbumArt];
+
+	/// The name shown in the picker.
+	pub fn label(self) -> &'static str {
+		match self {
+			VisualizerPreset::BlurScope => "Blur Scope",
+			VisualizerPreset::AlbumArt => "Album Art",
+		}
+	}
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Dock {
+	pub visible: bool,
+	pub width: f32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct WindowSize {
+	pub width: f32,
+	pub height: f32,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Resume {
+	/// Playlist tab index.
+	pub playlist: usize,
+	/// Track index within it.
+	pub track: usize,
+	pub position_ms: u64,
+}
+
+impl Default for Settings {
+	fn default() -> Self {
+		Self {
+			music_roots: dirs::audio_dir()
+				.or_else(|| dirs::home_dir().map(|h| h.join("Music")))
+				.into_iter()
+				.collect(),
+			theme: None,
+			volume: 1.0,
+			output_device: None,
+			exclusive_card: None,
+			exclusive: false,
+			fixed_volume_cards: Vec::new(),
+			shuffle: false,
+			repeat: Repeat::Off,
+			replay_gain: ReplayGain::Off,
+			replay_gain_prevent_clipping: true,
+			replay_gain_preamp_db: 0.0,
+			replay_gain_untagged_db: 0.0,
+			skip_silence: false,
+			crossfade: false,
+			crossfade_seconds: 5,
+			equalizer: false,
+			equalizer_preamp_db: 0.0,
+			equalizer_gains_db: Vec::new(),
+			extra_stereo: false,
+			extra_stereo_intensity: DEFAULT_EXTRA_STEREO_INTENSITY,
+			background_music: false,
+			soft_clipping: false,
+			left_dock: Dock {
+				visible: true,
+				width: 260.0,
+			},
+			right_dock: Dock {
+				visible: true,
+				width: 300.0,
+			},
+			visualizer: false,
+			visualizer_height: None,
+			visualizer_preset: VisualizerPreset::BlurScope,
+			visualizer_60fps: false,
+			now_playing_at_bottom: false,
+			now_playing_strip_height: None,
+			portrait_library_height: None,
+			window: None,
+			columns: Vec::new(),
+			resume: None,
+		}
+	}
+}
+
+impl Settings {
+	/// Load settings. A missing file gives defaults. A corrupt file is moved aside (to
+	/// `settings.json.bad`) and defaults are used, so a typo doesn't lose the next save.
+	pub fn load(path: &Path) -> Self {
+		match Self::try_load(path) {
+			Ok(s) => s,
+			Err(e) => {
+				log::warn!("{e}; using default settings");
+				let _ = std::fs::rename(path, path.with_extension("json.bad"));
+				Self::default()
+			}
+		}
+	}
+
+	fn try_load(path: &Path) -> Result<Self> {
+		let text = match std::fs::read_to_string(path) {
+			Ok(t) => t,
+			Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Self::default()),
+			Err(e) => return Err(io_err(path)(e)),
+		};
+		serde_json::from_str(&text).map_err(|source| Error::Json {
+			path: path.to_owned(),
+			source,
+		})
+	}
+
+	/// Add a music folder to the end of the library's folder list. Existing folders are always
+	/// kept; only an exact duplicate is skipped. Returns `true` if the folder was added.
+	///
+	/// Folders may overlap (e.g. `~/Music` and `~/Music/Live`): the scanner drops duplicate
+	/// files, so no song appears twice.
+	pub fn add_music_folder(&mut self, folder: PathBuf) -> bool {
+		if self.music_roots.contains(&folder) {
+			return false;
+		}
+		self.music_roots.push(folder);
+		true
+	}
+
+	/// Remove the music folder at `index` (its position in the list). Returns `true` if one was
+	/// removed.
+	pub fn remove_music_folder(&mut self, index: usize) -> bool {
+		if index < self.music_roots.len() {
+			self.music_roots.remove(index);
+			true
+		} else {
+			false
+		}
+	}
+
+	/// True if the volume is fixed at 100% for the sound card called `card` (see
+	/// [`Settings::fixed_volume_cards`]).
+	pub fn is_volume_fixed(&self, card: &str) -> bool {
+		self.fixed_volume_cards.iter().any(|c| c == card)
+	}
+
+	/// Fix the volume at 100% for the sound card called `card` (`on`), or stop doing so.
+	pub fn set_volume_fixed(&mut self, card: &str, on: bool) {
+		self.fixed_volume_cards.retain(|c| c != card);
+		if on {
+			self.fixed_volume_cards.push(card.to_string());
+		}
+	}
+
+	pub fn save(&self, path: &Path) -> Result<()> {
+		let json = serde_json::to_vec_pretty(self).map_err(|source| Error::Json {
+			path: path.to_owned(),
+			source,
+		})?;
+		write_atomic(path, &json)
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	#[test]
+	fn defaults_round_trip_and_partial_files() {
+		let dir = tempfile::tempdir().unwrap();
+		let path = dir.path().join("settings.json");
+		assert_eq!(Settings::load(&path), Settings::default());
+
+		let s = Settings {
+			theme: Some("Dracula".into()),
+			exclusive_card: Some("USB".into()),
+			repeat: Repeat::All,
+			replay_gain: ReplayGain::Album,
+			replay_gain_prevent_clipping: false,
+			replay_gain_preamp_db: 4.5,
+			replay_gain_untagged_db: -8.0,
+			skip_silence: true,
+			crossfade: true,
+			crossfade_seconds: 8,
+			equalizer: true,
+			equalizer_preamp_db: -3.0,
+			equalizer_gains_db: vec![6.0, 5.0, 4.0, 2.0, 0.0, 0.0, 0.0, 0.0, 0.0, -1.5],
+			extra_stereo: true,
+			extra_stereo_intensity: 3.5,
+			background_music: true,
+			soft_clipping: true,
+			visualizer_preset: VisualizerPreset::AlbumArt,
+			resume: Some(Resume {
+				playlist: 1,
+				track: 3,
+				position_ms: 47_000,
+			}),
+			..Default::default()
+		};
+		s.save(&path).unwrap();
+		assert_eq!(Settings::load(&path), s);
+
+		// Older/newer files: missing fields get defaults, unknown ones are ignored.
+		std::fs::write(&path, r#"{ "volume": 0.5, "from_the_future": true }"#).unwrap();
+		let s = Settings::load(&path);
+		assert_eq!(s.volume, 0.5);
+		assert_eq!(s.left_dock, Settings::default().left_dock);
+		assert!(!s.visualizer, "visualizer is off unless turned on");
+		assert_eq!(s.visualizer_height, None, "never resized: default height");
+		assert!(!s.visualizer_60fps, "no frame limit unless turned on");
+		assert_eq!(
+			s.visualizer_preset,
+			VisualizerPreset::BlurScope,
+			"blur scope unless another preset was chosen"
+		);
+		assert!(!s.now_playing_at_bottom, "now playing starts at the top");
+		assert_eq!(
+			s.replay_gain,
+			ReplayGain::Off,
+			"ReplayGain is off until turned on"
+		);
+		assert!(
+			s.replay_gain_prevent_clipping,
+			"clipping prevention is on by default"
+		);
+		assert_eq!(s.replay_gain_preamp_db, 0.0, "no pre-amp by default");
+		assert_eq!(
+			s.replay_gain_untagged_db, 0.0,
+			"no untagged gain by default"
+		);
+		assert!(!s.skip_silence, "skip silence is off until turned on");
+		assert!(!s.crossfade, "crossfade is off until turned on");
+		assert_eq!(s.crossfade_seconds, 5, "5 s crossfade by default");
+		assert!(!s.equalizer, "equalizer is off until turned on");
+		assert_eq!(s.equalizer_preamp_db, 0.0, "no equalizer preamp by default");
+		assert!(s.equalizer_gains_db.is_empty(), "flat equalizer by default");
+		assert!(
+			!s.background_music,
+			"background music is off until turned on"
+		);
+		assert!(!s.soft_clipping, "soft clipping is off until turned on");
+		assert!(!s.extra_stereo, "extra stereo is off until turned on");
+		assert_eq!(
+			s.extra_stereo_intensity, 2.5,
+			"Audacious's default intensity"
+		);
+		assert_eq!(
+			s.now_playing_strip_height, None,
+			"never resized: default height"
+		);
+		assert_eq!(
+			s.portrait_library_height, None,
+			"never resized: default height"
+		);
+	}
+
+	#[test]
+	fn a_saved_oscilloscope_loads_as_album_art() {
+		// An unknown preset name would make the whole file fail to load (and reset every
+		// setting), so the old name must still be accepted.
+		let dir = tempfile::tempdir().unwrap();
+		let path = dir.path().join("settings.json");
+		std::fs::write(
+			&path,
+			r#"{ "volume": 0.5, "visualizer_preset": "oscilloscope" }"#,
+		)
+		.unwrap();
+		let s = Settings::load(&path);
+		assert_eq!(s.visualizer_preset, VisualizerPreset::AlbumArt);
+		assert_eq!(s.volume, 0.5, "the rest of the file still loads");
+	}
+
+	#[test]
+	fn fixed_volume_is_remembered_per_card() {
+		let mut s = Settings::default();
+		assert!(
+			!s.is_volume_fixed("Schiit Bifrost 2 Unison USB"),
+			"off by default"
+		);
+
+		s.set_volume_fixed("Schiit Bifrost 2 Unison USB", true);
+		s.set_volume_fixed("Schiit Bifrost 2 Unison USB", true);
+		assert_eq!(s.fixed_volume_cards.len(), 1, "no duplicates");
+		assert!(s.is_volume_fixed("Schiit Bifrost 2 Unison USB"));
+		assert!(
+			!s.is_volume_fixed("ORA4 by Kanto"),
+			"other cards are unaffected"
+		);
+
+		// Saved and loaded back.
+		let dir = tempfile::tempdir().expect("temp dir");
+		let path = dir.path().join("settings.json");
+		s.save(&path).expect("save");
+		assert!(Settings::load(&path).is_volume_fixed("Schiit Bifrost 2 Unison USB"));
+
+		s.set_volume_fixed("Schiit Bifrost 2 Unison USB", false);
+		assert!(!s.is_volume_fixed("Schiit Bifrost 2 Unison USB"));
+	}
+
+	#[test]
+	fn adding_music_folders_keeps_existing_ones() {
+		let mut s = Settings {
+			music_roots: vec!["/home/me/Music".into()],
+			..Default::default()
+		};
+		// Each new folder is added after the ones already there; nothing is replaced.
+		assert!(s.add_music_folder("/mnt/nas/music".into()));
+		assert!(s.add_music_folder("/home/me".into())); // holds ~/Music: still added
+		assert!(s.add_music_folder("/home/me/Music/Live".into())); // inside ~/Music: added
+		assert_eq!(
+			s.music_roots,
+			vec![
+				PathBuf::from("/home/me/Music"),
+				PathBuf::from("/mnt/nas/music"),
+				PathBuf::from("/home/me"),
+				PathBuf::from("/home/me/Music/Live"),
+			]
+		);
+		// Only an exact duplicate is skipped (a trailing slash is the same folder).
+		assert!(!s.add_music_folder("/mnt/nas/music".into()));
+		assert!(!s.add_music_folder("/mnt/nas/music/".into()));
+		assert_eq!(s.music_roots.len(), 4);
+	}
+
+	#[test]
+	fn removing_music_folders() {
+		let mut s = Settings {
+			music_roots: vec!["/a".into(), "/b".into()],
+			..Default::default()
+		};
+		assert!(!s.remove_music_folder(5));
+		assert!(s.remove_music_folder(0));
+		assert_eq!(s.music_roots, vec![PathBuf::from("/b")]);
+	}
+
+	#[test]
+	fn corrupt_file_is_moved_aside() {
+		let dir = tempfile::tempdir().unwrap();
+		let path = dir.path().join("settings.json");
+		std::fs::write(&path, "{ not json").unwrap();
+		assert_eq!(Settings::load(&path), Settings::default());
+		assert!(path.with_extension("json.bad").exists());
+		assert!(!path.exists());
+	}
+}
