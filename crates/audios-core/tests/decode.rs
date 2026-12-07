@@ -91,9 +91,8 @@ fn every_format_decodes_with_expected_spec_and_length() {
 /// so a track decodes to exactly as many frames as went into the encoder. Otherwise a gapless
 /// album gets a short silence (and a click) at every track change.
 ///
-/// Not covered, because they still come out long: AAC in MP4 (+1708 frames; symphonia reads
-/// the edit list that says how much to trim but doesn't apply it) and raw ADTS AAC (the format
-/// has nowhere to store the encoder delay at all).
+/// Not covered: raw ADTS AAC (`.aac`), which comes out 1708 frames long because the format has
+/// nowhere to store the encoder delay and padding. AAC in MP4 has its own test below.
 #[test]
 fn lossy_formats_decode_to_the_exact_length() {
 	for (name, rate) in [
@@ -107,6 +106,63 @@ fn lossy_formats_decode_to_the_exact_length() {
 		let frames = samples.len() / ch as usize;
 		let expected = (DURATION_SECS * rate as f64) as usize;
 		assert_eq!(frames, expected, "{name}: decoded length");
+	}
+}
+
+/// AAC in MP4/M4A: the edit list says how much encoder delay and padding to drop. symphonia
+/// 0.6.1 ignores it, so this relies on our patched copies in `vendor/` (see vendor/README.md).
+/// When moving to a symphonia release without those patches, this test shows whether upstream
+/// now does it too: if it fails, keep the patches.
+#[test]
+fn aac_in_mp4_decodes_to_the_exact_length() {
+	let Some((rate, ch, _, samples)) = decode_all("aac_44k.m4a") else {
+		return;
+	};
+	let frames = samples.len() / ch as usize;
+	assert_eq!(
+		frames,
+		(DURATION_SECS * rate as f64) as usize,
+		"decoded length"
+	);
+
+	let path = test_file("aac_44k.m4a").expect("checked above");
+	let dec = Decoder::open(&path).expect("open");
+	assert_eq!(
+		dec.info().duration,
+		Some(std::time::Duration::from_secs_f64(DURATION_SECS)),
+		"reported length leaves out the delay and padding"
+	);
+}
+
+/// Seeking in a trimmed AAC file lands on the same audio as decoding straight through: the
+/// encoder delay is accounted for in the seek too.
+#[test]
+fn aac_in_mp4_seeks_line_up_with_a_full_decode() {
+	let Some((rate, ch, _, full)) = decode_all("aac_44k.m4a") else {
+		return;
+	};
+	let path = test_file("aac_44k.m4a").expect("checked above");
+	let ch = ch as usize;
+	for target_secs in [0.0, 1.0, 2.5] {
+		let mut dec = Decoder::open(&path).expect("open");
+		let reached = dec
+			.seek(std::time::Duration::from_secs_f64(target_secs))
+			.expect("seek");
+		let start = (reached.as_secs_f64() * rate as f64).round() as usize * ch;
+		let mut after = Vec::new();
+		while let Some(chunk) = dec.next_chunk().expect("decode") {
+			after.extend_from_slice(chunk.samples);
+		}
+		assert_eq!(start + after.len(), full.len(), "{target_secs} s: length");
+		// AAC decodes each frame with the one before it, so right after a seek the first frame
+		// can't match exactly. Further in, it must be the same audio, not shifted.
+		let skip = 2048 * ch;
+		let largest = after[skip..]
+			.iter()
+			.zip(&full[start + skip..])
+			.map(|(a, b)| (a - b).abs())
+			.fold(0.0f32, f32::max);
+		assert!(largest < 1e-3, "{target_secs} s: differs by {largest}");
 	}
 }
 
