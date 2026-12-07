@@ -736,6 +736,7 @@ impl Workspace {
 				s.exclusive.clone(),
 				s.settings.volume,
 				s.settings.music_roots.clone(),
+				format::effect_rows(&n.path, &s.settings),
 			);
 			(t, if ok { theme.success } else { theme.warning }, details)
 		});
@@ -795,9 +796,10 @@ impl Workspace {
 						.child(text)
 						// Hover for every audio detail (codec, rates, device, buffer, ...).
 						.tooltip(move |window, cx| {
-							let (now, exclusive, volume, roots) = &details;
-							let rows =
+							let (now, exclusive, volume, roots, effects) = &details;
+							let mut rows =
 								format::audio_details(now, exclusive.as_ref(), *volume, roots);
+							format::add_effect_rows(&mut rows, effects.clone());
 							audio_tooltip(rows).build(window, cx)
 						}),
 				)

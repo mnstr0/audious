@@ -412,6 +412,7 @@ impl Render for NowPlayingPanel {
 		let tooltip_exclusive = s.exclusive.clone();
 		let tooltip_volume = s.settings.volume;
 		let tooltip_roots = s.settings.music_roots.clone();
+		let tooltip_effects = format::effect_rows(&now.path, &s.settings);
 		// The label can be long ("ReplayGain · otherwise bit-perfect · extra stereo · ..."), so
 		// when the dock is too narrow it wraps between its parts: a part such as "background
 		// music" moves down whole. The dot stays on the first line, and so does the "Path" name.
@@ -448,12 +449,13 @@ impl Render for NowPlayingPanel {
 							.children(path_parts),
 					)
 					.tooltip(move |window, cx| {
-						let rows = format::audio_details(
+						let mut rows = format::audio_details(
 							&tooltip_now,
 							tooltip_exclusive.as_ref(),
 							tooltip_volume,
 							&tooltip_roots,
 						);
+						format::add_effect_rows(&mut rows, tooltip_effects.clone());
 						audio_tooltip(rows).build(window, cx)
 					}),
 			);

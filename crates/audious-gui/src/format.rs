@@ -3,7 +3,10 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use audious_core::{ExclusiveInfo, MeasuredParts, ReplayGainTags, TrackInfo};
+use audious_core::equalizer::{self, BAND_COUNT, BAND_FREQUENCIES};
+use audious_core::{ExclusiveInfo, MeasuredParts, ReplayGainTags, SignalPath, TrackInfo};
+use audious_library::Settings;
+use audious_library::settings::ReplayGain;
 
 use crate::state::NowPlaying;
 
@@ -238,6 +241,91 @@ pub fn audio_details(
 	));
 	rows.push(("File", library_path(&info.path, music_roots)));
 	rows
+}
+
+/// One row per sound effect that is changing this track, with its settings, as `(label, value)`
+/// rows. The engine decides which effects are active (`path`); `settings` supplies the details.
+/// Empty when no effect is active.
+pub fn effect_rows(path: &SignalPath, settings: &Settings) -> Vec<(&'static str, String)> {
+	let mut rows = Vec::new();
+	if path.replay_gain {
+		let mode = match settings.replay_gain {
+			ReplayGain::Off => "off",
+			ReplayGain::Track => "track gain",
+			ReplayGain::Album => "album gain",
+			ReplayGain::Automatic => "automatic (album, track when shuffling)",
+		};
+		let mut text = format!(
+			"{mode} · pre-amp {:+.1} dB · untagged {:+.1} dB",
+			settings.replay_gain_preamp_db, settings.replay_gain_untagged_db
+		);
+		if settings.replay_gain_prevent_clipping {
+			text.push_str(" · prevents clipping");
+		}
+		rows.push(("Gain mode", text));
+	}
+	if path.equalizer {
+		rows.push(("Equalizer", equalizer_text(settings)));
+	}
+	if path.extra_stereo {
+		rows.push((
+			"Extra stereo",
+			format!("intensity {:.1}", settings.extra_stereo_intensity),
+		));
+	}
+	if path.background_music {
+		rows.push(("Background", "even volume (background music)".into()));
+	}
+	if path.soft_clipping {
+		rows.push(("Soft clipping", "on".into()));
+	}
+	if path.crossfade {
+		rows.push(("Crossfade", format!("{} s", settings.crossfade_seconds)));
+	}
+	rows
+}
+
+/// The equalizer's preset name (or "custom"), preamp and every band, e.g.
+/// `Rock · preamp -3.0 dB · 31 Hz +6.0 · 62 Hz +5.0 · ...`.
+fn equalizer_text(settings: &Settings) -> String {
+	// A settings file may list too few bands; missing ones are 0 dB, as in the engine.
+	let mut gains = [0.0_f32; BAND_COUNT];
+	for (slot, gain) in gains.iter_mut().zip(&settings.equalizer_gains_db) {
+		*slot = *gain;
+	}
+	let preset = equalizer::matching_preset(&gains).map_or("custom", |p| p.name);
+	let bands: Vec<String> = BAND_FREQUENCIES
+		.iter()
+		.zip(gains)
+		.map(|(hz, db)| format!("{} {db:+.1}", band_name(*hz)))
+		.collect();
+	format!(
+		"{preset} · preamp {:+.1} dB · {}",
+		settings.equalizer_preamp_db,
+		bands.join(" · ")
+	)
+}
+
+/// `31 Hz`, or `1 kHz` from 1000 Hz up.
+fn band_name(hz: f32) -> String {
+	if hz >= 1000.0 {
+		format!("{} kHz", hz / 1000.0)
+	} else {
+		format!("{hz} Hz")
+	}
+}
+
+/// Put the effect rows (see [`effect_rows`]) into the audio details just before the "Output"
+/// row, so they read as what happens to the samples on their way there.
+pub fn add_effect_rows(
+	rows: &mut Vec<(&'static str, String)>,
+	effects: Vec<(&'static str, String)>,
+) {
+	let at = rows
+		.iter()
+		.position(|(label, _)| *label == "Output")
+		.unwrap_or(rows.len());
+	rows.splice(at..at, effects);
 }
 
 /// `path` shown from its library folder's name down, e.g. `Music/Artist/Album/01.flac`, so
@@ -683,5 +771,48 @@ mod tests {
 			row(&rows, "Device check"),
 			Some("MISMATCH: the card is not running at these settings")
 		);
+	}
+
+	#[test]
+	fn effect_rows_empty_when_no_effect_is_active() {
+		let rows = effect_rows(&clean_path(true), &Settings::default());
+		assert!(rows.is_empty());
+	}
+
+	#[test]
+	fn effect_rows_describe_each_active_effect() {
+		let settings = Settings {
+			equalizer_preamp_db: -3.0,
+			equalizer_gains_db: vec![6.0],
+			extra_stereo_intensity: 3.5,
+			crossfade_seconds: 8,
+			..Settings::default()
+		};
+		let path = SignalPath {
+			equalizer: true,
+			extra_stereo: true,
+			crossfade: true,
+			..clean_path(true)
+		};
+		let rows = effect_rows(&path, &settings);
+		let eq = row(&rows, "Equalizer").expect("equalizer row");
+		assert!(eq.starts_with("custom · preamp -3.0 dB · 31 Hz +6.0 · 62 Hz +0.0"));
+		assert!(eq.contains("16 kHz +0.0"));
+		assert_eq!(row(&rows, "Extra stereo"), Some("intensity 3.5"));
+		assert_eq!(row(&rows, "Crossfade"), Some("8 s"));
+		assert_eq!(
+			row(&rows, "Soft clipping"),
+			None,
+			"inactive effects stay out"
+		);
+	}
+
+	#[test]
+	fn effect_rows_go_before_the_output_row() {
+		let mut rows = audio_details(&flac_now(clean_path(true), None), None, 1.0, &[]);
+		add_effect_rows(&mut rows, vec![("Soft clipping", "on".into())]);
+		let at = |label: &str| rows.iter().position(|(l, _)| *l == label);
+		assert!(at("Soft clipping") < at("Output"));
+		assert_eq!(at("Soft clipping").map(|i| i + 1), at("Output"));
 	}
 }
