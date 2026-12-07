@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use audious_core::equalizer::{self, BAND_COUNT, BAND_FREQUENCIES};
+use audious_core::equalizer::{self, BAND_FREQUENCIES};
 use audious_core::{ExclusiveInfo, MeasuredParts, ReplayGainTags, SignalPath, TrackInfo};
 use audious_library::Settings;
 use audious_library::settings::ReplayGain;
@@ -288,11 +288,8 @@ pub fn effect_rows(path: &SignalPath, settings: &Settings) -> Vec<(&'static str,
 /// The equalizer's preset name (or "custom"), preamp and every band, e.g.
 /// `Rock · preamp -3.0 dB · 31 Hz +6.0 · 62 Hz +5.0 · ...`.
 fn equalizer_text(settings: &Settings) -> String {
-	// A settings file may list too few bands; missing ones are 0 dB, as in the engine.
-	let mut gains = [0.0_f32; BAND_COUNT];
-	for (slot, gain) in gains.iter_mut().zip(&settings.equalizer_gains_db) {
-		*slot = *gain;
-	}
+	// The gains as the engine gets them (a settings file may list too few bands).
+	let gains = crate::state::engine_equalizer(settings).gains_db;
 	let preset = equalizer::matching_preset(&gains).map_or("custom", |p| p.name);
 	let bands: Vec<String> = BAND_FREQUENCIES
 		.iter()

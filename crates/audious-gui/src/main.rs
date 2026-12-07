@@ -21,6 +21,7 @@ mod script_fonts;
 mod settings_dialog;
 mod sound_server;
 mod state;
+mod state_update;
 mod system_font;
 mod theme;
 mod ui;
@@ -29,6 +30,7 @@ mod workspace;
 
 use std::path::PathBuf;
 
+use crate::state_update::update_state;
 use crate::ui::{ActiveTheme, TitleBar, WindowFrame};
 use audious_library::{PlaylistStore, Settings, paths};
 use gpui::{
@@ -76,13 +78,12 @@ fn main() {
 			mpris::start(&state, cx);
 			// Files on the command line play now; otherwise pick up where the last session
 			// stopped (paused, so nothing starts playing unexpectedly).
-			state.update(cx, |s, cx| {
+			update_state(&state, cx, |s| {
 				if files.is_empty() {
 					s.restore_last_session();
 				} else {
 					s.play_files(files);
 				}
-				cx.notify();
 			});
 
 			// Autosave playlists and settings every 20 s when they changed.

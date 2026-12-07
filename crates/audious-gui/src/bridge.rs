@@ -21,6 +21,7 @@ use crate::state::{
 	AppState, LoadedLibrary, ReplayGainScan, ReplayGainSummary, can_start_replaygain_scan,
 	engine_crossfade, engine_equalizer, engine_extra_stereo, engine_replay_gain,
 };
+use crate::state_update::update_state;
 
 /// Run `produce` on a new thread, handing it a sender; returns the receiving end.
 fn forward<T: Send + 'static>(
@@ -62,33 +63,39 @@ pub fn start_player(state: &Entity<AppState>, cx: &mut App) {
 	let player = match Player::new(config) {
 		Ok(p) => p,
 		Err(e) => {
-			state.update(cx, |s, cx| {
-				s.push_error(format!("audio output: {e}"));
-				cx.notify();
-			});
+			update_state(state, cx, |s| s.push_error(format!("audio output: {e}")));
 			return;
 		}
 	};
 	let events = player.events().clone();
-	state.update(cx, |s, cx| {
-		s.set_player(Some(player));
-		cx.notify();
-	});
+	update_state(state, cx, |s| s.set_player(Some(player)));
 
 	// Ends when the engine shuts down (its event sender is dropped).
-	let mut rx = forward("audious-events", move |tx| {
+	let rx = forward("audious-events", move |tx| {
 		for event in events.iter() {
 			if tx.unbounded_send(event).is_err() {
 				break;
 			}
 		}
 	});
+	// Redraw only if something visible changed (most position ticks change nothing).
+	pump(rx, state, cx, |s, event| s.apply_event(event));
+}
+
+/// On the UI thread, hand each message from `rx` to `handle`, which updates the state and says
+/// whether the views need redrawing. Stops when the channel closes or the app is closing.
+fn pump<T: 'static>(
+	mut rx: UnboundedReceiver<T>,
+	state: &Entity<AppState>,
+	cx: &mut App,
+	mut handle: impl FnMut(&mut AppState, T) -> bool + 'static,
+) {
+	// A weak handle doesn't keep the state alive, so this loop never stops the app closing.
 	let state = state.downgrade();
 	cx.spawn(async move |cx| {
-		while let Some(event) = rx.next().await {
+		while let Some(msg) = rx.next().await {
 			let alive = state.update(cx, |s, cx| {
-				// Redraw only if something visible changed (most position ticks change nothing).
-				if s.apply_event(event) {
+				if handle(s, msg) {
 					cx.notify();
 				}
 			});
@@ -132,7 +139,7 @@ pub fn start_library(state: &Entity<AppState>, cx: &mut App) {
 	let cancel = Arc::new(AtomicBool::new(false));
 	// Mark the scan as running straight away, before its first progress message, so nothing
 	// that waits for the library (the ReplayGain scan button) can start in between.
-	state.update(cx, |s, cx| {
+	update_state(state, cx, |s| {
 		// A scan already running is out of date (the folders may have changed); stop it.
 		if let Some(old) = s.library_scan_cancel.replace(cancel.clone()) {
 			old.store(true, Ordering::Relaxed);
@@ -142,10 +149,9 @@ pub fn start_library(state: &Entity<AppState>, cx: &mut App) {
 			done: 0,
 			total: 0,
 		});
-		cx.notify();
 	});
 	let scan_cancel = cancel.clone();
-	let mut rx = forward("audious-library", move |tx| {
+	let rx = forward("audious-library", move |tx| {
 		let cache = paths::library_cache_file();
 		let (previous, cache_loaded) = match Index::load(&cache) {
 			Ok(index) => (index, true),
@@ -189,53 +195,44 @@ pub fn start_library(state: &Entity<AppState>, cx: &mut App) {
 		}
 	});
 
-	let state = state.downgrade();
-	cx.spawn(async move |cx| {
-		while let Some(msg) = rx.next().await {
-			// A newer scan has replaced this one: ignore anything this one still sends.
-			if cancel.load(Ordering::Relaxed) {
-				break;
-			}
-			let alive = state.update(cx, |s, cx| {
-				match msg {
-					LibraryMsg::Cached(index) => s.set_library(index),
-					LibraryMsg::Progress(p) => s.scan = Some(p),
-					LibraryMsg::Done(library, stats) => {
-						log::info!(
-							"library: {} tracks ({} added, {} updated, {} removed, {} kept)",
-							library.index.tracks.len(),
-							stats.added,
-							stats.updated,
-							stats.removed,
-							stats.kept
-						);
-						for root in &stats.unreachable {
-							log::warn!(
-								"library: {} couldn't be reached; kept its tracks from the last scan",
-								root.display()
-							);
-						}
-						for (path, err) in &stats.failed {
-							log::warn!("unreadable: {}: {err}", path.display());
-						}
-						s.set_library(library);
-						s.scan = None;
-						s.library_scan_cancel = None;
-					}
-					LibraryMsg::MeasuredGains(map) => {
-						log::info!("ReplayGain: {} measured files", map.len());
-						s.set_measured_gains(map);
-					}
-					LibraryMsg::Failed(e) => s.push_error(e),
-				}
-				cx.notify();
-			});
-			if alive.is_err() {
-				break;
-			}
+	pump(rx, state, cx, move |s, msg| {
+		// A newer scan has replaced this one: ignore anything this one still sends.
+		if cancel.load(Ordering::Relaxed) {
+			return false;
 		}
-	})
-	.detach();
+		match msg {
+			LibraryMsg::Cached(index) => s.set_library(index),
+			LibraryMsg::Progress(p) => s.scan = Some(p),
+			LibraryMsg::Done(library, stats) => {
+				log::info!(
+					"library: {} tracks ({} added, {} updated, {} removed, {} kept)",
+					library.index.tracks.len(),
+					stats.added,
+					stats.updated,
+					stats.removed,
+					stats.kept
+				);
+				for root in &stats.unreachable {
+					log::warn!(
+						"library: {} couldn't be reached; kept its tracks from the last scan",
+						root.display()
+					);
+				}
+				for (path, err) in &stats.failed {
+					log::warn!("unreadable: {}: {err}", path.display());
+				}
+				s.set_library(library);
+				s.scan = None;
+				s.library_scan_cancel = None;
+			}
+			LibraryMsg::MeasuredGains(map) => {
+				log::info!("ReplayGain: {} measured files", map.len());
+				s.set_measured_gains(map);
+			}
+			LibraryMsg::Failed(e) => s.push_error(e),
+		}
+		true
+	});
 }
 
 enum ReplayGainMsg {
@@ -263,17 +260,16 @@ pub fn start_replaygain_scan(state: &Entity<AppState>, cx: &mut App) {
 	}
 	let index = state.read(cx).library.clone();
 	let cancel = Arc::new(AtomicBool::new(false));
-	state.update(cx, |s, cx| {
+	update_state(state, cx, |s| {
 		s.replaygain_scan = Some(ReplayGainScan {
 			done: 0,
 			total: 0,
 			cancel: cancel.clone(),
 		});
 		s.last_replaygain_scan = None;
-		cx.notify();
 	});
 
-	let mut rx = forward("audious-replaygain", move |tx| {
+	let rx = forward("audious-replaygain", move |tx| {
 		let send = |msg| {
 			let _ = tx.unbounded_send(msg);
 		};
@@ -338,35 +334,26 @@ pub fn start_replaygain_scan(state: &Entity<AppState>, cx: &mut App) {
 		send(ReplayGainMsg::Finished(summary, map));
 	});
 
-	let state = state.downgrade();
-	cx.spawn(async move |cx| {
-		while let Some(msg) = rx.next().await {
-			let alive = state.update(cx, |s, cx| {
-				match msg {
-					ReplayGainMsg::Progress { done, total } => {
-						if let Some(scan) = &mut s.replaygain_scan {
-							scan.done = done;
-							scan.total = total;
-						}
-					}
-					ReplayGainMsg::Finished(summary, map) => {
-						s.replaygain_scan = None;
-						s.last_replaygain_scan = Some(summary);
-						s.set_measured_gains(map);
-					}
-					ReplayGainMsg::Failed(e) => {
-						s.replaygain_scan = None;
-						s.push_error(e);
-					}
+	pump(rx, state, cx, |s, msg| {
+		match msg {
+			ReplayGainMsg::Progress { done, total } => {
+				if let Some(scan) = &mut s.replaygain_scan {
+					scan.done = done;
+					scan.total = total;
 				}
-				cx.notify();
-			});
-			if alive.is_err() {
-				break;
+			}
+			ReplayGainMsg::Finished(summary, map) => {
+				s.replaygain_scan = None;
+				s.last_replaygain_scan = Some(summary);
+				s.set_measured_gains(map);
+			}
+			ReplayGainMsg::Failed(e) => {
+				s.replaygain_scan = None;
+				s.push_error(e);
 			}
 		}
-	})
-	.detach();
+		true
+	});
 }
 
 /// Ask the running ReplayGain scan, if any, to stop. It finishes within a fraction of a second

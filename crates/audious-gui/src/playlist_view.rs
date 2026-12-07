@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
+use crate::state_update::update_state;
 use crate::ui::IconName;
 use crate::ui::button::{Button, ButtonCustomVariant};
 use crate::ui::text_input::{Input, InputEvent, InputState};
@@ -14,19 +15,18 @@ use crate::ui::{
 	Theme, edge_scroll_speed, focus_line, h_flex, mix, scrolled_by, v_flex,
 };
 use gpui::{
-	Animation, AnimationExt, App, AppContext, ClickEvent, Context, DispatchPhase, Entity,
-	FocusHandle, Focusable, FontWeight, Hsla, InteractiveElement, IntoElement, MouseButton,
-	MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Render, ScrollStrategy,
-	SharedString, StatefulInteractiveElement, Styled, Subscription, Task, UniformListScrollHandle,
-	Window, anchored, black, canvas, deferred, div, ease_in_out, point, prelude::FluentBuilder, px,
-	relative, uniform_list,
+	App, AppContext, ClickEvent, Context, DispatchPhase, Entity, FocusHandle, Focusable,
+	FontWeight, Hsla, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent,
+	MouseUpEvent, ParentElement, Render, ScrollStrategy, SharedString, StatefulInteractiveElement,
+	Styled, Subscription, Task, UniformListScrollHandle, Window, anchored, black, canvas, deferred,
+	div, point, prelude::FluentBuilder, px, relative, uniform_list,
 };
 
 use crate::actions::*;
 use crate::format;
 use crate::script_fonts::{ScriptFonts, text_cell};
 use crate::state::{AppState, Transport, index_after_move};
-use crate::workspace::ELAPSED_FADE;
+use crate::workspace::glow;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Column {
@@ -276,24 +276,6 @@ fn number_cell(width: f32, text: SharedString, theme: &Theme) -> gpui::Div {
 		.child(text)
 }
 
-/// Fades `element`'s text colour to `lit` while `playing` and to `dim` when not, with the same
-/// fade as the toolbar's elapsed time.
-///
-/// GPUI keeps an animation's progress per element id. The id includes `playing`, so each
-/// play/pause switch gives a new id and the fade starts over from the other colour. `name` must
-/// differ between the cells of one row.
-fn glow<E>(element: E, name: &'static str, playing: bool, lit: Hsla, dim: Hsla) -> impl IntoElement
-where
-	E: Styled + IntoElement + 'static,
-{
-	let (from, to) = if playing { (dim, lit) } else { (lit, dim) };
-	element.with_animation(
-		(name, usize::from(playing)),
-		Animation::new(ELAPSED_FADE).with_easing(ease_in_out),
-		move |d, progress| d.text_color(mix(from, to, progress)),
-	)
-}
-
 /// Fades `element`'s text from `dim` up to `lit` once, when it first appears. Used on the playing
 /// row's text, which is only drawn as "playing" after a track switch, so every switch spins the
 /// values up to the glow. Because the animation's id never changes, pausing and resuming doesn't
@@ -465,9 +447,8 @@ impl PlaylistView {
 		};
 		let typed = rename.input.read(cx).value();
 		if let (true, Some(name)) = (save, new_playlist_name(typed)) {
-			self.state.update(cx, |s, cx| {
-				s.rename_playlist(rename.playlist, name);
-				cx.notify();
+			update_state(&self.state, cx, |s| {
+				s.rename_playlist(rename.playlist, name)
 			});
 		}
 		// After Enter or Esc the keyboard goes back to the track list. After a click elsewhere
@@ -496,10 +477,7 @@ impl PlaylistView {
 		let s = self.state.read(cx);
 		if let Some(playing) = s.playing_playlist {
 			let row = s.playing_row(playing);
-			self.state.update(cx, |s, cx| {
-				s.session.active = playing;
-				cx.notify();
-			});
+			update_state(&self.state, cx, |s| s.session.active = playing);
 			if let Some(row) = row {
 				self.scroll.scroll_to_item(row, ScrollStrategy::Center);
 				self.selection = BTreeSet::from([row]);
@@ -531,10 +509,7 @@ impl PlaylistView {
 		};
 		if clicks >= 2 {
 			let playlist = self.state.read(cx).session.active;
-			self.state.update(cx, |s, cx| {
-				s.play_playlist(playlist, row);
-				cx.notify();
-			});
+			update_state(&self.state, cx, |s| s.play_playlist(playlist, row));
 			return;
 		}
 		let m = event.modifiers();
@@ -656,10 +631,7 @@ impl PlaylistView {
 		let order = order_after_drop(self.len(cx), rows, gap);
 		let first = first_row_after_drop(rows, gap);
 		let playlist = self.state.read(cx).session.active;
-		self.state.update(cx, |s, cx| {
-			s.rearrange(playlist, &order);
-			cx.notify();
-		});
+		update_state(&self.state, cx, |s| s.rearrange(playlist, &order));
 		self.select_range(first, rows.len());
 	}
 
@@ -829,10 +801,7 @@ impl PlaylistView {
 		if !ascending {
 			order.reverse();
 		}
-		self.state.update(cx, |s, cx| {
-			s.rearrange(playlist, &order);
-			cx.notify();
-		});
+		update_state(&self.state, cx, |s| s.rearrange(playlist, &order));
 		self.clear_selection();
 	}
 
@@ -896,10 +865,7 @@ impl PlaylistView {
 		} else {
 			(active + count - 1) % count
 		};
-		self.state.update(cx, |s, cx| {
-			s.session.active = next;
-			cx.notify();
-		});
+		update_state(&self.state, cx, |s| s.session.active = next);
 	}
 
 	fn play_selected(&mut self, _: &PlaySelected, _: &mut Window, cx: &mut Context<Self>) {
@@ -907,10 +873,7 @@ impl PlaylistView {
 			return;
 		};
 		let playlist = self.state.read(cx).session.active;
-		self.state.update(cx, |s, cx| {
-			s.play_playlist(playlist, row);
-			cx.notify();
-		});
+		update_state(&self.state, cx, |s| s.play_playlist(playlist, row));
 	}
 
 	fn remove_selected(&mut self, _: &RemoveSelected, _: &mut Window, cx: &mut Context<Self>) {
@@ -918,10 +881,7 @@ impl PlaylistView {
 		// brings it back). The tabs keep the keyboard, so Delete can close several in a row.
 		if self.tabs_focused {
 			let active = self.state.read(cx).session.active;
-			self.state.update(cx, |s, cx| {
-				s.close_playlist(active);
-				cx.notify();
-			});
+			update_state(&self.state, cx, |s| s.close_playlist(active));
 			if self.state.read(cx).session.playlists.is_empty() {
 				self.tabs_focused = false;
 			}
@@ -932,10 +892,7 @@ impl PlaylistView {
 		}
 		let rows: Vec<usize> = self.selection.iter().copied().collect();
 		let playlist = self.state.read(cx).session.active;
-		self.state.update(cx, |s, cx| {
-			s.remove_rows(playlist, &rows);
-			cx.notify();
-		});
+		update_state(&self.state, cx, |s| s.remove_rows(playlist, &rows));
 		// Keep a cursor near where the removed rows were.
 		let next = rows[0].min(self.len(cx).saturating_sub(1));
 		self.selection = if self.len(cx) > 0 {
@@ -973,10 +930,7 @@ impl PlaylistView {
 			}
 		}
 		let playlist = self.state.read(cx).session.active;
-		self.state.update(cx, |s, cx| {
-			s.rearrange(playlist, &order);
-			cx.notify();
-		});
+		update_state(&self.state, cx, |s| s.rearrange(playlist, &order));
 		let shift = |r: usize| if up { r - 1 } else { r + 1 };
 		self.selection = rows.iter().map(|&r| shift(r)).collect();
 		self.cursor = self.cursor.map(shift);
@@ -1013,10 +967,7 @@ impl PlaylistView {
 					.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
 					.on_click(cx.listener(move |this, _, _, cx| {
 						cx.stop_propagation();
-						this.state.update(cx, |s, cx| {
-							s.close_playlist(i);
-							cx.notify();
-						});
+						update_state(&this.state, cx, |s| s.close_playlist(i));
 					}));
 				// A fixed-size box for the marker icon. Tabs with no marker get no box at all, so
 				// they don't carry empty space before the label. The icons are drawn with about
@@ -1061,10 +1012,7 @@ impl PlaylistView {
 			.children(tabs)
 			.on_click(cx.listener(|this, index: &usize, _, cx| {
 				let index = *index;
-				this.state.update(cx, |s, cx| {
-					s.session.active = index;
-					cx.notify();
-				});
+				update_state(&this.state, cx, |s| s.session.active = index);
 			}))
 			// Double-clicking a tab edits its name in place.
 			.on_double_click(cx.listener(|this, index: &usize, window, cx| {
@@ -1079,10 +1027,7 @@ impl PlaylistView {
 				if let Some(rename) = this.renaming.as_mut() {
 					rename.playlist = index_after_move(rename.playlist, from, to);
 				}
-				this.state.update(cx, |s, cx| {
-					s.move_playlist(from, to);
-					cx.notify();
-				});
+				update_state(&this.state, cx, |s| s.move_playlist(from, to));
 			}))
 			// Dragged tracks: hovering a tab opens it, and the tab they'd be dropped on is marked.
 			.on_hover(cx.listener(|this, hover: &TabHover, _, cx| this.hover_tab(*hover, cx)))
@@ -1093,10 +1038,7 @@ impl PlaylistView {
 			// Middle-clicking a tab closes it, just like its close button.
 			.on_middle_click(cx.listener(|this, index: &usize, _, cx| {
 				let index = *index;
-				this.state.update(cx, |s, cx| {
-					s.close_playlist(index);
-					cx.notify();
-				});
+				update_state(&this.state, cx, |s| s.close_playlist(index));
 			}))
 			.suffix(
 				Button::new("new-playlist")
@@ -1105,10 +1047,7 @@ impl PlaylistView {
 					.small()
 					.tooltip("New playlist (Ctrl+T)")
 					.on_click(cx.listener(|this, _, _, cx| {
-						this.state.update(cx, |s, cx| {
-							s.new_numbered_playlist();
-							cx.notify();
-						});
+						update_state(&this.state, cx, |s| s.new_numbered_playlist());
 					})),
 			)
 	}

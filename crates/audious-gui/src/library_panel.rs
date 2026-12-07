@@ -11,6 +11,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 
+use crate::state_update::update_state;
 use crate::ui::IconName;
 use crate::ui::button::{Button, ButtonCustomVariant};
 use crate::ui::menu::{PopupMenu, PopupMenuItem};
@@ -531,32 +532,23 @@ impl LibraryPanel {
 		}
 	}
 
+	/// Open a closed artist or album row, or close an open one.
 	fn toggle(&mut self, row: Row) {
-		match row {
-			Row::Artist(ai) => {
-				let name = self.tree[ai].name.clone();
-				if !self.expanded_artists.remove(&name) {
-					self.expanded_artists.insert(name);
-				}
-			}
+		let open = match row {
+			Row::Artist(ai) => self.expanded_artists.contains(&self.tree[ai].name),
 			Row::Album(ai, bi) => {
 				let artist = &self.tree[ai];
-				let albums = self.expanded_albums.entry(artist.name.clone()).or_default();
-				let title = &artist.albums[bi].title;
-				if !albums.remove(title) {
-					albums.insert(title.clone());
-				}
-				if albums.is_empty() {
-					self.expanded_albums.remove(&artist.name);
-				}
+				self.expanded_albums
+					.get(&artist.name)
+					.is_some_and(|albums| albums.contains(&artist.albums[bi].title))
 			}
-			Row::Track(..) => {}
-		}
-		self.rebuild_rows();
+			Row::Track(..) => return,
+		};
+		self.set_expanded(row, !open);
 	}
 
-	/// Open (`true`) or close (`false`) an artist or album row. Unlike `toggle`, asking for the
-	/// state a row is already in changes nothing.
+	/// Open (`true`) or close (`false`) an artist or album row. Asking for the state a row is
+	/// already in changes nothing.
 	fn set_expanded(&mut self, row: Row, open: bool) {
 		match row {
 			Row::Artist(ai) => {
@@ -644,19 +636,16 @@ impl LibraryPanel {
 		};
 		let paths = self.paths(row);
 		let name = self.row_name(row);
-		self.state.update(cx, |s, cx| {
-			match row {
-				Row::Artist(_) | Row::Album(..) => {
-					let p = s.open_or_create_playlist(&name, paths);
-					s.play_playlist(p, 0);
-				}
-				Row::Track(..) => {
-					let p = s.active_or_new_playlist("Library");
-					let at = s.insert_tracks(p, None, paths);
-					s.play_playlist(p, at);
-				}
+		update_state(&self.state, cx, |s| match row {
+			Row::Artist(_) | Row::Album(..) => {
+				let p = s.open_or_create_playlist(&name, paths);
+				s.play_playlist(p, 0);
 			}
-			cx.notify();
+			Row::Track(..) => {
+				let p = s.active_or_new_playlist("Library");
+				let at = s.insert_tracks(p, None, paths);
+				s.play_playlist(p, at);
+			}
 		});
 	}
 
@@ -697,10 +686,9 @@ impl LibraryPanel {
 			return;
 		};
 		let paths = self.paths(row);
-		self.state.update(cx, |s, cx| {
+		update_state(&self.state, cx, |s| {
 			let p = s.active_or_new_playlist("Library");
 			s.insert_tracks(p, None, paths);
-			cx.notify();
 		});
 	}
 

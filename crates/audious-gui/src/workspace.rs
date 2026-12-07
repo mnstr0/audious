@@ -11,6 +11,7 @@
 
 use std::time::Duration;
 
+use crate::state_update::update_state;
 use crate::ui::IconName;
 use crate::ui::button::{Button, ButtonCustomVariant};
 use crate::ui::notification::Notification;
@@ -22,9 +23,10 @@ use crate::ui::{
 use gpui::{
 	Animation, AnimationExt, AnyElement, AnyView, App, AppContext, Context, CursorStyle,
 	DismissEvent, DragMoveEvent, EmptyView, Entity, ExternalPaths, FocusHandle, Focusable,
-	FontWeight, InteractiveElement, IntoElement, MouseButton, NavigationDirection, ParentElement,
-	PathPromptOptions, Render, SharedString, StatefulInteractiveElement, StyleRefinement, Styled,
-	Window, div, ease_in_out, prelude::FluentBuilder, px, transparent_black,
+	FontWeight, Hsla, InteractiveElement, IntoElement, MouseButton, NavigationDirection,
+	ParentElement, PathPromptOptions, Render, SharedString, StatefulInteractiveElement,
+	StyleRefinement, Styled, Window, div, ease_in_out, prelude::FluentBuilder, px,
+	transparent_black,
 };
 
 use crate::about_dialog;
@@ -78,22 +80,40 @@ pub(crate) fn current_layout(window: &Window) -> LayoutClass {
 
 /// How long the elapsed time (and the now-playing title) takes to fade between colours on play
 /// and pause.
-pub(crate) const ELAPSED_FADE: Duration = Duration::from_millis(400);
+const ELAPSED_FADE: Duration = Duration::from_millis(400);
 
-/// The toolbar's elapsed time. It fades to the visualiser's colour (`theme.primary`) when
-/// playback starts and back to the normal text colour when it pauses or stops.
+/// The toolbar's elapsed time: it fades to the accent colour when playback starts and back to
+/// the normal text colour when it pauses or stops (see [`glow`]). The time ticking every second
+/// keeps the same id, so it doesn't restart the fade.
+fn elapsed_time(elapsed: String, playing: bool, theme: &Theme) -> impl IntoElement {
+	glow(
+		div().child(elapsed),
+		"elapsed-time",
+		playing,
+		theme.primary,
+		theme.foreground,
+	)
+}
+
+/// Fades `element`'s text colour to `lit` while `playing` and to `dim` when not. Used for the
+/// toolbar's elapsed time and title, and the playing row of a playlist.
 ///
 /// GPUI keeps an animation's progress per element id. The id includes `playing`, so each
-/// play/pause switch gives a new id and the fade starts over from the other colour. The time
-/// ticking every second keeps the same id, so it doesn't restart the fade.
-fn elapsed_time(elapsed: String, playing: bool, theme: &Theme) -> impl IntoElement {
-	let (from, to) = if playing {
-		(theme.foreground, theme.primary)
-	} else {
-		(theme.primary, theme.foreground)
-	};
-	div().child(elapsed).with_animation(
-		("elapsed-time", usize::from(playing)),
+/// play/pause switch gives a new id and the fade starts over from the other colour. `name` must
+/// differ between the cells of one row.
+pub(crate) fn glow<E>(
+	element: E,
+	name: &'static str,
+	playing: bool,
+	lit: Hsla,
+	dim: Hsla,
+) -> impl IntoElement
+where
+	E: Styled + IntoElement + 'static,
+{
+	let (from, to) = if playing { (dim, lit) } else { (lit, dim) };
+	element.with_animation(
+		(name, usize::from(playing)),
 		Animation::new(ELAPSED_FADE).with_easing(ease_in_out),
 		move |d, progress| d.text_color(mix(from, to, progress)),
 	)
@@ -174,21 +194,6 @@ fn cached_now_playing(panel: &Entity<NowPlayingPanel>) -> impl IntoElement {
 
 /// Thickness of every draggable resize strip (pixels). Wider means an easier target to grab.
 const RESIZE_HANDLE: f32 = 8.0;
-
-/// A thin draggable strip along the bottom edge of the visualizer band, drawn over it.
-fn visualizer_resize_handle(cx: &App) -> impl IntoElement {
-	div()
-		.id("resize-visualizer")
-		.absolute()
-		.bottom_0()
-		.left_0()
-		.w_full()
-		.h(px(RESIZE_HANDLE))
-		.cursor(CursorStyle::ResizeUpDown)
-		.hover(|d| d.bg(cx.theme().border))
-		// Dragging shows nothing extra; the band itself follows the mouse.
-		.on_drag(VisualizerResize, |_, _, _, cx| cx.new(|_| EmptyView))
-}
 
 /// A thin draggable strip along the top or bottom edge of a panel in the portrait stack, drawn
 /// over it. `drag` is the value GPUI carries while it is dragged, which tells the panel's
@@ -285,10 +290,7 @@ impl Workspace {
 				SliderEvent::Release(v) => {
 					this.seek_preview = None;
 					let to = duration.mul_f32(*v / SEEK_STEPS);
-					this.state.update(cx, |s, cx| {
-						s.seek(to);
-						cx.notify();
-					});
+					update_state(&this.state, cx, |s| s.seek(to));
 				}
 			}
 			cx.notify();
@@ -307,10 +309,7 @@ impl Workspace {
 		cx.subscribe(&volume, |this, _, event: &SliderEvent, cx| {
 			let (SliderEvent::Change(v) | SliderEvent::Release(v)) = event;
 			this.unmute_to = None;
-			this.state.update(cx, |s, cx| {
-				s.set_volume(*v / 100.0);
-				cx.notify();
-			});
+			update_state(&this.state, cx, |s| s.set_volume(*v / 100.0));
 		})
 		.detach();
 
@@ -398,13 +397,6 @@ impl Workspace {
 		}
 	}
 
-	fn update_state(&self, cx: &mut Context<Self>, f: impl FnOnce(&mut AppState)) {
-		self.state.update(cx, |s, cx| {
-			f(s);
-			cx.notify();
-		});
-	}
-
 	// ----- Palette -----
 
 	fn open_palette(&mut self, mode: Mode, window: &mut Window, cx: &mut Context<Self>) {
@@ -475,10 +467,10 @@ impl Workspace {
 		let playing = s.transport == Transport::Playing;
 		// The title follows the elapsed time's colours (see `elapsed_time`); with nothing loaded
 		// it stays muted.
-		let (title_from, title_to) = match (s.now.is_some(), playing) {
-			(false, _) => (theme.muted_foreground, theme.muted_foreground),
-			(true, true) => (theme.foreground, theme.primary),
-			(true, false) => (theme.primary, theme.foreground),
+		let (title_lit, title_dim) = if s.now.is_some() {
+			(theme.primary, theme.foreground)
+		} else {
+			(theme.muted_foreground, theme.muted_foreground)
 		};
 		let volume = s.settings.volume;
 		// Fixed volume (exclusive mode, see `AppState::volume_locked`): the slider is greyed out.
@@ -508,24 +500,30 @@ impl Workspace {
 					.px_2()
 					.child(
 						transport_button("prev", IconName::SkipBack, "Previous (Ctrl+←)").on_click(
-							cx.listener(|this, _, _, cx| this.update_state(cx, |s| s.previous())),
+							cx.listener(|this, _, _, cx| {
+								update_state(&this.state, cx, |s| s.previous())
+							}),
 						),
 					)
 					.child(
 						transport_button("play", play_icon, "Play / Pause (Space)").on_click(
 							cx.listener(|this, _, _, cx| {
-								this.update_state(cx, |s| s.toggle_pause())
+								update_state(&this.state, cx, |s| s.toggle_pause())
 							}),
 						),
 					)
 					.child(
 						transport_button("stop", IconName::Square, "Stop (Ctrl+.)").on_click(
-							cx.listener(|this, _, _, cx| this.update_state(cx, |s| s.stop())),
+							cx.listener(|this, _, _, cx| {
+								update_state(&this.state, cx, |s| s.stop())
+							}),
 						),
 					)
 					.child(
 						transport_button("next", IconName::SkipForward, "Next (Ctrl+→)").on_click(
-							cx.listener(|this, _, _, cx| this.update_state(cx, |s| s.next())),
+							cx.listener(|this, _, _, cx| {
+								update_state(&this.state, cx, |s| s.next())
+							}),
 						),
 					)
 					.child(self.render_shuffle_button(s.settings.shuffle, cx))
@@ -543,12 +541,12 @@ impl Workspace {
 							.text_sm()
 							.cursor_pointer()
 							.when(s.now.is_some(), |d| d.font_weight(FontWeight::MEDIUM))
-							.child(div().min_w_0().truncate().child(now_title).with_animation(
-								("now-title-fade", usize::from(playing)),
-								Animation::new(ELAPSED_FADE).with_easing(ease_in_out),
-								move |d, progress| {
-									d.text_color(mix(title_from, title_to, progress))
-								},
+							.child(glow(
+								div().min_w_0().truncate().child(now_title),
+								"now-title-fade",
+								playing,
+								title_lit,
+								title_dim,
 							))
 							.when_some(now_artist, |d, artist| {
 								d.child(
@@ -644,7 +642,7 @@ impl Workspace {
 				"Shuffle: off (S)"
 			})
 			.on_click(cx.listener(|this, _, _, cx| {
-				this.update_state(cx, |s| s.set_shuffle(!s.settings.shuffle))
+				update_state(&this.state, cx, |s| s.set_shuffle(!s.settings.shuffle))
 			}));
 		let button = glow_when_on(button, on, cx);
 		with_active_dot(button, on, cx)
@@ -814,7 +812,7 @@ impl Workspace {
 						.child(line)
 						.tooltip(move |window, cx| Tooltip::text(full.clone()).build(window, cx))
 						.on_click(cx.listener(|this, _, _, cx| {
-							this.update_state(cx, |s| s.errors.clear())
+							update_state(&this.state, cx, |s| s.errors.clear())
 						})),
 				)
 			})
@@ -914,7 +912,12 @@ impl Workspace {
 					AnyView::from(self.visualizer.clone())
 						.cached(StyleRefinement::default().size_full()),
 				)
-				.child(visualizer_resize_handle(cx)),
+				.child(height_resize_handle(
+					"resize-visualizer",
+					false,
+					VisualizerResize,
+					cx,
+				)),
 		)
 	}
 
@@ -1070,7 +1073,7 @@ impl Workspace {
 		let window_width = f32::from(window.bounds().size.width);
 		let side = *event.drag(cx);
 		let max = layout::dock_max(self.layout, window_width);
-		self.update_state(cx, |s| match side {
+		update_state(&self.state, cx, |s| match side {
 			DockSide::Left => s.settings.left_dock.width = x.clamp(layout::DOCK_MIN, max),
 			DockSide::Right => {
 				s.settings.right_dock.width = (window_width - x).clamp(layout::DOCK_MIN, max)
@@ -1089,7 +1092,9 @@ impl Workspace {
 		let wanted = f32::from(event.event.position.y - event.bounds.origin.y);
 		let window_height = f32::from(window.bounds().size.height);
 		let height = layout::visualizer_height(self.layout, Some(wanted), window_height);
-		self.update_state(cx, |s| s.settings.visualizer_height = Some(height));
+		update_state(&self.state, cx, |s| {
+			s.settings.visualizer_height = Some(height)
+		});
 	}
 
 	/// The portrait now-playing strip's edge is being dragged: make the strip reach the mouse.
@@ -1110,7 +1115,9 @@ impl Workspace {
 		};
 		let window_height = f32::from(window.bounds().size.height);
 		let height = layout::portrait_strip_height(Some(wanted), window_height);
-		self.update_state(cx, |s| s.settings.now_playing_strip_height = Some(height));
+		update_state(&self.state, cx, |s| {
+			s.settings.now_playing_strip_height = Some(height)
+		});
 	}
 
 	/// The portrait library strip's bottom edge is being dragged: make the strip reach the
@@ -1124,17 +1131,15 @@ impl Workspace {
 		let wanted = f32::from(event.event.position.y - event.bounds.origin.y);
 		let window_height = f32::from(window.bounds().size.height);
 		let height = layout::portrait_library_height(Some(wanted), window_height);
-		self.update_state(cx, |s| s.settings.portrait_library_height = Some(height));
+		update_state(&self.state, cx, |s| {
+			s.settings.portrait_library_height = Some(height)
+		});
 	}
 
 	fn cycle_repeat(&mut self, cx: &mut Context<Self>) {
-		self.update_state(cx, |s| {
-			let next = match s.settings.repeat {
-				Repeat::Off => Repeat::All,
-				Repeat::All => Repeat::One,
-				Repeat::One => Repeat::Off,
-			};
-			s.set_repeat(next);
+		update_state(&self.state, cx, |s| {
+			let next = s.settings.repeat.next();
+			s.update_settings(|settings| settings.repeat = next);
 		});
 	}
 
@@ -1199,7 +1204,9 @@ impl Workspace {
 			self.open_palette(Mode::ExclusiveCard, window, cx);
 			return;
 		}
-		self.update_state(cx, |s| s.settings.exclusive = !s.settings.exclusive);
+		update_state(&self.state, cx, |s| {
+			s.settings.exclusive = !s.settings.exclusive
+		});
 		self.restart_engine(window, cx);
 	}
 
@@ -1208,7 +1215,9 @@ impl Workspace {
 		let resume = self.state.read(cx).resume_target();
 		bridge::start_player(&self.state, cx);
 		if let Some((playlist, row, position, paused)) = resume {
-			self.update_state(cx, |s| s.resume_at(playlist, row, position, paused));
+			update_state(&self.state, cx, |s| {
+				s.resume_at(playlist, row, position, paused)
+			});
 		}
 		let s = self.state.read(cx);
 		let note = match (&s.exclusive, s.settings.exclusive) {
@@ -1240,7 +1249,7 @@ impl Workspace {
 			}
 			None => 1.0,
 		};
-		self.update_state(cx, |s| s.set_volume(target));
+		update_state(&self.state, cx, |s| s.set_volume(target));
 	}
 
 	fn toggle_library(&mut self, _: &ToggleLibrary, _: &mut Window, cx: &mut Context<Self>) {
@@ -1249,7 +1258,7 @@ impl Workspace {
 			cx.notify();
 			return;
 		}
-		self.update_state(cx, |s| {
+		update_state(&self.state, cx, |s| {
 			s.settings.left_dock.visible = !s.settings.left_dock.visible
 		});
 	}
@@ -1288,7 +1297,7 @@ impl Workspace {
 	}
 
 	fn toggle_now_playing(&mut self, _: &ToggleNowPlaying, _: &mut Window, cx: &mut Context<Self>) {
-		self.update_state(cx, |s| {
+		update_state(&self.state, cx, |s| {
 			s.settings.right_dock.visible = !s.settings.right_dock.visible
 		});
 	}
@@ -1300,13 +1309,15 @@ impl Workspace {
 		_: &mut Window,
 		cx: &mut Context<Self>,
 	) {
-		self.update_state(cx, |s| {
+		update_state(&self.state, cx, |s| {
 			s.settings.now_playing_at_bottom = !s.settings.now_playing_at_bottom
 		});
 	}
 
 	fn toggle_visualizer(&mut self, _: &ToggleVisualizer, _: &mut Window, cx: &mut Context<Self>) {
-		self.update_state(cx, |s| s.settings.visualizer = !s.settings.visualizer);
+		update_state(&self.state, cx, |s| {
+			s.settings.visualizer = !s.settings.visualizer
+		});
 	}
 
 	fn toggle_visualizer_fps_limit(
@@ -1315,7 +1326,7 @@ impl Workspace {
 		_: &mut Window,
 		cx: &mut Context<Self>,
 	) {
-		self.update_state(cx, |s| {
+		update_state(&self.state, cx, |s| {
 			s.settings.visualizer_60fps = !s.settings.visualizer_60fps
 		});
 	}
@@ -1334,7 +1345,7 @@ impl Workspace {
 	}
 
 	fn seek_by(&mut self, forward: bool, cx: &mut Context<Self>) {
-		self.update_state(cx, |s| {
+		update_state(&self.state, cx, |s| {
 			if s.now.is_none() {
 				return;
 			}
@@ -1348,7 +1359,7 @@ impl Workspace {
 	}
 
 	fn switch_playlist(&mut self, delta: isize, cx: &mut Context<Self>) {
-		self.update_state(cx, |s| {
+		update_state(&self.state, cx, |s| {
 			let n = s.session.playlists.len() as isize;
 			if n > 0 {
 				s.session.active = ((s.session.active as isize + delta).rem_euclid(n)) as usize;
@@ -1383,20 +1394,20 @@ impl Render for Workspace {
 			.font_family(theme.font_family.clone())
 			.text_size(theme.font_size)
 			// Playback
+			.on_action(cx.listener(|this, _: &PlayPause, _, cx| {
+				update_state(&this.state, cx, |s| s.toggle_pause())
+			}))
 			.on_action(
-				cx.listener(|this, _: &PlayPause, _, cx| {
-					this.update_state(cx, |s| s.toggle_pause())
+				cx.listener(|this, _: &Stop, _, cx| update_state(&this.state, cx, |s| s.stop())),
+			)
+			.on_action(
+				cx.listener(|this, _: &NextTrack, _, cx| {
+					update_state(&this.state, cx, |s| s.next())
 				}),
 			)
-			.on_action(cx.listener(|this, _: &Stop, _, cx| this.update_state(cx, |s| s.stop())))
-			.on_action(
-				cx.listener(|this, _: &NextTrack, _, cx| this.update_state(cx, |s| s.next())),
-			)
-			.on_action(
-				cx.listener(|this, _: &PreviousTrack, _, cx| {
-					this.update_state(cx, |s| s.previous())
-				}),
-			)
+			.on_action(cx.listener(|this, _: &PreviousTrack, _, cx| {
+				update_state(&this.state, cx, |s| s.previous())
+			}))
 			// Mouse thumb buttons: back = previous track, forward = next track.
 			// Only while this window is the active one, so hovering the player
 			// while another app has focus doesn't skip tracks.
@@ -1404,7 +1415,7 @@ impl Render for Workspace {
 				MouseButton::Navigate(NavigationDirection::Back),
 				cx.listener(|this, _, window, cx| {
 					if window.is_window_active() {
-						this.update_state(cx, |s| s.previous())
+						update_state(&this.state, cx, |s| s.previous())
 					}
 				}),
 			)
@@ -1412,33 +1423,37 @@ impl Render for Workspace {
 				MouseButton::Navigate(NavigationDirection::Forward),
 				cx.listener(|this, _, window, cx| {
 					if window.is_window_active() {
-						this.update_state(cx, |s| s.next())
+						update_state(&this.state, cx, |s| s.next())
 					}
 				}),
 			)
 			.on_action(cx.listener(|this, _: &SeekForward, _, cx| this.seek_by(true, cx)))
 			.on_action(cx.listener(|this, _: &SeekBackward, _, cx| this.seek_by(false, cx)))
 			.on_action(cx.listener(|this, _: &VolumeUp, _, cx| {
-				this.update_state(cx, |s| s.set_volume(s.settings.volume + VOLUME_STEP))
+				update_state(&this.state, cx, |s| {
+					s.set_volume(s.settings.volume + VOLUME_STEP)
+				})
 			}))
 			.on_action(cx.listener(|this, _: &VolumeDown, _, cx| {
-				this.update_state(cx, |s| s.set_volume(s.settings.volume - VOLUME_STEP))
+				update_state(&this.state, cx, |s| {
+					s.set_volume(s.settings.volume - VOLUME_STEP)
+				})
 			}))
 			.on_action(cx.listener(Self::toggle_mute))
 			// Playlists
 			.on_action(cx.listener(|this, _: &NewPlaylist, _, cx| {
-				this.update_state(cx, |s| {
+				update_state(&this.state, cx, |s| {
 					s.new_numbered_playlist();
 				})
 			}))
 			.on_action(cx.listener(|this, _: &ClosePlaylist, _, cx| {
-				this.update_state(cx, |s| {
+				update_state(&this.state, cx, |s| {
 					let active = s.session.active;
 					s.close_playlist(active);
 				})
 			}))
 			.on_action(cx.listener(|this, _: &ReopenClosedPlaylist, _, cx| {
-				this.update_state(cx, |s| {
+				update_state(&this.state, cx, |s| {
 					s.reopen_closed_playlist();
 				})
 			}))
@@ -1483,7 +1498,7 @@ impl Render for Workspace {
 			.on_action(cx.listener(|_, _: &Quit, _, cx| cx.quit()))
 			.on_action(cx.listener(Self::open_files))
 			.on_action(cx.listener(|this, _: &ToggleShuffle, _, cx| {
-				this.update_state(cx, |s| s.set_shuffle(!s.settings.shuffle))
+				update_state(&this.state, cx, |s| s.set_shuffle(!s.settings.shuffle))
 			}))
 			.on_action(cx.listener(|this, _: &CycleRepeat, _, cx| this.cycle_repeat(cx)))
 			.on_action(cx.listener(|this, _: &SelectTheme, window, cx| {

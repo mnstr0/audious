@@ -97,6 +97,20 @@ pub enum Repeat {
 	One,
 }
 
+impl Repeat {
+	/// Every mode, in the order the repeat button cycles through them.
+	pub const ALL: [Repeat; 3] = [Repeat::Off, Repeat::All, Repeat::One];
+
+	/// The mode after this one when the repeat button is pressed: off, all, one, off, ...
+	pub fn next(self) -> Repeat {
+		match self {
+			Repeat::Off => Repeat::All,
+			Repeat::All => Repeat::One,
+			Repeat::One => Repeat::Off,
+		}
+	}
+}
+
 /// ReplayGain mode, saved as `"off"`, `"track"`, `"album"` or `"automatic"`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]

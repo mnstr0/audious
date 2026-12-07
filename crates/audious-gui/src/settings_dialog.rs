@@ -8,6 +8,7 @@
 use std::path::PathBuf;
 use std::rc::Rc;
 
+use crate::state_update::update_state;
 use crate::ui::IconName;
 use crate::ui::WindowExt;
 use crate::ui::button::Button;
@@ -154,14 +155,6 @@ fn build_settings(ctx: &Ctx, page: Option<&'static str>) -> Settings {
 		Some(page) => settings.initial_page(page),
 		None => settings,
 	}
-}
-
-/// Changes the app state and redraws.
-fn update_state(state: &Entity<AppState>, cx: &mut App, f: impl FnOnce(&mut AppState)) {
-	state.update(cx, |s, cx| {
-		f(s);
-		cx.notify();
-	});
 }
 
 /// A greyed-out row for a feature that isn't built yet.
@@ -351,42 +344,46 @@ fn audio_page(ctx: &Ctx) -> SettingPage {
 				.item(replay_gain_untagged_item(ctx)),
 		)
 		.group(
-			SettingGroup::new()
-				.title("Advanced")
-				.item(
-					SettingItem::new(
-						"Buffer size (ms)",
-						SettingField::number_input(
-							NumberFieldOptions {
-								min: 50.0,
-								max: 2000.0,
-								step: 50.0,
-							},
-							|_| 500.0,
-							|_, _| {},
-						),
-					)
-					.description("Not available yet.")
-					.disabled(true),
+			SettingGroup::new().title("Advanced").item(
+				SettingItem::new(
+					"Buffer size (ms)",
+					SettingField::number_input(
+						NumberFieldOptions {
+							min: 50.0,
+							max: 2000.0,
+							step: 50.0,
+						},
+						|_| 500.0,
+						|_, _| {},
+					),
 				)
-				.item(placeholder_switch("Soft clipping")),
+				.description("Not available yet.")
+				.disabled(true),
+			),
 		)
 }
 
 fn replay_gain_mode_item(ctx: &Ctx) -> SettingItem {
 	let options = ReplayGain::ALL
 		.into_iter()
-		.map(|mode| (replay_gain_key(mode).into(), replay_gain_label(mode).into()))
+		.map(|mode| {
+			(
+				option_key(&ReplayGain::ALL, mode),
+				replay_gain_label(mode).into(),
+			)
+		})
 		.collect();
 	let (read, write) = (ctx.state.clone(), ctx.state.clone());
 	SettingItem::new(
 		"Apply gain from",
 		SettingField::dropdown(
 			options,
-			move |cx| replay_gain_key(read.read(cx).settings.replay_gain).into(),
+			move |cx| option_key(&ReplayGain::ALL, read.read(cx).settings.replay_gain),
 			move |key, cx| {
-				if let Some(mode) = replay_gain_from_key(&key) {
-					update_state(&write, cx, |s| s.set_replay_gain(mode));
+				if let Some(mode) = option_from_key(&ReplayGain::ALL, &key) {
+					update_state(&write, cx, |s| {
+						s.update_settings(|settings| settings.replay_gain = mode)
+					});
 				}
 			},
 		),
@@ -404,7 +401,11 @@ fn replay_gain_clipping_item(ctx: &Ctx) -> SettingItem {
 		"Prevent clipping",
 		SettingField::switch(
 			move |cx| read.read(cx).settings.replay_gain_prevent_clipping,
-			move |on, cx| update_state(&write, cx, |s| s.set_replay_gain_prevent_clipping(on)),
+			move |on, cx| {
+				update_state(&write, cx, |s| {
+					s.update_settings(|settings| settings.replay_gain_prevent_clipping = on)
+				})
+			},
 		),
 	)
 	.description("Turns the gain down when it would push a track's loudest moment into distortion.")
@@ -417,7 +418,11 @@ fn replay_gain_preamp_item(ctx: &Ctx) -> SettingItem {
 		SettingField::number_input(
 			DB_FIELD,
 			move |cx| snap_db(read.read(cx).settings.replay_gain_preamp_db),
-			move |db, cx| update_state(&write, cx, |s| s.set_replay_gain_preamp(db as f32)),
+			move |db, cx| {
+				update_state(&write, cx, |s| {
+					s.update_settings(|settings| settings.replay_gain_preamp_db = db as f32)
+				})
+			},
 		),
 	)
 	.description(
@@ -433,7 +438,11 @@ fn replay_gain_untagged_item(ctx: &Ctx) -> SettingItem {
 		SettingField::number_input(
 			DB_FIELD,
 			move |cx| snap_db(read.read(cx).settings.replay_gain_untagged_db),
-			move |db, cx| update_state(&write, cx, |s| s.set_replay_gain_untagged(db as f32)),
+			move |db, cx| {
+				update_state(&write, cx, |s| {
+					s.update_settings(|settings| settings.replay_gain_untagged_db = db as f32)
+				})
+			},
 		),
 	)
 	.description(
@@ -460,21 +469,16 @@ fn snap_db(db: f32) -> f64 {
 	((db * 2.0).round() / 2.0).clamp(DB_FIELD.min, DB_FIELD.max)
 }
 
-/// The short id the ReplayGain dropdown stores for each mode.
-fn replay_gain_key(mode: ReplayGain) -> &'static str {
-	match mode {
-		ReplayGain::Off => "off",
-		ReplayGain::Track => "track",
-		ReplayGain::Album => "album",
-		ReplayGain::Automatic => "automatic",
-	}
+/// The key a dropdown stores for `value`: its position in `all` (the list of every choice), as
+/// text. Generic (`<T>`), so the same code serves every dropdown of fixed choices.
+fn option_key<T: PartialEq>(all: &[T], value: T) -> SharedString {
+	let index = all.iter().position(|v| *v == value).unwrap_or(0);
+	index.to_string().into()
 }
 
-/// The opposite of [`replay_gain_key`]. `None` for an unknown id.
-fn replay_gain_from_key(key: &str) -> Option<ReplayGain> {
-	ReplayGain::ALL
-		.into_iter()
-		.find(|&mode| replay_gain_key(mode) == key)
+/// The opposite of [`option_key`]. `None` for an unknown key.
+fn option_from_key<T: Copy>(all: &[T], key: &str) -> Option<T> {
+	all.get(key.parse::<usize>().ok()?).copied()
 }
 
 fn replay_gain_label(mode: ReplayGain) -> &'static str {
@@ -697,7 +701,6 @@ fn playlist_page(ctx: &Ctx) -> SettingPage {
 		.group(
 			SettingGroup::new()
 				.title("Behaviour")
-				.item(placeholder_switch("Resume playback on startup"))
 				.item(placeholder_switch(
 					"Advance when the current track is removed",
 				)),
@@ -716,42 +719,25 @@ fn shuffle_item(ctx: &Ctx) -> SettingItem {
 }
 
 fn repeat_item(ctx: &Ctx) -> SettingItem {
-	let options = [Repeat::Off, Repeat::All, Repeat::One]
+	let options = Repeat::ALL
 		.into_iter()
-		.map(|r| (repeat_key(r).into(), repeat_label(r).into()))
+		.map(|r| (option_key(&Repeat::ALL, r), repeat_label(r).into()))
 		.collect();
 	let (read, write) = (ctx.state.clone(), ctx.state.clone());
 	SettingItem::new(
 		"Repeat",
 		SettingField::dropdown(
 			options,
-			move |cx| repeat_key(read.read(cx).settings.repeat).into(),
+			move |cx| option_key(&Repeat::ALL, read.read(cx).settings.repeat),
 			move |key, cx| {
-				if let Some(repeat) = repeat_from_key(&key) {
-					update_state(&write, cx, |s| s.set_repeat(repeat));
+				if let Some(repeat) = option_from_key(&Repeat::ALL, &key) {
+					update_state(&write, cx, |s| {
+						s.update_settings(|settings| settings.repeat = repeat)
+					});
 				}
 			},
 		),
 	)
-}
-
-/// The short id the Repeat dropdown stores for each mode.
-fn repeat_key(repeat: Repeat) -> &'static str {
-	match repeat {
-		Repeat::Off => "off",
-		Repeat::All => "all",
-		Repeat::One => "one",
-	}
-}
-
-/// The opposite of [`repeat_key`]. `None` for an unknown id.
-fn repeat_from_key(key: &str) -> Option<Repeat> {
-	match key {
-		"off" => Some(Repeat::Off),
-		"all" => Some(Repeat::All),
-		"one" => Some(Repeat::One),
-		_ => None,
-	}
 }
 
 fn repeat_label(repeat: Repeat) -> &'static str {
@@ -999,11 +985,19 @@ mod tests {
 	}
 
 	#[test]
-	fn repeat_keys_round_trip() {
-		for r in [Repeat::Off, Repeat::All, Repeat::One] {
-			assert_eq!(repeat_from_key(repeat_key(r)), Some(r));
+	fn option_keys_round_trip() {
+		for r in Repeat::ALL {
+			assert_eq!(
+				option_from_key(&Repeat::ALL, &option_key(&Repeat::ALL, r)),
+				Some(r)
+			);
 		}
-		assert_eq!(repeat_from_key("sometimes"), None);
+		for mode in ReplayGain::ALL {
+			let key = option_key(&ReplayGain::ALL, mode);
+			assert_eq!(option_from_key(&ReplayGain::ALL, &key), Some(mode));
+		}
+		assert_eq!(option_from_key(&Repeat::ALL, "sometimes"), None);
+		assert_eq!(option_from_key(&Repeat::ALL, "3"), None, "past the end");
 	}
 
 	#[test]
@@ -1014,13 +1008,5 @@ mod tests {
 		assert_eq!(snap_db(99.0), 15.0);
 		assert_eq!(snap_db(-99.0), -15.0);
 		assert_eq!(snap_db(f32::NAN), 0.0);
-	}
-
-	#[test]
-	fn replay_gain_keys_round_trip() {
-		for mode in ReplayGain::ALL {
-			assert_eq!(replay_gain_from_key(replay_gain_key(mode)), Some(mode));
-		}
-		assert_eq!(replay_gain_from_key("loud"), None);
 	}
 }

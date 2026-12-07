@@ -16,6 +16,7 @@ use gpui::{
 };
 
 use crate::state::{AppState, engine_equalizer};
+use crate::state_update::update_state;
 use crate::ui::button::Button;
 use crate::ui::menu::PopupMenuItem;
 use crate::ui::slider::{Slider, SliderEvent, SliderState};
@@ -65,10 +66,7 @@ fn new_controls(state: Entity<AppState>, cx: &mut App) -> Controls {
 	let preamp_state = state.clone();
 	let mut subscriptions = vec![cx.subscribe(&preamp, move |_, event: &SliderEvent, cx| {
 		let db = slider_value(event);
-		preamp_state.update(cx, |s, cx| {
-			s.set_equalizer_preamp(db);
-			cx.notify();
-		});
+		update_state(&preamp_state, cx, |s| s.set_equalizer_preamp(db));
 	})];
 
 	let mut bands = Vec::with_capacity(BAND_COUNT);
@@ -77,10 +75,7 @@ fn new_controls(state: Entity<AppState>, cx: &mut App) -> Controls {
 		let band_state = state.clone();
 		subscriptions.push(cx.subscribe(&slider, move |_, event: &SliderEvent, cx| {
 			let db = slider_value(event);
-			band_state.update(cx, |s, cx| {
-				s.set_equalizer_band(band, db);
-				cx.notify();
-			});
+			update_state(&band_state, cx, |s| s.set_equalizer_band(band, db));
 		}));
 		bands.push(slider);
 	}
@@ -135,9 +130,8 @@ fn top_row(controls: &Rc<Controls>, cx: &App) -> impl IntoElement + use<> {
 					Switch::new("equalizer-enabled")
 						.checked(eq.enabled)
 						.on_click(move |on, _, cx| {
-							switch_state.update(cx, |s, cx| {
-								s.set_equalizer(on);
-								cx.notify();
+							update_state(&switch_state, cx, |s| {
+								s.update_settings(|settings| settings.equalizer = on)
 							})
 						}),
 				)
@@ -187,10 +181,7 @@ fn preset_name(gains_db: &[f32; BAND_COUNT]) -> &'static str {
 
 /// Set every band to `gains_db` (a preset was picked), in the app state and on the sliders.
 fn apply_gains(controls: &Controls, gains_db: [f32; BAND_COUNT], cx: &mut App) {
-	controls.state.update(cx, |s, cx| {
-		s.set_equalizer_gains(gains_db);
-		cx.notify();
-	});
+	update_state(&controls.state, cx, |s| s.set_equalizer_gains(gains_db));
 	for (slider, &db) in controls.bands.iter().zip(gains_db.iter()) {
 		slider.update(cx, |s, cx| s.set_value(db, cx));
 	}
@@ -198,10 +189,7 @@ fn apply_gains(controls: &Controls, gains_db: [f32; BAND_COUNT], cx: &mut App) {
 
 /// Put the preamp and every band back to 0 dB. Leaves the on/off switch as it is.
 fn reset_all(controls: &Controls, cx: &mut App) {
-	controls.state.update(cx, |s, cx| {
-		s.reset_equalizer();
-		cx.notify();
-	});
+	update_state(&controls.state, cx, |s| s.reset_equalizer());
 	controls.preamp.update(cx, |s, cx| s.set_value(0.0, cx));
 	for slider in &controls.bands {
 		slider.update(cx, |s, cx| s.set_value(0.0, cx));

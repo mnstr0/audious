@@ -1,6 +1,7 @@
 //! The command palette (Ctrl+Shift+P), track finder (Ctrl+P) and rename prompt: one Zed-style
 //! overlay with a text box and a filtered list.
 
+use crate::state_update::update_state;
 use crate::ui::text_input::{Escape, Input, InputEvent, InputState, MoveDown, MoveUp};
 use crate::ui::{ActiveTheme, h_flex, v_flex};
 use audious_library::settings::VisualizerPreset;
@@ -295,10 +296,9 @@ impl Palette {
 					let name = self.themes[*t].name.clone();
 					self.preview_theme(*t, cx);
 					self.confirmed = true;
-					self.state.update(cx, |s, cx| {
+					update_state(&self.state, cx, |s| {
 						s.theme_name = name.clone();
 						s.settings.theme = Some(name);
-						cx.notify();
 					});
 				}
 			}
@@ -324,10 +324,7 @@ impl Palette {
 				}) = self.items.get(self.selected)
 				{
 					let preset = *preset;
-					self.state.update(cx, |s, cx| {
-						s.settings.visualizer_preset = preset;
-						cx.notify();
-					});
+					update_state(&self.state, cx, |s| s.settings.visualizer_preset = preset);
 				}
 			}
 			Mode::Commands => {
@@ -346,10 +343,7 @@ impl Palette {
 				}) = self.items.get(self.selected)
 				{
 					let p = *p;
-					self.state.update(cx, |s, cx| {
-						s.session.active = p;
-						cx.notify();
-					});
+					update_state(&self.state, cx, |s| s.session.active = p);
 				}
 			}
 			Mode::Tracks => {
@@ -361,7 +355,7 @@ impl Palette {
 					return;
 				};
 				let path = self.state.read(cx).library.tracks[*t].path.clone();
-				self.state.update(cx, |s, cx| {
+				update_state(&self.state, cx, |s| {
 					if s.session.playlists.is_empty() {
 						s.new_playlist("Library", Vec::new());
 					}
@@ -370,7 +364,6 @@ impl Palette {
 					if !secondary {
 						s.play_playlist(p, at);
 					}
-					cx.notify();
 				});
 			}
 		}

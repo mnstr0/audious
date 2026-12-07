@@ -647,93 +647,57 @@ impl AppState {
 		}
 	}
 
-	pub fn set_repeat(&mut self, repeat: Repeat) {
-		self.settings.repeat = repeat;
-		self.send(Command::SetRepeat(engine_repeat(repeat)));
+	/// Change the settings with `f`, then tell the engine about whatever that changed (repeat,
+	/// ReplayGain, skip silence, crossfade, the effects). For example
+	/// `s.update_settings(|settings| settings.crossfade = true)`.
+	pub fn update_settings(&mut self, f: impl FnOnce(&mut Settings)) {
+		// A copy of the settings as they were, to compare with afterwards. Cheap enough for
+		// something that happens when the user clicks.
+		let before = self.settings.clone();
+		f(&mut self.settings);
+		self.send_setting_changes(&before);
 	}
 
-	/// Choose which ReplayGain value to apply (or turn it off) and tell the engine.
-	pub fn set_replay_gain(&mut self, mode: ReplayGain) {
-		self.settings.replay_gain = mode;
-		self.send(Command::SetReplayGain(engine_replay_gain(&self.settings)));
-	}
-
-	/// Turn ReplayGain's clipping prevention on or off and tell the engine.
-	pub fn set_replay_gain_prevent_clipping(&mut self, on: bool) {
-		self.settings.replay_gain_prevent_clipping = on;
-		self.send(Command::SetReplayGain(engine_replay_gain(&self.settings)));
-	}
-
-	/// Set ReplayGain's pre-amp (dB added to every file) and tell the engine.
-	pub fn set_replay_gain_preamp(&mut self, db: f32) {
-		self.settings.replay_gain_preamp_db = db;
-		self.send(Command::SetReplayGain(engine_replay_gain(&self.settings)));
-	}
-
-	/// Set the gain (dB) for files without ReplayGain tags and tell the engine.
-	pub fn set_replay_gain_untagged(&mut self, db: f32) {
-		self.settings.replay_gain_untagged_db = db;
-		self.send(Command::SetReplayGain(engine_replay_gain(&self.settings)));
-	}
-
-	/// Turn skip silence on or off and tell the engine.
-	pub fn set_skip_silence(&mut self, on: bool) {
-		self.settings.skip_silence = on;
-		self.send(Command::SetSkipSilence(on));
-	}
-
-	/// Turn crossfade on or off and tell the engine.
-	pub fn set_crossfade(&mut self, on: bool) {
-		self.settings.crossfade = on;
-		self.send(Command::SetCrossfade(engine_crossfade(&self.settings)));
-	}
-
-	/// Set the crossfade length in seconds and tell the engine.
-	pub fn set_crossfade_seconds(&mut self, seconds: u32) {
-		self.settings.crossfade_seconds = seconds;
-		self.send(Command::SetCrossfade(engine_crossfade(&self.settings)));
-	}
-
-	/// Turn background music on or off and tell the engine.
-	pub fn set_background_music(&mut self, on: bool) {
-		self.settings.background_music = on;
-		self.send(Command::SetBackgroundMusic(on));
-	}
-
-	/// Turn soft clipping on or off and tell the engine.
-	pub fn set_soft_clipping(&mut self, on: bool) {
-		self.settings.soft_clipping = on;
-		self.send(Command::SetSoftClipping(on));
-	}
-
-	/// Turn extra stereo on or off and tell the engine.
-	pub fn set_extra_stereo(&mut self, on: bool) {
-		self.settings.extra_stereo = on;
-		self.send_extra_stereo();
-	}
-
-	/// Set the extra stereo intensity and tell the engine. Doesn't turn the effect on or off.
-	pub fn set_extra_stereo_intensity(&mut self, intensity: f32) {
-		self.settings.extra_stereo_intensity = intensity;
-		self.send_extra_stereo();
-	}
-
-	fn send_extra_stereo(&mut self) {
-		self.send(Command::SetExtraStereo(engine_extra_stereo(&self.settings)));
-	}
-
-	/// Turn the equalizer on or off and tell the engine.
-	pub fn set_equalizer(&mut self, on: bool) {
-		self.settings.equalizer = on;
-		self.send_equalizer();
+	/// Send the engine a command for each engine setting that differs from `before`.
+	fn send_setting_changes(&mut self, before: &Settings) {
+		let mut commands = Vec::new();
+		let now = &self.settings;
+		if before.repeat != now.repeat {
+			commands.push(Command::SetRepeat(engine_repeat(now.repeat)));
+		}
+		if engine_replay_gain(before) != engine_replay_gain(now) {
+			commands.push(Command::SetReplayGain(engine_replay_gain(now)));
+		}
+		if before.skip_silence != now.skip_silence {
+			commands.push(Command::SetSkipSilence(now.skip_silence));
+		}
+		if engine_crossfade(before) != engine_crossfade(now) {
+			commands.push(Command::SetCrossfade(engine_crossfade(now)));
+		}
+		if before.background_music != now.background_music {
+			commands.push(Command::SetBackgroundMusic(now.background_music));
+		}
+		if before.soft_clipping != now.soft_clipping {
+			commands.push(Command::SetSoftClipping(now.soft_clipping));
+		}
+		if engine_extra_stereo(before) != engine_extra_stereo(now) {
+			commands.push(Command::SetExtraStereo(engine_extra_stereo(now)));
+		}
+		if engine_equalizer(before) != engine_equalizer(now) {
+			commands.push(Command::SetEqualizer(engine_equalizer(now)));
+		}
+		for command in commands {
+			self.send(command);
+		}
 	}
 
 	/// Set the equalizer preamp (dB) and tell the engine. Moving a slider turns the equalizer
 	/// on, so the change is heard.
 	pub fn set_equalizer_preamp(&mut self, db: f32) {
-		self.settings.equalizer_preamp_db = db;
-		self.settings.equalizer = true;
-		self.send_equalizer();
+		self.update_settings(|settings| {
+			settings.equalizer_preamp_db = db;
+			settings.equalizer = true;
+		});
 	}
 
 	/// Set one equalizer band's gain (dB) and tell the engine. Turns the equalizer on, like
@@ -744,31 +708,30 @@ impl AppState {
 			return;
 		};
 		*gain = db;
-		self.settings.equalizer_gains_db = gains.to_vec();
-		self.settings.equalizer = true;
-		self.send_equalizer();
+		self.update_settings(|settings| {
+			settings.equalizer_gains_db = gains.to_vec();
+			settings.equalizer = true;
+		});
 	}
 
 	/// Set every band at once (a preset was picked) and tell the engine. Turns the equalizer
 	/// on unless the gains are all 0 dB, so "Flat" doesn't switch it on for nothing.
 	pub fn set_equalizer_gains(&mut self, gains: [f32; BAND_COUNT]) {
-		self.settings.equalizer_gains_db = gains.to_vec();
-		if gains.iter().any(|&g| g != 0.0) {
-			self.settings.equalizer = true;
-		}
-		self.send_equalizer();
+		self.update_settings(|settings| {
+			settings.equalizer_gains_db = gains.to_vec();
+			if gains.iter().any(|&g| g != 0.0) {
+				settings.equalizer = true;
+			}
+		});
 	}
 
 	/// Put the equalizer preamp and every band back to 0 dB and tell the engine. Leaves it on
 	/// or off as it was.
 	pub fn reset_equalizer(&mut self) {
-		self.settings.equalizer_preamp_db = 0.0;
-		self.settings.equalizer_gains_db = vec![0.0; BAND_COUNT];
-		self.send_equalizer();
-	}
-
-	fn send_equalizer(&mut self) {
-		self.send(Command::SetEqualizer(engine_equalizer(&self.settings)));
+		self.update_settings(|settings| {
+			settings.equalizer_preamp_db = 0.0;
+			settings.equalizer_gains_db = vec![0.0; BAND_COUNT];
+		});
 	}
 
 	/// The playlist row of the playing track (in the playing playlist).
@@ -1529,7 +1492,7 @@ mod tests {
 		assert!(state.settings.equalizer);
 		assert_eq!(engine_equalizer(&state.settings).gains_db[2], 4.0);
 
-		state.set_equalizer(false);
+		state.update_settings(|settings| settings.equalizer = false);
 		state.set_equalizer_preamp(-3.0);
 		assert!(state.settings.equalizer);
 		assert_eq!(state.settings.equalizer_preamp_db, -3.0);
@@ -1542,6 +1505,37 @@ mod tests {
 		let eq = engine_equalizer(&state.settings);
 		assert!(eq.enabled, "reset leaves the switch alone");
 		assert!(!eq.alters_audio(), "but the sound is flat again");
+	}
+
+	#[test]
+	fn update_settings_sends_only_what_changed() {
+		let mut state = AppState::new(Settings::default(), Session::default(), "x".into());
+		// With no engine installed, every command sent is reported as one "audio engine"
+		// error, so the error count shows how many commands went out.
+		let sent = |state: &AppState| state.error_count;
+
+		state.update_settings(|settings| settings.crossfade_seconds = 9);
+		assert_eq!(
+			sent(&state),
+			0,
+			"length alone changes nothing while crossfade is off"
+		);
+
+		state.update_settings(|settings| settings.crossfade = true);
+		assert_eq!(sent(&state), 1);
+
+		state.update_settings(|settings| {
+			settings.soft_clipping = true;
+			settings.extra_stereo = true;
+		});
+		assert_eq!(sent(&state), 3, "one command per changed effect");
+
+		state.update_settings(|settings| settings.soft_clipping = true);
+		assert_eq!(
+			sent(&state),
+			3,
+			"setting the same value again sends nothing"
+		);
 	}
 
 	#[test]

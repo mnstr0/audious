@@ -283,7 +283,9 @@ fn apply(state: &WeakEntity<AppState>, cmd: Remote, cx: &mut AsyncApp) -> anyhow
 			Remote::SetVolume(v) => s.set_volume(v as f32),
 			// Skip unchanged values: re-shuffling would needlessly re-order the queue.
 			Remote::SetShuffle(on) if on != s.settings.shuffle => s.set_shuffle(on),
-			Remote::SetLoopStatus(l) if repeat(l) != s.settings.repeat => s.set_repeat(repeat(l)),
+			Remote::SetLoopStatus(l) if repeat(l) != s.settings.repeat => {
+				s.update_settings(|settings| settings.repeat = repeat(l))
+			}
 			Remote::SetShuffle(_) | Remote::SetLoopStatus(_) => {}
 			Remote::Raise | Remote::Quit => unreachable!("handled above"),
 		}
@@ -400,7 +402,7 @@ mod tests {
 	/// Every repeat mode survives a trip to MPRIS and back, and Off means no looping.
 	#[test]
 	fn repeat_round_trips_through_loop_status() {
-		for r in [Repeat::Off, Repeat::All, Repeat::One] {
+		for r in Repeat::ALL {
 			assert_eq!(repeat(loop_status(r)), r);
 		}
 		assert_eq!(loop_status(Repeat::Off), LoopStatus::None);

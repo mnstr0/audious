@@ -7,6 +7,7 @@ use audious_core::extra_stereo::{DEFAULT_INTENSITY, MAX_INTENSITY};
 use gpui::{App, AppContext, Entity, IntoElement, ParentElement, Styled, Window, div, px};
 
 use crate::state::AppState;
+use crate::state_update::update_state;
 use crate::ui::setting::{
 	NumberFieldOptions, SettingField, SettingGroup, SettingItem, SettingPage, Settings,
 };
@@ -64,7 +65,9 @@ fn new_intensity_slider(state: &Entity<AppState>, cx: &mut App) -> Entity<Slider
 	// The subscription ends by itself when the slider is dropped along with the popup.
 	cx.subscribe(&slider, move |_, event: &SliderEvent, cx| {
 		let (SliderEvent::Change(value) | SliderEvent::Release(value)) = *event;
-		update_state(&state, cx, |s| s.set_extra_stereo_intensity(value));
+		update_state(&state, cx, |s| {
+			s.update_settings(|settings| settings.extra_stereo_intensity = value)
+		});
 	})
 	.detach();
 	slider
@@ -90,55 +93,79 @@ fn body(state: &Entity<AppState>, intensity: &Entity<SliderState>) -> impl IntoE
 	Settings::new("audious-effects").page(
 		SettingPage::new("Playback effects").hide_heading().group(
 			SettingGroup::new()
-				.item(skip_silence_item(state))
-				.item(crossfade_item(state))
+				.item(switch_item(
+					state,
+					"Skip silence",
+					"Skips the quiet stretch at the start and end of each track, so there is no \
+					 dead air between songs. Quiet passages inside a track are kept.",
+					|settings| settings.skip_silence,
+					|settings, on| settings.skip_silence = on,
+				))
+				.item(switch_item(
+					state,
+					"Crossfade",
+					"When a track ends, fades it out while the next one fades in. Skipping to \
+					 another track changes at once. Before a track at a different sample rate \
+					 there is a short pause in the fade while the output switches over. Playback \
+					 isn't bit-perfect during a fade.",
+					|settings| settings.crossfade,
+					|settings, on| settings.crossfade = on,
+				))
 				.item(crossfade_seconds_item(state))
-				.item(background_music_item(state))
-				.item(soft_clipping_item(state))
-				.item(extra_stereo_item(state))
+				.item(switch_item(
+					state,
+					"Background music",
+					"Keeps the volume even, within each track and from one track to the next: \
+					 quiet passages are turned up and loud ones down. Good for music in the \
+					 background. Playback isn't bit-perfect while it is on.",
+					|settings| settings.background_music,
+					|settings, on| settings.background_music = on,
+				))
+				.item(switch_item(
+					state,
+					"Soft clipping",
+					"Rounds off the loudest peaks instead of cutting them off flat, so equalizer \
+					 boosts and loud recordings don't crackle. Quieter sound is left alone. \
+					 Playback isn't bit-perfect while it is on.",
+					|settings| settings.soft_clipping,
+					|settings, on| settings.soft_clipping = on,
+				))
+				.item(switch_item(
+					state,
+					"Extra stereo",
+					"Widens the stereo image by pushing the left and right channels further apart, \
+					 like Audacious's Extra Stereo. Only affects stereo music. Playback isn't bit- \
+					 perfect while it is on.",
+					|settings| settings.extra_stereo,
+					|settings, on| settings.extra_stereo = on,
+				))
 				.item(extra_stereo_intensity_item(state, intensity)),
 		),
 	)
 }
 
-/// Changes the app state and redraws.
-fn update_state(state: &Entity<AppState>, cx: &mut App, f: impl FnOnce(&mut AppState)) {
-	state.update(cx, |s, cx| {
-		f(s);
-		cx.notify();
-	});
-}
-
-fn skip_silence_item(state: &Entity<AppState>) -> SettingItem {
+/// A row with an on/off switch for one setting. `get` reads the setting and `set` changes it;
+/// both are plain functions (`fn` pointers), e.g. `|settings| settings.crossfade`.
+fn switch_item(
+	state: &Entity<AppState>,
+	title: &'static str,
+	description: &'static str,
+	get: fn(&audious_library::Settings) -> bool,
+	set: fn(&mut audious_library::Settings, bool),
+) -> SettingItem {
 	let (read, write) = (state.clone(), state.clone());
 	SettingItem::new(
-		"Skip silence",
+		title,
 		SettingField::switch(
-			move |cx| read.read(cx).settings.skip_silence,
-			move |on, cx| update_state(&write, cx, |s| s.set_skip_silence(on)),
+			move |cx| get(&read.read(cx).settings),
+			move |on, cx| {
+				update_state(&write, cx, |s| {
+					s.update_settings(|settings| set(settings, on))
+				})
+			},
 		),
 	)
-	.description(
-		"Skips the quiet stretch at the start and end of each track, so there is no dead air \
-		 between songs. Quiet passages inside a track are kept.",
-	)
-}
-
-fn crossfade_item(state: &Entity<AppState>) -> SettingItem {
-	let (read, write) = (state.clone(), state.clone());
-	SettingItem::new(
-		"Crossfade",
-		SettingField::switch(
-			move |cx| read.read(cx).settings.crossfade,
-			move |on, cx| update_state(&write, cx, |s| s.set_crossfade(on)),
-		),
-	)
-	.description(
-		"When a track ends, fades it out while the next one fades in. Skipping to another \
-		 track changes at once. Before a track at a different sample rate there is a short \
-		 pause in the fade while the output switches over. Playback isn't bit-perfect during \
-		 a fade.",
-	)
+	.description(description)
 }
 
 fn crossfade_seconds_item(state: &Entity<AppState>) -> SettingItem {
@@ -150,59 +177,13 @@ fn crossfade_seconds_item(state: &Entity<AppState>) -> SettingItem {
 			move |cx| f64::from(read.read(cx).settings.crossfade_seconds),
 			move |seconds, cx| {
 				let seconds = crossfade_seconds(seconds);
-				update_state(&write, cx, |s| s.set_crossfade_seconds(seconds))
+				update_state(&write, cx, |s| {
+					s.update_settings(|settings| settings.crossfade_seconds = seconds)
+				})
 			},
 		),
 	)
 	.description("How long the two tracks overlap.")
-}
-
-fn background_music_item(state: &Entity<AppState>) -> SettingItem {
-	let (read, write) = (state.clone(), state.clone());
-	SettingItem::new(
-		"Background music",
-		SettingField::switch(
-			move |cx| read.read(cx).settings.background_music,
-			move |on, cx| update_state(&write, cx, |s| s.set_background_music(on)),
-		),
-	)
-	.description(
-		"Keeps the volume even, within each track and from one track to the next: quiet \
-		 passages are turned up and loud ones down. Good for music in the background. \
-		 Playback isn't bit-perfect while it is on.",
-	)
-}
-
-fn soft_clipping_item(state: &Entity<AppState>) -> SettingItem {
-	let (read, write) = (state.clone(), state.clone());
-	SettingItem::new(
-		"Soft clipping",
-		SettingField::switch(
-			move |cx| read.read(cx).settings.soft_clipping,
-			move |on, cx| update_state(&write, cx, |s| s.set_soft_clipping(on)),
-		),
-	)
-	.description(
-		"Rounds off the loudest peaks instead of cutting them off flat, so equalizer boosts \
-		 and loud recordings don't crackle. Quieter sound is left alone. Playback isn't \
-		 bit-perfect while it is on.",
-	)
-}
-
-fn extra_stereo_item(state: &Entity<AppState>) -> SettingItem {
-	let (read, write) = (state.clone(), state.clone());
-	SettingItem::new(
-		"Extra stereo",
-		SettingField::switch(
-			move |cx| read.read(cx).settings.extra_stereo,
-			move |on, cx| update_state(&write, cx, |s| s.set_extra_stereo(on)),
-		),
-	)
-	.description(
-		"Widens the stereo image by pushing the left and right channels further apart, like \
-		 Audacious's Extra Stereo. Only affects stereo music. Playback isn't bit-perfect \
-		 while it is on.",
-	)
 }
 
 fn extra_stereo_intensity_item(
