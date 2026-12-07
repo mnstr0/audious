@@ -1470,6 +1470,9 @@ impl Render for Workspace {
 			.on_action(cx.listener(|this, _: &FindTrack, window, cx| {
 				this.open_palette(Mode::Tracks, window, cx)
 			}))
+			.on_action(cx.listener(|this, _: &FindPlaylist, window, cx| {
+				this.open_palette(Mode::Playlists, window, cx)
+			}))
 			.on_action(
 				cx.listener(|this, _: &RescanLibrary, _, cx| {
 					bridge::start_library(&this.state, cx)

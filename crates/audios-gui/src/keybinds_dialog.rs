@@ -83,6 +83,7 @@ const PLAYLISTS: Group = Group {
 		kb("f2", "Rename playlist"),
 		kb("ctrl-pagedown", "Next playlist"),
 		kb("ctrl-pageup", "Previous playlist"),
+		kb("ctrl-e", "Find a playlist by name"),
 	],
 };
 

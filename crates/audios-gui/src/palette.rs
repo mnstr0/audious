@@ -23,6 +23,8 @@ use crate::theme::{self, ZedSettings, ZedTheme};
 pub enum Mode {
 	Commands,
 	Tracks,
+	/// Search the open playlists by name and switch to one.
+	Playlists,
 	/// Pick the sound card for exclusive output.
 	ExclusiveCard,
 	/// Pick a Zed theme, previewing each as it's selected.
@@ -47,6 +49,8 @@ struct Item {
 enum ItemKind {
 	Command(usize),
 	Track(usize),
+	/// Index into `Session::playlists`.
+	Playlist(usize),
 	/// ALSA card id (e.g. `USB`).
 	Card(String),
 	/// Index into `Palette::themes`.
@@ -87,6 +91,7 @@ impl Palette {
 		let placeholder = match mode {
 			Mode::Commands => "Run a command…",
 			Mode::Tracks => "Find a track (Enter plays, Ctrl+Enter adds to playlist)",
+			Mode::Playlists => "Find a playlist (Enter switches to it)",
 			Mode::ExclusiveCard => "Sound card for exclusive (bit-perfect) output",
 			Mode::Theme => "Select a theme (↑/↓ to preview)",
 			Mode::VisualizerPreset => "Select a visualizer",
@@ -199,6 +204,27 @@ impl Palette {
 					})
 					.collect()
 			}
+			Mode::Playlists => {
+				let q = query.to_lowercase();
+				self.state
+					.read(cx)
+					.session
+					.playlists
+					.iter()
+					.enumerate()
+					.filter_map(|(i, playlist)| {
+						let highlights = subsequence(&playlist.name.to_lowercase(), &q)?;
+						let count = playlist.tracks.len();
+						let noun = if count == 1 { "track" } else { "tracks" };
+						Some(Item {
+							label: playlist.name.clone().into(),
+							highlights,
+							detail: Some(format!("{count} {noun}").into()),
+							kind: ItemKind::Playlist(i),
+						})
+					})
+					.collect()
+			}
 			Mode::Theme => {
 				let q = query.to_lowercase();
 				self.themes
@@ -304,6 +330,19 @@ impl Palette {
 				}) = self.items.get(self.selected)
 				{
 					cx.emit(PaletteEvent::Run(self.commands[*i].1.boxed_clone()));
+				}
+			}
+			Mode::Playlists => {
+				if let Some(Item {
+					kind: ItemKind::Playlist(p),
+					..
+				}) = self.items.get(self.selected)
+				{
+					let p = *p;
+					self.state.update(cx, |s, cx| {
+						s.session.active = p;
+						cx.notify();
+					});
 				}
 			}
 			Mode::Tracks => {
@@ -491,6 +530,7 @@ impl Render for Palette {
 		let empty_hint = match self.mode {
 			Mode::Tracks if self.query(cx).trim().is_empty() => Some("Type to search the library"),
 			Mode::Tracks
+			| Mode::Playlists
 			| Mode::Commands
 			| Mode::ExclusiveCard
 			| Mode::Theme

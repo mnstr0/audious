@@ -39,6 +39,8 @@ actions!(
 		ToggleFullScreen,
 		CommandPalette,
 		FindTrack,
+		/// Open a popup to search the open playlists by name and switch to one.
+		FindPlaylist,
 		RescanLibrary,
 		ScrollToPlaying,
 		PlaySelected,
@@ -116,6 +118,7 @@ pub fn bind_keys(cx: &mut App) {
 		KeyBinding::new("f11", ToggleFullScreen, Some(CONTEXT)),
 		KeyBinding::new("ctrl-shift-p", CommandPalette, Some(CONTEXT)),
 		KeyBinding::new("ctrl-p", FindTrack, Some(CONTEXT)),
+		KeyBinding::new("ctrl-e", FindPlaylist, Some(CONTEXT)),
 		KeyBinding::new("ctrl-j", ScrollToPlaying, Some(CONTEXT)),
 		KeyBinding::new("enter", PlaySelected, Some(NOT_TYPING)),
 		KeyBinding::new("ctrl-enter", AppendSelected, Some(LIBRARY_CONTEXT)),
@@ -153,6 +156,7 @@ pub fn palette_commands() -> Vec<(&'static str, Box<dyn gpui::Action>)> {
 		("Next Track", Box::new(NextTrack)),
 		("Previous Track", Box::new(PreviousTrack)),
 		("Find Track…", Box::new(FindTrack)),
+		("Find Playlist…", Box::new(FindPlaylist)),
 		("Open Files…", Box::new(OpenFiles)),
 		("Toggle Exclusive Output", Box::new(ToggleExclusive)),
 		(

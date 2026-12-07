@@ -235,6 +235,7 @@ fn playlist_menu(menu: PopupMenu) -> PopupMenu {
 		.separator()
 		.menu("Next Playlist", Box::new(NextPlaylist))
 		.menu("Previous Playlist", Box::new(PreviousPlaylist))
+		.menu("Find Playlist…", Box::new(FindPlaylist))
 		.separator()
 		.menu("Scroll to Playing Track", Box::new(ScrollToPlaying))
 		.menu("Find Track…", Box::new(FindTrack))
