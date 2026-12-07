@@ -408,8 +408,15 @@ impl Render for NowPlayingPanel {
 		let tooltip_exclusive = s.exclusive.clone();
 		let tooltip_volume = s.settings.volume;
 		let tooltip_roots = s.settings.music_roots.clone();
+		// The label can be long ("ReplayGain · otherwise bit-perfect · extra stereo · ..."), so
+		// when the dock is too narrow it wraps between its parts: a part such as "background
+		// music" moves down whole. The dot stays on the first line, and so does the "Path" name.
+		let path_parts = format::signal_path_parts(&now.path.to_string())
+			.into_iter()
+			.map(|part| div().flex_shrink_0().child(part));
 		let path_row = h_flex()
 			.gap_2()
+			.items_start()
 			.text_xs()
 			.child(
 				div()
@@ -422,10 +429,20 @@ impl Render for NowPlayingPanel {
 				div()
 					.id("now-playing-signal-path")
 					.font_family(theme.mono_font_family.clone())
+					.flex_1()
 					.min_w_0()
-					.truncate()
+					.flex()
+					.gap_1()
 					.text_color(path_color)
-					.child(format!("● {}", now.path))
+					.child(div().flex_shrink_0().child("●"))
+					.child(
+						h_flex()
+							.flex_1()
+							.min_w_0()
+							.flex_wrap()
+							.gap_x_2()
+							.children(path_parts),
+					)
 					.tooltip(move |window, cx| {
 						let rows = format::audio_details(
 							&tooltip_now,

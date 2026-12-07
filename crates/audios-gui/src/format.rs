@@ -302,10 +302,36 @@ fn gain_and_peak(gain_db: Option<f32>, peak: Option<f32>) -> Option<String> {
 	}
 }
 
+/// The signal-path label cut into its parts at the " · " separators, with the separator kept
+/// at the end of every part but the last (`["ReplayGain ·", "extra stereo"]`). The Now Playing
+/// dock lays the parts out so that a long label wraps between parts, never in the middle of one.
+pub fn signal_path_parts(label: &str) -> Vec<String> {
+	let mut parts: Vec<String> = label.split(" · ").map(str::to_string).collect();
+	let last = parts.len() - 1;
+	for part in &mut parts[..last] {
+		part.push_str(" ·");
+	}
+	parts
+}
+
 #[cfg(test)]
 mod tests {
 	use super::*;
 	use audios_core::{DeviceCheck, OutputFormat, SignalPath};
+
+	#[test]
+	fn signal_path_parts_keep_each_separator_with_the_part_before_it() {
+		assert_eq!(signal_path_parts("bit-perfect"), ["bit-perfect"]);
+		assert_eq!(
+			signal_path_parts("ReplayGain · otherwise bit-perfect · extra stereo"),
+			["ReplayGain ·", "otherwise bit-perfect ·", "extra stereo"]
+		);
+		// A part is never split, even when it has spaces of its own.
+		assert_eq!(
+			signal_path_parts("resampling 44.1 → 96 kHz"),
+			["resampling 44.1 → 96 kHz"]
+		);
+	}
 
 	#[test]
 	fn first_line_keeps_only_the_first_line() {

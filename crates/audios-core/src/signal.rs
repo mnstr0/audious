@@ -151,12 +151,11 @@ impl fmt::Display for SignalPath {
 			}
 		} else if self.equalizer {
 			f.write_str("equalizer")
-		} else if self.extra_stereo {
-			f.write_str("extra stereo")
-		} else if self.background_music {
-			// Like ReplayGain, background music is often left on for good. So the label reads
-			// in the order things happen to the samples: ReplayGain if it is on, what the path
-			// would be without the two (e.g. "otherwise bit-perfect"), then background music.
+		} else if self.extra_stereo || self.background_music {
+			// Like ReplayGain, these effects are often left on for good. So the label reads in
+			// the order things happen to the samples: ReplayGain if it is on, what the path
+			// would be without them (e.g. "otherwise bit-perfect"), then extra stereo, then
+			// background music.
 			let gain = if self.replay_gain {
 				"ReplayGain · "
 			} else {
@@ -164,10 +163,18 @@ impl fmt::Display for SignalPath {
 			};
 			let rest = Self {
 				replay_gain: false,
+				extra_stereo: false,
 				background_music: false,
 				..*self
 			};
-			write!(f, "{gain}{}{rest} · background music", rest.otherwise())
+			write!(f, "{gain}{}{rest}", rest.otherwise())?;
+			if self.extra_stereo {
+				f.write_str(" · extra stereo")?;
+			}
+			if self.background_music {
+				f.write_str(" · background music")?;
+			}
+			Ok(())
 		} else if self.volume_scaled {
 			f.write_str("volume scaled")
 		} else if self.replay_gain {
@@ -349,7 +356,36 @@ mod tests {
 		path.extra_stereo = true;
 		assert!(!path.is_unaltered());
 		assert!(!path.is_bit_perfect());
-		assert_eq!(path.to_string(), "extra stereo");
+		assert_eq!(path.to_string(), "otherwise bit-perfect · extra stereo");
+	}
+
+	#[test]
+	fn extra_stereo_comes_after_replay_gain_and_before_background_music() {
+		let out = output(44_100, 2, SampleFormat::I32);
+		let mut path = SignalPath::new(&source(44_100, 2, Some(16)), true, &out, 1.0, true);
+		path.extra_stereo = true;
+		path.replay_gain = true;
+		assert_eq!(
+			path.to_string(),
+			"ReplayGain · otherwise bit-perfect · extra stereo"
+		);
+		path.background_music = true;
+		assert_eq!(
+			path.to_string(),
+			"ReplayGain · otherwise bit-perfect · extra stereo · background music"
+		);
+
+		// Shared mode and lossy files say so in the same place.
+		let shared = SignalPath::new(&source(44_100, 2, Some(16)), true, &out, 1.0, false);
+		let lossy = SignalPath::new(&source(44_100, 2, None), false, &out, 1.0, true);
+		for (mut path, quality) in [(shared, "lossless to PipeWire"), (lossy, "lossy source")] {
+			path.replay_gain = true;
+			path.extra_stereo = true;
+			assert_eq!(
+				path.to_string(),
+				format!("ReplayGain · {quality} · extra stereo")
+			);
+		}
 	}
 
 	#[test]
