@@ -465,6 +465,8 @@ impl Workspace {
 			(true, false) => (theme.primary, theme.foreground),
 		};
 		let volume = s.settings.volume;
+		// Fixed volume (exclusive mode, see `AppState::volume_locked`): the slider is greyed out.
+		let volume_locked = s.volume_locked();
 		let volume_icon = if volume == 0.0 {
 			IconName::VolumeX
 		} else if volume < 0.5 {
@@ -566,7 +568,12 @@ impl Workspace {
 							.icon(volume_icon)
 							.ghost()
 							.small()
-							.tooltip("Mute (M)")
+							.tooltip(if volume_locked {
+								"Mute (M). Volume fixed at 100% for bit-perfect playback: \
+								 your amplifier sets the volume"
+							} else {
+								"Mute (M)"
+							})
 							.on_click(cx.listener(|this, _, window, cx| {
 								this.toggle_mute(&ToggleMute, window, cx)
 							})),
@@ -582,7 +589,7 @@ impl Workspace {
 							// volume half of it sticks out past this box. The margin keeps
 							// it clear of the window edge, matching the left-hand padding.
 							.mr_2()
-							.child(Slider::new(&self.volume)),
+							.child(Slider::new(&self.volume).disabled(volume_locked)),
 					),
 			)
 	}
@@ -1208,8 +1215,13 @@ impl Workspace {
 		let s = self.state.read(cx);
 		let note = match (&s.exclusive, s.settings.exclusive) {
 			(Some(x), _) => Some(Notification::success(format!(
-				"Exclusive output: {}",
-				x.card
+				"Exclusive output: {}{}",
+				x.card,
+				if s.volume_locked() {
+					" · volume fixed at 100%"
+				} else {
+					""
+				}
 			))),
 			// Exclusive was requested but failed; the error notification explains why.
 			(None, true) => None,

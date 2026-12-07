@@ -212,6 +212,9 @@ pub struct Player {
 pub struct ExclusiveInfo {
 	/// Human-readable card description.
 	pub card: String,
+	/// The card's full name (e.g. `Schiit Bifrost 2 Unison USB`), the same from one session
+	/// to the next. Used to remember settings per card.
+	pub name: String,
 	/// The card's own volume control that the volume slider moves (e.g. `PCM`), so the samples
 	/// stay untouched. `None` if the card has none and the volume is applied in software.
 	pub hardware_volume: Option<String>,
@@ -235,6 +238,7 @@ impl Player {
 				config.device = Some(card.hw_device_id());
 				let info = ExclusiveInfo {
 					card: card.to_string(),
+					name: card.name.clone(),
 					hardware_volume: crate::hw_volume::control_name(card.index),
 				};
 				(Some(info), Some(card))

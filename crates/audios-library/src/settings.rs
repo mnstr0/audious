@@ -22,6 +22,10 @@ pub struct Settings {
 	/// ALSA card for exclusive mode (e.g. `USB`). Remembered even when exclusive mode is off.
 	pub exclusive_card: Option<String>,
 	pub exclusive: bool,
+	/// Sound cards (by full name, e.g. `Schiit Bifrost 2 Unison USB`) whose volume is fixed at
+	/// 100% in exclusive mode, when they have no volume control of their own, so playback
+	/// stays bit-perfect and the amplifier sets the volume. Remembered per card.
+	pub fixed_volume_cards: Vec<String>,
 	pub shuffle: bool,
 	pub repeat: Repeat,
 	/// Which ReplayGain value evens out loudness between tracks, if any.
@@ -170,6 +174,7 @@ impl Default for Settings {
 			output_device: None,
 			exclusive_card: None,
 			exclusive: false,
+			fixed_volume_cards: Vec::new(),
 			shuffle: false,
 			repeat: Repeat::Off,
 			replay_gain: ReplayGain::Off,
@@ -252,6 +257,20 @@ impl Settings {
 			true
 		} else {
 			false
+		}
+	}
+
+	/// True if the volume is fixed at 100% for the sound card called `card` (see
+	/// [`Settings::fixed_volume_cards`]).
+	pub fn is_volume_fixed(&self, card: &str) -> bool {
+		self.fixed_volume_cards.iter().any(|c| c == card)
+	}
+
+	/// Fix the volume at 100% for the sound card called `card` (`on`), or stop doing so.
+	pub fn set_volume_fixed(&mut self, card: &str, on: bool) {
+		self.fixed_volume_cards.retain(|c| c != card);
+		if on {
+			self.fixed_volume_cards.push(card.to_string());
 		}
 	}
 
@@ -363,6 +382,33 @@ mod tests {
 		let s = Settings::load(&path);
 		assert_eq!(s.visualizer_preset, VisualizerPreset::AlbumArt);
 		assert_eq!(s.volume, 0.5, "the rest of the file still loads");
+	}
+
+	#[test]
+	fn fixed_volume_is_remembered_per_card() {
+		let mut s = Settings::default();
+		assert!(
+			!s.is_volume_fixed("Schiit Bifrost 2 Unison USB"),
+			"off by default"
+		);
+
+		s.set_volume_fixed("Schiit Bifrost 2 Unison USB", true);
+		s.set_volume_fixed("Schiit Bifrost 2 Unison USB", true);
+		assert_eq!(s.fixed_volume_cards.len(), 1, "no duplicates");
+		assert!(s.is_volume_fixed("Schiit Bifrost 2 Unison USB"));
+		assert!(
+			!s.is_volume_fixed("ORA4 by Kanto"),
+			"other cards are unaffected"
+		);
+
+		// Saved and loaded back.
+		let dir = tempfile::tempdir().expect("temp dir");
+		let path = dir.path().join("settings.json");
+		s.save(&path).expect("save");
+		assert!(Settings::load(&path).is_volume_fixed("Schiit Bifrost 2 Unison USB"));
+
+		s.set_volume_fixed("Schiit Bifrost 2 Unison USB", false);
+		assert!(!s.is_volume_fixed("Schiit Bifrost 2 Unison USB"));
 	}
 
 	#[test]

@@ -448,6 +448,7 @@ mod tests {
 	fn audio_details_exclusive_bit_perfect() {
 		let card = ExclusiveInfo {
 			card: "USB DAC".into(),
+			name: "USB DAC".into(),
 			hardware_volume: None,
 		};
 		let rows = audio_details(
@@ -522,6 +523,7 @@ mod tests {
 	fn audio_details_exclusive_quiet_is_not_bit_perfect() {
 		let card = ExclusiveInfo {
 			card: "USB DAC".into(),
+			name: "USB DAC".into(),
 			hardware_volume: None,
 		};
 		let path = SignalPath {
@@ -542,6 +544,7 @@ mod tests {
 	fn audio_details_exclusive_card_volume_stays_bit_perfect() {
 		let card = ExclusiveInfo {
 			card: "USB speakers".into(),
+			name: "USB speakers".into(),
 			hardware_volume: Some("PCM".into()),
 		};
 		let rows = audio_details(&flac_now(clean_path(true), None), Some(&card), 0.5, &[]);
@@ -645,6 +648,7 @@ mod tests {
 	fn audio_details_device_mismatch() {
 		let card = ExclusiveInfo {
 			card: "USB DAC".into(),
+			name: "USB DAC".into(),
 			hardware_volume: None,
 		};
 		let path = SignalPath {

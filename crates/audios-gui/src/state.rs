@@ -287,6 +287,7 @@ impl AppState {
 		self.exclusive = player.as_ref().and_then(|p| p.exclusive().cloned());
 		let has_player = player.is_some();
 		self.player = player;
+		self.apply_volume_lock();
 		self.now = None;
 		self.transport = Transport::Stopped;
 		self.position = Duration::ZERO;
@@ -372,6 +373,13 @@ impl AppState {
 				.clone()
 				.or_else(|| lib.map(|t| t.display_album().to_string())),
 		})
+	}
+
+	/// Show `message` as a warning notification.
+	fn push_warning(&mut self, message: String) {
+		log::warn!("{message}");
+		self.last_warning = Some(message);
+		self.warning_count += 1;
 	}
 
 	pub fn push_error(&mut self, message: impl Into<String>) {
@@ -785,9 +793,45 @@ impl AppState {
 	}
 
 	pub fn set_volume(&mut self, volume: f32) {
-		let volume = snap_volume(volume);
+		let mut volume = snap_volume(volume);
+		// Fixed volume: only full level or silence (mute still works).
+		if self.volume_locked() {
+			volume = if volume > 0.0 { 1.0 } else { 0.0 };
+		}
 		self.settings.volume = volume;
 		self.send(Command::SetVolume(volume));
+	}
+
+	/// True if the volume is fixed at 100% right now: exclusive mode on a sound card with no
+	/// volume control of its own, which the user has set to fixed volume (see
+	/// [`Settings::fixed_volume_cards`]). The slider is then greyed out, so the samples reach
+	/// the DAC untouched and the amplifier sets the volume. Mute still works.
+	pub fn volume_locked(&self) -> bool {
+		self.exclusive
+			.as_ref()
+			.is_some_and(|x| x.hardware_volume.is_none() && self.settings.is_volume_fixed(&x.name))
+	}
+
+	/// Fix the volume at 100% for the sound card called `card`, or stop doing so. Takes effect
+	/// straight away if that card is in use.
+	pub fn set_volume_fixed(&mut self, card: &str, on: bool) {
+		self.settings.set_volume_fixed(card, on);
+		self.apply_volume_lock();
+	}
+
+	/// If the volume is fixed, set it to 100% (unless muted), with a warning if that turned it
+	/// up, so a sudden change in level is never a surprise.
+	fn apply_volume_lock(&mut self) {
+		let before = self.settings.volume;
+		if !self.volume_locked() || before == 0.0 || before == 1.0 {
+			return;
+		}
+		self.set_volume(1.0);
+		let card = self.exclusive.as_ref().map_or("", |x| x.name.as_str());
+		self.push_warning(format!(
+			"Volume fixed at 100% on {card} (was {:.0}%): your amplifier sets the volume",
+			before * 100.0
+		));
 	}
 
 	// ----- Playlists -----
@@ -1539,7 +1583,86 @@ mod tests {
 		let mut s = AppState::new(Settings::default(), Session::default(), "x".into());
 		s.settings.volume = 1.0;
 		assert!(s.apply_event(Event::VolumeChanged(0.4237)), "redraws");
-		assert_eq!(s.settings.volume, 0.42, "snapped to whole percent like the slider");
+		assert_eq!(
+			s.settings.volume, 0.42,
+			"snapped to whole percent like the slider"
+		);
+	}
+
+	/// Exclusive mode on a card called `name`, with or without its own volume control.
+	fn exclusive_on(name: &str, hardware_volume: Option<&str>) -> ExclusiveInfo {
+		ExclusiveInfo {
+			card: format!("{name} (hw:CARD=0,DEV=0)"),
+			name: name.into(),
+			hardware_volume: hardware_volume.map(Into::into),
+		}
+	}
+
+	const BIFROST: &str = "Schiit Bifrost 2 Unison USB";
+
+	#[test]
+	fn volume_locks_only_for_a_fixed_card_without_its_own_control() {
+		let mut s = AppState::new(Settings::default(), Session::default(), "x".into());
+		assert!(!s.volume_locked(), "shared mode");
+
+		s.exclusive = Some(exclusive_on(BIFROST, None));
+		assert!(!s.volume_locked(), "fixed volume is off until chosen");
+
+		s.settings.set_volume_fixed(BIFROST, true);
+		assert!(s.volume_locked());
+
+		// A card with its own control: the slider moves that, so no lock.
+		s.exclusive = Some(exclusive_on(BIFROST, Some("PCM")));
+		assert!(!s.volume_locked());
+
+		// Another card isn't affected by the Bifrost's choice.
+		s.exclusive = Some(exclusive_on("Some Other DAC", None));
+		assert!(!s.volume_locked());
+	}
+
+	#[test]
+	fn a_locked_volume_is_only_full_or_muted() {
+		let mut s = AppState::new(Settings::default(), Session::default(), "x".into());
+		s.exclusive = Some(exclusive_on(BIFROST, None));
+		s.settings.set_volume_fixed(BIFROST, true);
+		s.set_volume(0.4);
+		assert_eq!(s.settings.volume, 1.0, "the slider can't turn it down");
+		s.set_volume(0.0);
+		assert_eq!(s.settings.volume, 0.0, "mute still works");
+		s.set_volume(0.05);
+		assert_eq!(s.settings.volume, 1.0, "unmuting goes back to full");
+	}
+
+	#[test]
+	fn fixing_the_volume_turns_it_up_with_a_warning() {
+		let mut s = AppState::new(Settings::default(), Session::default(), "x".into());
+		s.exclusive = Some(exclusive_on(BIFROST, None));
+		s.settings.volume = 0.3;
+		let warnings = s.warning_count;
+		s.set_volume_fixed(BIFROST, true);
+		assert_eq!(s.settings.volume, 1.0);
+		assert_eq!(s.warning_count, warnings + 1, "the jump is announced");
+		assert!(
+			s.last_warning
+				.as_deref()
+				.is_some_and(|w| w.contains("was 30%")),
+			"{:?}",
+			s.last_warning
+		);
+
+		// Muted stays muted, and nothing to announce.
+		let mut muted = AppState::new(Settings::default(), Session::default(), "x".into());
+		muted.exclusive = Some(exclusive_on(BIFROST, None));
+		muted.settings.volume = 0.0;
+		let warnings = muted.warning_count;
+		muted.set_volume_fixed(BIFROST, true);
+		assert_eq!(muted.settings.volume, 0.0);
+		assert_eq!(muted.warning_count, warnings);
+
+		// Turning it off leaves the volume where it is: no jump either way.
+		s.set_volume_fixed(BIFROST, false);
+		assert!(!s.volume_locked());
+		assert_eq!(s.settings.volume, 1.0);
 	}
 
 	fn cpal_format() -> audios_core::output::SampleFormat {

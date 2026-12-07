@@ -334,7 +334,8 @@ fn audio_page(ctx: &Ctx) -> SettingPage {
 					 on that card while it's on.",
 				)
 				.item(show_output_mode_item())
-				.item(exclusive_card_item(ctx)),
+				.item(exclusive_card_item(ctx))
+				.item(fixed_volume_item(ctx)),
 		)
 		.group(
 			SettingGroup::new()
@@ -548,6 +549,110 @@ fn exclusive_card_item(ctx: &Ctx) -> SettingItem {
 			},
 		),
 	)
+}
+
+/// "Fixed volume" for the sound card chosen above, remembered per card (see
+/// `Settings::fixed_volume_cards`). Turning it on asks first, since the card then plays at full
+/// level in exclusive mode.
+fn fixed_volume_item(ctx: &Ctx) -> SettingItem {
+	let (read, write) = (ctx.clone(), ctx.clone());
+	SettingItem::new(
+		"Fixed volume",
+		SettingField::switch(
+			move |cx| {
+				selected_card_name(&read, cx)
+					.is_some_and(|card| read.state.read(cx).settings.is_volume_fixed(&card))
+			},
+			move |on, cx| {
+				let Some(card) = selected_card_name(&write, cx) else {
+					return;
+				};
+				if on {
+					confirm_fixed_volume_later(&write, card, cx);
+				} else {
+					update_state(&write.state, cx, |s| s.set_volume_fixed(&card, false));
+				}
+			},
+		),
+	)
+	.description(
+		"For the sound card above, when it has no volume control of its own (like most DACs \
+		 that feed an amplifier): in exclusive mode the volume slider is fixed at 100%, so \
+		 playback stays bit-perfect and your amplifier sets the volume. Mute still works. \
+		 Remembered for each sound card. Cards with their own volume control aren't affected: \
+		 there the slider moves that control and playback is bit-perfect anyway.",
+	)
+}
+
+/// The full name of the sound card chosen for exclusive mode, if any.
+fn selected_card_name(ctx: &Ctx, cx: &App) -> Option<String> {
+	let id = ctx.state.read(cx).settings.exclusive_card.clone()?;
+	ctx.choices
+		.cards
+		.iter()
+		.find(|(card_id, _)| *card_id == id)
+		.map(|(_, name)| name.clone())
+}
+
+/// Ask before fixing `card`'s volume at 100%. Runs just after the current click, because
+/// opening a dialog needs the window, which is busy handling the click right now.
+fn confirm_fixed_volume_later(ctx: &Ctx, card: String, cx: &mut App) {
+	let (window, ctx) = (ctx.window, ctx.clone());
+	cx.defer(move |cx| {
+		let _ = window.update(cx, |_, window, cx| {
+			confirm_fixed_volume(ctx, card, window, cx)
+		});
+	});
+}
+
+/// The "Fix the volume at 100%?" dialog. It takes the Settings popup's place while it is open;
+/// either button brings Settings back on the Audio page.
+fn confirm_fixed_volume(ctx: Ctx, card: String, window: &mut Window, cx: &mut App) {
+	window.open_dialog(cx, move |dialog, _, cx| {
+		let (confirm, cancel) = (ctx.clone(), ctx.clone());
+		let card_name = card.clone();
+		dialog.title("Fix the volume at 100%?").w(px(460.)).child(
+			v_flex()
+				.gap_4()
+				.child(div().text_sm().child(format!(
+					"Whenever exclusive mode is on, {card} will play at full level and the \
+						 volume slider won't turn it down. Turn your amplifier down before you \
+						 continue."
+				)))
+				.child(
+					div()
+						.text_sm()
+						.text_color(cx.theme().muted_foreground)
+						.child("Mute still works. You can turn this off again in Settings."),
+				)
+				.child(
+					h_flex()
+						.justify_end()
+						.gap_2()
+						.child(
+							Button::new("fixed-volume-cancel")
+								.label("Cancel")
+								.outline()
+								.small()
+								.on_click(move |_, window, cx| {
+									show(cancel.clone(), Some(AUDIO_PAGE), window, cx)
+								}),
+						)
+						.child(
+							Button::new("fixed-volume-confirm")
+								.label("Fix at 100%")
+								.outline()
+								.small()
+								.on_click(move |_, window, cx| {
+									update_state(&confirm.state, cx, |s| {
+										s.set_volume_fixed(&card_name, true)
+									});
+									show(confirm.clone(), Some(AUDIO_PAGE), window, cx);
+								}),
+						),
+				),
+		)
+	});
 }
 
 /// A "Show me" button that makes the shared/exclusive button in the status bar glow for a
