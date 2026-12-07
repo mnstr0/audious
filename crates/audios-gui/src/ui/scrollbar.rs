@@ -16,7 +16,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-	Animation, AnimationExt, App, Bounds, DispatchPhase, ElementId, Entity, Hsla,
+	Animation, AnimationExt, App, Bounds, DispatchPhase, Div, ElementId, Entity, Hsla,
 	InteractiveElement, IntoElement, MouseButton, MouseMoveEvent, MouseUpEvent, ParentElement,
 	Pixels, RenderOnce, StatefulInteractiveElement, Styled, UniformListScrollHandle, Window,
 	canvas, div, point, px,
@@ -43,6 +43,9 @@ const THIN_THUMB_WIDTH: f32 = 2.0;
 /// How strong the thumb's colour is while the mouse is on the strip or holding it, from 0.0 to
 /// 1.0. Stronger than the faded accent the thumb normally has.
 const HOVER_ALPHA: f32 = 0.55;
+
+/// How strong the groove the thumb slides in is, compared with the thumb itself (0.0 to 1.0).
+const RUT_SHARE: f32 = 0.4;
 
 /// How long the bar takes to fade in or out.
 const FADE: Duration = Duration::from_millis(150);
@@ -165,6 +168,30 @@ impl Level {
 	}
 }
 
+/// Sets `element`'s width, position and colour for a fade `progress` of the way from the look
+/// `from` to the look `to`. `share` scales the colour's strength: 1.0 for the thumb, less for
+/// the groove behind it. Until the mouse has first been over the list (`touched`) the fade is
+/// skipped and the end look is used at once.
+fn styled_like_thumb(
+	element: Div,
+	from: Level,
+	to: Level,
+	color: Hsla,
+	progress: f32,
+	touched: bool,
+	share: f32,
+) -> Div {
+	let progress = if touched { progress } else { 1.0 };
+	let width = blend(from.width(), to.width(), progress);
+	element
+		.w(px(width))
+		.right(px(THUMB_CENTRE - width / 2.0))
+		.bg(Hsla {
+			a: blend(from.alpha(color.a), to.alpha(color.a), progress) * share,
+			..color
+		})
+}
+
 /// The value `progress` of the way (0.0 to 1.0) from `from` to `to`.
 fn blend(from: f32, to: f32, progress: f32) -> f32 {
 	from + (to - from) * progress
@@ -269,6 +296,7 @@ impl RenderOnce for Scrollbar {
 			(s.from, s.level, s.touched)
 		});
 		let hover_state = state.clone();
+		let fade = if touched { FADE } else { Duration::ZERO };
 		let top_of_list = viewport_bounds.top();
 
 		let press_list = self.list.clone();
@@ -315,6 +343,22 @@ impl RenderOnce for Scrollbar {
 				cx.stop_propagation();
 				window.refresh();
 			})
+			// The groove the thumb slides in: full height, fainter than the thumb, and faded
+			// and widened in step with it.
+			.child(
+				div()
+					.absolute()
+					.top_0()
+					.bottom_0()
+					.rounded_full()
+					.with_animation(
+						(ElementId::from((self.id.clone(), "rut")), to.name()),
+						Animation::new(fade),
+						move |rut, progress| {
+							styled_like_thumb(rut, from, to, color, progress, touched, RUT_SHARE)
+						},
+					),
+			)
 			.child(
 				div()
 					.absolute()
@@ -324,17 +368,9 @@ impl RenderOnce for Scrollbar {
 					.with_animation(
 						// A new id each time the level changes, which restarts the fade.
 						(self.id, to.name()),
-						Animation::new(if touched { FADE } else { Duration::ZERO }),
+						Animation::new(fade),
 						move |thumb_div, progress| {
-							let progress = if touched { progress } else { 1.0 };
-							let width = blend(from.width(), to.width(), progress);
-							thumb_div
-								.w(px(width))
-								.right(px(THUMB_CENTRE - width / 2.0))
-								.bg(Hsla {
-									a: blend(from.alpha(color.a), to.alpha(color.a), progress),
-									..color
-								})
+							styled_like_thumb(thumb_div, from, to, color, progress, touched, 1.0)
 						},
 					),
 			)
