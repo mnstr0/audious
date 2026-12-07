@@ -48,3 +48,40 @@ the upstream problem is fixed.
   4. If `aac_in_mp4_decodes_to_the_exact_length` passes, upstream has it: done. If it fails
      (222208 frames instead of 220500), upstream doesn't yet: put the patches back, carried
      forward to the new version's source.
+
+## Watch list: not vendored yet
+
+Crates that will need a local fix one day. Nothing here is patched yet; this is the recipe for
+when it becomes necessary.
+
+### proc-macro-error2 2.0.1 (will stop compiling on a future Rust)
+
+- **Where it comes from:** `gpui` 0.2.2 → `stacksafe` → `stacksafe-macro` →
+  `proc-macro-error2`. Only `audios-gui` needs it; `audios-core` and the terminal player don't.
+  Check with `cargo tree -i proc-macro-error2`.
+- **Why:** `src/lib.rs` re-exports the private `extern crate proc_macro` (`pub use proc_macro;`
+  inside `mod __export`, line 494). Rust accepts that today with a "future incompatibility"
+  warning and has announced it will become an error (rust-lang/rust issue #127909). No fixed
+  release existed as of December 2026 (2.0.1 was the latest).
+- **Today's sign:** every build ends with `warning: the following packages contain code that
+  will be rejected by a future version of Rust: proc-macro-error2 v2.0.1`.
+  `cargo report future-incompatibilities` shows the details.
+- **The day it breaks:** after a `rustup update`, `cargo build` fails in `proc-macro-error2`
+  with ``error[E0365]: extern crate `proc_macro` is private and cannot be re-exported``.
+- **Fix, in order of preference:**
+  1. Check for a fixed release first: `cargo update -p proc-macro-error2`. If the build then
+     passes, nothing else is needed.
+  2. Otherwise vendor it like `xattr`:
+     - copy `~/.cargo/registry/src/*/proc-macro-error2-2.0.1` to `vendor/proc-macro-error2`;
+     - in `src/lib.rs`, change line 277 from `extern crate proc_macro;` to
+       `pub extern crate proc_macro;` (the compiler's own suggestion; nothing else changes);
+     - add `proc-macro-error2 = { path = "vendor/proc-macro-error2" }` under
+       `[patch.crates-io]` in the root `Cargo.toml`;
+     - move this entry up into a normal section of this file (Why / Change / Licence /
+       Remove when), and add the crate to the `vendor/` list in `CLAUDE.md` and `AGENTS.md`.
+     - Licence: MIT or Apache-2.0 (`LICENSE-MIT`, `LICENSE-APACHE` in the crate).
+  3. As a stopgap, pin the last Rust version that still builds by putting a
+     `rust-toolchain.toml` in the repository root (`[toolchain]` with
+     `channel = "<that version>"`).
+- **Remove when:** a `gpui` upgrade no longer pulls it in (`cargo tree -i proc-macro-error2`
+  finds nothing), or a fixed `proc-macro-error2` release is used.
