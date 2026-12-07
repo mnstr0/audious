@@ -4,16 +4,18 @@
 //! play it; double-click a track to add it to the current playlist and play it. The `+` button
 //! on hover appends to the current playlist without playing.
 
+use std::cell::Cell;
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use crate::ui::IconName;
 use crate::ui::button::{Button, ButtonCustomVariant};
 use crate::ui::menu::{PopupMenu, PopupMenuItem};
 use crate::ui::text_input::{Input, InputEvent, InputState, MoveDown};
-use crate::ui::{ActiveTheme, focus_line, h_flex, v_flex};
+use crate::ui::{ActiveTheme, Scrollbar, focus_line, h_flex, v_flex};
 use audios_library::{AlbumNode, ArtistNode, Index, ScanPhase, ScanProgress};
 use gpui::{
 	App, AppContext, ClickEvent, Context, Corner, Entity, FocusHandle, Focusable, FontWeight,
@@ -122,6 +124,8 @@ pub struct LibraryPanel {
 	rows: Vec<Row>,
 	selected: Option<usize>,
 	scroll: UniformListScrollHandle,
+	/// True while the scrollbar is being dragged; rows then show no hover highlight.
+	scrollbar_drag: Rc<Cell<bool>>,
 	/// The scan progress line last shown (`None` when not scanning). Kept so the panel only
 	/// redraws when this text actually changes, not on every playback tick.
 	scan_text: Option<String>,
@@ -315,6 +319,7 @@ impl LibraryPanel {
 			rows: Vec::new(),
 			selected: None,
 			scroll: UniformListScrollHandle::new(),
+			scrollbar_drag: Rc::new(Cell::new(false)),
 			scan_text: None,
 			hovered: None,
 		};
@@ -779,7 +784,8 @@ impl LibraryPanel {
 					}
 				};
 				let is_track = chevron.is_none();
-				let hovered = self.hovered == Some(i);
+				let scrolling = self.scrollbar_drag.get();
+				let hovered = self.hovered == Some(i) && !scrolling;
 				h_flex()
 					.id(("lib-row", i))
 					.w_full()
@@ -790,7 +796,7 @@ impl LibraryPanel {
 					.text_sm()
 					.cursor_default()
 					.when(selected, |d| d.bg(list_active))
-					.when(!selected, |d| d.hover(|d| d.bg(list_hover)))
+					.when(!selected && !scrolling, |d| d.hover(|d| d.bg(list_hover)))
 					.child(
 						div()
 							.w(px(16.))
@@ -1180,14 +1186,25 @@ impl Render for LibraryPanel {
 					})
 					.into_any_element()
 			} else {
-				uniform_list(
-					"library-rows",
-					count,
-					cx.processor(|this, range, _window, cx| this.render_rows(range, cx)),
-				)
-				.track_scroll(self.scroll.clone())
-				.flex_1()
-				.into_any_element()
+				div()
+					.relative()
+					.flex_1()
+					.min_h_0()
+					.child(
+						uniform_list(
+							"library-rows",
+							count,
+							cx.processor(|this, range, _window, cx| this.render_rows(range, cx)),
+						)
+						.track_scroll(self.scroll.clone())
+						.size_full(),
+					)
+					.child(Scrollbar::new(
+						"library-scrollbar",
+						&self.scroll,
+						&self.scrollbar_drag,
+					))
+					.into_any_element()
 			})
 			.when(focused, |d| d.child(focus_line(self.focus_flash, cx)))
 	}

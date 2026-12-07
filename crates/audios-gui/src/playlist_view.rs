@@ -1,15 +1,17 @@
 //! The center pane: playlist tabs and the track table (Audacious's playlist, Zed's look).
 
+use std::cell::Cell;
 use std::collections::BTreeSet;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use crate::ui::IconName;
 use crate::ui::button::{Button, ButtonCustomVariant};
 use crate::ui::text_input::{Input, InputEvent, InputState};
 use crate::ui::{
-	ActiveTheme, DRAG_THRESHOLD, MAX_EDGE_SCROLL_STEP, Tab, TabBar, TabHover, TabMove, Theme,
-	edge_scroll_speed, focus_line, h_flex, mix, scrolled_by, v_flex,
+	ActiveTheme, DRAG_THRESHOLD, MAX_EDGE_SCROLL_STEP, Scrollbar, Tab, TabBar, TabHover, TabMove,
+	Theme, edge_scroll_speed, focus_line, h_flex, mix, scrolled_by, v_flex,
 };
 use gpui::{
 	Animation, AnimationExt, App, AppContext, ClickEvent, Context, DispatchPhase, Entity,
@@ -59,6 +61,8 @@ pub struct PlaylistView {
 	state: Entity<AppState>,
 	focus: FocusHandle,
 	scroll: UniformListScrollHandle,
+	/// True while the scrollbar is being dragged; rows then show no hover highlight.
+	scrollbar_drag: Rc<Cell<bool>>,
 	selection: BTreeSet<usize>,
 	/// Shift-click / shift-arrow range anchor, and the keyboard cursor.
 	anchor: Option<usize>,
@@ -391,6 +395,7 @@ impl PlaylistView {
 			state,
 			focus: cx.focus_handle(),
 			scroll: UniformListScrollHandle::new(),
+			scrollbar_drag: Rc::new(Cell::new(false)),
 			selection: BTreeSet::new(),
 			anchor: None,
 			cursor: None,
@@ -1305,9 +1310,10 @@ impl PlaylistView {
 						d.bg(mix(theme.background, theme.foreground, STRIPE_STRENGTH))
 					})
 					.when(selected, |d| d.bg(theme.table_active))
-					.when(!selected && !dragging && !self.keyboard_nav, |d| {
-						d.hover(|d| d.bg(theme.table_hover))
-					})
+					.when(
+						!selected && !dragging && !self.keyboard_nav && !self.scrollbar_drag.get(),
+						|d| d.hover(|d| d.bg(theme.table_hover)),
+					)
 					// Rows being moved fade, so the drop line stands out.
 					.when(lifted, |d| d.opacity(0.5))
 					.when(line_above || line_below, |d| {
@@ -1479,14 +1485,25 @@ impl Render for PlaylistView {
 				.child(hint)
 				.into_any_element()
 		} else {
-			uniform_list(
-				"playlist-rows",
-				count,
-				cx.processor(|this, range, _window, cx| this.render_rows(range, cx)),
-			)
-			.track_scroll(self.scroll.clone())
-			.flex_1()
-			.into_any_element()
+			div()
+				.relative()
+				.flex_1()
+				.min_h_0()
+				.child(
+					uniform_list(
+						"playlist-rows",
+						count,
+						cx.processor(|this, range, _window, cx| this.render_rows(range, cx)),
+					)
+					.track_scroll(self.scroll.clone())
+					.size_full(),
+				)
+				.child(Scrollbar::new(
+					"playlist-scrollbar",
+					&self.scroll,
+					&self.scrollbar_drag,
+				))
+				.into_any_element()
 		};
 
 		v_flex()
