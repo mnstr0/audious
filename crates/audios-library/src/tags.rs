@@ -339,13 +339,16 @@ fn folder_image_path(dir: &Path) -> Option<PathBuf> {
 		.collect();
 	images.sort();
 	const PREFERRED: &[&str] = &["cover", "folder", "front", "album"];
-	let chosen = images
+	// Go through the names in priority order, so `cover.jpg` wins over `Folder.jpg` (which is
+	// often a small thumbnail) no matter how the files sort.
+	let has_stem = |p: &&PathBuf, wanted: &str| {
+		p.file_stem()
+			.and_then(|s| s.to_str())
+			.is_some_and(|s| s.eq_ignore_ascii_case(wanted))
+	};
+	let chosen = PREFERRED
 		.iter()
-		.find(|p| {
-			p.file_stem()
-				.and_then(|s| s.to_str())
-				.is_some_and(|s| PREFERRED.contains(&s.to_ascii_lowercase().as_str()))
-		})
+		.find_map(|wanted| images.iter().find(|p| has_stem(p, wanted)))
 		.or(images.first())?;
 	Some(chosen.clone())
 }
@@ -469,6 +472,30 @@ mod tests {
 		assert_eq!(track.replay_gain.track_gain_db, Some(-7.25));
 		assert_eq!(track.replay_gain.album_peak, Some(0.5));
 		assert_eq!(track.replay_gain.track_peak, None);
+	}
+
+	#[test]
+	fn folder_image_prefers_cover_over_a_thumbnail() {
+		let dir = tempfile::tempdir().expect("create temp dir");
+		// `Folder.jpg` sorts before `cover.jpg` (uppercase first) but is only a thumbnail.
+		for name in ["AlbumArtSmall.jpg", "Folder.jpg", "cover.jpg"] {
+			std::fs::write(dir.path().join(name), b"x").expect("write image");
+		}
+		let chosen = folder_image_path(dir.path()).expect("an image is found");
+		assert_eq!(
+			chosen.file_name().and_then(|n| n.to_str()),
+			Some("cover.jpg")
+		);
+	}
+
+	#[test]
+	fn folder_image_falls_back_to_the_first_image() {
+		let dir = tempfile::tempdir().expect("create temp dir");
+		for name in ["b.png", "a.jpg"] {
+			std::fs::write(dir.path().join(name), b"x").expect("write image");
+		}
+		let chosen = folder_image_path(dir.path()).expect("an image is found");
+		assert_eq!(chosen.file_name().and_then(|n| n.to_str()), Some("a.jpg"));
 	}
 
 	#[test]
