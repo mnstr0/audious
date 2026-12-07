@@ -213,12 +213,16 @@ impl Detector {
 		let target = db_to_linear(TARGET_LEVEL_DB);
 		let rate = f64::from(sample_rate);
 		let slow_weight = (2.0 * SLOW_WEIGHT * SLOW_FUDGE).powi(2);
+		// Start both measurements as if the music had been at the target level, so switching on
+		// leaves the volume where it is. The original passes the target as a mean square to the
+		// release (which follows an RMS) and as an RMS to the loudness (which takes a mean
+		// square); that made the effect turn the music down for the first second or so.
 		let mut release = Envelope::new(RELEASE_SECONDS * rate, 0);
-		release.set_output(f64::from(target * target));
+		release.set_output(f64::from(target));
 		Self {
 			target,
 			minimum_detection: target / db_to_linear(MAX_AMPLIFICATION_DB),
-			loudness: PerceivedLoudness::new(sample_rate, target),
+			loudness: PerceivedLoudness::new(sample_rate, target * target),
 			// Averaging squared samples follows rises twice as fast as drops, and the drop is
 			// what decides how long the gain takes to come back, so the time is halved.
 			long_term: Smoothing::new(LONG_TERM_SECONDS / 2.0 * rate, f64::from(slow_weight)),
@@ -407,8 +411,9 @@ struct PerceivedLoudness {
 }
 
 impl PerceivedLoudness {
-	/// Measurement at `sample_rate`, started as if `initial` had been measured for a while.
-	fn new(sample_rate: u32, initial: f32) -> Self {
+	/// Measurement at `sample_rate`, started as if the mean square `initial_squared` had been
+	/// measured for a while.
+	fn new(sample_rate: u32, initial_squared: f32) -> Self {
 		let longest = Metrics::for_step(0, sample_rate);
 		let latency = longest.latency_samples;
 		let windows = (0..=WINDOW_STEPS)
@@ -423,7 +428,7 @@ impl PerceivedLoudness {
 			peak_weight: window_weight(0.0),
 		};
 		for _ in 0..=latency {
-			loudness.mean_squared(initial);
+			loudness.mean_squared(initial_squared);
 		}
 		loudness
 	}
@@ -586,6 +591,25 @@ mod tests {
 			just_before < long_before * 0.9,
 			"gain {just_before} just before the loud part, {long_before} earlier"
 		);
+	}
+
+	#[test]
+	fn switching_on_does_not_dip_the_volume() {
+		// Quiet music, which the effect should only ever turn up. The original plugin started
+		// its measurements from a level far louder than the target, so the first second or so
+		// came out at about half volume.
+		let input = sine(0.05, 1.0);
+		let out = run(&input);
+		let tenth = 2 * RATE as usize / 10;
+		for step in 0..10 {
+			let gain = gain_over(&out, &input, step * tenth..(step + 1) * tenth);
+			assert!(
+				gain > 0.95,
+				"gain {gain} between {} and {} ms",
+				step * 100,
+				(step + 1) * 100
+			);
+		}
 	}
 
 	#[test]
