@@ -795,13 +795,17 @@ where
 	}
 }
 
-/// Round a processed sample to the nearest step of the device format `T`.
+/// Round a processed sample to the nearest step of the device format `T`, with dither on
+/// 16-bit devices.
 ///
 /// cpal's conversion to integers cuts off the fraction (rounding toward zero), which after a
 /// volume change, ReplayGain or a fade leaves an error of up to one step, always toward
 /// silence: a faint distortion in quiet passages. Rounding first leaves nothing for it to cut
 /// off. Multiplying and dividing by a power of two is exact in `f32`, so this adds no error of
 /// its own. Float devices take the sample as it is.
+///
+/// On devices of [`DITHER_MAX_BITS`] or fewer, a little noise is added before rounding (see
+/// [`tpdf_noise`]).
 fn quantise<T: SizedSample>(s: f32) -> f32 {
 	if matches!(T::FORMAT, SampleFormat::F32 | SampleFormat::F64) {
 		return s;
@@ -810,10 +814,57 @@ fn quantise<T: SizedSample>(s: f32) -> f32 {
 	if bits == 0 {
 		return s;
 	}
+	// Exact silence stays silent, so the gaps between tracks don't hiss.
+	let noise = if bits <= DITHER_MAX_BITS && s != 0.0 {
+		tpdf_noise()
+	} else {
+		0.0
+	};
+	round_to_step(s, bits, noise)
+}
+
+/// Devices with this many bits or fewer get dither. On 24- and 32-bit devices the rounding
+/// error is already far below anything audible, so they don't need it.
+const DITHER_MAX_BITS: u32 = 16;
+
+/// Round `s` to the nearest step of a `bits`-bit integer format, after adding `noise` (in
+/// steps), and keep it within full scale.
+fn round_to_step(s: f32, bits: u32, noise: f32) -> f32 {
 	// Number of steps between 0 and full scale, e.g. 32 768 for 16-bit.
 	let steps = (1u64 << (bits - 1)) as f32;
 	let top = (steps - 1.0) / steps;
-	((s * steps).round() / steps).clamp(-1.0, top)
+	((s * steps + noise).round() / steps).clamp(-1.0, top)
+}
+
+/// Dither noise for one sample, in steps: the difference of two random numbers between 0 and 1,
+/// so between -1 and +1, most often near 0 ("triangular", or TPDF, dither).
+///
+/// Rounding a changed sample always leaves a small error. Without dither that error follows
+/// the music, which is heard as distortion on quiet sounds and fade-outs. Adding this noise
+/// before rounding turns the error into a steady, very faint hiss (about -96 dB on a 16-bit
+/// device) that has nothing to do with the music. It is the standard way to reduce audio to
+/// 16 bits.
+fn tpdf_noise() -> f32 {
+	random_unit() - random_unit()
+}
+
+/// A random number from 0 up to (not including) 1, from a tiny xorshift generator. Not
+/// suitable for anything secret, but plenty random for noise, and cheap enough to call twice
+/// per sample in the audio callback.
+///
+/// The generator's state lives in a `thread_local!`: every thread gets its own copy, so the
+/// audio thread can use it without locks.
+fn random_unit() -> f32 {
+	thread_local!(static STATE: std::cell::Cell<u32> = const { std::cell::Cell::new(0x9E37_79B9) });
+	STATE.with(|state| {
+		let mut x = state.get();
+		x ^= x << 13;
+		x ^= x >> 17;
+		x ^= x << 5;
+		state.set(x);
+		// The top 24 bits fit an `f32` exactly.
+		(x >> 8) as f32 / (1u32 << 24) as f32
+	})
 }
 
 fn device_err(e: impl fmt::Display) -> Error {
@@ -1242,47 +1293,106 @@ mod tests {
 		for v in [1000, -2000] {
 			producer.push(sample(v)).expect("room");
 		}
-		let mut data = [0i16; 2];
+		// A 32-bit device: 16-bit devices add dither, which would blur the exact values.
+		let mut data = [0i32; 2];
 		let half_volume = Level {
 			volume: 0.5,
 			soft_clip: false,
 		};
 		assert_eq!(read_into(&mut consumer, &mut data, 2, half_volume), 2);
-		assert_eq!(data, [500, -1000]);
+		assert_eq!(data, [500 << 16, -1000 << 16]);
 	}
 
 	/// Processed samples round to the nearest device step instead of being cut toward zero.
+	/// (On a 24-bit device; 16-bit ones add dither, which has its own tests.)
 	#[test]
 	fn processed_samples_round_to_the_nearest_step() {
 		let (mut producer, mut consumer) = rtrb::RingBuffer::<f32>::new(4);
 		for v in [1001, -1001] {
-			producer.push(sample(v)).expect("room");
+			producer.push(v as f32 / 8_388_608.0).expect("room");
 		}
-		let mut data = [0i16; 2];
+		let mut data = [I24::EQUILIBRIUM; 2];
 		let half_volume = Level {
 			volume: 0.5,
 			soft_clip: false,
 		};
 		read_into(&mut consumer, &mut data, 2, half_volume);
 		// 500.5 and -500.5: cutting off the fraction would give 500 and -500.
-		assert_eq!(data, [501, -501]);
+		assert_eq!(data.map(|v| v.inner()), [501, -501]);
 	}
 
 	#[test]
 	fn quantise_rounds_fractions_of_a_step() {
+		let step = 1.0 / 8_388_608.0;
+		let to_i24 = |s: f32| <I24 as Sample>::from_sample(quantise::<I24>(s)).inner();
+		assert_eq!(to_i24(0.4 * step), 0);
+		assert_eq!(to_i24(-0.4 * step), 0);
+		assert_eq!(to_i24(0.6 * step), 1);
+		assert_eq!(to_i24(-0.6 * step), -1, "cutting toward zero would give 0");
+		// The same rounding without noise, at 16 bits.
+		let step16 = 1.0 / 32_768.0;
+		assert_eq!(round_to_step(-0.6 * step16, 16, 0.0), -step16);
+		assert_eq!(round_to_step(0.4 * step16, 16, 0.0), 0.0);
+	}
+
+	/// With dither, a sound quieter than one 16-bit step still comes through on average,
+	/// instead of rounding away to silence every time.
+	#[test]
+	fn dither_keeps_sounds_below_one_16_bit_step() {
 		let step = 1.0 / 32_768.0;
-		let to_i16 = |s: f32| <i16 as Sample>::from_sample(quantise::<i16>(s));
-		assert_eq!(to_i16(0.4 * step), 0);
-		assert_eq!(to_i16(-0.4 * step), 0);
-		assert_eq!(to_i16(0.6 * step), 1);
-		assert_eq!(to_i16(-0.6 * step), -1, "cutting toward zero would give 0");
+		let quiet = 0.25 * step;
+		assert_eq!(
+			round_to_step(quiet, 16, 0.0),
+			0.0,
+			"without dither it vanishes"
+		);
+		let n = 200_000;
+		let mean = (0..n)
+			.map(|_| <i16 as Sample>::from_sample(quantise::<i16>(quiet)) as f64)
+			.sum::<f64>()
+			/ n as f64;
+		assert!(
+			(mean - 0.25).abs() < 0.02,
+			"average {mean} steps, wanted 0.25"
+		);
+	}
+
+	#[test]
+	fn dither_noise_stays_within_one_step_and_averages_zero() {
+		let n = 200_000;
+		let mut sum = 0.0f64;
+		for _ in 0..n {
+			let noise = tpdf_noise();
+			assert!((-1.0..=1.0).contains(&noise), "noise {noise}");
+			sum += noise as f64;
+		}
+		assert!((sum / n as f64).abs() < 0.01, "average {}", sum / n as f64);
+	}
+
+	#[test]
+	fn dither_is_only_for_16_bit_devices_and_leaves_silence_alone() {
+		// Exact silence stays exact.
+		for _ in 0..1000 {
+			assert_eq!(quantise::<i16>(0.0), 0.0);
+		}
+		// 24- and 32-bit devices are never dithered: a whole step stays put.
+		let v = 1_234_567.0 / 8_388_608.0;
+		for _ in 0..1000 {
+			assert_eq!(quantise::<I24>(v), v);
+		}
+		// A 16-bit device is: a whole 16-bit step sometimes moves by one.
+		let w = 1000.0 / 32_768.0;
+		let moved = (0..1000).filter(|_| quantise::<i16>(w) != w).count();
+		assert!(moved > 0, "a 16-bit device should be dithered");
 	}
 
 	#[test]
 	fn quantise_never_wraps_at_full_scale() {
 		for s in [MAX_SAMPLE, 1.0, -1.0] {
 			let want_top = s > 0.0;
-			let v16 = <i16 as Sample>::from_sample(quantise::<i16>(s));
+			// The rounding without dither noise, so the 16-bit result is exact (dithered 16-bit
+			// output has its own test below).
+			let v16 = <i16 as Sample>::from_sample(round_to_step(to_device_range(s), 16, 0.0));
 			let v24 = <I24 as Sample>::from_sample(quantise::<I24>(s)).inner();
 			let v32 = <i32 as Sample>::from_sample(quantise::<i32>(s));
 			if want_top {
@@ -1294,6 +1404,20 @@ mod tests {
 				assert_eq!(v24, -(1 << 23));
 				assert_eq!(v32, i32::MIN);
 			}
+		}
+	}
+
+	/// Dithered 16-bit output at full scale may land one step inside it, but never wraps
+	/// around to the other extreme. Repeated, since the result depends on the noise.
+	#[test]
+	fn dithered_16_bit_full_scale_never_wraps() {
+		for _ in 0..2000 {
+			for s in [MAX_SAMPLE, 1.0] {
+				let v = <i16 as Sample>::from_sample(quantise::<i16>(to_device_range(s)));
+				assert!(v >= i16::MAX - 1, "{s} gave {v}");
+			}
+			let v = <i16 as Sample>::from_sample(quantise::<i16>(-1.0));
+			assert!(v <= i16::MIN + 1, "-1.0 gave {v}");
 		}
 	}
 
