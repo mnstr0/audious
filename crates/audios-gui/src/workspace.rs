@@ -125,27 +125,33 @@ fn with_active_dot(button: Button, active: bool, cx: &App) -> impl IntoElement {
 	})
 }
 
-/// An empty panel with a small heading (e.g. "LIBRARY"); the caller sets its size and content.
-fn dock(title: &'static str, cx: &App) -> gpui::Div {
-	let theme = cx.theme();
+/// An empty dock panel; the caller sets its size and content.
+fn dock_frame(cx: &App) -> gpui::Div {
 	v_flex()
 		.flex_shrink_0()
 		.overflow_hidden()
-		.bg(theme.sidebar)
-		.child(
-			div()
-				.px_3()
-				.pt_2()
-				.pb_1p5()
-				.text_xs()
-				.font_weight(FontWeight::SEMIBOLD)
-				.text_color(theme.muted_foreground)
-				.child(title),
-		)
+		.bg(cx.theme().sidebar)
+}
+
+/// The small heading at the top of a dock (e.g. "LIBRARY").
+pub fn dock_heading(title: &'static str, cx: &App) -> impl IntoElement {
+	div()
+		.px_3()
+		.pt_2()
+		.pb_1p5()
+		.text_xs()
+		.font_weight(FontWeight::SEMIBOLD)
+		.text_color(cx.theme().muted_foreground)
+		.child(title)
+}
+
+/// An empty panel with a small heading (e.g. "NOW PLAYING"); the caller sets its size and content.
+fn dock(title: &'static str, cx: &App) -> gpui::Div {
+	dock_frame(cx).child(dock_heading(title, cx))
 }
 
 /// The library panel, cached so it is only redrawn when it changes itself. It fills the rest
-/// of its dock below the dock title.
+/// of its dock. The panel draws its own "LIBRARY" heading so its focus line can sit above it.
 fn cached_library(library: &Entity<LibraryPanel>) -> impl IntoElement {
 	AnyView::from(library.clone()).cached(StyleRefinement::default().flex_1().min_h_0().w_full())
 }
@@ -932,7 +938,7 @@ impl Workspace {
 			.overflow_hidden()
 			.when(left.visible, |d| {
 				d.child(
-					dock("LIBRARY", cx)
+					dock_frame(cx)
 						.h_full()
 						.w(px(left_width))
 						.border_r_1()
@@ -1024,7 +1030,7 @@ impl Workspace {
 			})
 			.when(self.portrait_library_open, |d| {
 				d.child(
-					dock("LIBRARY", cx)
+					dock_frame(cx)
 						.relative()
 						.w_full()
 						.h(px(library_height))

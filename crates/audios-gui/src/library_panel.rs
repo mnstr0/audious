@@ -16,6 +16,7 @@ use crate::ui::button::{Button, ButtonCustomVariant};
 use crate::ui::menu::{PopupMenu, PopupMenuItem};
 use crate::ui::text_input::{Input, InputEvent, InputState, MoveDown};
 use crate::ui::{ActiveTheme, Scrollbar, focus_line, h_flex, v_flex};
+use crate::workspace::dock_heading;
 use audios_library::{AlbumNode, ArtistNode, Index, ScanPhase, ScanProgress};
 use gpui::{
 	App, AppContext, ClickEvent, Context, Corner, Entity, FocusHandle, Focusable, FontWeight,
@@ -1149,6 +1150,7 @@ impl Render for LibraryPanel {
 					this.append(index, cx);
 				}
 			}))
+			.child(dock_heading("LIBRARY", cx))
 			.child(
 				v_flex()
 					.px_2()
