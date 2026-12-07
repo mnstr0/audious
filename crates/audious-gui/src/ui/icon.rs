@@ -7,117 +7,80 @@
 
 use gpui::{App, Hsla, IntoElement, Pixels, RenderOnce, SharedString, Styled, Window, px, svg};
 
-/// Every icon the app uses. To add one, put its SVG in `crates/audious-gui/assets/icons/` and
-/// add it here, in [`IconName::file`] and in [`super::assets::ICON_FILES`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq, IntoElement)]
-pub enum IconName {
-	Check,
-	ChevronDown,
-	ChevronRight,
-	Close,
-	/// Arrows pointing outwards: enter full screen.
-	Maximize2,
-	/// Arrows pointing inwards: leave full screen.
-	Minimize2,
-	Music,
-	PanelLeftClose,
-	PanelLeftOpen,
-	PanelRightClose,
-	PanelRightOpen,
-	Pause,
-	Play,
-	Plus,
-	Repeat,
-	Repeat1,
-	Shuffle,
-	SkipBack,
-	SkipForward,
-	SortAscending,
-	SortDescending,
-	Square,
-	Volume1,
-	Volume2,
-	VolumeX,
-	WindowClose,
-	WindowMaximize,
-	WindowMinimize,
-	WindowRestore,
+/// Writes [`IconName`] and its methods from one list of `Name => "file.svg"` pairs, so adding
+/// an icon is one line. (`macro_rules!` defines a macro: code that writes code while compiling.)
+macro_rules! icons {
+	($($(#[$doc:meta])* $name:ident => $file:literal,)*) => {
+		/// Every icon the app uses. To add one, put its SVG in
+		/// `crates/audious-gui/assets/icons/` and add a line to the list below this macro.
+		#[derive(Clone, Copy, Debug, PartialEq, Eq, IntoElement)]
+		pub enum IconName {
+			$($(#[$doc])* $name,)*
+		}
+
+		impl IconName {
+			/// Every icon.
+			pub const ALL: &[IconName] = &[$(IconName::$name,)*];
+
+			/// The SVG file's name inside `assets/icons/`.
+			pub fn file(self) -> &'static str {
+				match self {
+					$(IconName::$name => $file,)*
+				}
+			}
+
+			/// The path GPUI asks the asset source for, e.g. `"icons/play.svg"`. Built while
+			/// compiling, so drawing an icon doesn't build a new string.
+			pub fn path(self) -> SharedString {
+				match self {
+					$(IconName::$name => SharedString::new_static(concat!("icons/", $file)),)*
+				}
+			}
+
+			/// The SVG file's contents. `include_bytes!` copies the file into the program while
+			/// compiling, so nothing has to be installed next to it; a missing file is a
+			/// compile error.
+			pub fn svg(self) -> &'static [u8] {
+				match self {
+					$(IconName::$name => include_bytes!(concat!("../../assets/icons/", $file)),)*
+				}
+			}
+		}
+	};
 }
 
-impl IconName {
-	/// Every icon, for tests.
-	#[cfg(test)]
-	pub const ALL: [IconName; 29] = [
-		Self::Check,
-		Self::ChevronDown,
-		Self::ChevronRight,
-		Self::Close,
-		Self::Maximize2,
-		Self::Minimize2,
-		Self::Music,
-		Self::PanelLeftClose,
-		Self::PanelLeftOpen,
-		Self::PanelRightClose,
-		Self::PanelRightOpen,
-		Self::Pause,
-		Self::Play,
-		Self::Plus,
-		Self::Repeat,
-		Self::Repeat1,
-		Self::Shuffle,
-		Self::SkipBack,
-		Self::SkipForward,
-		Self::SortAscending,
-		Self::SortDescending,
-		Self::Square,
-		Self::Volume1,
-		Self::Volume2,
-		Self::VolumeX,
-		Self::WindowClose,
-		Self::WindowMaximize,
-		Self::WindowMinimize,
-		Self::WindowRestore,
-	];
-
-	/// The SVG file's name inside `assets/icons/`.
-	pub fn file(self) -> &'static str {
-		match self {
-			Self::Check => "check.svg",
-			Self::ChevronDown => "chevron-down.svg",
-			Self::ChevronRight => "chevron-right.svg",
-			Self::Close => "close.svg",
-			Self::Maximize2 => "maximize-2.svg",
-			Self::Minimize2 => "minimize-2.svg",
-			Self::Music => "music.svg",
-			Self::PanelLeftClose => "panel-left-close.svg",
-			Self::PanelLeftOpen => "panel-left-open.svg",
-			Self::PanelRightClose => "panel-right-close.svg",
-			Self::PanelRightOpen => "panel-right-open.svg",
-			Self::Pause => "pause.svg",
-			Self::Play => "play.svg",
-			Self::Plus => "plus.svg",
-			Self::Repeat => "repeat.svg",
-			Self::Repeat1 => "repeat-1.svg",
-			Self::Shuffle => "shuffle.svg",
-			Self::SkipBack => "skip-back.svg",
-			Self::SkipForward => "skip-forward.svg",
-			Self::SortAscending => "sort-ascending.svg",
-			Self::SortDescending => "sort-descending.svg",
-			Self::Square => "square.svg",
-			Self::Volume1 => "volume-1.svg",
-			Self::Volume2 => "volume-2.svg",
-			Self::VolumeX => "volume-x.svg",
-			Self::WindowClose => "window-close.svg",
-			Self::WindowMaximize => "window-maximize.svg",
-			Self::WindowMinimize => "window-minimize.svg",
-			Self::WindowRestore => "window-restore.svg",
-		}
-	}
-
-	/// The path GPUI asks the asset source for, e.g. `"icons/play.svg"`.
-	pub fn path(self) -> SharedString {
-		format!("icons/{}", self.file()).into()
-	}
+icons! {
+	Check => "check.svg",
+	ChevronDown => "chevron-down.svg",
+	ChevronRight => "chevron-right.svg",
+	Close => "close.svg",
+	/// Arrows pointing outwards: enter full screen.
+	Maximize2 => "maximize-2.svg",
+	/// Arrows pointing inwards: leave full screen.
+	Minimize2 => "minimize-2.svg",
+	Music => "music.svg",
+	PanelLeftClose => "panel-left-close.svg",
+	PanelLeftOpen => "panel-left-open.svg",
+	PanelRightClose => "panel-right-close.svg",
+	PanelRightOpen => "panel-right-open.svg",
+	Pause => "pause.svg",
+	Play => "play.svg",
+	Plus => "plus.svg",
+	Repeat => "repeat.svg",
+	Repeat1 => "repeat-1.svg",
+	Shuffle => "shuffle.svg",
+	SkipBack => "skip-back.svg",
+	SkipForward => "skip-forward.svg",
+	SortAscending => "sort-ascending.svg",
+	SortDescending => "sort-descending.svg",
+	Square => "square.svg",
+	Volume1 => "volume-1.svg",
+	Volume2 => "volume-2.svg",
+	VolumeX => "volume-x.svg",
+	WindowClose => "window-close.svg",
+	WindowMaximize => "window-maximize.svg",
+	WindowMinimize => "window-minimize.svg",
+	WindowRestore => "window-restore.svg",
 }
 
 /// Lets an icon name be used directly as a child element (`.child(IconName::Music)`): it is

@@ -412,8 +412,8 @@ impl PlaylistView {
 			return;
 		};
 		let input = cx.new(|cx| {
-			let mut input = InputState::new(window, cx);
-			input.set_value(&name, window, cx);
+			let mut input = InputState::new(cx);
+			input.set_value(&name, cx);
 			input.select_all(cx);
 			input
 		});

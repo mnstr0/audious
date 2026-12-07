@@ -106,7 +106,7 @@ pub enum InputEvent {
 }
 
 /// A field's text, cursor and focus. Keep it in an entity:
-/// `cx.new(|cx| InputState::new(window, cx).placeholder("Search…"))`.
+/// `cx.new(|cx| InputState::new(cx).placeholder("Search…"))`.
 pub struct InputState {
 	edit: TextEdit,
 	placeholder: SharedString,
@@ -132,7 +132,7 @@ impl Focusable for InputState {
 
 impl InputState {
 	/// An empty field.
-	pub fn new(_window: &mut Window, cx: &mut Context<Self>) -> Self {
+	pub fn new(cx: &mut Context<Self>) -> Self {
 		Self {
 			edit: TextEdit::default(),
 			placeholder: SharedString::default(),
@@ -157,12 +157,7 @@ impl InputState {
 	}
 
 	/// Replace the text from code. Sends `InputEvent::Change` if it differs.
-	pub fn set_value(
-		&mut self,
-		text: impl AsRef<str>,
-		_window: &mut Window,
-		cx: &mut Context<Self>,
-	) {
+	pub fn set_value(&mut self, text: impl AsRef<str>, cx: &mut Context<Self>) {
 		self.edit_and_report(cx, |e| e.set_text(text.as_ref()));
 	}
 

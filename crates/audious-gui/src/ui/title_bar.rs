@@ -326,7 +326,6 @@ fn button_symbol(button: WindowButton) -> Icon {
 #[cfg(test)]
 mod tests {
 	use super::*;
-	use crate::ui::assets::ICON_FILES;
 
 	fn theme() -> Theme {
 		Theme::from_zed_colors(true, |_| None)
@@ -367,11 +366,7 @@ mod tests {
 			WindowButton::Close,
 		] {
 			let file = button.icon().file();
-			let (_, bytes) = ICON_FILES
-				.iter()
-				.find(|(name, _)| *name == file)
-				.expect("every window button icon is embedded");
-			let svg = std::str::from_utf8(bytes).expect("icon files are UTF-8 text");
+			let svg = std::str::from_utf8(button.icon().svg()).expect("icon files are UTF-8 text");
 			assert!(
 				svg.contains(r#"stroke-width="1.5""#),
 				"{file} should use stroke-width=\"1.5\" like the other window buttons"

@@ -271,7 +271,7 @@ impl LibraryData {
 impl LibraryPanel {
 	/// A library panel.
 	pub fn new(state: Entity<AppState>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-		let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter library…"));
+		let filter = cx.new(|cx| InputState::new(cx).placeholder("Filter library…"));
 		cx.subscribe_in(
 			&filter,
 			window,

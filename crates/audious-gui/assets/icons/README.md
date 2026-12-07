@@ -9,5 +9,5 @@
   decoration: a down chevron, an up chevron, a diamond and an X.
 
 GPUI tints every icon with the surrounding text colour, so the stroke colour in the files
-doesn't matter. To add an icon, put the SVG here, add it to `IconName` in
-`src/ui/icon.rs` and to `ICON_FILES` in `src/ui/assets.rs`.
+doesn't matter. To add an icon, put the SVG here and add a `Name => "file.svg",` line to
+the `icons!` list in `src/ui/icon.rs`.

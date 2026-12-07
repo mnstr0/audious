@@ -95,7 +95,7 @@ impl Palette {
 			Mode::Theme => "Select a theme (↑/↓ to preview)",
 			Mode::VisualizerPreset => "Select a visualizer",
 		};
-		let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
+		let input = cx.new(|cx| InputState::new(cx).placeholder(placeholder));
 		cx.subscribe(&input, |this, _, event: &InputEvent, cx| match event {
 			InputEvent::Change => {
 				this.refresh(cx);
