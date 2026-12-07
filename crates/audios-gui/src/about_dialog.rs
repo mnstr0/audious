@@ -7,7 +7,10 @@
 //! The text lives in the constants below so it's easy to edit.
 
 use crate::ui::{ActiveTheme, WindowExt, v_flex};
-use gpui::{App, FontWeight, IntoElement, ParentElement, Styled, Window, div, px};
+use gpui::{
+	App, FontWeight, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement,
+	Styled, Window, div, px,
+};
 
 /// Width of the popup, in pixels.
 const ABOUT_WIDTH: f32 = 520.0;
@@ -22,11 +25,13 @@ const SUMMARY: &str = "A music player for Linux that plays your local audio file
 
 const BUILT_ON_HEADING: &str = "Built on two projects";
 
+const AUDACIOUS_URL: &str = "https://github.com/audacious-media-player/audacious";
 const AUDACIOUS_TITLE: &str = "Audacious (music player)";
 const AUDACIOUS_TEXT: &str = "Audios borrows how a music player should work from Audacious: the \
 	classic menu bar (File, Playlist, Output, View), playlists in tabs, the Settings window \
 	layout, and playback features such as shuffle, repeat and bit-perfect output.";
 
+const ZED_URL: &str = "https://github.com/zed-industries/zed";
 const ZED_TITLE: &str = "Zed (code editor)";
 const ZED_TEXT: &str = "Audios is built with GPUI, the GPU-powered UI toolkit made for Zed, so \
 	the whole window is drawn on your graphics card. It also takes Zed's look and feel: side \
@@ -70,8 +75,16 @@ pub fn body(cx: &App) -> impl IntoElement + use<> {
 						.text_color(theme.muted_foreground)
 						.child(BUILT_ON_HEADING),
 				)
-				.child(project_section(AUDACIOUS_TITLE, AUDACIOUS_TEXT))
-				.child(project_section(ZED_TITLE, ZED_TEXT)),
+				.child(project_section(
+					"audacious-link",
+					AUDACIOUS_TITLE,
+					AUDACIOUS_TEXT,
+					AUDACIOUS_URL,
+					cx,
+				))
+				.child(project_section(
+					"zed-link", ZED_TITLE, ZED_TEXT, ZED_URL, cx,
+				)),
 		)
 }
 
@@ -95,12 +108,32 @@ fn vibecoded_banner(cx: &App) -> impl IntoElement + use<> {
 		.child(div().text_sm().child(VIBECODED_DETAIL))
 }
 
-/// A bold title with a paragraph under it.
-fn project_section(title: &'static str, text: &'static str) -> impl IntoElement {
+/// A bold title with a paragraph under it, then a clickable link to the project's page.
+fn project_section(
+	id: &'static str,
+	title: &'static str,
+	text: &'static str,
+	url: &'static str,
+	cx: &App,
+) -> impl IntoElement + use<> {
 	v_flex()
 		.gap_0p5()
 		.child(div().font_weight(FontWeight::MEDIUM).child(title))
 		.child(div().text_sm().child(text))
+		.child(link(id, url, cx))
+}
+
+/// The address as underlined text; clicking it opens it in the default web browser.
+fn link(id: &'static str, url: &'static str, cx: &App) -> impl IntoElement + use<> {
+	div()
+		.id(id)
+		.text_sm()
+		.text_color(cx.theme().primary)
+		.underline()
+		.cursor_pointer()
+		.hover(|style| style.opacity(0.8))
+		.on_click(move |_, _, cx| cx.open_url(url))
+		.child(url)
 }
 
 #[cfg(test)]
@@ -116,5 +149,14 @@ mod tests {
 	fn mentions_both_projects() {
 		assert!(AUDACIOUS_TITLE.contains("Audacious") && AUDACIOUS_TEXT.contains("Audacious"));
 		assert!(ZED_TITLE.contains("Zed") && ZED_TEXT.contains("Zed"));
+	}
+
+	#[test]
+	fn links_point_to_the_two_projects() {
+		assert_eq!(
+			AUDACIOUS_URL,
+			"https://github.com/audacious-media-player/audacious"
+		);
+		assert_eq!(ZED_URL, "https://github.com/zed-industries/zed");
 	}
 }
