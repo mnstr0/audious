@@ -70,7 +70,7 @@ const WIND_TIME: Duration = Duration::from_millis(1200);
 /// Album Art: each colour's circle is this many grid cells wide, so neighbours overlap...
 const BLOB_SIZE: f32 = 1.5;
 /// ...and is blurred by this many grid cells, so they melt into each other.
-const BLOB_BLUR: f32 = 0.8;
+const BLOB_BLUR: f32 = 0.4;
 /// Album Art: how much of the band's height the record fills, leaving room for its soft edge.
 const DISC_FILL: f32 = 0.85;
 
