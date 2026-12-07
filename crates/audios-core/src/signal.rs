@@ -119,20 +119,41 @@ impl SignalPath {
 impl fmt::Display for SignalPath {
 	/// The most important thing to know about the path, biggest change first.
 	///
-	/// Soft clipping is never named: it only touches the loudest peaks. It still stops playback
-	/// being bit-perfect, so the label is worked out as if it were off, except that it never
-	/// claims plain "bit-perfect" while soft clipping is on.
+	/// Soft clipping only touches the loudest peaks, so it is named only when the path would
+	/// otherwise be bit-perfect. Anywhere else another reason (resampling, a lossy file, ...)
+	/// is already what the label names, and soft clipping is left out of it.
+	///
+	/// When "otherwise bit-perfect" is shown it is always the last item, after the effects
+	/// that stop it being bit-perfect.
 	fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
 		if self.soft_clipping {
 			let without = Self {
 				soft_clipping: false,
 				..*self
 			};
-			return if without.is_bit_perfect() {
-				f.write_str("otherwise bit-perfect")
-			} else {
-				without.fmt(f)
+			// The path with every effect that is named in an "otherwise" label switched off.
+			let base = Self {
+				replay_gain: false,
+				extra_stereo: false,
+				background_music: false,
+				..without
 			};
+			if !base.is_bit_perfect() {
+				return without.fmt(f);
+			}
+			let mut parts = Vec::new();
+			if self.replay_gain {
+				parts.push("ReplayGain");
+			}
+			if self.extra_stereo {
+				parts.push("extra stereo");
+			}
+			if self.background_music {
+				parts.push("background music");
+			}
+			parts.push("soft clipping");
+			parts.push("otherwise bit-perfect");
+			return f.write_str(&parts.join(" · "));
 		}
 		if self.device == DeviceCheck::Mismatch {
 			f.write_str("device mismatch")
@@ -153,28 +174,34 @@ impl fmt::Display for SignalPath {
 			f.write_str("equalizer")
 		} else if self.extra_stereo || self.background_music {
 			// Like ReplayGain, these effects are often left on for good. So the label reads in
-			// the order things happen to the samples: ReplayGain if it is on, what the path
-			// would be without them (e.g. "otherwise bit-perfect"), then extra stereo, then
-			// background music.
-			let gain = if self.replay_gain {
-				"ReplayGain · "
-			} else {
-				""
-			};
+			// the order things happen to the samples: ReplayGain if it is on, extra stereo,
+			// then background music. What else is true of the path (lossy source, volume
+			// scaled, ...) goes between ReplayGain and the others, except "otherwise
+			// bit-perfect": that is not a change, so it goes last.
 			let rest = Self {
 				replay_gain: false,
 				extra_stereo: false,
 				background_music: false,
 				..*self
 			};
-			write!(f, "{gain}{}{rest}", rest.otherwise())?;
+			let rest_label = format!("{}{rest}", rest.otherwise());
+			let mut parts = Vec::new();
+			if self.replay_gain {
+				parts.push("ReplayGain");
+			}
+			if !rest.is_bit_perfect() {
+				parts.push(&rest_label);
+			}
 			if self.extra_stereo {
-				f.write_str(" · extra stereo")?;
+				parts.push("extra stereo");
 			}
 			if self.background_music {
-				f.write_str(" · background music")?;
+				parts.push("background music");
 			}
-			Ok(())
+			if rest.is_bit_perfect() {
+				parts.push(&rest_label);
+			}
+			f.write_str(&parts.join(" · "))
 		} else if self.volume_scaled {
 			f.write_str("volume scaled")
 		} else if self.replay_gain {
@@ -356,7 +383,7 @@ mod tests {
 		path.extra_stereo = true;
 		assert!(!path.is_unaltered());
 		assert!(!path.is_bit_perfect());
-		assert_eq!(path.to_string(), "otherwise bit-perfect · extra stereo");
+		assert_eq!(path.to_string(), "extra stereo · otherwise bit-perfect");
 	}
 
 	#[test]
@@ -367,12 +394,12 @@ mod tests {
 		path.replay_gain = true;
 		assert_eq!(
 			path.to_string(),
-			"ReplayGain · otherwise bit-perfect · extra stereo"
+			"ReplayGain · extra stereo · otherwise bit-perfect"
 		);
 		path.background_music = true;
 		assert_eq!(
 			path.to_string(),
-			"ReplayGain · otherwise bit-perfect · extra stereo · background music"
+			"ReplayGain · extra stereo · background music · otherwise bit-perfect"
 		);
 
 		// Shared mode and lossy files say so in the same place.
@@ -408,17 +435,17 @@ mod tests {
 		let out = output(44_100, 2, SampleFormat::I32);
 		let mut path = SignalPath::new(&source(44_100, 2, Some(16)), true, &out, 1.0, true);
 		path.background_music = true;
-		assert_eq!(path.to_string(), "otherwise bit-perfect · background music");
+		assert_eq!(path.to_string(), "background music · otherwise bit-perfect");
 		path.replay_gain = true;
 		assert_eq!(
 			path.to_string(),
-			"ReplayGain · otherwise bit-perfect · background music"
+			"ReplayGain · background music · otherwise bit-perfect"
 		);
-		// Soft clipping isn't named.
+		// Soft clipping goes last.
 		path.soft_clipping = true;
 		assert_eq!(
 			path.to_string(),
-			"ReplayGain · otherwise bit-perfect · background music"
+			"ReplayGain · background music · soft clipping · otherwise bit-perfect"
 		);
 
 		// Shared mode and lossy files say so in the same place.
@@ -448,12 +475,15 @@ mod tests {
 		path.soft_clipping = true;
 		assert!(!path.is_unaltered());
 		assert!(!path.is_bit_perfect());
-		// Not named, but the label no longer says plain "bit-perfect".
-		assert_eq!(path.to_string(), "otherwise bit-perfect");
+		// Alone, it is named, so the label says why it isn't plain "bit-perfect".
+		assert_eq!(path.to_string(), "soft clipping · otherwise bit-perfect");
 
-		// With ReplayGain on too, the label is the same as without soft clipping.
+		// With ReplayGain on too, both reasons are named.
 		path.replay_gain = true;
-		assert_eq!(path.to_string(), "ReplayGain · otherwise bit-perfect");
+		assert_eq!(
+			path.to_string(),
+			"ReplayGain · soft clipping · otherwise bit-perfect"
+		);
 
 		// Shared mode was never bit-perfect, so nothing changes there.
 		let mut shared = SignalPath::new(&source(44_100, 2, Some(16)), true, &out, 1.0, false);

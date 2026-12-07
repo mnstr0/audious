@@ -320,8 +320,8 @@ mod tests {
 	fn signal_path_parts_keep_each_separator_with_the_part_before_it() {
 		assert_eq!(signal_path_parts("bit-perfect"), ["bit-perfect"]);
 		assert_eq!(
-			signal_path_parts("ReplayGain · otherwise bit-perfect · extra stereo"),
-			["ReplayGain ·", "otherwise bit-perfect ·", "extra stereo"]
+			signal_path_parts("ReplayGain · extra stereo · otherwise bit-perfect"),
+			["ReplayGain ·", "extra stereo ·", "otherwise bit-perfect"]
 		);
 		// A part is never split, even when it has spaces of its own.
 		assert_eq!(
