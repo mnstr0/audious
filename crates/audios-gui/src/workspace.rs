@@ -12,7 +12,7 @@
 use std::time::Duration;
 
 use crate::ui::IconName;
-use crate::ui::button::Button;
+use crate::ui::button::{Button, ButtonCustomVariant};
 use crate::ui::notification::Notification;
 use crate::ui::slider::{Slider, SliderEvent, SliderState};
 use crate::ui::{
@@ -99,7 +99,22 @@ fn elapsed_time(elapsed: String, playing: bool, theme: &Theme) -> impl IntoEleme
 	)
 }
 
-/// Wraps a toolbar button and, when `active` is true, draws a small grey dot
+/// Makes a toolbar toggle button glow in the accent colour (the colour of the track title
+/// and time) while it is on. When off it keeps the plain ghost look.
+fn glow_when_on(button: Button, on: bool, cx: &App) -> Button {
+	if !on {
+		return button;
+	}
+	let theme = cx.theme();
+	button.custom(
+		ButtonCustomVariant::new()
+			.foreground(theme.primary)
+			.hover(theme.list_hover.opacity(if theme.dark { 0.5 } else { 1.0 }))
+			.active(theme.list_active),
+	)
+}
+
+/// Wraps a toolbar button and, when `active` is true, draws a small accent-coloured dot
 /// centred under its icon. Used by toggle buttons (shuffle, repeat) whose icon
 /// alone doesn't show whether they are on.
 fn with_active_dot(button: Button, active: bool, cx: &App) -> impl IntoElement {
@@ -115,12 +130,7 @@ fn with_active_dot(button: Button, active: bool, cx: &App) -> impl IntoElement {
 				.right_0()
 				.flex()
 				.justify_center()
-				.child(
-					div()
-						.size(px(4.))
-						.rounded_full()
-						.bg(cx.theme().muted_foreground),
-				),
+				.child(div().size(px(4.)).rounded_full().bg(cx.theme().primary)),
 		)
 	})
 }
@@ -601,7 +611,7 @@ impl Workspace {
 	}
 
 	/// The toolbar's repeat button. `Repeat::One` swaps to the "repeat 1" icon;
-	/// `Repeat::All` keeps the plain icon but adds a small grey dot under it, so it
+	/// `Repeat::All` keeps the plain icon but adds a small accent-coloured dot under it, so it
 	/// doesn't look the same as `Repeat::Off`.
 	fn render_repeat_button(&self, repeat: Repeat, cx: &Context<Self>) -> impl IntoElement {
 		let button = Button::new("repeat")
@@ -618,10 +628,11 @@ impl Workspace {
 				Repeat::One => "Repeat: track (R)",
 			})
 			.on_click(cx.listener(|this, _, _, cx| this.cycle_repeat(cx)));
+		let button = glow_when_on(button, repeat != Repeat::Off, cx);
 		with_active_dot(button, repeat == Repeat::All, cx)
 	}
 
-	/// The toolbar's shuffle button, with a small grey dot under it while shuffle is on.
+	/// The toolbar's shuffle button, with a small accent-coloured dot under it while shuffle is on.
 	fn render_shuffle_button(&self, on: bool, cx: &Context<Self>) -> impl IntoElement {
 		let button = Button::new("shuffle")
 			.icon(IconName::Shuffle)
@@ -635,6 +646,7 @@ impl Workspace {
 			.on_click(cx.listener(|this, _, _, cx| {
 				this.update_state(cx, |s| s.set_shuffle(!s.settings.shuffle))
 			}));
+		let button = glow_when_on(button, on, cx);
 		with_active_dot(button, on, cx)
 	}
 
