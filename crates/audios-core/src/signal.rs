@@ -5,7 +5,7 @@
 
 use std::fmt;
 
-use crate::format::StreamSpec;
+use crate::format::{StreamSpec, downmixes_to_stereo};
 use crate::output::{ASSUMED_SOURCE_BITS, DeviceCheck, OutputFormat, PIPELINE_BITS, format_bits};
 
 /// Everything the player does (or doesn't do) to one track's samples on their way to the device.
@@ -21,7 +21,9 @@ pub struct SignalPath {
 	pub resampling: Option<(u32, u32)>,
 	/// `Some((from, to))` in bits when the output holds fewer bits than the file has.
 	pub reduced_precision: Option<(u32, u32)>,
-	/// `Some((from, to))` when the device has fewer channels than the file, so some aren't played.
+	/// `Some((from, to))` when the device has fewer channels than the file. Surround on a stereo
+	/// device is mixed down (see [`crate::format::downmixes_to_stereo`]); otherwise the extra
+	/// channels aren't played.
 	pub dropped_channels: Option<(u16, u16)>,
 	/// Volume is below 100%, so every sample is multiplied.
 	pub volume_scaled: bool,
@@ -136,8 +138,12 @@ impl fmt::Display for SignalPath {
 			write!(f, "resampling {} → {}", khz(from), khz(to))
 		} else if self.reduced_precision.is_some() {
 			f.write_str("reduced precision")
-		} else if self.dropped_channels.is_some() {
-			f.write_str("channels dropped")
+		} else if let Some((from, to)) = self.dropped_channels {
+			if downmixes_to_stereo(usize::from(from), usize::from(to)) {
+				f.write_str("downmixed to stereo")
+			} else {
+				f.write_str("channels dropped")
+			}
 		} else if self.equalizer {
 			f.write_str("equalizer")
 		} else if self.background_music {
@@ -265,7 +271,12 @@ mod tests {
 		let surround = exclusive_path(24, 6, SampleFormat::I32, 2);
 		assert_eq!(surround.dropped_channels, Some((6, 2)));
 		assert!(!surround.is_bit_perfect());
-		assert_eq!(surround.to_string(), "channels dropped");
+		assert_eq!(surround.to_string(), "downmixed to stereo");
+
+		// No downmix for a layout we don't know: the extra channels are dropped.
+		let unknown = exclusive_path(24, 10, SampleFormat::I32, 2);
+		assert!(!unknown.is_bit_perfect());
+		assert_eq!(unknown.to_string(), "channels dropped");
 	}
 
 	/// The gapless case: one 16-bit output stream plays a 16-bit track, then a 24-bit one. Each
