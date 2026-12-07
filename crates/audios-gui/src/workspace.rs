@@ -254,7 +254,7 @@ impl Workspace {
 		let playlist_focus = playlist.focus_handle(cx);
 		let library = cx.new(|cx| LibraryPanel::new(state.clone(), window, cx));
 		let now_playing = cx.new(|cx| NowPlayingPanel::new(state.clone(), cx));
-		let visualizer = cx.new(|cx| VisualizerPanel::new(state.clone(), cx));
+		let visualizer = cx.new(|cx| VisualizerPanel::new(state.clone(), now_playing.clone(), cx));
 		let menu_bar = cx.new(|_| MenuBar::new(state.clone(), playlist_focus));
 		let overlay = cx.new(Overlay::new);
 		crate::ui::overlay::register(window, &overlay, cx);

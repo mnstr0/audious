@@ -5,17 +5,26 @@
 //! wide skips most of its pixels and looks jagged. So when a cover loads we also make copies at
 //! half, quarter, ... size with a proper smoothing filter (on a background thread, once), and
 //! drawing picks the smallest copy that is still at least as big as the box.
+//!
+//! The smallest copy is also boiled down to a [`ColourGrid`] for the Album Art visualizer.
 
 use std::sync::Arc;
 
-use gpui::RenderImage;
+use gpui::{Hsla, RenderImage};
 use image::imageops::{self, FilterType};
 use image::{Frame, ImageBuffer, Rgba};
 
 /// Stop making smaller copies once the longer side would drop below this (pixels).
 const SMALLEST_COPY: u32 = 64;
+/// The biggest box a cover is ever drawn in, in screen pixels: the now-playing dock's largest
+/// cover (600) on a 2× scaled screen. Copies bigger than needed for this are not kept.
+const LARGEST_BOX: u32 = 1200;
 
 /// The cover itself followed by copies at half, quarter, ... size, largest first.
+///
+/// A very large cover is dropped once its smaller copies are made, if the next copy is still
+/// big enough for [`LARGEST_BOX`]: a 3000-pixel cover would otherwise keep about 36 MB in
+/// memory that is never drawn.
 ///
 /// Animated covers (GIFs with several frames) are returned as they are, without copies.
 /// Runs on a background thread: shrinking a large cover takes a few milliseconds.
@@ -27,7 +36,29 @@ pub fn with_smaller_copies(full: Arc<RenderImage>) -> Vec<Arc<RenderImage>> {
 	while let Some(half) = copies.last().and_then(|last| half_size(last)) {
 		copies.push(Arc::new(half));
 	}
+	let unneeded = unneeded_copies(&longest_sides(&copies));
+	copies.drain(..unneeded);
 	copies
+}
+
+/// The longer side of each copy, in pixels, in the same order.
+fn longest_sides(copies: &[Arc<RenderImage>]) -> Vec<u32> {
+	copies
+		.iter()
+		.map(|copy| {
+			let size = copy.size(0);
+			u32::from(size.width).max(u32::from(size.height))
+		})
+		.collect()
+}
+
+/// How many of the largest copies (`longest_sides`, largest first) can be dropped: those whose
+/// next smaller copy is still at least [`LARGEST_BOX`], so they would never be drawn.
+fn unneeded_copies(longest_sides: &[u32]) -> usize {
+	longest_sides
+		.windows(2)
+		.take_while(|pair| pair[1] >= LARGEST_BOX)
+		.count()
 }
 
 /// A copy of `image` at half its width and height, or `None` if it would be too small.
@@ -51,14 +82,7 @@ fn half_size(image: &RenderImage) -> Option<RenderImage> {
 /// longer side still fills the box, so the graphics card only ever shrinks it by less than
 /// half. If even the full cover is smaller than the box, the full cover (it is then enlarged).
 pub fn for_box(copies: &[Arc<RenderImage>], box_pixels: f32) -> Option<&Arc<RenderImage>> {
-	let longest_sides: Vec<u32> = copies
-		.iter()
-		.map(|copy| {
-			let size = copy.size(0);
-			u32::from(size.width).max(u32::from(size.height))
-		})
-		.collect();
-	copies.get(index_for_box(&longest_sides, box_pixels))
+	copies.get(index_for_box(&longest_sides(copies), box_pixels))
 }
 
 /// Index of the smallest entry in `longest_sides` (largest first) that is at least
@@ -68,6 +92,86 @@ fn index_for_box(longest_sides: &[u32], box_pixels: f32) -> usize {
 		.iter()
 		.rposition(|&side| side as f32 >= box_pixels)
 		.unwrap_or(0)
+}
+
+/// How many colours across and down a cover is boiled down to for the Album Art visualizer.
+pub const COLOUR_GRID: usize = 16;
+
+/// A cover boiled down to a square grid of average colours, row by row from the top.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ColourGrid {
+	/// One colour per cell.
+	pub colours: Vec<Hsla>,
+	/// The complementary colour of the cover's average, painted behind the record.
+	pub background: Hsla,
+}
+
+/// The cover's [`ColourGrid`], averaged from its smallest copy (`copies` largest first, as
+/// [`with_smaller_copies`] makes them). The smallest copy is at most a few thousand pixels,
+/// and was already smoothed when it was shrunk, so this is quick and gives the same colours as
+/// averaging the full cover. `None` if there are no copies or the image is empty.
+pub fn colour_grid_of(copies: &[Arc<RenderImage>]) -> Option<ColourGrid> {
+	let smallest = copies.last()?;
+	let size = smallest.size(0);
+	let (width, height) = (
+		u32::from(size.width) as usize,
+		u32::from(size.height) as usize,
+	);
+	colour_grid(smallest.as_bytes(0)?, width, height, COLOUR_GRID)
+}
+
+/// Average the colours of an image (`bgra` bytes: blue, green, red, alpha for each pixel, row
+/// by row) over an `n` × `n` grid of equal cells. `None` if the image is empty or the bytes
+/// don't match its size.
+fn colour_grid(bgra: &[u8], width: usize, height: usize, n: usize) -> Option<ColourGrid> {
+	if width == 0 || height == 0 || n == 0 || bgra.len() < width * height * 4 {
+		return None;
+	}
+	// For each cell: the blue, green and red sums, and how many pixels were added.
+	let mut cells = vec![[0u64; 4]; n * n];
+	for y in 0..height {
+		let row = y * n / height;
+		for x in 0..width {
+			let cell = &mut cells[row * n + x * n / width];
+			let pixel = &bgra[(y * width + x) * 4..][..3];
+			cell[0] += u64::from(pixel[0]);
+			cell[1] += u64::from(pixel[1]);
+			cell[2] += u64::from(pixel[2]);
+			cell[3] += 1;
+		}
+	}
+	let mut total = [0u64; 4];
+	for cell in &cells {
+		for (sum, value) in total.iter_mut().zip(cell) {
+			*sum += value;
+		}
+	}
+	Some(ColourGrid {
+		// A cell is empty only when the image is smaller than the grid; it comes out black.
+		colours: cells.iter().map(average_colour).collect(),
+		background: complementary(average_colour(&total)),
+	})
+}
+
+/// The average colour from blue, green and red sums over `count` pixels (`[b, g, r, count]`).
+fn average_colour(&[b, g, r, count]: &[u64; 4]) -> Hsla {
+	let channel = |sum: u64| sum as f32 / count.max(1) as f32 / 255.0;
+	gpui::Rgba {
+		r: channel(r),
+		g: channel(g),
+		b: channel(b),
+		a: 1.0,
+	}
+	.into()
+}
+
+/// The colour opposite `colour` on the colour wheel (its hue turned half way round), with the
+/// same saturation and lightness. Greys have no hue, so they stay as they are.
+fn complementary(colour: Hsla) -> Hsla {
+	Hsla {
+		h: (colour.h + 0.5) % 1.0,
+		..colour
+	}
 }
 
 #[cfg(test)]
@@ -99,6 +203,29 @@ mod tests {
 	}
 
 	#[test]
+	fn a_huge_cover_keeps_only_the_copies_that_can_be_drawn() {
+		let copies = with_smaller_copies(solid_image(2400, 2400));
+		// 2400 is dropped: 1200 still fills the largest box.
+		assert_eq!(sizes(&copies).first(), Some(&(1200, 1200)));
+		assert_eq!(sizes(&copies).last(), Some(&(75, 75)));
+	}
+
+	#[test]
+	fn a_large_cover_is_kept_when_its_half_is_too_small() {
+		let copies = with_smaller_copies(solid_image(2000, 2000));
+		assert_eq!(sizes(&copies).first(), Some(&(2000, 2000)));
+	}
+
+	#[test]
+	fn unneeded_copies_stop_at_the_largest_box() {
+		assert_eq!(unneeded_copies(&[3000, 1500, 750]), 1);
+		assert_eq!(unneeded_copies(&[4800, 2400, 1200, 600]), 2);
+		assert_eq!(unneeded_copies(&[1199, 599]), 0);
+		assert_eq!(unneeded_copies(&[500]), 0);
+		assert_eq!(unneeded_copies(&[]), 0);
+	}
+
+	#[test]
 	fn small_cover_gets_no_copies() {
 		assert_eq!(with_smaller_copies(solid_image(100, 100)).len(), 1);
 	}
@@ -123,5 +250,79 @@ mod tests {
 	fn box_bigger_than_the_cover_uses_the_full_cover() {
 		assert_eq!(index_for_box(&[500, 250, 125], 800.0), 0);
 		assert_eq!(index_for_box(&[], 800.0), 0);
+	}
+
+	#[test]
+	fn colour_grid_averages_each_cell() {
+		// A 2×2 image (blue, green, red, alpha per pixel): top row red, bottom row blue.
+		let bgra = [
+			0, 0, 255, 255, 0, 0, 255, 255, //
+			255, 0, 0, 255, 255, 0, 0, 255,
+		];
+		// One cell: the whole image's average, half red and half blue.
+		let grid = colour_grid(&bgra, 2, 2, 1).expect("valid image");
+		let average = gpui::Rgba::from(grid.colours[0]);
+		assert!((average.r - 0.5).abs() < 0.01 && (average.b - 0.5).abs() < 0.01);
+		assert!(average.g.abs() < 0.01);
+
+		let grid = colour_grid(&bgra, 2, 2, 2).expect("valid image");
+		let colours: Vec<gpui::Rgba> = grid.colours.iter().map(|&c| gpui::Rgba::from(c)).collect();
+		assert!(colours[0].r > 0.99 && colours[1].r > 0.99, "top row red");
+		assert!(
+			colours[2].b > 0.99 && colours[3].b > 0.99,
+			"bottom row blue"
+		);
+	}
+
+	#[test]
+	fn the_background_is_the_complement_of_the_covers_average() {
+		// An all-red 1×1 image: red's complement is cyan (hue turned half way round).
+		let grid = colour_grid(&[0, 0, 255, 255], 1, 1, 1).expect("valid image");
+		let background = gpui::Rgba::from(grid.background);
+		assert!(background.r < 0.01, "no red, got {background:?}");
+		assert!(
+			background.g > 0.99 && background.b > 0.99,
+			"cyan, got {background:?}"
+		);
+	}
+
+	#[test]
+	fn complementary_keeps_greys_and_wraps_the_hue() {
+		let grey = Hsla {
+			h: 0.0,
+			s: 0.0,
+			l: 0.5,
+			a: 1.0,
+		};
+		assert_eq!(complementary(grey).l, 0.5);
+		assert_eq!(complementary(grey).s, 0.0);
+		let late = Hsla {
+			h: 0.75,
+			s: 1.0,
+			l: 0.5,
+			a: 1.0,
+		};
+		assert!((complementary(late).h - 0.25).abs() < 1e-6);
+	}
+
+	#[test]
+	fn colour_grid_rejects_empty_or_short_images() {
+		assert_eq!(colour_grid(&[], 0, 0, 4), None);
+		assert_eq!(
+			colour_grid(&[0; 8], 2, 2, 4),
+			None,
+			"4 pixels need 16 bytes"
+		);
+	}
+
+	#[test]
+	fn colour_grid_of_uses_the_smallest_copy() {
+		let grid = colour_grid_of(&with_smaller_copies(solid_image(256, 256))).expect("a grid");
+		assert_eq!(grid.colours.len(), COLOUR_GRID * COLOUR_GRID);
+		// The test image is blue 10, green 20, red 30 in every pixel.
+		let colour = gpui::Rgba::from(grid.colours[0]);
+		assert!((colour.r - 30.0 / 255.0).abs() < 0.01, "got {colour:?}");
+		assert!((colour.b - 10.0 / 255.0).abs() < 0.01, "got {colour:?}");
+		assert_eq!(colour_grid_of(&[]), None);
 	}
 }

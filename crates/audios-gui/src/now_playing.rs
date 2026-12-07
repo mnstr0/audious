@@ -17,7 +17,7 @@ use gpui::{
 use audios_core::SignalPath;
 use audios_core::output::SampleFormat;
 
-use crate::cover;
+use crate::cover::{self, ColourGrid};
 use crate::format;
 use crate::script_fonts::{ScriptFonts, text_cell};
 use crate::state::AppState;
@@ -55,6 +55,8 @@ struct Cover {
 	hash: u64,
 	/// The decoded cover, then smaller copies of it (see [`cover::with_smaller_copies`]).
 	copies: Vec<Arc<RenderImage>>,
+	/// The cover boiled down to a grid of colours, for the Album Art visualizer.
+	grid: Option<Arc<ColourGrid>>,
 }
 
 impl Cover {
@@ -122,6 +124,18 @@ impl NowPlayingPanel {
 			self.shape = shape;
 			cx.notify();
 		}
+	}
+
+	/// The colour grid of the cover of the track at `playing` (the playing track), for the
+	/// Album Art visualizer. While that track's cover is still loading, the previous track's
+	/// (tracks of an album usually share a cover). `None` if there is no cover.
+	pub fn cover_grid(&self, playing: &Path) -> Option<Arc<ColourGrid>> {
+		let still_loading = self.loading.as_deref() == Some(playing);
+		let (path, cover) = self.art.as_ref()?;
+		if path != playing && !still_loading {
+			return None;
+		}
+		cover.as_ref()?.grid.clone()
 	}
 
 	/// Load the cover for the playing track in the background (it may be on a network share).
@@ -211,10 +225,11 @@ fn load_cover(
 	}
 	let format = image_format(art.mime.as_deref());
 	match decode(Image::from_bytes(format, art.data)) {
-		Ok(image) => Some(Cover {
-			hash,
-			copies: cover::with_smaller_copies(image),
-		}),
+		Ok(image) => {
+			let copies = cover::with_smaller_copies(image);
+			let grid = cover::colour_grid_of(&copies).map(Arc::new);
+			Some(Cover { hash, copies, grid })
+		}
 		Err(e) => {
 			log::warn!("cover art for {}: {e}", path.display());
 			None

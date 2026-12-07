@@ -16,19 +16,18 @@
 
 use std::collections::VecDeque;
 use std::f32::consts::TAU;
-use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crate::ui::ActiveTheme;
 use audios_library::settings::VisualizerPreset;
 use gpui::{
-	AnyElement, Bounds, BoxShadow, ContentMask, Context, Corners, Entity, Hsla, Image, IntoElement,
-	ParentElement, Pixels, Render, RenderImage, Rgba, Styled, Window, black, canvas, div, fill,
-	point, px, size,
+	AnyElement, Bounds, BoxShadow, ContentMask, Context, Corners, Entity, Hsla, IntoElement,
+	ParentElement, Pixels, Render, Styled, Window, black, canvas, div, fill, point, px, size,
 };
 
-use crate::now_playing::image_format;
+use crate::cover::{COLOUR_GRID, ColourGrid};
+use crate::now_playing::NowPlayingPanel;
 use crate::state::{AppState, Transport};
 
 /// Samples per waveform (the same as Audacious).
@@ -57,8 +56,6 @@ const PAUSE_FADE: Duration = Duration::from_millis(300);
 /// Gap kept between the loudest peaks and the band's top and bottom edges (pixels).
 const MARGIN: f32 = 2.0;
 
-/// Album Art: how many colours across and down the cover is boiled down to.
-const ART_GRID: usize = 16;
 /// Album Art: turntable speed, in turns per minute (33⅓).
 const RPM: f32 = 100.0 / 3.0;
 /// Album Art: how long the record takes to wind up from a stop to full speed, and to wind down
@@ -71,15 +68,19 @@ const BLOB_BLUR: f32 = 0.8;
 /// Album Art: how much of the band's height the record fills, leaving room for its soft edge.
 const DISC_FILL: f32 = 0.85;
 
+/// One waveform's samples. Shared (`Arc`, a reference-counted pointer) rather than owned, so
+/// handing the whole trail to the painter each frame copies one pointer per waveform instead
+/// of all its samples.
+type Wave = Arc<[f32]>;
+
 /// Draws the chosen visualizer. Redraws itself every frame while music plays.
 pub struct VisualizerPanel {
 	state: Entity<AppState>,
 	/// The waveforms of the last [`TRAIL_TIME`], each with when it was taken, newest at the back.
-	history: VecDeque<(Instant, Vec<f32>)>,
-	/// For Album Art: a track and its cover as a grid of colours (`None` = it has no cover).
-	art: Option<(PathBuf, Option<Arc<ColourGrid>>)>,
-	/// The track whose cover is being read in the background.
-	loading: Option<PathBuf>,
+	history: VecDeque<(Instant, Wave)>,
+	/// For Album Art: the now-playing panel, which loads each cover and boils it down to a grid
+	/// of colours, so the cover is read and decoded only once.
+	now_playing: Entity<NowPlayingPanel>,
 	/// How far the album art has turned, in radians (a full turn is `TAU`, about 6.28).
 	angle: f32,
 	/// When the angle was last moved on; `None` while paused, so it doesn't jump on resume.
@@ -103,27 +104,20 @@ pub struct VisualizerPanel {
 	older_fade: f32,
 }
 
-/// A cover boiled down to a square grid of average colours, row by row from the top.
-#[derive(Debug, Clone, PartialEq)]
-struct ColourGrid {
-	colours: Vec<Hsla>,
-	/// The complementary colour of the cover's average, painted behind the record.
-	background: Hsla,
-}
-
 impl VisualizerPanel {
-	/// Create the panel. It redraws when the app state changes (e.g. play is pressed).
-	pub fn new(state: Entity<AppState>, cx: &mut Context<Self>) -> Self {
-		cx.observe(&state, |this, _, cx| {
-			this.load_art(cx);
-			cx.notify();
-		})
-		.detach();
-		let mut panel = Self {
+	/// Create the panel. It redraws when the app state changes (e.g. play is pressed), and when
+	/// the now-playing panel has loaded a new cover.
+	pub fn new(
+		state: Entity<AppState>,
+		now_playing: Entity<NowPlayingPanel>,
+		cx: &mut Context<Self>,
+	) -> Self {
+		cx.observe(&state, |_, _, cx| cx.notify()).detach();
+		cx.observe(&now_playing, |_, _, cx| cx.notify()).detach();
+		Self {
 			state,
 			history: VecDeque::new(),
-			art: None,
-			loading: None,
+			now_playing,
 			angle: 0.0,
 			last_turn: None,
 			speed: 0.0,
@@ -133,9 +127,7 @@ impl VisualizerPanel {
 			fade: 1.0,
 			paused_at: None,
 			older_fade: 1.0,
-		};
-		panel.load_art(cx);
-		panel
+		}
 	}
 
 	/// Take a new waveform for the frame drawn at `now`. Returns whether to keep animating.
@@ -163,7 +155,7 @@ impl VisualizerPanel {
 		if let Some(scope) = state.scope() {
 			scope.snapshot_smoothed(&mut wave);
 		}
-		record_frame(&mut self.history, now, Some(wave))
+		record_frame(&mut self.history, now, Some(wave.into()))
 	}
 
 	/// Once playback is stopped and the trail has settled, fade the picture away, then forget it. Returns whether
@@ -179,44 +171,6 @@ impl VisualizerPanel {
 			return false;
 		}
 		true
-	}
-
-	/// For Album Art: read the playing track's cover in the background, unless it is already
-	/// here or on its way.
-	fn load_art(&mut self, cx: &mut Context<Self>) {
-		let state = self.state.read(cx);
-		if state.settings.visualizer_preset != VisualizerPreset::AlbumArt {
-			return;
-		}
-		let Some(path) = state.now.as_ref().map(|n| n.info.path.clone()) else {
-			return;
-		};
-		let have = self.art.as_ref().is_some_and(|(p, _)| *p == path);
-		if have || self.loading.as_ref() == Some(&path) {
-			return;
-		}
-		self.loading = Some(path.clone());
-		// GPUI decodes images with its SVG renderer; a closure carries it to the background
-		// thread (the same trick as the now-playing panel).
-		let renderer = cx.svg_renderer();
-		let decode = move |image: Image| image.to_image_data(renderer);
-		let task_path = path.clone();
-		let load = cx
-			.background_executor()
-			.spawn(async move { load_colour_grid(&task_path, decode) });
-		cx.spawn(async move |this, cx| {
-			let grid = load.await.map(Arc::new);
-			// Fails only if the panel was closed meanwhile; then there's nothing to update.
-			let _ = this.update(cx, |this, cx| {
-				if this.loading.as_ref() != Some(&path) {
-					return; // another track started meanwhile; its own load takes over
-				}
-				this.loading = None;
-				this.art = Some((path, grid));
-				cx.notify();
-			});
-		})
-		.detach();
 	}
 
 	/// For Album Art: turn the record on by the time since the last frame. Playing winds it up
@@ -254,15 +208,8 @@ impl VisualizerPanel {
 
 	/// The playing track's cover grid, if it has been loaded and the track has one.
 	fn current_art(&self, cx: &Context<Self>) -> Option<Arc<ColourGrid>> {
-		let state = self.state.read(cx);
-		let path = &state.now.as_ref()?.info.path;
-		// While the next cover loads, keep the old one (tracks of an album share a cover).
-		let still_loading = self.loading.as_ref() == Some(path);
-		let (art_path, grid) = self.art.as_ref()?;
-		if art_path != path && !still_loading {
-			return None;
-		}
-		grid.clone()
+		let path = &self.state.read(cx).now.as_ref()?.info.path;
+		self.now_playing.read(cx).cover_grid(path)
 	}
 
 	fn render_blur_scope(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -286,7 +233,12 @@ impl VisualizerPanel {
 		canvas(
 			|_, _, _| {},
 			move |bounds, _, window, _| {
-				paint_trail(bounds, &waves, older_fade, colour.opacity(fade), window)
+				// Inside a layer, every quad shares one draw order, so GPUI skips working out
+				// which of these thousands of overlapping quads lies on top of which. They are
+				// still drawn in the order painted (oldest first), so the picture is the same.
+				window.paint_layer(bounds, |window| {
+					paint_trail(bounds, &waves, older_fade, colour.opacity(fade), window)
+				})
 			},
 		)
 		.size_full()
@@ -345,7 +297,7 @@ impl Render for VisualizerPanel {
 /// If the newest waveform was taken less than [`AGE_STEP`] after the one before it, `wave`
 /// replaces it instead of being added. So the waveforms kept are always at least one step
 /// apart, and a 144 Hz monitor draws no more lines than a 60 Hz one.
-fn push_wave(history: &mut VecDeque<(Instant, Vec<f32>)>, now: Instant, wave: Vec<f32>) {
+fn push_wave(history: &mut VecDeque<(Instant, Wave)>, now: Instant, wave: Wave) {
 	if newest_is_too_close(history) {
 		history.pop_back();
 	}
@@ -359,7 +311,7 @@ fn push_wave(history: &mut VecDeque<(Instant, Vec<f32>)>, now: Instant, wave: Ve
 }
 
 /// Whether the newest waveform was taken less than [`AGE_STEP`] after the one before it.
-fn newest_is_too_close(history: &VecDeque<(Instant, Vec<f32>)>) -> bool {
+fn newest_is_too_close(history: &VecDeque<(Instant, Wave)>) -> bool {
 	let mut newest_first = history.iter().rev();
 	match (newest_first.next(), newest_first.next()) {
 		(Some((newest, _)), Some((before, _))) => {
@@ -375,11 +327,7 @@ fn newest_is_too_close(history: &VecDeque<(Instant, Vec<f32>)>) -> bool {
 /// While paused, flat lines are added so the trail fades into a still centre line. Once only
 /// flat lines are left, nothing more is added and animation stops: the history is frozen, so
 /// later redraws (e.g. from a volume change) draw exactly the same picture.
-fn record_frame(
-	history: &mut VecDeque<(Instant, Vec<f32>)>,
-	now: Instant,
-	wave: Option<Vec<f32>>,
-) -> bool {
+fn record_frame(history: &mut VecDeque<(Instant, Wave)>, now: Instant, wave: Option<Wave>) -> bool {
 	match wave {
 		Some(wave) => {
 			push_wave(history, now, wave);
@@ -387,7 +335,7 @@ fn record_frame(
 		}
 		None if is_settled(history) => false,
 		None => {
-			push_wave(history, now, vec![0.0; SAMPLES]);
+			push_wave(history, now, vec![0.0; SAMPLES].into());
 			true
 		}
 	}
@@ -399,13 +347,13 @@ fn record_frame(
 /// animating the newest one was taken this very frame, so that is the same thing; while paused
 /// it means the frozen trail looks the same however long ago it stopped, instead of fading
 /// away (or changing) whenever something else makes the panel redraw.
-fn waves_with_ages(history: &VecDeque<(Instant, Vec<f32>)>) -> Vec<(Duration, Vec<f32>)> {
+fn waves_with_ages(history: &VecDeque<(Instant, Wave)>) -> Vec<(Duration, Wave)> {
 	let Some((newest, _)) = history.back() else {
 		return Vec::new();
 	};
 	history
 		.iter()
-		.map(|(taken, wave)| (newest.saturating_duration_since(*taken), wave.clone()))
+		.map(|(taken, wave)| (newest.saturating_duration_since(*taken), Arc::clone(wave)))
 		.collect()
 }
 
@@ -420,7 +368,7 @@ fn linear_fade(elapsed: Duration, total: Duration) -> f32 {
 }
 
 /// True when nothing is left to fade out (every remembered waveform is a flat line).
-fn is_settled(history: &VecDeque<(Instant, Vec<f32>)>) -> bool {
+fn is_settled(history: &VecDeque<(Instant, Wave)>) -> bool {
 	history
 		.iter()
 		.all(|(_, wave)| wave.iter().all(|&s| s == 0.0))
@@ -431,7 +379,7 @@ fn is_settled(history: &VecDeque<(Instant, Vec<f32>)>) -> bool {
 /// any fainter than [`MIN_ALPHA`] is skipped.
 fn paint_trail(
 	bounds: Bounds<Pixels>,
-	waves: &[(Duration, Vec<f32>)],
+	waves: &[(Duration, Wave)],
 	older_fade: f32,
 	colour: Hsla,
 	window: &mut Window,
@@ -525,84 +473,6 @@ fn trail_style(age: Duration) -> (f32, f32) {
 	(alpha, stroke)
 }
 
-/// Read and decode the cover of the track at `path` and boil it down to a [`ColourGrid`].
-/// Runs on a background thread. `None` if the track has no cover or it can't be decoded.
-///
-/// The decoded image is never drawn, so it never reaches the graphics card; it is simply
-/// freed when this function returns.
-fn load_colour_grid(
-	path: &Path,
-	decode: impl FnOnce(Image) -> anyhow::Result<Arc<RenderImage>>,
-) -> Option<ColourGrid> {
-	let art = audios_library::cover_art(path)?;
-	let format = image_format(art.mime.as_deref());
-	let image = match decode(Image::from_bytes(format, art.data)) {
-		Ok(image) => image,
-		Err(e) => {
-			log::warn!("cover art for {}: {e}", path.display());
-			return None;
-		}
-	};
-	let dimensions = image.size(0);
-	let width = dimensions.width.0 as usize;
-	let height = dimensions.height.0 as usize;
-	colour_grid(image.as_bytes(0)?, width, height, ART_GRID)
-}
-
-/// Average the colours of an image (`bgra` bytes: blue, green, red, alpha for each pixel, row
-/// by row) over an `n` × `n` grid of equal cells. `None` if the image is empty or the bytes
-/// don't match its size.
-fn colour_grid(bgra: &[u8], width: usize, height: usize, n: usize) -> Option<ColourGrid> {
-	if width == 0 || height == 0 || n == 0 || bgra.len() < width * height * 4 {
-		return None;
-	}
-	// For each cell: the blue, green and red sums, and how many pixels were added.
-	let mut cells = vec![[0u64; 4]; n * n];
-	for y in 0..height {
-		let row = y * n / height;
-		for x in 0..width {
-			let cell = &mut cells[row * n + x * n / width];
-			let pixel = &bgra[(y * width + x) * 4..][..3];
-			cell[0] += u64::from(pixel[0]);
-			cell[1] += u64::from(pixel[1]);
-			cell[2] += u64::from(pixel[2]);
-			cell[3] += 1;
-		}
-	}
-	let mut total = [0u64; 4];
-	for cell in &cells {
-		for (sum, value) in total.iter_mut().zip(cell) {
-			*sum += value;
-		}
-	}
-	Some(ColourGrid {
-		// A cell is empty only when the image is smaller than the grid; it comes out black.
-		colours: cells.iter().map(average_colour).collect(),
-		background: complementary(average_colour(&total)),
-	})
-}
-
-/// The average colour from blue, green and red sums over `count` pixels (`[b, g, r, count]`).
-fn average_colour(&[b, g, r, count]: &[u64; 4]) -> Hsla {
-	let channel = |sum: u64| sum as f32 / count.max(1) as f32 / 255.0;
-	Rgba {
-		r: channel(r),
-		g: channel(g),
-		b: channel(b),
-		a: 1.0,
-	}
-	.into()
-}
-
-/// The colour opposite `colour` on the colour wheel (its hue turned half way round), with the
-/// same saturation and lightness. Greys have no hue, so they stay as they are.
-fn complementary(colour: Hsla) -> Hsla {
-	Hsla {
-		h: (colour.h + 0.5) % 1.0,
-		..colour
-	}
-}
-
 /// The angle (radians, kept within one turn) after turning from `angle` for `elapsed` at
 /// [`RPM`].
 fn turned(angle: f32, elapsed: Duration) -> f32 {
@@ -642,30 +512,35 @@ fn paint_album_art(bounds: Bounds<Pixels>, grid: &ColourGrid, angle: f32, window
 	let width = f32::from(bounds.size.width);
 	let height = f32::from(bounds.size.height);
 	let side = width.min(height) * DISC_FILL;
-	let cell = side / ART_GRID as f32;
+	let cell = side / COLOUR_GRID as f32;
 	let diameter = cell * BLOB_SIZE;
 	let blur = cell * BLOB_BLUR;
 	let centre = bounds.center();
 	window.with_content_mask(Some(ContentMask { bounds }), |window| {
 		window.paint_quad(fill(bounds, grid.background));
-		let centres = cell_centres(ART_GRID, side, angle);
-		for (&(x, y), &colour) in centres.iter().zip(&grid.colours) {
-			if !in_disc(x, y, side) {
-				continue;
+		// The blobs share one draw order in a layer (see `render_blur_scope`). The background
+		// stays outside it: within a layer GPUI draws shadows before quads, so a background quad
+		// in the same layer would cover the blobs.
+		window.paint_layer(bounds, |window| {
+			let centres = cell_centres(COLOUR_GRID, side, angle);
+			for (&(x, y), &colour) in centres.iter().zip(&grid.colours) {
+				if !in_disc(x, y, side) {
+					continue;
+				}
+				let blob = Bounds::centered_at(
+					point(centre.x + px(x), centre.y + px(y)),
+					size(px(diameter), px(diameter)),
+				);
+				// A box shadow with fully rounded corners is a blurred circle, drawn by the GPU.
+				let shadow = BoxShadow {
+					color: colour,
+					offset: point(px(0.0), px(0.0)),
+					blur_radius: px(blur),
+					spread_radius: px(0.0),
+				};
+				window.paint_shadows(blob, Corners::all(px(diameter / 2.0)), &[shadow]);
 			}
-			let blob = Bounds::centered_at(
-				point(centre.x + px(x), centre.y + px(y)),
-				size(px(diameter), px(diameter)),
-			);
-			// A box shadow with fully rounded corners is a blurred circle, drawn by the GPU.
-			let shadow = BoxShadow {
-				color: colour,
-				offset: point(px(0.0), px(0.0)),
-				blur_radius: px(blur),
-				spread_radius: px(0.0),
-			};
-			window.paint_shadows(blob, Corners::all(px(diameter / 2.0)), &[shadow]);
-		}
+		});
 	});
 }
 
@@ -784,10 +659,10 @@ mod tests {
 
 	/// Play one frame, pause, and let the trail settle. Returns the history and the time of
 	/// the last frame drawn.
-	fn settled_after_pause() -> (VecDeque<(Instant, Vec<f32>)>, Instant) {
+	fn settled_after_pause() -> (VecDeque<(Instant, Wave)>, Instant) {
 		let start = Instant::now();
 		let mut history = VecDeque::new();
-		record_frame(&mut history, start, Some(vec![0.5; SAMPLES]));
+		record_frame(&mut history, start, Some(vec![0.5; SAMPLES].into()));
 		let mut t = start;
 		while record_frame(&mut history, t, None) {
 			t += Duration::from_millis(16);
@@ -822,7 +697,7 @@ mod tests {
 	fn pausing_fades_the_trail_before_stopping() {
 		let start = Instant::now();
 		let mut history = VecDeque::new();
-		record_frame(&mut history, start, Some(vec![0.5; SAMPLES]));
+		record_frame(&mut history, start, Some(vec![0.5; SAMPLES].into()));
 		assert!(
 			record_frame(&mut history, start + Duration::from_millis(16), None),
 			"keeps animating while the old waveform fades"
@@ -853,19 +728,19 @@ mod tests {
 	}
 
 	/// Push a waveform every `interval` for a second, like a monitor running at that rate.
-	fn trail_after_one_second(interval: Duration) -> VecDeque<(Instant, Vec<f32>)> {
+	fn trail_after_one_second(interval: Duration) -> VecDeque<(Instant, Wave)> {
 		let start = Instant::now();
 		let mut history = VecDeque::new();
 		let mut t = Duration::ZERO;
 		while t <= Duration::from_secs(1) {
-			push_wave(&mut history, start + t, vec![0.0; 4]);
+			push_wave(&mut history, start + t, vec![0.0; 4].into());
 			t += interval;
 		}
 		history
 	}
 
 	/// How long ago the oldest waveform was taken, seen from the newest.
-	fn trail_span(history: &VecDeque<(Instant, Vec<f32>)>) -> Duration {
+	fn trail_span(history: &VecDeque<(Instant, Wave)>) -> Duration {
 		match (history.front(), history.back()) {
 			(Some((oldest, _)), Some((newest, _))) => *newest - *oldest,
 			_ => Duration::ZERO,
@@ -933,12 +808,16 @@ mod tests {
 	fn a_waveform_within_a_step_replaces_the_newest() {
 		let start = Instant::now();
 		let mut history = VecDeque::new();
-		push_wave(&mut history, start, vec![0.1; 4]);
-		push_wave(&mut history, start + Duration::from_millis(7), vec![0.2; 4]);
+		push_wave(&mut history, start, vec![0.1; 4].into());
+		push_wave(
+			&mut history,
+			start + Duration::from_millis(7),
+			vec![0.2; 4].into(),
+		);
 		push_wave(
 			&mut history,
 			start + Duration::from_millis(14),
-			vec![0.3; 4],
+			vec![0.3; 4].into(),
 		);
 		assert_eq!(history.len(), 2, "the second waveform was replaced");
 		assert_eq!(history.back().map(|(_, wave)| wave[0]), Some(0.3));
@@ -993,78 +872,15 @@ mod tests {
 	}
 
 	#[test]
-	fn colour_grid_averages_each_cell() {
-		// A 2×2 image (blue, green, red, alpha per pixel): top row red, bottom row blue.
-		let bgra = [
-			0, 0, 255, 255, 0, 0, 255, 255, //
-			255, 0, 0, 255, 255, 0, 0, 255,
-		];
-		// One cell: the whole image's average, half red and half blue.
-		let grid = colour_grid(&bgra, 2, 2, 1).expect("valid image");
-		let average = Rgba::from(grid.colours[0]);
-		assert!((average.r - 0.5).abs() < 0.01 && (average.b - 0.5).abs() < 0.01);
-		assert!(average.g.abs() < 0.01);
-
-		let grid = colour_grid(&bgra, 2, 2, 2).expect("valid image");
-		let colours: Vec<Rgba> = grid.colours.iter().map(|&c| Rgba::from(c)).collect();
-		assert!(colours[0].r > 0.99 && colours[1].r > 0.99, "top row red");
-		assert!(
-			colours[2].b > 0.99 && colours[3].b > 0.99,
-			"bottom row blue"
-		);
-	}
-
-	#[test]
 	fn the_record_keeps_the_middle_and_drops_the_corners() {
-		let centres = cell_centres(ART_GRID, 100.0, 0.0);
+		let centres = cell_centres(COLOUR_GRID, 100.0, 0.0);
 		let inside: Vec<bool> = centres.iter().map(|&(x, y)| in_disc(x, y, 100.0)).collect();
-		let middle = ART_GRID / 2 * ART_GRID + ART_GRID / 2;
+		let middle = COLOUR_GRID / 2 * COLOUR_GRID + COLOUR_GRID / 2;
 		assert!(inside[middle], "the middle is on the record");
 		assert!(!inside[0], "the top-left corner is cut off");
 		assert!(
-			!inside[ART_GRID * ART_GRID - 1],
+			!inside[COLOUR_GRID * COLOUR_GRID - 1],
 			"the bottom-right corner is cut off"
-		);
-	}
-
-	#[test]
-	fn the_background_is_the_complement_of_the_covers_average() {
-		// An all-red 1×1 image: red's complement is cyan (hue turned half way round).
-		let grid = colour_grid(&[0, 0, 255, 255], 1, 1, 1).expect("valid image");
-		let background = Rgba::from(grid.background);
-		assert!(background.r < 0.01, "no red, got {background:?}");
-		assert!(
-			background.g > 0.99 && background.b > 0.99,
-			"cyan, got {background:?}"
-		);
-	}
-
-	#[test]
-	fn complementary_keeps_greys_and_wraps_the_hue() {
-		let grey = Hsla {
-			h: 0.0,
-			s: 0.0,
-			l: 0.5,
-			a: 1.0,
-		};
-		assert_eq!(complementary(grey).l, 0.5);
-		assert_eq!(complementary(grey).s, 0.0);
-		let late = Hsla {
-			h: 0.75,
-			s: 1.0,
-			l: 0.5,
-			a: 1.0,
-		};
-		assert!((complementary(late).h - 0.25).abs() < 1e-6);
-	}
-
-	#[test]
-	fn colour_grid_rejects_empty_or_short_images() {
-		assert_eq!(colour_grid(&[], 0, 0, 4), None);
-		assert_eq!(
-			colour_grid(&[0; 8], 2, 2, 4),
-			None,
-			"4 pixels need 16 bytes"
 		);
 	}
 }
