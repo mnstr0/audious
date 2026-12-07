@@ -78,6 +78,9 @@ pub struct AppState {
 	/// Play order sent to the engine: `queue[i]` is the playlist row of the engine's entry `i`.
 	/// In order when not shuffling.
 	queue: Vec<usize>,
+	/// The row just sent to the engine to play, until the engine reports it has started. In
+	/// that gap `now` still describes the previous track, so its index must not be used.
+	starting_row: Option<usize>,
 	/// State of the shuffle random number generator.
 	rng: u64,
 
@@ -247,6 +250,7 @@ impl AppState {
 			session,
 			playing_playlist: None,
 			queue: Vec::new(),
+			starting_row: None,
 			rng: seed(),
 			library: Arc::new(Index::default()),
 			track_lookup: HashMap::new(),
@@ -290,6 +294,7 @@ impl AppState {
 		self.player = player;
 		self.apply_volume_lock();
 		self.now = None;
+		self.starting_row = None;
 		self.transport = Transport::Stopped;
 		self.position = Duration::ZERO;
 		if has_player && self.settings.repeat != Repeat::Off {
@@ -437,6 +442,7 @@ impl AppState {
 			} => {
 				self.duration = info.duration;
 				self.position = Duration::ZERO;
+				self.starting_row = None;
 				self.now = Some(NowPlaying {
 					index,
 					info: *info,
@@ -474,6 +480,7 @@ impl AppState {
 			Event::Stopped | Event::QueueFinished => {
 				self.transport = Transport::Stopped;
 				self.now = None;
+				self.starting_row = None;
 				self.position = Duration::ZERO;
 				self.duration = None;
 			}
@@ -531,6 +538,7 @@ impl AppState {
 		let start = self.queue.iter().position(|&r| r == row).unwrap_or(0);
 		let paths = self.queue_paths(playlist);
 		self.playing_playlist = Some(playlist);
+		self.starting_row = Some(row);
 		if paused {
 			// Pause first so the stream comes up silent.
 			self.send(Command::Pause);
@@ -724,6 +732,9 @@ impl AppState {
 
 	/// The playlist row of the playing track (in the playing playlist).
 	fn current_row(&self) -> Option<usize> {
+		if self.starting_row.is_some() {
+			return self.starting_row;
+		}
 		self.queue.get(self.now.as_ref()?.index).copied()
 	}
 
@@ -1960,6 +1971,30 @@ mod tests {
 		assert_eq!(s.queue, (0..20).collect::<Vec<_>>());
 		assert_eq!(s.playing_row(p), Some(7));
 		assert_eq!(s.now.as_ref().map(|n| n.index), Some(7));
+	}
+
+	#[test]
+	fn switching_playlist_does_not_mark_a_stale_row_while_loading() {
+		let mut s = AppState::new(Settings::default(), Session::default(), "x".into());
+		let a = s.new_playlist("A", ["/a", "/b", "/c"].map(PathBuf::from).to_vec());
+		let b = s.new_playlist("B", ["/d", "/e", "/f", "/g"].map(PathBuf::from).to_vec());
+		s.start_queue(a, 2, None, false);
+		s.apply_event(Event::TrackStarted {
+			index: 2,
+			info: Box::new(info("/c")),
+			output: output(),
+			path: path(),
+		});
+		// Start B at row 0: until the engine reports, the old index (2) must not show up.
+		s.start_queue(b, 0, None, false);
+		assert_eq!(s.playing_row(b), Some(0));
+		s.apply_event(Event::TrackStarted {
+			index: 0,
+			info: Box::new(info("/d")),
+			output: output(),
+			path: path(),
+		});
+		assert_eq!(s.playing_row(b), Some(0));
 	}
 
 	#[test]
