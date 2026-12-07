@@ -12,8 +12,9 @@ use std::time::Duration;
 
 use audios_core::equalizer::BAND_COUNT;
 use audios_core::{
-	Command, EqualizerSettings, Event, ExclusiveInfo, OutputFormat, Player, PlayingIndex,
-	RepeatMode, ReplayGainMode, ReplayGainSettings, ReplayGainTags, Scope, SignalPath, TrackInfo,
+	Command, EqualizerSettings, Event, ExclusiveInfo, ExtraStereoSettings, OutputFormat, Player,
+	PlayingIndex, RepeatMode, ReplayGainMode, ReplayGainSettings, ReplayGainTags, Scope,
+	SignalPath, TrackInfo,
 };
 use audios_library::settings::{Repeat, ReplayGain};
 use audios_library::{Index, Playlist, ScanProgress, ScanStats, Session, Settings, Track};
@@ -654,6 +655,22 @@ impl AppState {
 	pub fn set_soft_clipping(&mut self, on: bool) {
 		self.settings.soft_clipping = on;
 		self.send(Command::SetSoftClipping(on));
+	}
+
+	/// Turn extra stereo on or off and tell the engine.
+	pub fn set_extra_stereo(&mut self, on: bool) {
+		self.settings.extra_stereo = on;
+		self.send_extra_stereo();
+	}
+
+	/// Set the extra stereo intensity and tell the engine. Doesn't turn the effect on or off.
+	pub fn set_extra_stereo_intensity(&mut self, intensity: f32) {
+		self.settings.extra_stereo_intensity = intensity;
+		self.send_extra_stereo();
+	}
+
+	fn send_extra_stereo(&mut self) {
+		self.send(Command::SetExtraStereo(engine_extra_stereo(&self.settings)));
 	}
 
 	/// Turn the equalizer on or off and tell the engine.
@@ -1308,6 +1325,14 @@ pub fn engine_equalizer(settings: &Settings) -> EqualizerSettings {
 		enabled: settings.equalizer,
 		preamp_db: settings.equalizer_preamp_db,
 		gains_db,
+	}
+}
+
+/// The engine's form of the saved extra stereo settings.
+pub fn engine_extra_stereo(settings: &Settings) -> ExtraStereoSettings {
+	ExtraStereoSettings {
+		enabled: settings.extra_stereo,
+		intensity: settings.extra_stereo_intensity,
 	}
 }
 

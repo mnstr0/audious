@@ -11,6 +11,7 @@ pub mod equalizer;
 pub mod error;
 #[cfg(target_os = "linux")]
 pub mod exclusive;
+pub mod extra_stereo;
 pub mod format;
 #[cfg(target_os = "linux")]
 mod hw_volume;
@@ -27,6 +28,7 @@ pub use decode::{Decoder, TrackInfo};
 pub use engine::{Command, Event, ExclusiveInfo, Player, PlayerConfig, PlayingIndex, RepeatMode};
 pub use equalizer::EqualizerSettings;
 pub use error::{Error, Result};
+pub use extra_stereo::ExtraStereoSettings;
 pub use format::StreamSpec;
 pub use output::{DeviceCheck, OutputFormat};
 pub use replay_gain::{MeasuredParts, ReplayGainMode, ReplayGainSettings, ReplayGainTags};

@@ -19,6 +19,7 @@ use crate::crossfade::{Fade, HeldTail, TailHold};
 use crate::decode::{Decoder, TrackInfo};
 use crate::equalizer::{Equalizer, EqualizerSettings};
 use crate::error::{Error, Result};
+use crate::extra_stereo::{ExtraStereo, ExtraStereoSettings};
 use crate::format::{StreamSpec, remap_channels};
 use crate::output::{self, DeviceCheck, Output, OutputFormat, Shared};
 use crate::preload::Preload;
@@ -82,6 +83,10 @@ pub enum Command {
 	/// already buffered has played. While it is off or completely flat the samples are left
 	/// untouched, so bit-perfect output is kept.
 	SetEqualizer(EqualizerSettings),
+	/// Change the extra stereo effect (a wider or narrower stereo image). Heard once the half
+	/// second or so already buffered has played. While it is off, at intensity 1, or the music
+	/// isn't stereo, the samples are left untouched, so bit-perfect output is kept.
+	SetExtraStereo(ExtraStereoSettings),
 	/// Turn background music on or off: the volume is kept even, within each track and from
 	/// one track to the next. Heard once the half second or so already buffered has played.
 	/// Switching it off hands over the audio it was holding back, so nothing is skipped.
@@ -173,6 +178,8 @@ pub struct PlayerConfig {
 	pub crossfade: Option<Duration>,
 	/// Equalizer settings to start with (see [`Command::SetEqualizer`]).
 	pub equalizer: EqualizerSettings,
+	/// Extra stereo settings to start with (see [`Command::SetExtraStereo`]).
+	pub extra_stereo: ExtraStereoSettings,
 	/// Whether background music starts on (see [`Command::SetBackgroundMusic`]).
 	pub background_music: bool,
 	/// Whether soft clipping starts on (see [`Command::SetSoftClipping`]).
@@ -191,6 +198,7 @@ impl Default for PlayerConfig {
 			skip_silence: false,
 			crossfade: None,
 			equalizer: EqualizerSettings::default(),
+			extra_stereo: ExtraStereoSettings::default(),
 			background_music: false,
 			soft_clipping: false,
 		}
@@ -342,7 +350,9 @@ struct Sink {
 	resampler: Option<Resampler>,
 	/// Runs on the output stream, after the resampler (see [`Engine::apply_output_effects`]).
 	equalizer: Equalizer,
-	/// Runs on the output stream, after the equalizer. Holds back a little audio while it
+	/// Runs on the output stream, after the equalizer and before background music.
+	extra_stereo: ExtraStereo,
+	/// Runs on the output stream, after extra stereo. Holds back a little audio while it
 	/// measures ahead (see [`Engine::background_music_backlog`]).
 	background_music: BackgroundMusic,
 }
@@ -721,6 +731,14 @@ impl Engine {
 				}
 				self.emit_if_path_changed(before);
 			}
+			Command::SetExtraStereo(settings) => {
+				let before = self.audible_path();
+				self.config.extra_stereo = settings;
+				if let Some(sink) = self.sink.as_mut() {
+					sink.extra_stereo.set(settings);
+				}
+				self.emit_if_path_changed(before);
+			}
 			Command::SetBackgroundMusic(on) => {
 				let before = self.audible_path();
 				self.config.background_music = on;
@@ -844,6 +862,8 @@ impl Engine {
 		);
 		path.replay_gain = self.replay_gain_factor(info) != 1.0;
 		path.equalizer = self.config.equalizer.alters_audio();
+		path.extra_stereo =
+			self.config.extra_stereo.alters_audio() && sink.output.format.channels == 2;
 		path.background_music = sink.background_music.is_enabled();
 		path.soft_clipping = self.config.soft_clipping;
 		Some(path)
@@ -891,6 +911,7 @@ impl Engine {
 			r.reset();
 		}
 		sink.equalizer.reset();
+		sink.extra_stereo.reset();
 		sink.background_music.reset();
 		let req = self.shared.flush_requested.fetch_add(1, Ordering::AcqRel) + 1;
 		let started = Instant::now();
@@ -1110,13 +1131,14 @@ impl Engine {
 		}
 	}
 
-	/// Run the output effects (the equalizer, then background music) on the samples added to
+	/// Run the output effects (the equalizer, extra stereo, then background music) on the samples added to
 	/// `pending` from index `start` on. Called wherever audio enters `pending`, so every sample
 	/// goes through them exactly once, at the output's sample rate. Background music may hold
 	/// some of the new samples back, so `pending` can end up shorter.
 	fn apply_output_effects(&mut self, start: usize) {
 		if let Some(sink) = self.sink.as_mut() {
 			sink.equalizer.process(&mut self.pending[start..]);
+			sink.extra_stereo.process(&mut self.pending[start..]);
 			let ready = sink.background_music.process(&mut self.pending[start..]);
 			self.pending.truncate(start + ready);
 		}
@@ -1264,6 +1286,11 @@ impl Engine {
 			format.sample_rate,
 			format.channels as usize,
 		);
+		let extra_stereo = ExtraStereo::new(
+			self.config.extra_stereo,
+			format.sample_rate,
+			format.channels as usize,
+		);
 		let background_music = BackgroundMusic::new(
 			self.config.background_music,
 			format.sample_rate,
@@ -1275,6 +1302,7 @@ impl Engine {
 			source: spec,
 			resampler,
 			equalizer,
+			extra_stereo,
 			background_music,
 		})
 	}

@@ -390,6 +390,7 @@ mod tests {
 			volume_scaled: false,
 			replay_gain: false,
 			equalizer: false,
+			extra_stereo: false,
 			background_music: false,
 			soft_clipping: false,
 			crossfade: false,

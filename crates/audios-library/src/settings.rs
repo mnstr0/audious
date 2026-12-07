@@ -7,6 +7,9 @@ use serde::{Deserialize, Serialize};
 use crate::error::{Error, Result, io_err};
 use crate::paths::write_atomic;
 
+/// The extra stereo intensity a new settings file starts with (the same default as Audacious).
+const DEFAULT_EXTRA_STEREO_INTENSITY: f32 = 2.5;
+
 /// Every field has a default, and unknown fields are ignored, so settings files survive
 /// upgrades in both directions.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -50,6 +53,11 @@ pub struct Settings {
 	/// array so a file with the wrong number of values still loads: missing bands are 0 dB and
 	/// extra ones are ignored.
 	pub equalizer_gains_db: Vec<f32>,
+	/// Whether the extra stereo effect (a wider stereo image) is on.
+	pub extra_stereo: bool,
+	/// How far extra stereo pushes the channels apart: 1 is unchanged, 0 is mono, 5 is the
+	/// widest.
+	pub extra_stereo_intensity: f32,
 	/// Keep the volume even within and between tracks (the background music effect).
 	pub background_music: bool,
 	/// Round off samples near full scale instead of cutting them off flat (soft clipping).
@@ -187,6 +195,8 @@ impl Default for Settings {
 			equalizer: false,
 			equalizer_preamp_db: 0.0,
 			equalizer_gains_db: Vec::new(),
+			extra_stereo: false,
+			extra_stereo_intensity: DEFAULT_EXTRA_STEREO_INTENSITY,
 			background_music: false,
 			soft_clipping: false,
 			left_dock: Dock {
@@ -307,6 +317,8 @@ mod tests {
 			equalizer: true,
 			equalizer_preamp_db: -3.0,
 			equalizer_gains_db: vec![6.0, 5.0, 4.0, 2.0, 0.0, 0.0, 0.0, 0.0, 0.0, -1.5],
+			extra_stereo: true,
+			extra_stereo_intensity: 3.5,
 			background_music: true,
 			soft_clipping: true,
 			visualizer_preset: VisualizerPreset::AlbumArt,
@@ -358,6 +370,11 @@ mod tests {
 			"background music is off until turned on"
 		);
 		assert!(!s.soft_clipping, "soft clipping is off until turned on");
+		assert!(!s.extra_stereo, "extra stereo is off until turned on");
+		assert_eq!(
+			s.extra_stereo_intensity, 2.5,
+			"Audacious's default intensity"
+		);
 		assert_eq!(
 			s.now_playing_strip_height, None,
 			"never resized: default height"

@@ -33,6 +33,9 @@ pub struct SignalPath {
 	/// The equalizer is changing the sound, so every sample is filtered. `new` sets it to
 	/// `false`; the engine fills it in, since only it knows the equalizer settings.
 	pub equalizer: bool,
+	/// Extra stereo is changing the sound, so every sample is mixed with its other channel. `new`
+	/// sets it to `false`; the engine fills it in.
+	pub extra_stereo: bool,
 	/// Background music is evening out the volume, so every sample is multiplied. `new` sets it
 	/// to `false`; the engine fills it in.
 	pub background_music: bool,
@@ -77,6 +80,7 @@ impl SignalPath {
 			volume_scaled: volume != 1.0,
 			replay_gain: false,
 			equalizer: false,
+			extra_stereo: false,
 			background_music: false,
 			soft_clipping: false,
 			crossfade: false,
@@ -95,6 +99,7 @@ impl SignalPath {
 			&& !self.volume_scaled
 			&& !self.replay_gain
 			&& !self.equalizer
+			&& !self.extra_stereo
 			&& !self.background_music
 			&& !self.soft_clipping
 			&& !self.crossfade
@@ -146,6 +151,8 @@ impl fmt::Display for SignalPath {
 			}
 		} else if self.equalizer {
 			f.write_str("equalizer")
+		} else if self.extra_stereo {
+			f.write_str("extra stereo")
 		} else if self.background_music {
 			// Like ReplayGain, background music is often left on for good. So the label reads
 			// in the order things happen to the samples: ReplayGain if it is on, what the path
@@ -332,6 +339,17 @@ mod tests {
 		assert!(!path.is_bit_perfect());
 		// Changing the sound matters more than a volume change, so it is named first.
 		assert_eq!(path.to_string(), "equalizer");
+	}
+
+	#[test]
+	fn extra_stereo_is_not_bit_perfect() {
+		let out = output(44_100, 2, SampleFormat::I32);
+		let mut path = SignalPath::new(&source(44_100, 2, Some(16)), true, &out, 1.0, true);
+		assert!(!path.extra_stereo, "off unless the engine says otherwise");
+		path.extra_stereo = true;
+		assert!(!path.is_unaltered());
+		assert!(!path.is_bit_perfect());
+		assert_eq!(path.to_string(), "extra stereo");
 	}
 
 	#[test]
