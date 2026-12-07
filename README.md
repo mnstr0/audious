@@ -1,174 +1,134 @@
 # Audios
 
-A local hi-res music player for Linux, written in Rust. It features bit-perfect output, exclusive mode for direct DAC access, a library scanner, playlist management, and a Wayland-native desktop GUI.
+A local hi-res music player for Linux, written in Rust. It offers bit-perfect output, an exclusive mode for direct DAC access, a library scanner, playlist management and a Wayland-native desktop GUI.
 
 <p align="center">
 	<img src="assets/screenshots/audios-gui.png" alt="The audios desktop player: a waveform visualiser across the top, the library tree on the left, playlist tabs in the centre and the now-playing panel with album art and bit-perfect output details on the right" width="100%">
 </p>
 
-> This project was fully coded with [Claude Code](https://claude.ai/code). Its architecture is based on [Zed](https://zed.dev) (the editor — using GPUI for the GUI, borrowing its multi-pane layout and command-palette patterns) and [Audacious](https://audacious-media-player.github.io) (the audio engine and playlist UI conventions).
+## Project status
 
-## About
+- **Fully vibecoded.** Every line of this app was written by an AI coding agent ([Claude Code](https://claude.ai/code)), steered by a human who describes what they want, tests the result and asks for changes. No code was hand-written. Read and use it with that in mind.
+- **Active development.** Audios is a work in progress. Features are added and changed often, things may be rough or broken, and settings or file formats may change between versions. Bug reports and feedback are welcome.
 
-The project is a Cargo workspace with four crates:
+## Acknowledgements
 
-| Crate | Purpose |
-|---|---|
-| `audios-core` | Decoding and playback engine (cpal, symphonia, rubato) |
-| `audios-library` | Music library scanning, metadata, search, playlists, settings |
-| `audios-cli` | Terminal player (`audios`) |
-| `audios-gui` | Desktop player (`audios-gui`) |
+Audios would not be possible without these free and open source projects:
+
+- **[Audacious](https://github.com/audacious-media-player/audacious)**, the lightweight audio player whose playlist-first design, audio engine conventions and playlist UI shaped this app.
+- **[Zed](https://github.com/zed-industries/zed)**, the code editor. Audios is built on its GPU-accelerated UI framework, GPUI, and borrows its multi-pane layout, command palette and colour themes.
+
+Thank you to everyone who builds and maintains them. Audios also stands on many other open source crates, listed under [Tech stack](#tech-stack).
 
 ## Features
 
 **Playback**
 
-- Bit-perfect output when the device and source match (no resampling, no precision loss)
-- Exclusive mode — bypass PipeWire entirely and play directly to an ALSA hardware device (`hw:`), so the DAC switches its clock to each file's sample rate. Automatic restoration when playback ends.
-- Automatic resampling (rubato) when the device can't natively support the source format
-- FLAC, MP3, Ogg Vorbis, Opus, and other formats supported by symphonia
+- Bit-perfect output when the device and the source match (no resampling, no loss of precision)
+- Exclusive mode: bypasses PipeWire and plays straight to an ALSA hardware device (`hw:`), so the DAC switches its clock to each file's sample rate. The previous state is restored when playback ends.
+- Automatic resampling (`rubato`) when the device can't natively play the source format
+- FLAC, MP3, Ogg Vorbis, Opus, M4A and other formats supported by `symphonia`
 
 **Library**
 
-- Recursive folder scanning with incremental updates (unchanged files reuse cached tags)
-- Parallel tag and cover-art reading (lofty)
-- Indexed search by artist, album, and title (nucleo-matcher)
-- Persistent settings at `~/.config/audios/settings.json`
+- Recursive folder scanning with incremental updates (unchanged files reuse their cached tags)
+- Parallel tag and cover-art reading (`lofty`)
+- Fast search by artist, album and title (`nucleo-matcher`)
 
 **Playlists**
 
-- Multiple playlist tabs per session
-- M3U8 (extended M3U) format — other players can read your playlists
-- Session saved at `~/.local/share/audios/playlists/`
+- Multiple playlist tabs, restored between sessions
+- Saved as M3U8 (extended M3U), so other players can read them
 
-**GUI**
+**Desktop GUI**
 
-- GPUI-based window (Wayland-native, client-side decorations)
-- Library tree (artist → album → tracks) and a now-playing panel
-- Playlist tabs with drag-to-reorder, find/scroll, and search
-- Theming (inherits from your Zed color theme, or pick an installed one)
-- MPRIS integration for KDE Plasma media controls and system media keys
-- Keyboard shortcuts (see `audios-gui/src/actions.rs` for the full list)
-- Resume position across sessions
+- GPUI window, Wayland-native, with client-side decorations
+- Library tree (artist, album, tracks) and a now-playing panel with album art
+- Playlist tabs with drag-to-reorder, find and search
+- Theming: inherits your Zed colour theme, or pick another installed one
+- MPRIS integration for KDE Plasma media controls and keyboard media keys
+- Resumes where you left off
 
-**CLI**
+**Terminal player**
 
-- `audios devices` — list output devices and their supported formats
-- `audios info file.flac` — show stream details and metadata
-- `audios play file1.flac file2.mp3` — play files from the terminal
-  - In-playback commands: `p` / `space` (pause), `n` (next), `b` (back), `s <sec>` (seek), `v <0–1>` (volume), `q` (quit)
-  - `--exclusive` flag to select a sound card for exclusive playback
-
-## Tech stack
-
-| Job | Crate |
-|---|---|
-| Audio output | `cpal` |
-| Decoding | `symphonia` |
-| Resampling | `rubato` |
-| Tags and cover art | `lofty` |
-| GUI framework | `gpui` (Zed's official GPUI), with our own widgets |
-| MPRIS / Plasma controls | `mpris-server` |
-| CLI argument parsing | `clap` |
-| File walking | `walkdir` |
-| Playlist persistence | `serde` + `serde_json` |
-| Logging | `env_logger` |
+- `audios devices` lists output devices and the formats they support
+- `audios info file.flac` shows stream details and metadata
+- `audios play file1.flac file2.mp3` plays files from the terminal
+  - While playing: `p` / `space` (pause), `n` (next), `b` (back), `s <sec>` (seek), `v <0-1>` (volume), `q` (quit)
 
 ## Getting started
 
 ### Prerequisites
 
-System packages (Arch Linux):
+On Arch Linux:
 
 ```bash
 sudo pacman -S rustup pkgconf alsa-lib
+rustup default stable
 ```
 
-Then ensure your Rust toolchain is set up:
+The GUI draws on the GPU through Vulkan, so you also need a Vulkan driver for your graphics card: `vulkan-radeon`, `vulkan-intel` or `nvidia-utils`. For sound through PipeWire, install `pipewire-alsa`. The file dialog needs `xdg-desktop-portal-kde`.
+
+### Build
 
 ```bash
-curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
-source "$HOME/.cargo/env"
-```
-
-### Building
-
-```bash
+git clone <this repository>
 cd audios
 cargo build --release
 ```
 
-Two binaries are produced:
+This produces two programs:
 
-| Binary | Runs |
+| Program | What it is |
 |---|---|
-| `target/release/audios` | CLI terminal player |
-| `target/release/audios-gui` | Desktop GUI |
+| `target/release/audios-gui` | The desktop player |
+| `target/release/audios` | The terminal player |
 
-### Running
-
-```bash
-# Desktop GUI
-cargo run -p audios-gui --release
-
-# Play files from the terminal
-cargo run --release -- play ~/Music/album.flac
-
-# List available output devices
-cargo run --release -- devices
-```
-
-### Exclusive mode (CLI)
+### Run
 
 ```bash
-# Pick a card interactively
-cargo run --release -- play -x ~/Music/album.flac
-
-# Or specify the card directly (index, short id, or name substring)
-cargo run --release -- play -x USB ~/Music/album.flac
+cargo run --release --bin audios-gui                 # desktop player
+cargo run --release --bin audios -- play song.flac   # terminal player
+cargo run --release --bin audios -- devices          # list output devices
 ```
 
-This suspends PipeWire's sink for that card (or switches the card's profile off) so the DAC receives raw samples directly. The previous state is restored automatically when the player exits.
+### Exclusive mode (terminal)
 
-### Desktop integration (KDE Plasma)
+```bash
+cargo run --release --bin audios -- play -x ~/Music/album.flac        # pick a card interactively
+cargo run --release --bin audios -- play -x USB ~/Music/album.flac    # or name it (index, short id or name part)
+```
+
+This suspends PipeWire's sink for that card (or switches the card's profile off) so the DAC receives raw samples. The previous state is restored when the player exits. In the GUI, the status bar button switches between shared and exclusive output.
+
+### KDE Plasma integration
 
 ```bash
 ./scripts/install-desktop.sh            # install binary, launcher entry and icon
 ./scripts/install-desktop.sh --remove   # uninstall
 ```
 
-This puts `audios-gui` in `~/.local/bin` and adds an "audios" launcher entry with its icon, so it shows up in the app menu, gets its own taskbar icon, and appears under "Open With" for audio files.
+This puts `audios-gui` in `~/.local/bin` and adds an app-menu launcher with its icon. While running, the player registers with MPRIS, so the Plasma media widget, the lock screen and your media keys control it. You can also drag files or folders onto the playlist, or press `Ctrl + O`.
 
-While the GUI runs it registers with MPRIS, so the Plasma media widget, lock screen and your keyboard's media keys control it. You can also drag files or folders from Dolphin onto the playlist, or press `Ctrl + O`. The status bar button switches between shared output and exclusive (bit-perfect) output; the first time it asks which sound card to use.
+### GPU rendering
 
-### Rendering (GPU)
-
-The GUI is drawn entirely on the GPU: on Linux GPUI renders every frame through Vulkan (via Blade); there is no OpenGL fallback. You need a working Vulkan driver for your GPU (`vulkan-radeon`, `vulkan-intel`, or `nvidia-utils` on Arch). With only a software Vulkan driver (`vulkan-swrast`, llvmpipe) the app still runs but shows a warning, and the UI may be slow.
+There is no OpenGL fallback. With only a software Vulkan driver (`vulkan-swrast`) the app still runs, but shows a warning and may be slow.
 
 ```bash
-RUST_LOG=info cargo run -p audios-gui --release   # logs "GPU renderer: <device> (<driver>)"
-ZED_DEVICE_ID=0x1234 cargo run -p audios-gui       # force a specific GPU (PCI device id)
+RUST_LOG=info cargo run --release --bin audios-gui   # logs the GPU in use
+ZED_DEVICE_ID=0x1234 cargo run --bin audios-gui      # force a specific GPU (PCI id)
 ```
-
-## Configuration & data
-
-| Location | Contents |
-|---|---|
-| `~/.config/audios/settings.json` | Music folders, theme, output device, window size, volume |
-| `~/.local/share/audios/playlists/` | Playlist files + session state |
-
-Both locations are created automatically on first use. A corrupt settings file is saved as `settings.json.bad` so it can be recovered later.
 
 ## Keyboard shortcuts (GUI)
 
 | Shortcut | Action |
 |---|---|
-| `Space` | Play / Pause |
+| `Space` | Play / pause |
 | `Ctrl + .` | Stop |
-| `Ctrl + →` / `←` | Next / Previous track |
+| `Ctrl + →` / `←` | Next / previous track |
 | `→` / `←` | Seek forward / backward 5 s |
 | `Ctrl + ↑` / `↓` | Volume up / down |
-| `M` | Toggle mute |
+| `M` | Mute |
 | `Ctrl + P` | Find track |
 | `Ctrl + B` | Toggle library panel |
 | `Ctrl + Alt + B` | Toggle now-playing panel |
@@ -177,20 +137,55 @@ Both locations are created automatically on first use. A corrupt settings file i
 | `Ctrl + O` | Open files |
 | `Ctrl + Q` | Quit |
 
-In the library (click a row first):
+In the library (click a row first): `↑` / `↓` move the highlight, `Enter` plays it, `Ctrl + Enter` adds it to the current playlist, and `Esc` leaves the filter.
 
-| Shortcut | Action |
+The full list lives in [`crates/audios-gui/src/actions.rs`](crates/audios-gui/src/actions.rs).
+
+## Configuration and data
+
+| Location | Contents |
 |---|---|
-| `↑` / `↓` | Move the highlight |
-| `Enter` | Play the highlighted artist, album or track |
-| `Ctrl + Enter` | Add it to the current playlist without playing |
-| `Esc` (in the filter) | Leave the filter, keeping its text |
+| `~/.config/audios/settings.json` | Music folders, theme, output device, window size, volume |
+| `~/.local/share/audios/playlists/` | Playlists and session state |
 
-Full list is in [`crates/audios-gui/src/actions.rs`](crates/audios-gui/src/actions.rs).
+Both are created on first use. A corrupt settings file is saved as `settings.json.bad` so it can be recovered.
 
-## License
+## Project layout
 
-This project is licensed under either of:
+A Cargo workspace of four crates:
 
-- [MIT License](LICENSE-MIT)
-- [Apache License, Version 2.0](LICENSE-APACHE)
+| Crate | Purpose |
+|---|---|
+| `audios-core` | Decoding and playback engine |
+| `audios-library` | Library scanning, tags, search, playlists, settings |
+| `audios-gui` | Desktop player, with our own widget kit in `src/ui/` |
+| `audios-cli` | Terminal player |
+
+## Tech stack
+
+| Job | Crate |
+|---|---|
+| Audio output | `cpal`, `alsa` |
+| Decoding | `symphonia` |
+| Resampling | `rubato` |
+| Tags and cover art | `lofty` |
+| GUI framework | `gpui` (from Zed), with our own widgets |
+| MPRIS / Plasma controls | `mpris-server` |
+| Command-line parsing | `clap` |
+| File walking | `walkdir` |
+| Search | `nucleo-matcher` |
+| Settings and playlists | `serde`, `serde_json` |
+
+A few third-party crates are patched locally in [`vendor/`](vendor/README.md).
+
+## Development
+
+```bash
+cargo fmt
+cargo clippy --all-targets -- -D warnings
+cargo test
+```
+
+## Licence
+
+Licensed under either of the MIT licence or the Apache Licence 2.0, at your option.
