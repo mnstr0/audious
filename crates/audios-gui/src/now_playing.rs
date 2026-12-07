@@ -185,6 +185,12 @@ impl NowPlayingPanel {
 	}
 }
 
+/// True if two tracks are probably from the same album, so they share a cover: they sit in the
+/// same folder. A guess, but a cheap one that needs no disk access.
+fn likely_same_album(a: &Path, b: &Path) -> bool {
+	a.parent() == b.parent()
+}
+
 /// How long a replaced cover stays on the graphics card before it is freed.
 ///
 /// GPUI's Vulkan renderer (Blade) destroys an image's texture the moment it is dropped, even if
@@ -326,8 +332,9 @@ impl Render for NowPlayingPanel {
 		let title = labels.title.unwrap_or_default();
 		let (artist, album) = (labels.artist, labels.album);
 
-		// While the new track's cover is still loading, keep showing the previous one rather than
-		// flashing the placeholder (tracks of one album usually have the same cover anyway).
+		// While the new track's cover is still loading, keep showing the previous one if it is
+		// probably the same album (so the cover doesn't flash between tracks). Otherwise show the
+		// placeholder, so the old album's cover never lingers on a different album's track.
 		let still_loading = self.loading.as_ref() == Some(&info.path);
 		let cover_side = match self.shape {
 			PanelShape::Column { cover } | PanelShape::Strip { cover } => cover,
@@ -338,7 +345,7 @@ impl Render for NowPlayingPanel {
 		let art = self
 			.art
 			.as_ref()
-			.filter(|(p, _)| *p == info.path || still_loading)
+			.filter(|(p, _)| *p == info.path || (still_loading && likely_same_album(p, &info.path)))
 			.and_then(|(_, cover)| cover.as_ref())
 			.and_then(|c| cover::for_box(&c.copies, box_pixels).cloned());
 		let cover = div()
@@ -514,5 +521,26 @@ impl Render for NowPlayingPanel {
 				)
 				.into_any_element(),
 		}
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	#[test]
+	fn tracks_in_one_folder_are_the_same_album() {
+		assert!(likely_same_album(
+			Path::new("/music/a/01.flac"),
+			Path::new("/music/a/02.flac")
+		));
+	}
+
+	#[test]
+	fn tracks_in_different_folders_are_different_albums() {
+		assert!(!likely_same_album(
+			Path::new("/music/a/01.flac"),
+			Path::new("/music/b/01.flac")
+		));
 	}
 }
