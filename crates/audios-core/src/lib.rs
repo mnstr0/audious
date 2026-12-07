@@ -12,6 +12,8 @@ pub mod error;
 #[cfg(target_os = "linux")]
 pub mod exclusive;
 pub mod format;
+#[cfg(target_os = "linux")]
+mod hw_volume;
 pub mod netfs;
 pub mod output;
 mod preload;

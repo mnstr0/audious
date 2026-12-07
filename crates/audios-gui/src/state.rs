@@ -473,6 +473,9 @@ impl AppState {
 				None => self.push_error(message),
 			},
 			Event::Unreachable { path, message } => self.warn_unreachable(&path, &message),
+			// The engine took the sound card's own level (exclusive mode): move the slider to
+			// match, without sending it back to the engine.
+			Event::VolumeChanged(volume) => self.settings.volume = snap_volume(volume),
 		}
 		true
 	}
@@ -1528,6 +1531,15 @@ mod tests {
 		let now = s.now.as_ref().expect("still playing");
 		assert!(now.path.volume_scaled);
 		assert_eq!(now.path.to_string(), "volume scaled");
+	}
+
+	/// In exclusive mode the engine takes the sound card's own level; the slider follows.
+	#[test]
+	fn volume_changed_moves_the_slider() {
+		let mut s = AppState::new(Settings::default(), Session::default(), "x".into());
+		s.settings.volume = 1.0;
+		assert!(s.apply_event(Event::VolumeChanged(0.4237)), "redraws");
+		assert_eq!(s.settings.volume, 0.42, "snapped to whole percent like the slider");
 	}
 
 	fn cpal_format() -> audios_core::output::SampleFormat {

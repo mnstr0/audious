@@ -147,6 +147,10 @@ pub enum Event {
 		path: PathBuf,
 		message: String,
 	},
+	/// The engine set the volume itself (linear, 0.0 to 1.0), so the UI's slider should move
+	/// to match. Sent when exclusive mode starts on a card with its own volume control: the
+	/// slider takes the card's current level, so the card never jumps to the slider's.
+	VolumeChanged(f32),
 }
 
 #[derive(Debug, Clone)]
@@ -208,6 +212,9 @@ pub struct Player {
 pub struct ExclusiveInfo {
 	/// Human-readable card description.
 	pub card: String,
+	/// The card's own volume control that the volume slider moves (e.g. `PCM`), so the samples
+	/// stay untouched. `None` if the card has none and the volume is applied in software.
+	pub hardware_volume: Option<String>,
 }
 
 impl Player {
@@ -228,6 +235,7 @@ impl Player {
 				config.device = Some(card.hw_device_id());
 				let info = ExclusiveInfo {
 					card: card.to_string(),
+					hardware_volume: crate::hw_volume::control_name(card.index),
 				};
 				(Some(info), Some(card))
 			}
@@ -377,6 +385,11 @@ struct Engine {
 	config: PlayerConfig,
 	shared: Arc<Shared>,
 	events: Sender<Event>,
+	/// In exclusive mode, the sound card's own volume control, if it has one. The volume
+	/// slider moves it, so the samples stay untouched (see [`crate::hw_volume`]). Dropping it
+	/// puts the control back to how it was found.
+	#[cfg(target_os = "linux")]
+	hw_volume: Option<crate::hw_volume::HardwareVolume>,
 
 	queue: Vec<PathBuf>,
 	sink: Option<Sink>,
@@ -428,11 +441,23 @@ impl Engine {
 		shared
 			.soft_clip
 			.store(config.soft_clipping, Ordering::Relaxed);
-		Self {
+		#[cfg(target_os = "linux")]
+		let hw_volume = if config.exclusive.is_some() {
+			config
+				.device
+				.as_deref()
+				.and_then(output::raw_card_index)
+				.and_then(crate::hw_volume::HardwareVolume::open)
+		} else {
+			None
+		};
+		let engine = Self {
 			device,
 			shared: Arc::new(shared),
 			config,
 			events,
+			#[cfg(target_os = "linux")]
+			hw_volume,
 			queue: Vec::new(),
 			sink: None,
 			decoding: None,
@@ -454,7 +479,50 @@ impl Engine {
 			preloads: Vec::new(),
 			fade: None,
 			held_tail: None,
+		};
+		engine.adopt_card_volume();
+		engine
+	}
+
+	/// In exclusive mode on a card with its own volume control, take the card's current level
+	/// as the volume (and tell the UI), instead of setting the card to the slider's level: a
+	/// slider left at 100% would otherwise send the card to full volume without warning.
+	fn adopt_card_volume(&self) {
+		#[cfg(target_os = "linux")]
+		if let Some(level) = self.hw_volume.as_ref().and_then(|hw| hw.level()) {
+			// The card covers the whole level by itself: the samples are untouched.
+			self.shared
+				.volume
+				.store(1.0f32.to_bits(), Ordering::Relaxed);
+			self.emit(Event::VolumeChanged(level));
 		}
+	}
+
+	/// Set the volume to `volume` (0.0 to 1.0): on the card's own control in exclusive mode
+	/// (see [`crate::hw_volume`]), otherwise by scaling the samples.
+	fn set_volume(&mut self, volume: f32) {
+		let volume = volume.clamp(0.0, 1.0);
+		let was_full = self.shared.volume() == 1.0;
+		let software = self.card_volume(volume);
+		self.shared
+			.volume
+			.store(software.to_bits(), Ordering::Relaxed);
+		// Crossing 100% in software switches between untouched and scaled samples.
+		if was_full != (software == 1.0)
+			&& let Some(path) = self.audible_path()
+		{
+			self.emit(Event::PathChanged(path));
+		}
+	}
+
+	/// Move the card's own volume control to `volume`, if there is one, and return the gain
+	/// software still has to apply (all of `volume` without a control).
+	fn card_volume(&self, volume: f32) -> f32 {
+		#[cfg(target_os = "linux")]
+		if let Some(hw) = &self.hw_volume {
+			return hw.set(volume);
+		}
+		volume
 	}
 
 	fn run(mut self, commands: Receiver<Command>) {
@@ -622,17 +690,7 @@ impl Engine {
 				}
 			}
 			Command::Seek(pos) => self.seek(pos),
-			Command::SetVolume(v) => {
-				let v = v.clamp(0.0, 1.0);
-				let was_full = self.shared.volume() == 1.0;
-				self.shared.volume.store(v.to_bits(), Ordering::Relaxed);
-				// Crossing 100% switches between untouched and scaled samples.
-				if was_full != (v == 1.0)
-					&& let Some(path) = self.audible_path()
-				{
-					self.emit(Event::PathChanged(path));
-				}
-			}
+			Command::SetVolume(v) => self.set_volume(v),
 			Command::SetMeasuredGains(gains) => self.measured_gains = gains,
 			Command::SetSkipSilence(on) => {
 				self.config.skip_silence = on;

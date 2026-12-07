@@ -442,7 +442,10 @@ impl Render for NowPlayingPanel {
 			.when_some(size, |d, bytes| {
 				d.child(label_value("Size", format::file_size(bytes), true, cx))
 			});
-		let volume_note = (s.settings.volume < 1.0).then(|| {
+		// The engine says whether the volume touches the samples: in exclusive mode the sound
+		// card's own volume control may do it instead.
+		let volume_scaled = s.now.as_ref().is_some_and(|n| n.path.volume_scaled);
+		let volume_note = volume_scaled.then(|| {
 			label_value(
 				"Note",
 				"Volume below 100% scales samples (not bit-perfect)",

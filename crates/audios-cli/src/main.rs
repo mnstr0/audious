@@ -122,6 +122,10 @@ fn play(config: PlayerConfig, files: Vec<PathBuf>) -> Result<()> {
 	let player = Player::new(config)?;
 	if let Some(x) = player.exclusive() {
 		eprintln!("exclusive: {}", x.card);
+		match &x.hardware_volume {
+			Some(name) => eprintln!("volume: the sound card's {name} control (samples untouched)"),
+			None => eprintln!("volume: software (below 100% is not bit-perfect)"),
+		}
 	}
 	player.send(Command::Enqueue(files))?;
 
@@ -178,6 +182,7 @@ fn play(config: PlayerConfig, files: Vec<PathBuf>) -> Result<()> {
 						None => eprintln!("\nerror: {message}"),
 					},
 					Event::Unreachable { message, .. } => eprintln!("\nwarning: {message}"),
+					Event::VolumeChanged(v) => eprintln!("\n  volume: {:.0}% (sound card's own level)", v * 100.0),
 					Event::Stopped => {}
 					Event::QueueFinished => {
 						eprintln!();

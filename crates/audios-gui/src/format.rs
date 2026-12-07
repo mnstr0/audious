@@ -227,12 +227,16 @@ pub fn audio_details(
 		},
 	));
 	let percent = (volume * 100.0).round() as u32;
+	let card_control = exclusive.and_then(|x| x.hardware_volume.as_deref());
 	rows.push((
 		"Volume",
-		if volume >= 1.0 {
-			format!("{percent}%")
-		} else {
-			format!("{percent}% (scales samples, not bit-perfect)")
+		match card_control {
+			_ if volume >= 1.0 => format!("{percent}%"),
+			Some(_) if now.path.volume_scaled => format!(
+				"{percent}% (sound card at its lowest, software does the rest: not bit-perfect)"
+			),
+			Some(name) => format!("{percent}% (sound card's {name} control, samples untouched)"),
+			None => format!("{percent}% (scales samples, not bit-perfect)"),
 		},
 	));
 	rows.push(("File", library_path(&info.path, music_roots)));
@@ -444,6 +448,7 @@ mod tests {
 	fn audio_details_exclusive_bit_perfect() {
 		let card = ExclusiveInfo {
 			card: "USB DAC".into(),
+			hardware_volume: None,
 		};
 		let rows = audio_details(
 			&flac_now(clean_path(true), Some(882)),
@@ -517,6 +522,7 @@ mod tests {
 	fn audio_details_exclusive_quiet_is_not_bit_perfect() {
 		let card = ExclusiveInfo {
 			card: "USB DAC".into(),
+			hardware_volume: None,
 		};
 		let path = SignalPath {
 			volume_scaled: true,
@@ -527,6 +533,34 @@ mod tests {
 		assert_eq!(
 			row(&rows, "Volume"),
 			Some("50% (scales samples, not bit-perfect)")
+		);
+	}
+
+	/// Exclusive mode on a card with its own volume control: below 100% the card turns it
+	/// down, so playback stays bit-perfect and the Volume row says why.
+	#[test]
+	fn audio_details_exclusive_card_volume_stays_bit_perfect() {
+		let card = ExclusiveInfo {
+			card: "USB speakers".into(),
+			hardware_volume: Some("PCM".into()),
+		};
+		let rows = audio_details(&flac_now(clean_path(true), None), Some(&card), 0.5, &[]);
+		assert_eq!(row(&rows, "Status"), Some("bit-perfect"));
+		assert_eq!(
+			row(&rows, "Volume"),
+			Some("50% (sound card's PCM control, samples untouched)")
+		);
+
+		// Below the card's range, software does the rest and the engine says so.
+		let path = SignalPath {
+			volume_scaled: true,
+			..clean_path(true)
+		};
+		let rows = audio_details(&flac_now(path, None), Some(&card), 0.01, &[]);
+		assert_eq!(row(&rows, "Status"), Some("volume scaled"));
+		assert_eq!(
+			row(&rows, "Volume"),
+			Some("1% (sound card at its lowest, software does the rest: not bit-perfect)")
 		);
 	}
 
@@ -611,6 +645,7 @@ mod tests {
 	fn audio_details_device_mismatch() {
 		let card = ExclusiveInfo {
 			card: "USB DAC".into(),
+			hardware_volume: None,
 		};
 		let path = SignalPath {
 			device: DeviceCheck::Mismatch,
