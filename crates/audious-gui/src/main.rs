@@ -44,8 +44,6 @@ use crate::workspace::Workspace;
 fn main() {
 	env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
 
-	// Carry over settings and playlists saved under the app's old name, "audios".
-	paths::migrate_legacy_dirs();
 	let settings = Settings::load(&paths::settings_file());
 	let session = PlaylistStore::default_location()
 		.load()
