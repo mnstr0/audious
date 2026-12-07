@@ -8,7 +8,8 @@
 //!   waveforms and redraws them every frame, the older ones fainter and thicker. Like Audacious,
 //!   each waveform is drawn as one vertical run per column, from the previous sample's height to
 //!   this one. Each run is a plain rectangle (a GPUI quad), which the GPU draws far more cheaply
-//!   than an anti-aliased line (a path).
+//!   than an anti-aliased line (a path). Only the idea is borrowed: this code is written from
+//!   scratch and contains none of Audacious's Blur Scope code, which is under the GPL.
 //! - **Album Art**: the playing track's cover, blurred, turning like a record at 33⅓ rpm. GPUI
 //!   can't blur or rotate an image, so the cover is boiled down once per track (in the
 //!   background) to a small grid of colours. Each frame those colours are drawn as soft, blurred

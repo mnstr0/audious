@@ -1,5 +1,6 @@
 //! The About popup (About → About Audios…): what the app is, that it's vibecoded, and the two
-//! projects it's built on (Audacious and Zed).
+//! projects it's built on (Audacious and Zed), plus the licence notices for code taken from
+//! other projects.
 //!
 //! The same content is also shown as the About page of the Settings window (see
 //! `settings_dialog.rs`), through [`body`].
@@ -36,6 +37,15 @@ const ZED_TITLE: &str = "Zed (code editor)";
 const ZED_TEXT: &str = "Audios is built with GPUI, the GPU-powered UI toolkit made for Zed, so \
 	the whole window is drawn on your graphics card. It also takes Zed's look and feel: side \
 	panels that dock, a command palette (Ctrl+Shift+P), quick search, and Zed's colour themes.";
+
+const LICENCES_URL: &str = "https://github.com/mnstr0/audios/blob/main/THIRD-PARTY-NOTICES.md";
+const LICENCES_TITLE: &str = "Licences";
+/// The copyright lines of code taken from other projects. The full licence texts are in
+/// `THIRD-PARTY-NOTICES.md`, which the link below this text opens.
+const LICENCES_TEXT: &str = "Audios is licensed under MIT or Apache-2.0. It includes the \
+	Background Music effect from audacious-plugins (Copyright 2023 Michel Fleur, BSD 2-clause), \
+	colours from Zed's One Dark theme (Copyright (c) 2014 GitHub Inc., MIT), GPUI (Copyright \
+	2022 - 2025 Zed Industries, Inc., Apache-2.0) and Lucide icons (ISC). Full notices:";
 
 /// Opens the About popup, centred over `window`. Esc or a click outside closes it.
 pub fn open(window: &mut Window, cx: &mut App) {
@@ -86,6 +96,13 @@ pub fn body(cx: &App) -> impl IntoElement + use<> {
 					"zed-link", ZED_TITLE, ZED_TEXT, ZED_URL, cx,
 				)),
 		)
+		.child(project_section(
+			"licences-link",
+			LICENCES_TITLE,
+			LICENCES_TEXT,
+			LICENCES_URL,
+			cx,
+		))
 }
 
 /// The tinted box at the top that says the app is vibecoded. It uses the theme's warning
@@ -158,5 +175,12 @@ mod tests {
 			"https://github.com/audacious-media-player/audacious"
 		);
 		assert_eq!(ZED_URL, "https://github.com/zed-industries/zed");
+	}
+
+	#[test]
+	fn licences_name_the_copied_work_and_link_to_the_notices() {
+		assert!(LICENCES_TEXT.contains("Copyright 2023 Michel Fleur"));
+		assert!(LICENCES_TEXT.contains("Copyright (c) 2014 GitHub Inc."));
+		assert!(LICENCES_URL.ends_with("/THIRD-PARTY-NOTICES.md"));
 	}
 }

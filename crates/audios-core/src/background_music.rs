@@ -3,7 +3,7 @@
 //! where nothing should get lost and nothing should jump out.
 //!
 //! This is a port of the "Background Music" effect from audacious-plugins
-//! (`src/background_music/`), Copyright 2023-2024 Michel Fleur, used under its licence:
+//! (`src/background_music/`), Copyright 2023 Michel Fleur, used under its licence:
 //!
 //! > Redistribution and use in source and binary forms, with or without modification, are
 //! > permitted provided that the following conditions are met:

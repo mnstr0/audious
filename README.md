@@ -188,4 +188,9 @@ cargo test
 
 ## Licence
 
-Licensed under either of the MIT licence or the Apache Licence 2.0, at your option.
+Licensed under either of the MIT licence ([`LICENSE-MIT`](LICENSE-MIT)) or the Apache Licence 2.0
+([`LICENSE-APACHE`](LICENSE-APACHE)), at your option.
+
+Parts taken from other projects (the Background Music effect from audacious-plugins, Zed's One
+Dark colours, GPUI and the Lucide icons) stay under their own licences; see
+[`THIRD-PARTY-NOTICES.md`](THIRD-PARTY-NOTICES.md).

@@ -187,6 +187,9 @@ pub fn resolve<'a>(
 const FALLBACK_NAME: &str = "One Dark";
 
 /// Zed's default dark theme, abbreviated, for systems without Zed.
+///
+/// The colours are copied from One Dark in Zed's `assets/themes/one/one.json`, which is under
+/// the MIT licence, Copyright (c) 2014 GitHub Inc. (see `THIRD-PARTY-NOTICES.md`).
 fn fallback_theme() -> ZedTheme {
 	let style = serde_json::json!({
 		"background": "#3b414dff",
