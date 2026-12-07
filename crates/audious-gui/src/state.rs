@@ -938,7 +938,15 @@ impl AppState {
 			}
 		}
 		let order: Vec<usize> = (0..keep.len()).filter(|&i| keep[i]).collect();
+		// Worked out before the edit, while the playing row still means the old row.
+		let removes_playing = self
+			.playing_row(playlist)
+			.is_some_and(|row| keep.get(row) == Some(&false));
 		self.rearrange(playlist, &order);
+		// The track is gone from the list, so it shouldn't keep playing.
+		if removes_playing {
+			self.stop();
+		}
 	}
 
 	/// Insert tracks at `at` (or the end). Returns the row of the first inserted track.
@@ -1926,6 +1934,27 @@ mod tests {
 		assert_eq!(s.session.playlists[0].name, "Now Playing");
 		assert_eq!(s.playing_playlist, Some(0));
 		assert!(s.errors.iter().any(|e| e.contains("audio engine")));
+	}
+
+	#[test]
+	fn removing_the_playing_track_stops_playback() {
+		let mut s = AppState::new(Settings::default(), Session::default(), "x".into());
+		let p = s.new_playlist("A", ["/a", "/b", "/c"].map(PathBuf::from).to_vec());
+		s.start_queue(p, 1, None, false);
+		s.apply_event(Event::TrackStarted {
+			index: 1,
+			info: Box::new(info("/b")),
+			output: output(),
+			path: path(),
+		});
+		// With no engine attached, every command sent shows up as one error. Removing another
+		// track sends one command (the queue update); removing the playing one also sends Stop.
+		let start = s.errors.len();
+		s.remove_rows(p, &[0]);
+		let other = s.errors.len() - start;
+		s.remove_rows(p, &[0]);
+		let playing = s.errors.len() - start - other;
+		assert_eq!(playing, other + 1, "removing the playing track sends Stop");
 	}
 
 	#[test]
