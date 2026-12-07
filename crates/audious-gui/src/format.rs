@@ -257,6 +257,9 @@ pub fn effect_rows(path: &SignalPath, settings: &Settings) -> Vec<(&'static str,
 			format!("intensity {:.1}", settings.extra_stereo_intensity),
 		));
 	}
+	if path.mono {
+		rows.push(("Mono", "left and right averaged".into()));
+	}
 	if path.background_music {
 		rows.push(("Background", "even volume (background music)".into()));
 	}
@@ -481,6 +484,7 @@ mod tests {
 			replay_gain: false,
 			equalizer: false,
 			extra_stereo: false,
+			mono: false,
 			background_music: false,
 			soft_clipping: false,
 			crossfade: false,

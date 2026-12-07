@@ -55,9 +55,11 @@ pub struct Settings {
 	pub equalizer_gains_db: Vec<f32>,
 	/// Whether the extra stereo effect (a wider stereo image) is on.
 	pub extra_stereo: bool,
-	/// How far extra stereo pushes the channels apart: 1 is unchanged, 0 is mono, 5 is the
+	/// How far extra stereo pushes the channels apart: 1 is unchanged and 5 is the
 	/// widest.
 	pub extra_stereo_intensity: f32,
+	/// Play the same sound on both channels (the average of left and right).
+	pub mono: bool,
 	/// Keep the volume even within and between tracks (the background music effect).
 	pub background_music: bool,
 	/// Round off samples near full scale instead of cutting them off flat (soft clipping).
@@ -213,6 +215,7 @@ impl Default for Settings {
 			equalizer_gains_db: Vec::new(),
 			extra_stereo: false,
 			extra_stereo_intensity: DEFAULT_EXTRA_STEREO_INTENSITY,
+			mono: false,
 			background_music: false,
 			soft_clipping: false,
 			left_dock: Dock {
@@ -331,6 +334,7 @@ mod tests {
 			equalizer_gains_db: vec![6.0, 5.0, 4.0, 2.0, 0.0, 0.0, 0.0, 0.0, 0.0, -1.5],
 			extra_stereo: true,
 			extra_stereo_intensity: 3.5,
+			mono: true,
 			background_music: true,
 			soft_clipping: true,
 			visualizer_preset: VisualizerPreset::AlbumArt,
@@ -385,6 +389,7 @@ mod tests {
 		);
 		assert!(!s.soft_clipping, "soft clipping is off until turned on");
 		assert!(!s.extra_stereo, "extra stereo is off until turned on");
+		assert!(!s.mono, "mono is off until turned on");
 		assert_eq!(
 			s.extra_stereo_intensity, 2.5,
 			"Audacious's default intensity"

@@ -16,6 +16,7 @@ pub mod extra_stereo;
 pub mod format;
 #[cfg(target_os = "linux")]
 mod hw_volume;
+mod mono;
 pub mod netfs;
 pub mod output;
 mod preload;

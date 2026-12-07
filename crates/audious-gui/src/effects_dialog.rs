@@ -3,7 +3,7 @@
 //!
 //! Changes apply straight away and are saved with the rest of the settings on exit.
 
-use audious_core::extra_stereo::{DEFAULT_INTENSITY, MAX_INTENSITY};
+use audious_core::extra_stereo::{DEFAULT_INTENSITY, MAX_INTENSITY, MIN_INTENSITY};
 use gpui::{App, AppContext, Entity, IntoElement, ParentElement, Styled, Window, div, px};
 
 use crate::state::AppState;
@@ -35,7 +35,7 @@ const CROSSFADE_SECONDS: NumberFieldOptions = NumberFieldOptions {
 /// Opens the Effects popup over `window`. Esc, the × or a click outside closes it.
 pub fn open(state: Entity<AppState>, window: &mut Window, cx: &mut App) {
 	let intensity = new_intensity_slider(&state, cx);
-	window.open_dialog(cx, move |dialog, _, _| {
+	window.open_dialog(cx, move |dialog, _, cx| {
 		dialog
 			.title("Effects")
 			.w(px(DIALOG_WIDTH))
@@ -44,7 +44,7 @@ pub fn open(state: Entity<AppState>, window: &mut Window, cx: &mut App) {
 				div()
 					.w_full()
 					.h(px(CONTENT_HEIGHT))
-					.child(body(&state, &intensity)),
+					.child(body(&state, &intensity, cx)),
 			)
 	});
 }
@@ -55,7 +55,7 @@ fn new_intensity_slider(state: &Entity<AppState>, cx: &mut App) -> Entity<Slider
 	let saved = intensity_in_range(state.read(cx).settings.extra_stereo_intensity);
 	let slider = cx.new(|_| {
 		SliderState::new()
-			.min(0.0)
+			.min(MIN_INTENSITY)
 			.max(MAX_INTENSITY)
 			.step(INTENSITY_STEP)
 			.wheel_step(INTENSITY_STEP)
@@ -82,14 +82,20 @@ fn intensity_label(value: f32) -> String {
 /// hold anything, including NaN).
 fn intensity_in_range(value: f32) -> f32 {
 	if value.is_finite() {
-		value.clamp(0.0, MAX_INTENSITY)
+		value.clamp(MIN_INTENSITY, MAX_INTENSITY)
 	} else {
 		DEFAULT_INTENSITY
 	}
 }
 
 /// The popup's content: one group holding every effect.
-fn body(state: &Entity<AppState>, intensity: &Entity<SliderState>) -> impl IntoElement + use<> {
+fn body(
+	state: &Entity<AppState>,
+	intensity: &Entity<SliderState>,
+	cx: &App,
+) -> impl IntoElement + use<> {
+	// Mono makes extra stereo pointless, so its rows are switched off while mono is on.
+	let mono = state.read(cx).settings.mono;
 	Settings::new("audious-effects").page(
 		SettingPage::new("Playback effects").hide_heading().group(
 			SettingGroup::new()
@@ -130,16 +136,27 @@ fn body(state: &Entity<AppState>, intensity: &Entity<SliderState>) -> impl IntoE
 					|settings| settings.soft_clipping,
 					|settings, on| settings.soft_clipping = on,
 				))
+				.item(
+					switch_item(
+						state,
+						"Extra stereo",
+						"Widens the stereo image by pushing the left and right channels further apart, \
+					 like Audacious's Extra Stereo. Set how wide with the intensity below. Only \
+					 affects stereo music. Playback isn't bit-perfect while it is on.",
+						|settings| settings.extra_stereo,
+						|settings, on| settings.extra_stereo = on,
+					)
+					.disabled(mono),
+				)
+				.item(extra_stereo_intensity_item(state, intensity).disabled(mono))
 				.item(switch_item(
 					state,
-					"Extra stereo",
-					"Widens the stereo image by pushing the left and right channels further apart, \
-					 like Audacious's Extra Stereo. Only affects stereo music. Playback isn't bit- \
-					 perfect while it is on.",
-					|settings| settings.extra_stereo,
-					|settings, on| settings.extra_stereo = on,
-				))
-				.item(extra_stereo_intensity_item(state, intensity)),
+					"Mono",
+					"Plays the same sound on both channels, mixing left and right together. Only \
+					 affects stereo music. Playback isn't bit-perfect while it is on.",
+					|settings| settings.mono,
+					|settings, on| settings.mono = on,
+				)),
 		),
 	)
 }
@@ -194,8 +211,9 @@ fn extra_stereo_intensity_item(
 	SettingItem::new(
 		"Extra stereo intensity",
 		SettingField::render(move |_, cx| {
-			// Dimmed (and ignoring the mouse) while the effect is off.
-			let on = state.read(cx).settings.extra_stereo;
+			// Dimmed (and ignoring the mouse) while the effect is off or mono is on.
+			let settings = &state.read(cx).settings;
+			let on = settings.extra_stereo && !settings.mono;
 			let value = intensity.read(cx).value();
 			let theme = cx.theme();
 			let readout = if on {
@@ -220,7 +238,7 @@ fn extra_stereo_intensity_item(
 				)
 		}),
 	)
-	.description("1 changes nothing, higher is wider and 0 is mono.")
+	.description("From 1 (no change) to 5 (widest).")
 }
 
 /// A crossfade length from the number field: whole seconds within the field's range.
@@ -248,7 +266,7 @@ mod tests {
 	#[test]
 	fn saved_intensity_is_kept_within_the_slider_range() {
 		assert_eq!(intensity_in_range(3.5), 3.5);
-		assert_eq!(intensity_in_range(-1.0), 0.0);
+		assert_eq!(intensity_in_range(-1.0), MIN_INTENSITY);
 		assert_eq!(intensity_in_range(99.0), MAX_INTENSITY);
 		assert_eq!(intensity_in_range(f32::NAN), DEFAULT_INTENSITY);
 	}

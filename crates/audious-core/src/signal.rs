@@ -37,6 +37,9 @@ pub struct SignalPath {
 	/// Extra stereo is changing the sound, so every sample is mixed with its other channel. `new`
 	/// sets it to `false`; the engine fills it in.
 	pub extra_stereo: bool,
+	/// Mono is on, so each stereo frame is replaced by the average of its two channels. `new` sets
+	/// it to `false`; the engine fills it in.
+	pub mono: bool,
 	/// Background music is evening out the volume, so every sample is multiplied. `new` sets it
 	/// to `false`; the engine fills it in.
 	pub background_music: bool,
@@ -82,6 +85,7 @@ impl SignalPath {
 			replay_gain: false,
 			equalizer: false,
 			extra_stereo: false,
+			mono: false,
 			background_music: false,
 			soft_clipping: false,
 			crossfade: false,
@@ -101,6 +105,7 @@ impl SignalPath {
 			&& !self.replay_gain
 			&& !self.equalizer
 			&& !self.extra_stereo
+			&& !self.mono
 			&& !self.background_music
 			&& !self.soft_clipping
 			&& !self.crossfade
@@ -136,6 +141,7 @@ impl fmt::Display for SignalPath {
 			let base = Self {
 				replay_gain: false,
 				extra_stereo: false,
+				mono: false,
 				background_music: false,
 				..without
 			};
@@ -148,6 +154,9 @@ impl fmt::Display for SignalPath {
 			}
 			if self.extra_stereo {
 				parts.push("extra stereo");
+			}
+			if self.mono {
+				parts.push("mono");
 			}
 			if self.background_music {
 				parts.push("background music");
@@ -173,15 +182,16 @@ impl fmt::Display for SignalPath {
 			}
 		} else if self.equalizer {
 			f.write_str("equalizer")
-		} else if self.extra_stereo || self.background_music {
+		} else if self.extra_stereo || self.mono || self.background_music {
 			// Like ReplayGain, these effects are often left on for good. So the label reads in
 			// the order things happen to the samples: ReplayGain if it is on, extra stereo,
-			// then background music. What else is true of the path (lossy source, volume
+			// mono, then background music. What else is true of the path (lossy source, volume
 			// scaled, ...) goes between ReplayGain and the others, except "otherwise
 			// bit-perfect": that is not a change, so it goes last.
 			let rest = Self {
 				replay_gain: false,
 				extra_stereo: false,
+				mono: false,
 				background_music: false,
 				..*self
 			};
@@ -195,6 +205,9 @@ impl fmt::Display for SignalPath {
 			}
 			if self.extra_stereo {
 				parts.push("extra stereo");
+			}
+			if self.mono {
+				parts.push("mono");
 			}
 			if self.background_music {
 				parts.push("background music");

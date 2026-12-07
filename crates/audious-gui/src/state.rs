@@ -683,6 +683,9 @@ impl AppState {
 		if engine_extra_stereo(before) != engine_extra_stereo(now) {
 			commands.push(Command::SetExtraStereo(engine_extra_stereo(now)));
 		}
+		if before.mono != now.mono {
+			commands.push(Command::SetMono(now.mono));
+		}
 		if engine_equalizer(before) != engine_equalizer(now) {
 			commands.push(Command::SetEqualizer(engine_equalizer(now)));
 		}

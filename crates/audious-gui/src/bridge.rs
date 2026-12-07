@@ -56,6 +56,7 @@ pub fn start_player(state: &Entity<AppState>, cx: &mut App) {
 		crossfade: engine_crossfade(&settings),
 		equalizer: engine_equalizer(&settings),
 		extra_stereo: engine_extra_stereo(&settings),
+		mono: settings.mono,
 		background_music: settings.background_music,
 		soft_clipping: settings.soft_clipping,
 		..Default::default()

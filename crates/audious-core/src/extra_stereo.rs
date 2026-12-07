@@ -1,10 +1,11 @@
-//! Extra stereo: makes the stereo image wider (or narrower) by changing how far apart the left
-//! and right channels are.
+//! Extra stereo: makes the stereo image wider by pushing the left and right channels further
+//! apart.
 //!
 //! This is the same effect as Audacious's "Extra Stereo" plugin. For every frame it takes the
 //! average of the two channels (the "middle" of the sound) and then moves each channel away from
-//! that middle by `intensity` times its distance. An intensity of 1 changes nothing, above 1 the
-//! channels are pushed further apart (wider), and 0 collapses both into the middle (mono).
+//! that middle by `intensity` times its distance. An intensity of 1 changes nothing and anything
+//! above 1 pushes the channels further apart (wider). It never goes below 1; collapsing the
+//! channels into the middle is a separate effect (see [`crate::mono`]).
 //!
 //! The engine runs it on the output stream, after resampling, like the equalizer. It only works
 //! on stereo streams; any other channel count passes through untouched.
@@ -16,6 +17,9 @@
 //! just enough to fit, at once, and lets the volume creep back up over about a tenth of a
 //! second. Turning the volume down adds no distortion, and nothing happens at all while the
 //! music stays within full scale.
+
+/// Lowest intensity the effect allows: 1 changes nothing.
+pub const MIN_INTENSITY: f32 = 1.0;
 
 /// Highest intensity the effect allows (Audacious's limit too).
 pub const MAX_INTENSITY: f32 = 5.0;
@@ -31,8 +35,8 @@ const RELEASE_SECONDS: f32 = 0.1;
 pub struct ExtraStereoSettings {
 	/// Off means the samples pass through untouched, whatever the intensity says.
 	pub enabled: bool,
-	/// How far apart the channels are pushed: `1.0` is unchanged, `0.0` is mono and
-	/// [`MAX_INTENSITY`] is the widest.
+	/// How far apart the channels are pushed: `1.0` is unchanged, and [`MAX_INTENSITY`] is the
+	/// widest. Never below [`MIN_INTENSITY`].
 	pub intensity: f32,
 }
 
@@ -52,11 +56,11 @@ impl ExtraStereoSettings {
 		self.enabled && self.clamped_intensity() != 1.0
 	}
 
-	/// The intensity limited to `0..=MAX_INTENSITY` (and nonsense such as NaN treated as 1,
+	/// The intensity limited to `MIN_INTENSITY..=MAX_INTENSITY` (and nonsense such as NaN treated as 1,
 	/// which changes nothing).
 	fn clamped_intensity(&self) -> f32 {
 		if self.intensity.is_finite() {
-			self.intensity.clamp(0.0, MAX_INTENSITY)
+			self.intensity.clamp(MIN_INTENSITY, MAX_INTENSITY)
 		} else {
 			1.0
 		}
@@ -228,11 +232,15 @@ mod tests {
 	}
 
 	#[test]
-	fn zero_intensity_makes_mono() {
+	fn intensity_below_one_never_narrows_the_image_or_makes_mono() {
 		let mut effect = ExtraStereo::new(on(0.0), RATE, 2);
-		let mut samples = [0.75, 0.25, -0.5, 0.5];
+		assert_eq!(
+			effect.intensity, None,
+			"treated as 1, which changes nothing"
+		);
+		let mut samples = [0.75, 0.25];
 		effect.process(&mut samples);
-		assert_eq!(samples, [0.5, 0.5, 0.0, 0.0]);
+		assert_eq!(samples, [0.75, 0.25]);
 	}
 
 	#[test]
@@ -258,7 +266,7 @@ mod tests {
 		let mut effect = ExtraStereo::new(on(99.0), RATE, 2);
 		assert_eq!(effect.intensity, Some(MAX_INTENSITY));
 		effect.set(on(-3.0));
-		assert_eq!(effect.intensity, Some(0.0));
+		assert_eq!(effect.intensity, None);
 		effect.set(on(f32::NAN));
 		assert_eq!(effect.intensity, None);
 	}

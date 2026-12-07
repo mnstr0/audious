@@ -21,6 +21,7 @@ use crate::equalizer::{Equalizer, EqualizerSettings};
 use crate::error::{Error, Result};
 use crate::extra_stereo::{ExtraStereo, ExtraStereoSettings};
 use crate::format::{StreamSpec, remap_channels};
+use crate::mono;
 use crate::output::{self, DeviceCheck, Output, OutputFormat, Shared};
 use crate::preload::Preload;
 use crate::replay_gain::{ReplayGainSettings, ReplayGainTags};
@@ -87,6 +88,10 @@ pub enum Command {
 	/// second or so already buffered has played. While it is off, at intensity 1, or the music
 	/// isn't stereo, the samples are left untouched, so bit-perfect output is kept.
 	SetExtraStereo(ExtraStereoSettings),
+	/// Turn mono on or off: both channels play the average of left and right. Heard once the
+	/// half second or so already buffered has played. While it is off, or the music isn't
+	/// stereo, the samples are left untouched, so bit-perfect output is kept.
+	SetMono(bool),
 	/// Turn background music on or off: the volume is kept even, within each track and from
 	/// one track to the next. Heard once the half second or so already buffered has played.
 	/// Switching it off hands over the audio it was holding back, so nothing is skipped.
@@ -181,6 +186,8 @@ pub struct PlayerConfig {
 	pub equalizer: EqualizerSettings,
 	/// Extra stereo settings to start with (see [`Command::SetExtraStereo`]).
 	pub extra_stereo: ExtraStereoSettings,
+	/// Whether mono starts on (see [`Command::SetMono`]).
+	pub mono: bool,
 	/// Whether background music starts on (see [`Command::SetBackgroundMusic`]).
 	pub background_music: bool,
 	/// Whether soft clipping starts on (see [`Command::SetSoftClipping`]).
@@ -199,6 +206,7 @@ impl Default for PlayerConfig {
 			crossfade: None,
 			equalizer: EqualizerSettings::default(),
 			extra_stereo: ExtraStereoSettings::default(),
+			mono: false,
 			background_music: false,
 			soft_clipping: false,
 		}
@@ -723,6 +731,7 @@ impl Engine {
 					sink.extra_stereo.set(settings);
 				}
 			}),
+			Command::SetMono(on) => self.changing_path(|e| e.config.mono = on),
 			Command::SetBackgroundMusic(on) => self.changing_path(|e| {
 				e.config.background_music = on;
 				if let Some(sink) = e.sink.as_mut() {
@@ -881,8 +890,11 @@ impl Engine {
 		);
 		path.replay_gain = self.replay_gain_factor(info) != 1.0;
 		path.equalizer = self.config.equalizer.alters_audio();
-		path.extra_stereo =
-			self.config.extra_stereo.alters_audio() && sink.output.format.channels == 2;
+		path.mono = self.config.mono && sink.output.format.channels == 2;
+		// Mono leaves nothing for extra stereo to widen, so it isn't applied (or reported) then.
+		path.extra_stereo = !self.config.mono
+			&& self.config.extra_stereo.alters_audio()
+			&& sink.output.format.channels == 2;
 		path.background_music = sink.background_music.is_enabled();
 		path.soft_clipping = self.config.soft_clipping;
 		Some(path)
@@ -1162,14 +1174,22 @@ impl Engine {
 		}
 	}
 
-	/// Run the output effects (the equalizer, extra stereo, then background music) on the samples added to
+	/// Run the output effects (the equalizer, mono, extra stereo, then background music) on the samples added to
 	/// `pending` from index `start` on. Called wherever audio enters `pending`, so every sample
 	/// goes through them exactly once, at the output's sample rate. Background music may hold
 	/// some of the new samples back, so `pending` can end up shorter.
 	fn apply_output_effects(&mut self, start: usize) {
 		if let Some(sink) = self.sink.as_mut() {
 			sink.equalizer.process(&mut self.pending[start..]);
-			sink.extra_stereo.process(&mut self.pending[start..]);
+			if self.config.mono {
+				mono::downmix(
+					&mut self.pending[start..],
+					sink.output.format.channels as usize,
+				);
+			}
+			if !self.config.mono {
+				sink.extra_stereo.process(&mut self.pending[start..]);
+			}
 			let ready = sink.background_music.process(&mut self.pending[start..]);
 			self.pending.truncate(start + ready);
 		}
