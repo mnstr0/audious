@@ -58,8 +58,6 @@ const FADE: f32 = 0.85;
 /// How long the flat centre line takes to fade away once playback is stopped and the trail has
 /// settled into it.
 const STOP_FADE: Duration = Duration::from_millis(400);
-/// How long the older trail lines take to fade away once playback is paused.
-const PAUSE_FADE: Duration = Duration::from_millis(300);
 /// Gap kept between the loudest peaks and the band's top and bottom edges (pixels).
 const MARGIN: f32 = 2.0;
 
@@ -104,11 +102,6 @@ pub struct VisualizerPanel {
 	stopped_at: Option<Instant>,
 	/// For Blur Scope: how visible the whole picture is, from 1 (fully) to 0 (gone).
 	fade: f32,
-	/// For Blur Scope: when playback was paused; `None` otherwise.
-	paused_at: Option<Instant>,
-	/// For Blur Scope: how visible the older trail lines are, 1 (fully) to 0 (gone). Only the
-	/// newest waveform stays on screen once a pause has finished.
-	older_fade: f32,
 	/// When the last frame was drawn, to space the next one out when limited to 60 FPS.
 	last_frame: Instant,
 	/// The pending timer that draws the next frame while limited to 60 FPS. Replacing it
@@ -137,8 +130,6 @@ impl VisualizerPanel {
 			shown: None,
 			stopped_at: None,
 			fade: 1.0,
-			paused_at: None,
-			older_fade: 1.0,
 			last_frame: Instant::now(),
 			next_frame: None,
 		}
@@ -173,14 +164,10 @@ impl VisualizerPanel {
 		self.stopped_at = None;
 		self.fade = 1.0;
 		if state.transport == Transport::Paused {
-			// Leave the history untouched so the newest waveform stays exactly where it was,
-			// and fade the older lines of the trail away.
-			let since = *self.paused_at.get_or_insert(now);
-			self.older_fade = linear_fade(now.saturating_duration_since(since), PAUSE_FADE);
-			return self.older_fade > 0.0;
+			// Leave the history untouched, so every waveform stays frozen at its position and
+			// opacity, and stop animating.
+			return false;
 		}
-		self.paused_at = None;
-		self.older_fade = 1.0;
 		let mut wave = vec![0.0; SAMPLES];
 		if let Some(scope) = state.scope() {
 			scope.snapshot_smoothed(&mut wave);
@@ -259,7 +246,6 @@ impl VisualizerPanel {
 		// the waveforms, each with its age.
 		let waves = waves_with_ages(&self.history);
 		let fade = self.fade;
-		let older_fade = self.older_fade;
 		canvas(
 			|_, _, _| {},
 			move |bounds, _, window, _| {
@@ -267,7 +253,7 @@ impl VisualizerPanel {
 				// which of these thousands of overlapping quads lies on top of which. They are
 				// still drawn in the order painted (oldest first), so the picture is the same.
 				window.paint_layer(bounds, |window| {
-					paint_trail(bounds, &waves, older_fade, colour.opacity(fade), window)
+					paint_trail(bounds, &waves, colour.opacity(fade), window)
 				})
 			},
 		)
@@ -353,9 +339,10 @@ fn newest_is_too_close(history: &VecDeque<(Instant, Wave)>) -> bool {
 }
 
 /// Add the waveform for the frame drawn at `now` to `history`: `Some(wave)` while playing,
-/// `None` while paused or stopped. Returns whether to keep animating.
+/// `None` once stopped. Returns whether to keep animating. (Pausing doesn't come here: the
+/// history is left untouched.)
 ///
-/// While paused, flat lines are added so the trail fades into a still centre line. Once only
+/// When stopped, flat lines are added so the trail fades into a still centre line. Once only
 /// flat lines are left, nothing more is added and animation stops: the history is frozen, so
 /// later redraws (e.g. from a volume change) draw exactly the same picture.
 fn record_frame(history: &mut VecDeque<(Instant, Wave)>, now: Instant, wave: Option<Wave>) -> bool {
@@ -406,23 +393,18 @@ fn is_settled(history: &VecDeque<(Instant, Wave)>) -> bool {
 }
 
 /// Draw the waveforms (each with its age) oldest first, so the newest ends up on top.
-/// Every waveform but the newest is made `older_fade` times as visible (1 = unchanged), and
-/// any fainter than [`MIN_ALPHA`] is skipped.
+/// Any waveform fainter than [`MIN_ALPHA`] is skipped.
 fn paint_trail(
 	bounds: Bounds<Pixels>,
 	waves: &[(Duration, Wave)],
-	older_fade: f32,
 	colour: Hsla,
 	window: &mut Window,
 ) {
 	let width = f32::from(bounds.size.width);
 	let height = f32::from(bounds.size.height);
 	let scale = window.scale_factor();
-	for (i, (age, wave)) in waves.iter().enumerate() {
-		let (mut alpha, stroke) = trail_style(*age);
-		if i + 1 < waves.len() {
-			alpha *= older_fade;
-		}
+	for (age, wave) in waves {
+		let (alpha, stroke) = trail_style(*age);
 		let colour = colour.opacity(alpha);
 		if colour.a < MIN_ALPHA {
 			continue; // too faint to see, so not worth drawing
@@ -742,13 +724,6 @@ mod tests {
 		assert!((half - 0.5).abs() < 1e-4, "halfway, got {half}");
 		assert_eq!(stop_fade(STOP_FADE), 0.0);
 		assert_eq!(stop_fade(STOP_FADE * 10), 0.0, "stays gone");
-	}
-
-	#[test]
-	fn the_pause_fade_runs_from_full_to_nothing() {
-		assert_eq!(linear_fade(Duration::ZERO, PAUSE_FADE), 1.0);
-		assert_eq!(linear_fade(PAUSE_FADE, PAUSE_FADE), 0.0);
-		assert_eq!(linear_fade(PAUSE_FADE * 5, PAUSE_FADE), 0.0, "stays gone");
 	}
 
 	#[test]
