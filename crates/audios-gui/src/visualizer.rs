@@ -23,7 +23,7 @@ use crate::ui::ActiveTheme;
 use audios_library::settings::VisualizerPreset;
 use gpui::{
 	AnyElement, Bounds, BoxShadow, ContentMask, Context, Corners, Entity, Hsla, IntoElement,
-	ParentElement, Pixels, Render, Styled, Window, black, canvas, div, fill, point, px, size,
+	ParentElement, Pixels, Render, Styled, Task, Window, black, canvas, div, fill, point, px, size,
 };
 
 use crate::cover::{COLOUR_GRID, ColourGrid};
@@ -41,6 +41,12 @@ const TRAIL_TIME: Duration = Duration::from_millis(320);
 /// fading below is described per step. A faster monitor still refreshes the newest waveform on
 /// every frame, but doesn't add more lines to draw.
 const AGE_STEP: Duration = Duration::from_millis(16);
+/// The length of one frame when the visualizer is limited to 60 frames per second.
+const FRAME_60: Duration = Duration::from_nanos(16_666_667);
+/// The timer fires this much early. A frame can only appear on a monitor refresh, so a timer that
+/// fires just after a refresh would push the frame to the one after it and the rate would sag.
+/// Firing early lets the frame land on the refresh closest to 16.7 ms.
+const FRAME_EARLY: Duration = Duration::from_millis(4);
 /// Waveforms fainter than this aren't drawn at all.
 const MIN_ALPHA: f32 = 0.04;
 /// Line width of the newest waveform, and how much wider it gets per step it ages (pixels).
@@ -102,6 +108,11 @@ pub struct VisualizerPanel {
 	/// For Blur Scope: how visible the older trail lines are, 1 (fully) to 0 (gone). Only the
 	/// newest waveform stays on screen once a pause has finished.
 	older_fade: f32,
+	/// When the last frame was drawn, to space the next one out when limited to 60 FPS.
+	last_frame: Instant,
+	/// The pending timer that draws the next frame while limited to 60 FPS. Replacing it
+	/// cancels the old one, so only one is ever waiting.
+	next_frame: Option<Task<()>>,
 }
 
 impl VisualizerPanel {
@@ -127,7 +138,25 @@ impl VisualizerPanel {
 			fade: 1.0,
 			paused_at: None,
 			older_fade: 1.0,
+			last_frame: Instant::now(),
+			next_frame: None,
 		}
+	}
+
+	/// Ask for another frame. Normally that is the monitor's next refresh; with the 60 FPS
+	/// limit on, a timer waits out the rest of the 16.7 ms first (a `Task` is a background job
+	/// that stops if it is dropped).
+	fn request_next_frame(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+		if !self.state.read(cx).settings.visualizer_60fps {
+			self.next_frame = None;
+			window.request_animation_frame();
+			return;
+		}
+		let wait = (FRAME_60 - FRAME_EARLY).saturating_sub(self.last_frame.elapsed());
+		self.next_frame = Some(cx.spawn(async move |this, cx| {
+			cx.background_executor().timer(wait).await;
+			this.update(cx, |_, cx| cx.notify()).ok();
+		}));
 	}
 
 	/// Take a new waveform for the frame drawn at `now`. Returns whether to keep animating.
@@ -222,7 +251,7 @@ impl VisualizerPanel {
 		let now = Instant::now();
 		if self.advance(now, cx) {
 			// Draw again on the next display frame (GPUI paces these to the monitor's refresh).
-			window.request_animation_frame();
+			self.request_next_frame(window, cx);
 		}
 		let colour = cx.theme().primary;
 		// The canvas paints later, after this function returns, so it gets its own copy of
@@ -261,7 +290,7 @@ impl VisualizerPanel {
 		};
 		self.shown = Some(grid.clone());
 		if self.turn(cx) {
-			window.request_animation_frame();
+			self.request_next_frame(window, cx);
 		}
 		let angle = self.angle;
 		// `grid` is an `Arc` (a shared, reference-counted pointer), so giving the canvas its
@@ -277,6 +306,7 @@ impl VisualizerPanel {
 
 impl Render for VisualizerPanel {
 	fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+		self.last_frame = Instant::now();
 		let preset = self.state.read(cx).settings.visualizer_preset;
 		let content = match preset {
 			VisualizerPreset::BlurScope => self.render_blur_scope(window, cx),

@@ -71,6 +71,8 @@ pub struct Settings {
 	pub visualizer_height: Option<f32>,
 	/// Which visualizer the band draws.
 	pub visualizer_preset: VisualizerPreset,
+	/// Limit the visualizer to 60 frames per second instead of the monitor's refresh rate.
+	pub visualizer_60fps: bool,
 	/// Portrait windows only: show the now-playing strip above the seek bar instead of at
 	/// the top.
 	pub now_playing_at_bottom: bool,
@@ -210,6 +212,7 @@ impl Default for Settings {
 			visualizer: false,
 			visualizer_height: None,
 			visualizer_preset: VisualizerPreset::BlurScope,
+			visualizer_60fps: false,
 			now_playing_at_bottom: false,
 			now_playing_strip_height: None,
 			portrait_library_height: None,
@@ -339,6 +342,7 @@ mod tests {
 		assert_eq!(s.left_dock, Settings::default().left_dock);
 		assert!(!s.visualizer, "visualizer is off unless turned on");
 		assert_eq!(s.visualizer_height, None, "never resized: default height");
+		assert!(!s.visualizer_60fps, "no frame limit unless turned on");
 		assert_eq!(
 			s.visualizer_preset,
 			VisualizerPreset::BlurScope,

@@ -293,6 +293,11 @@ fn view_menu(menu: PopupMenu, state: &Entity<AppState>, window: &Window, cx: &Ap
 		Box::new(ChangeVisualizer),
 		!s.visualizer,
 	)
+	.menu_with_check(
+		"Limit Visualizer to 60 FPS",
+		s.visualizer_60fps,
+		Box::new(ToggleVisualizerFpsLimit),
+	)
 	.separator()
 	.menu_with_check(
 		"Full Screen",

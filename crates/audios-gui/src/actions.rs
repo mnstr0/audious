@@ -31,6 +31,8 @@ actions!(
 		ToggleNowPlayingPosition,
 		/// Show or hide the visualizer band under the toolbar.
 		ToggleVisualizer,
+		/// Limit the visualizer to 60 frames per second, or let it follow the monitor.
+		ToggleVisualizerFpsLimit,
 		/// Pick which visualizer the band draws from a list (only while it is shown).
 		ChangeVisualizer,
 		/// Make the window fill the whole screen, or put it back.
@@ -176,6 +178,10 @@ pub fn palette_commands() -> Vec<(&'static str, Box<dyn gpui::Action>)> {
 			Box::new(ToggleNowPlayingPosition),
 		),
 		("Toggle Visualizer", Box::new(ToggleVisualizer)),
+		(
+			"Toggle Visualizer 60 FPS Limit",
+			Box::new(ToggleVisualizerFpsLimit),
+		),
 		("Change Visualizer…", Box::new(ChangeVisualizer)),
 		("Toggle Full Screen", Box::new(ToggleFullScreen)),
 		("Toggle Mute", Box::new(ToggleMute)),
