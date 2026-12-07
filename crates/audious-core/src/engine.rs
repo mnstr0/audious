@@ -548,8 +548,18 @@ impl Engine {
 					// down) is carried out as one jump instead of a backlog.
 					let mut batch = vec![cmd];
 					batch.extend(commands.try_iter());
-					for cmd in coalesce_seeks(batch) {
-						self.handle(cmd);
+					let batch = coalesce_seeks(batch);
+					let mut rest = batch.as_slice();
+					while let Some(cmd) = rest.first() {
+						// A run of identical Next or Previous presses (the mouse thumb
+						// buttons, a held key) is one jump, not one track opening each.
+						let run = skip_run_length(rest);
+						match cmd {
+							Command::Next => self.skip_forward(run),
+							Command::Previous => self.skip_back(run),
+							other => self.handle(other.clone()),
+						}
+						rest = &rest[run..];
 					}
 				}
 				Err(RecvTimeoutError::Timeout) => {}
@@ -680,29 +690,8 @@ impl Engine {
 				self.stop();
 				self.emit(Event::Stopped);
 			}
-			Command::Next => {
-				// With "repeat one" the lined-up track is the same one; Next still moves on.
-				let next = match self.repeat {
-					RepeatMode::One => self.current_index().and_then(|i| self.step_forward(i)),
-					_ => self.next_index(),
-				};
-				if let Some(next) = next {
-					self.play_from(next, None);
-				}
-			}
-			Command::Previous => {
-				if self.current_id().is_none() {
-					return;
-				}
-				if self.position().is_some_and(|p| p > Duration::from_secs(3)) {
-					self.restart_current_at(Duration::ZERO);
-				} else if let Some(idx) = self.current_index() {
-					self.play_from(idx.saturating_sub(1), None);
-				} else if let Some(next) = self.next_index() {
-					// The playing track was removed: go to the one before where it was.
-					self.play_from(next.saturating_sub(1), None);
-				}
-			}
+			Command::Next => self.skip_forward(1),
+			Command::Previous => self.skip_back(1),
 			Command::Seek(pos) => self.seek(pos),
 			Command::SetVolume(v) => self.set_volume(v),
 			Command::SetMeasuredGains(gains) => self.measured_gains = gains,
@@ -778,15 +767,46 @@ impl Engine {
 		}
 	}
 
+	/// Move on `count` tracks (`count` presses of Next that arrived together), opening only the
+	/// track where that ends up. At the end of the queue it stops on the last track reachable.
+	fn skip_forward(&mut self, count: usize) {
+		// With "repeat one" the lined-up track is the same one; Next still moves on.
+		let first = match self.repeat {
+			RepeatMode::One => self.current_index().and_then(|i| self.step_forward(i)),
+			_ => self.next_index(),
+		};
+		let Some(first) = first else {
+			return;
+		};
+		let wrap = self.repeat == RepeatMode::All;
+		let target = advance_index(first, count.saturating_sub(1), self.queue.len(), wrap);
+		self.play_from(target.unwrap_or(first), None);
+	}
+
+	/// Go back `count` tracks (`count` presses of Previous that arrived together). Like a single
+	/// press, the first one only restarts the track if it has played for more than 3 seconds.
+	fn skip_back(&mut self, mut count: usize) {
+		if self.current_id().is_none() {
+			return;
+		}
+		if self.position().is_some_and(|p| p > Duration::from_secs(3)) {
+			if count == 1 {
+				self.restart_current_at(Duration::ZERO);
+				return;
+			}
+			count -= 1;
+		}
+		if let Some(idx) = self.current_index() {
+			self.play_from(idx.saturating_sub(count), None);
+		} else if let Some(next) = self.next_index() {
+			// The playing track was removed: go to the one before where it was.
+			self.play_from(next.saturating_sub(count), None);
+		}
+	}
+
 	/// The next queue entry after `index` when moving forward, wrapping with "repeat all".
 	fn step_forward(&self, index: usize) -> Option<usize> {
-		if index + 1 < self.queue.len() {
-			Some(index + 1)
-		} else if self.repeat == RepeatMode::All && !self.queue.is_empty() {
-			Some(0)
-		} else {
-			None
-		}
+		advance_index(index, 1, self.queue.len(), self.repeat == RepeatMode::All)
 	}
 
 	/// The entry that plays after `index` finishes, under the current repeat mode.
@@ -1840,6 +1860,38 @@ fn preload_for<'a>(preloads: &'a mut Vec<Preload>, path: &Path) -> &'a Preload {
 	&preloads[index]
 }
 
+/// Where moving `steps` entries forward from `index` lands in a queue of `len` entries. With
+/// `wrap` (repeat all) it wraps round to the start; without, it stops on the last entry.
+/// `None` if it cannot move at all (already at the end, no wrapping, or an empty queue).
+fn advance_index(index: usize, steps: usize, len: usize, wrap: bool) -> Option<usize> {
+	if len == 0 {
+		return None;
+	}
+	if wrap {
+		return Some((index + steps) % len);
+	}
+	let last = len - 1;
+	if index >= last {
+		return None;
+	}
+	Some((index + steps).min(last))
+}
+
+/// How many commands at the start of `commands` are the same Next or Previous press, or 1 for
+/// any other command. Those presses can be carried out as one jump.
+fn skip_run_length(commands: &[Command]) -> usize {
+	let same = |c: &Command| {
+		matches!(
+			(&commands[0], c),
+			(Command::Next, Command::Next) | (Command::Previous, Command::Previous)
+		)
+	};
+	if !same(&commands[0]) {
+		return 1;
+	}
+	commands.iter().take_while(|c| same(c)).count()
+}
+
 /// Drops every seek that is immediately followed by another seek: only the last of a run of
 /// seeks matters, and each one costs a buffer flush and a decoder jump. Everything else, and
 /// the order of what is kept, is unchanged.
@@ -1906,5 +1958,34 @@ mod tests {
 	fn nothing_to_coalesce_leaves_the_batch_alone() {
 		let kept = coalesce_seeks(vec![Command::Play, seek(3)]);
 		assert_eq!(names(&kept), ["play", "seek 3"]);
+	}
+
+	#[test]
+	fn advancing_stops_at_the_end_without_repeat() {
+		assert_eq!(advance_index(1, 1, 5, false), Some(2));
+		assert_eq!(advance_index(1, 10, 5, false), Some(4));
+		assert_eq!(advance_index(4, 1, 5, false), None);
+		assert_eq!(advance_index(0, 1, 0, false), None);
+	}
+
+	#[test]
+	fn advancing_wraps_with_repeat_all() {
+		assert_eq!(advance_index(4, 1, 5, true), Some(0));
+		assert_eq!(advance_index(3, 4, 5, true), Some(2));
+		assert_eq!(advance_index(0, 1, 0, true), None);
+	}
+
+	#[test]
+	fn a_run_of_skips_is_counted_and_stops_at_a_different_command() {
+		let batch = [
+			Command::Next,
+			Command::Next,
+			Command::Next,
+			Command::Previous,
+			Command::Play,
+		];
+		assert_eq!(skip_run_length(&batch), 3);
+		assert_eq!(skip_run_length(&batch[3..]), 1);
+		assert_eq!(skip_run_length(&batch[4..]), 1);
 	}
 }
