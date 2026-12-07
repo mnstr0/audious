@@ -224,7 +224,12 @@ async fn build_player(tx: UnboundedSender<Remote>) -> mpris_server::zbus::Result
 	}
 	{
 		let send = send.clone();
-		player.connect_set_shuffle(move |_, on| send(Remote::SetShuffle(on)));
+		player.connect_set_shuffle(move |player, on| {
+			// Same as for the loop status below: record the new value before the D-Bus library
+			// announces the stored one, or the controller keeps showing the old value.
+			let _ = player.set_shuffle(on).now_or_never();
+			send(Remote::SetShuffle(on));
+		});
 	}
 	{
 		let send = send.clone();
@@ -310,10 +315,18 @@ async fn publish(
 	if last.is_none_or(|l| l.repeat != now.repeat) {
 		player.set_loop_status(loop_status(now.repeat)).await?;
 	}
-	if last.is_some_and(|l| l.seek_generation != now.seek_generation) {
+	if last.is_some_and(|l| l.seek_generation != now.seek_generation || jumped_back(l, now)) {
 		player.seeked(to_time(now.position)).await?;
 	}
 	Ok(())
+}
+
+/// True when the same track's position went backwards by more than a second. Normal playback
+/// never does that, so it means the engine restarted the track itself (Previous, repeat one)
+/// without a seek from us. The controller must be told with `Seeked`, or its progress bar keeps
+/// counting from the old position.
+fn jumped_back(last: &Snapshot, now: &Snapshot) -> bool {
+	last.track == now.track && now.position + Duration::from_secs(1) < last.position
 }
 
 /// True when the track details (not just position or status) differ from what was published.
@@ -356,6 +369,33 @@ fn metadata(s: &Snapshot, art: Option<PathBuf>) -> Metadata {
 #[cfg(test)]
 mod tests {
 	use super::*;
+
+	fn at(track: &str, secs: u64) -> Snapshot {
+		Snapshot {
+			track: Some(PathBuf::from(track)),
+			title: None,
+			artist: None,
+			album: None,
+			album_artist: None,
+			track_no: None,
+			length: None,
+			status: Transport::Playing,
+			position: Duration::from_secs(secs),
+			volume: 1.0,
+			shuffle: false,
+			repeat: Repeat::Off,
+			seek_generation: 0,
+		}
+	}
+
+	/// A restart of the same track counts as a jump; normal progress and track changes do not.
+	#[test]
+	fn restart_of_same_track_is_a_jump_back() {
+		assert!(jumped_back(&at("a", 90), &at("a", 0)));
+		assert!(!jumped_back(&at("a", 90), &at("a", 91)));
+		assert!(!jumped_back(&at("a", 90), &at("a", 90)));
+		assert!(!jumped_back(&at("a", 90), &at("b", 0)));
+	}
 
 	/// Every repeat mode survives a trip to MPRIS and back, and Off means no looping.
 	#[test]
