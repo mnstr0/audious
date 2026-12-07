@@ -12,7 +12,7 @@ use crate::ui::button::{Button, ButtonCustomVariant};
 use crate::ui::text_input::{Input, InputEvent, InputState};
 use crate::ui::{
 	ActiveTheme, DRAG_THRESHOLD, MAX_EDGE_SCROLL_STEP, Scrollbar, Tab, TabBar, TabHover, TabMove,
-	Theme, edge_scroll_speed, focus_line, h_flex, mix, scrolled_by, v_flex,
+	Theme, edge_scroll_speed, focus_line, h_flex, scrolled_by, v_flex,
 };
 use gpui::{
 	App, AppContext, ClickEvent, Context, DispatchPhase, Entity, FocusHandle, Focusable,
@@ -41,14 +41,21 @@ enum Column {
 
 const ROW_HEIGHT: f32 = 28.0;
 
-/// How far an odd row's background is moved from the list background towards the text colour.
-/// Small, so the stripes are felt more than seen.
-const STRIPE_STRENGTH: f32 = 0.04;
+/// How strongly the text colour is laid over an odd row. Low enough that the stripes stay in
+/// the background, and below the hover tint so a hovered row still stands out.
+const STRIPE_STRENGTH: f32 = 0.06;
 
 /// Whether `row` gets the tinted background. Counting starts at zero, so the first row is
 /// plain, the second tinted, and so on.
 fn is_striped(row: usize) -> bool {
 	row % 2 == 1
+}
+
+/// The see-through wash painted over a striped row: the text colour at a low opacity. It is
+/// blended over whatever is already behind the row, so the stripe stands out by the same amount
+/// whether the list background is solid or see-through (blurred themes).
+fn stripe_tint(foreground: Hsla) -> Hsla {
+	foreground.opacity(STRIPE_STRENGTH)
 }
 /// Widths of the DISC and TRACK columns, shared by the header and the rows so they line up.
 const DISC_WIDTH: f32 = 40.0;
@@ -1245,9 +1252,7 @@ impl PlaylistView {
 					.when(dragging, |d| d.cursor_grabbing())
 					.when(!dragging, |d| d.cursor_default())
 					// Painted first: selection and hover below replace it.
-					.when(is_striped(row), |d| {
-						d.bg(mix(theme.background, theme.foreground, STRIPE_STRENGTH))
-					})
+					.when(is_striped(row), |d| d.bg(stripe_tint(theme.foreground)))
 					.when(selected, |d| d.bg(theme.table_active))
 					.when(
 						!selected && !dragging && !self.keyboard_nav && !self.scrollbar_drag.get(),
@@ -1547,6 +1552,46 @@ mod tests {
 		assert!(is_striped(1));
 		assert!(!is_striped(2));
 		assert!(is_striped(3));
+	}
+
+	/// Paints `top` over `bottom` the way the GPU blends see-through colours ("source over").
+	fn paint_over(top: Hsla, bottom: gpui::Rgba) -> gpui::Rgba {
+		let top = gpui::Rgba::from(top);
+		let blend = |t: f32, b: f32| t * top.a + b * (1.0 - top.a);
+		gpui::Rgba {
+			r: blend(top.r, bottom.r),
+			g: blend(top.g, bottom.g),
+			b: blend(top.b, bottom.b),
+			a: 1.0,
+		}
+	}
+
+	/// How much brighter a striped row ends up than a plain one, with the list background
+	/// `background` drawn over a black desktop.
+	fn stripe_contrast(background: Hsla, foreground: Hsla) -> f32 {
+		let desktop = gpui::Rgba {
+			r: 0.0,
+			g: 0.0,
+			b: 0.0,
+			a: 1.0,
+		};
+		let plain = paint_over(background, desktop);
+		let striped = paint_over(stripe_tint(foreground), plain);
+		striped.r - plain.r
+	}
+
+	#[test]
+	fn stripes_stand_out_as_much_on_see_through_backgrounds() {
+		let white_text = gpui::hsla(0., 0., 1., 1.);
+		let solid = stripe_contrast(gpui::hsla(0., 0., 0.1, 1.0), white_text);
+		let see_through = stripe_contrast(gpui::hsla(0., 0., 0.1, 0.1), white_text);
+		assert!(solid > 0.0, "striped rows are lighter than plain ones");
+		// Blending makes the two differ a little; before the fix the see-through stripe was
+		// less than half as strong.
+		assert!(
+			see_through >= solid * 0.9,
+			"solid {solid} vs see-through {see_through}"
+		);
 	}
 
 	#[test]
