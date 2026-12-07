@@ -228,6 +228,7 @@ impl SettingGroup {
 /// One page, listed in the sidebar.
 pub struct SettingPage {
 	title: SharedString,
+	show_heading: bool,
 	groups: Vec<SettingGroup>,
 }
 
@@ -236,8 +237,15 @@ impl SettingPage {
 	pub fn new(title: impl Into<SharedString>) -> Self {
 		Self {
 			title: title.into(),
+			show_heading: true,
 			groups: Vec::new(),
 		}
+	}
+
+	/// Leave out the page's heading, for a popup whose own title already says what the page is.
+	pub fn hide_heading(mut self) -> Self {
+		self.show_heading = false;
+		self
 	}
 
 	/// Add a group.
@@ -346,12 +354,14 @@ impl RenderOnce for Settings {
 				.gap_5()
 				.when_some(page, |content, page| {
 					content
-						.child(
-							div()
-								.text_lg()
-								.font_weight(FontWeight::SEMIBOLD)
-								.child(page.title),
-						)
+						.when(page.show_heading, |content| {
+							content.child(
+								div()
+									.text_lg()
+									.font_weight(FontWeight::SEMIBOLD)
+									.child(page.title),
+							)
+						})
 						.children(page.groups.into_iter().enumerate().map(
 							|(group_index, group)| {
 								render_group(group, selected, group_index, &theme, window, cx)

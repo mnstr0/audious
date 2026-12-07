@@ -35,12 +35,16 @@ const CROSSFADE_SECONDS: NumberFieldOptions = NumberFieldOptions {
 pub fn open(state: Entity<AppState>, window: &mut Window, cx: &mut App) {
 	let intensity = new_intensity_slider(&state, cx);
 	window.open_dialog(cx, move |dialog, _, _| {
-		dialog.w(px(DIALOG_WIDTH)).max_w(px(DIALOG_WIDTH)).child(
-			div()
-				.w_full()
-				.h(px(CONTENT_HEIGHT))
-				.child(body(&state, &intensity)),
-		)
+		dialog
+			.title("Effects")
+			.w(px(DIALOG_WIDTH))
+			.max_w(px(DIALOG_WIDTH))
+			.child(
+				div()
+					.w_full()
+					.h(px(CONTENT_HEIGHT))
+					.child(body(&state, &intensity)),
+			)
 	});
 }
 
@@ -84,7 +88,7 @@ fn intensity_in_range(value: f32) -> f32 {
 /// The popup's content: one group holding every effect.
 fn body(state: &Entity<AppState>, intensity: &Entity<SliderState>) -> impl IntoElement + use<> {
 	Settings::new("audios-effects").page(
-		SettingPage::new("Playback effects").group(
+		SettingPage::new("Playback effects").hide_heading().group(
 			SettingGroup::new()
 				.item(skip_silence_item(state))
 				.item(crossfade_item(state))
