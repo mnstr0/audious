@@ -215,12 +215,48 @@ fn choose_sample_format(
 		})
 }
 
-/// The wanted rate if the card supports it; otherwise 48 kHz, 44.1 kHz, or the card's highest
-/// rate. In those cases the engine resamples.
+/// The usual sample rates, highest first. Each belongs to the 44.1 kHz family (CD and its
+/// multiples) or the 48 kHz family (video, DAT and their multiples).
+const STANDARD_RATES: [u32; 12] = [
+	768_000, 705_600, 384_000, 352_800, 192_000, 176_400, 96_000, 88_200, 48_000, 44_100, 32_000,
+	22_050,
+];
+
+/// True if `a` and `b` belong to the same family: one is a whole multiple of the other (e.g.
+/// 88.2 kHz and 44.1 kHz). Converting within a family is a simpler, cleaner ratio.
+fn same_family(a: u32, b: u32) -> bool {
+	a > 0 && b > 0 && (a.is_multiple_of(b) || b.is_multiple_of(a))
+}
+
+/// The rate to open the card at for a file at `want` Hz. When the card can't run at `want`
+/// the engine resamples, so the choice keeps as much of the file as it can:
+///
+/// 1. `want` itself;
+/// 2. the highest supported rate of the same family at or below `want` (a 176.4 kHz file on a
+///    card that tops out at 96 kHz gets 88.2 kHz, half the rate);
+/// 3. the nearest supported rate of the same family above it;
+/// 4. the highest supported standard rate at or below `want`;
+/// 5. the card's highest rate.
 fn choose_rate(want: u32, max: u32, supports: impl Fn(u32) -> bool) -> u32 {
-	[want, 48_000, 44_100]
+	if supports(want) {
+		return want;
+	}
+	let supported: Vec<u32> = STANDARD_RATES
 		.into_iter()
-		.find(|&rate| supports(rate))
+		.filter(|&rate| supports(rate))
+		.collect();
+	let family_below = supported
+		.iter()
+		.find(|&&rate| rate <= want && same_family(rate, want));
+	let family_above = supported
+		.iter()
+		.rev()
+		.find(|&&rate| rate > want && same_family(rate, want));
+	let any_below = supported.iter().find(|&&rate| rate <= want);
+	family_below
+		.or(family_above)
+		.or(any_below)
+		.copied()
 		.unwrap_or(max)
 }
 
@@ -518,9 +554,32 @@ mod tests {
 		let rates = [44_100, 48_000, 96_000];
 		let rate = |want| choose_rate(want, 96_000, |r| rates.contains(&r));
 		assert_eq!(rate(96_000), 96_000);
-		assert_eq!(rate(192_000), 48_000);
+		// Half the rate, rather than the 48 kHz this used to fall back to.
+		assert_eq!(rate(192_000), 96_000);
 		assert_eq!(choose_rate(192_000, 32_000, |r| r == 32_000), 32_000);
 		assert_eq!(choose_rate(88_200, 44_100, |r| r == 44_100), 44_100);
+
+		// A card with only the two base rates: stay in the file's family.
+		let base = [44_100, 48_000];
+		let base_rate = |want| choose_rate(want, 48_000, |r| base.contains(&r));
+		assert_eq!(base_rate(88_200), 44_100);
+		assert_eq!(base_rate(176_400), 44_100);
+		assert_eq!(base_rate(96_000), 48_000);
+
+		// A card that tops out at 192 kHz keeps as much of a higher-rate file as it can.
+		let hires = [44_100, 48_000, 88_200, 96_000, 176_400, 192_000];
+		let hires_rate = |want| choose_rate(want, 192_000, |r| hires.contains(&r));
+		assert_eq!(hires_rate(384_000), 192_000);
+		assert_eq!(hires_rate(352_800), 176_400);
+		assert_eq!(hires_rate(705_600), 176_400);
+
+		// No rate of the file's family below it: the nearest one above.
+		assert_eq!(
+			choose_rate(22_050, 88_200, |r| r == 44_100 || r == 88_200),
+			44_100
+		);
+		// No family match at all: the highest standard rate below the file's.
+		assert_eq!(choose_rate(96_000, 44_100, |r| r == 44_100), 44_100);
 
 		assert_eq!(choose_channels(2, 8, |c| c == 2 || c == 8), 2);
 		assert_eq!(choose_channels(1, 8, |c| c == 2 || c == 8), 2);
