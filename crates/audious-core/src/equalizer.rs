@@ -178,6 +178,10 @@ pub(crate) struct Equalizer {
 	/// The preamp as a plain multiplier (`1.0` = 0 dB).
 	preamp: f64,
 	coefficients: [Coefficients; BAND_COUNT],
+	/// The bands that change the sound, in order: `active[..active_count]`. A band at 0 dB
+	/// passes samples through unchanged, so `process` skips it.
+	active: [usize; BAND_COUNT],
+	active_count: usize,
 	/// Filter memory, `BAND_COUNT` entries per channel: channel 0's bands, then channel 1's...
 	state: Vec<BandState>,
 }
@@ -192,6 +196,8 @@ impl Equalizer {
 			settings: EqualizerSettings::default(),
 			preamp: 1.0,
 			coefficients: [Coefficients::IDENTITY; BAND_COUNT],
+			active: [0; BAND_COUNT],
+			active_count: 0,
 			state: vec![BandState::default(); BAND_COUNT * channels],
 		};
 		eq.set(settings);
@@ -215,6 +221,19 @@ impl Equalizer {
 		{
 			*c = Coefficients::peaking(freq, gain, self.sample_rate);
 		}
+		self.active_count = 0;
+		for band in 0..BAND_COUNT {
+			if self.coefficients[band] == Coefficients::IDENTITY {
+				// Skipped from now on: clear its memory, so nothing stale comes back with it
+				// when it is turned up again.
+				for ch in 0..self.channels {
+					self.state[ch * BAND_COUNT + band] = BandState::default();
+				}
+			} else {
+				self.active[self.active_count] = band;
+				self.active_count += 1;
+			}
+		}
 	}
 
 	/// Forget the filter memory, e.g. after a seek, so the old audio doesn't ring on into the new.
@@ -232,7 +251,8 @@ impl Equalizer {
 			for (ch, sample) in frame.iter_mut().enumerate() {
 				let states = &mut self.state[ch * BAND_COUNT..(ch + 1) * BAND_COUNT];
 				let mut x = f64::from(*sample) * self.preamp;
-				for (c, s) in self.coefficients.iter().zip(states.iter_mut()) {
+				for &band in &self.active[..self.active_count] {
+					let (c, s) = (&self.coefficients[band], &mut states[band]);
 					// "Transposed direct form II": the usual way to run a biquad with little
 					// rounding error.
 					let y = c.b0 * x + s.z1;
@@ -257,6 +277,32 @@ impl Equalizer {
 #[cfg(test)]
 mod tests {
 	use super::*;
+
+	#[test]
+	fn skipping_flat_bands_gives_the_same_samples() {
+		let mut gains_db = [0.0; BAND_COUNT];
+		gains_db[1] = 6.0;
+		gains_db[7] = -4.0;
+		let settings = EqualizerSettings {
+			enabled: true,
+			preamp_db: -2.0,
+			gains_db,
+		};
+		let input: Vec<f32> = (0..4000).map(|i| ((i as f32) * 0.05).sin() * 0.5).collect();
+
+		let mut skipping = Equalizer::new(settings, 44_100, 2);
+		let mut fast = input.clone();
+		skipping.process(&mut fast);
+
+		// The same settings with every band run, flat ones included.
+		let mut every_band = Equalizer::new(settings, 44_100, 2);
+		every_band.active = std::array::from_fn(|band| band);
+		every_band.active_count = BAND_COUNT;
+		let mut slow = input;
+		every_band.process(&mut slow);
+
+		assert_eq!(fast, slow);
+	}
 
 	const RATE: u32 = 48_000;
 
