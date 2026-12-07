@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use audios_core::{ExclusiveInfo, MeasuredParts, ReplayGainTags, StreamSpec};
+use audios_core::{ExclusiveInfo, MeasuredParts, ReplayGainTags, TrackInfo};
 
 use crate::state::NowPlaying;
 
@@ -68,13 +68,18 @@ pub fn channels(n: u16) -> String {
 	}
 }
 
-/// `FLAC · 44.1 kHz · 16-bit · stereo`
-pub fn stream(codec: &str, spec: &StreamSpec) -> String {
-	let mut parts = vec![short_codec(codec), rate(spec.sample_rate)];
-	if let Some(bits) = spec.bits_per_sample {
+/// The track's format on one line: `FLAC · 24-bit · 88.2 kHz · 2686 kbit/s`. Parts the file
+/// doesn't report (bit depth for lossy codecs, bitrate for an unknown length) are skipped. The
+/// status bar and the Now Playing panel both use this, so change it here to change both.
+pub fn track_format(info: &TrackInfo) -> String {
+	let mut parts = vec![short_codec(&info.codec)];
+	if let Some(bits) = info.spec.bits_per_sample {
 		parts.push(format!("{bits}-bit"));
 	}
-	parts.push(channels(spec.channels));
+	parts.push(rate(info.spec.sample_rate));
+	if let Some(kbps) = info.bitrate_kbps {
+		parts.push(bitrate(kbps));
+	}
 	parts.join(" · ")
 }
 
@@ -101,14 +106,6 @@ pub fn samples(frames: u64, channels: u16) -> String {
 		)
 	} else {
 		thousands(frames)
-	}
-}
-
-/// `24-bit · 96 kHz`, or just `44.1 kHz` for lossy codecs (they have no bit depth).
-pub fn depth_and_rate(spec: &StreamSpec) -> String {
-	match spec.bits_per_sample {
-		Some(bits) => format!("{bits}-bit · {}", rate(spec.sample_rate)),
-		None => rate(spec.sample_rate),
 	}
 }
 
@@ -317,7 +314,7 @@ pub fn signal_path_parts(label: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
 	use super::*;
-	use audios_core::{DeviceCheck, OutputFormat, SignalPath};
+	use audios_core::{DeviceCheck, OutputFormat, SignalPath, StreamSpec};
 
 	#[test]
 	fn signal_path_parts_keep_each_separator_with_the_part_before_it() {
@@ -363,27 +360,25 @@ mod tests {
 	}
 
 	#[test]
+	fn track_format_skips_what_the_file_does_not_report() {
+		let mut info = flac_now(clean_path(false), None).info;
+		assert_eq!(
+			track_format(&info),
+			"FLAC · 16-bit · 44.1 kHz · 1411 kbit/s"
+		);
+		info.bitrate_kbps = None;
+		assert_eq!(track_format(&info), "FLAC · 16-bit · 44.1 kHz");
+		info.spec.bits_per_sample = None;
+		assert_eq!(track_format(&info), "FLAC · 44.1 kHz");
+	}
+
+	#[test]
 	fn formats() {
 		assert_eq!(time(Duration::from_secs(172)), "2:52");
 		assert_eq!(time(Duration::from_secs(3723)), "1:02:03");
 		assert_eq!(rate(44_100), "44.1 kHz");
 		assert_eq!(rate(192_000), "192 kHz");
-		let spec = StreamSpec {
-			sample_rate: 44_100,
-			channels: 2,
-			bits_per_sample: Some(16),
-		};
-		assert_eq!(
-			stream("Free Lossless Audio Codec", &spec),
-			"FLAC · 44.1 kHz · 16-bit · stereo"
-		);
 		assert_eq!(short_codec("MPEG Audio Layer 3"), "MP3");
-		assert_eq!(depth_and_rate(&spec), "16-bit · 44.1 kHz");
-		let lossy = StreamSpec {
-			bits_per_sample: None,
-			..spec
-		};
-		assert_eq!(depth_and_rate(&lossy), "44.1 kHz");
 		assert_eq!(thousands(0), "0");
 		assert_eq!(thousands(999), "999");
 		assert_eq!(thousands(1_000), "1,000");

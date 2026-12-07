@@ -19,6 +19,7 @@ mod palette;
 mod playlist_view;
 mod script_fonts;
 mod settings_dialog;
+mod sound_server;
 mod state;
 mod system_font;
 // Theme file metadata (`source`) is kept for a future theme picker.

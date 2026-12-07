@@ -368,14 +368,11 @@ impl Render for NowPlayingPanel {
 		} else {
 			theme.warning
 		};
-		let mut output = format!(
-			"{} · {}",
-			format::rate(now.output.sample_rate),
-			now.output.sample_format
-		);
-		if let Some(x) = &s.exclusive {
-			output.push_str(&format!(" · exclusive ({})", format::card_name(&x.card)));
-		}
+		// Just the DAC's name, or the sound server's when shared (there's no single card).
+		let output = match &s.exclusive {
+			Some(x) => format::card_name(&x.card).to_string(),
+			None => crate::sound_server::name().to_string(),
+		};
 
 		// Fonts for names in scripts the UI font lacks (Japanese, Arabic, ...).
 		let fonts = ScriptFonts::current(cx);
@@ -458,15 +455,7 @@ impl Render for NowPlayingPanel {
 		let stream_rows = v_flex()
 			.gap_1()
 			.child(label_value("Output", output, true, cx))
-			.child(label_value(
-				"Format",
-				format::stream(&info.codec, &info.spec),
-				true,
-				cx,
-			))
-			.when_some(info.bitrate_kbps, |d, kbps| {
-				d.child(label_value("Bitrate", format::bitrate(kbps), true, cx))
-			})
+			.child(label_value("Format", format::track_format(info), true, cx))
 			.when_some(genre, |d, g| d.child(label_value("Genre", g, false, cx)))
 			.when_some(info.duration, |d, length| {
 				d.child(label_value("Length", format::time(length), true, cx))
