@@ -612,7 +612,7 @@ where
 		.zip(first.iter().chain(second))
 		.enumerate()
 	{
-		*out = T::from_sample(level.apply(s * ramp.gain(i / channels)));
+		*out = T::from_sample(quantise::<T>(level.apply(s * ramp.gain(i / channels))));
 	}
 	chunk.commit_all();
 	n
@@ -790,9 +790,30 @@ where
 		}
 	} else {
 		for (o, &s) in out.iter_mut().zip(src) {
-			*o = T::from_sample(level.apply(s));
+			*o = T::from_sample(quantise::<T>(level.apply(s)));
 		}
 	}
+}
+
+/// Round a processed sample to the nearest step of the device format `T`.
+///
+/// cpal's conversion to integers cuts off the fraction (rounding toward zero), which after a
+/// volume change, ReplayGain or a fade leaves an error of up to one step, always toward
+/// silence: a faint distortion in quiet passages. Rounding first leaves nothing for it to cut
+/// off. Multiplying and dividing by a power of two is exact in `f32`, so this adds no error of
+/// its own. Float devices take the sample as it is.
+fn quantise<T: SizedSample>(s: f32) -> f32 {
+	if matches!(T::FORMAT, SampleFormat::F32 | SampleFormat::F64) {
+		return s;
+	}
+	let bits = format_bits(T::FORMAT);
+	if bits == 0 {
+		return s;
+	}
+	// Number of steps between 0 and full scale, e.g. 32 768 for 16-bit.
+	let steps = (1u64 << (bits - 1)) as f32;
+	let top = (steps - 1.0) / steps;
+	((s * steps).round() / steps).clamp(-1.0, top)
 }
 
 fn device_err(e: impl fmt::Display) -> Error {
@@ -1228,5 +1249,60 @@ mod tests {
 		};
 		assert_eq!(read_into(&mut consumer, &mut data, 2, half_volume), 2);
 		assert_eq!(data, [500, -1000]);
+	}
+
+	/// Processed samples round to the nearest device step instead of being cut toward zero.
+	#[test]
+	fn processed_samples_round_to_the_nearest_step() {
+		let (mut producer, mut consumer) = rtrb::RingBuffer::<f32>::new(4);
+		for v in [1001, -1001] {
+			producer.push(sample(v)).expect("room");
+		}
+		let mut data = [0i16; 2];
+		let half_volume = Level {
+			volume: 0.5,
+			soft_clip: false,
+		};
+		read_into(&mut consumer, &mut data, 2, half_volume);
+		// 500.5 and -500.5: cutting off the fraction would give 500 and -500.
+		assert_eq!(data, [501, -501]);
+	}
+
+	#[test]
+	fn quantise_rounds_fractions_of_a_step() {
+		let step = 1.0 / 32_768.0;
+		let to_i16 = |s: f32| <i16 as Sample>::from_sample(quantise::<i16>(s));
+		assert_eq!(to_i16(0.4 * step), 0);
+		assert_eq!(to_i16(-0.4 * step), 0);
+		assert_eq!(to_i16(0.6 * step), 1);
+		assert_eq!(to_i16(-0.6 * step), -1, "cutting toward zero would give 0");
+	}
+
+	#[test]
+	fn quantise_never_wraps_at_full_scale() {
+		for s in [MAX_SAMPLE, 1.0, -1.0] {
+			let want_top = s > 0.0;
+			let v16 = <i16 as Sample>::from_sample(quantise::<i16>(s));
+			let v24 = <I24 as Sample>::from_sample(quantise::<I24>(s)).inner();
+			let v32 = <i32 as Sample>::from_sample(quantise::<i32>(s));
+			if want_top {
+				assert_eq!(v16, i16::MAX, "i16 for {s}");
+				assert_eq!(v24, (1 << 23) - 1, "i24 for {s}");
+				assert!(v32 > 0, "i32 for {s} wrapped to {v32}");
+			} else {
+				assert_eq!(v16, i16::MIN);
+				assert_eq!(v24, -(1 << 23));
+				assert_eq!(v32, i32::MIN);
+			}
+		}
+	}
+
+	#[test]
+	fn quantise_leaves_float_devices_and_whole_steps_alone() {
+		assert_eq!(quantise::<f32>(0.123_456_7), 0.123_456_7);
+		// A 24-bit value is already a whole step for 24- and 32-bit devices.
+		let v = 1_234_567.0 / 8_388_608.0;
+		assert_eq!(quantise::<I24>(v), v);
+		assert_eq!(quantise::<i32>(v), v);
 	}
 }
