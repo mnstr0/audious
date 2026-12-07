@@ -29,6 +29,8 @@ actions!(
 		ToggleNowPlaying,
 		/// Portrait windows: move the now-playing strip between the top and the bottom.
 		ToggleNowPlayingPosition,
+		/// Move the seek bar between the bottom of the window and just under the toolbar.
+		ToggleSeekBarPosition,
 		/// Show or hide the visualizer band under the toolbar.
 		ToggleVisualizer,
 		/// Limit the visualizer to 60 frames per second, or let it follow the monitor.
@@ -180,6 +182,10 @@ pub fn palette_commands() -> Vec<(&'static str, Box<dyn gpui::Action>)> {
 		(
 			"Move Now Playing Top / Bottom",
 			Box::new(ToggleNowPlayingPosition),
+		),
+		(
+			"Move Seek Bar Top / Bottom",
+			Box::new(ToggleSeekBarPosition),
 		),
 		("Toggle Visualizer", Box::new(ToggleVisualizer)),
 		(

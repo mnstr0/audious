@@ -82,6 +82,8 @@ pub struct Settings {
 	/// Portrait windows only: library strip height in pixels, once the user has dragged it.
 	/// `None` uses a share of the window height.
 	pub portrait_library_height: Option<f32>,
+	/// Show the seek bar right under the toolbar instead of at the bottom of the window.
+	pub seek_bar_at_top: bool,
 	pub window: Option<WindowSize>,
 	/// Where playback was when the app last closed.
 	pub resume: Option<Resume>,
@@ -228,6 +230,7 @@ impl Default for Settings {
 			now_playing_at_bottom: false,
 			now_playing_strip_height: None,
 			portrait_library_height: None,
+			seek_bar_at_top: false,
 			window: None,
 			resume: None,
 		}
@@ -355,6 +358,7 @@ mod tests {
 			"blur scope unless another preset was chosen"
 		);
 		assert!(!s.now_playing_at_bottom, "now playing starts at the top");
+		assert!(!s.seek_bar_at_top, "the seek bar starts at the bottom");
 		assert_eq!(
 			s.replay_gain,
 			ReplayGain::Off,

@@ -287,6 +287,11 @@ fn view_menu(menu: PopupMenu, state: &Entity<AppState>, window: &Window, cx: &Ap
 			Box::new(ToggleNowPlayingPosition),
 		)
 	})
+	.menu_with_check(
+		"Seek Bar at Top",
+		s.seek_bar_at_top,
+		Box::new(ToggleSeekBarPosition),
+	)
 	.menu_with_check("Visualizer", s.visualizer, Box::new(ToggleVisualizer))
 	// Greyed out while the visualizer is hidden: there is nothing to change.
 	.menu_with_disabled(

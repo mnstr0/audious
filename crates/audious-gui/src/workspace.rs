@@ -648,7 +648,8 @@ impl Workspace {
 		with_active_dot(button, on, cx)
 	}
 
-	fn render_seek_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+	/// The seek bar row. `at_top` puts its border below it instead of above it.
+	fn render_seek_bar(&self, at_top: bool, cx: &mut Context<Self>) -> impl IntoElement {
 		let theme = cx.theme().clone();
 		let s = self.state.read(cx);
 		let position = self.seek_preview.unwrap_or(s.position);
@@ -668,7 +669,8 @@ impl Workspace {
 			.gap_3()
 			.flex_shrink_0()
 			.bg(theme.title_bar)
-			.border_t_1()
+			.when(at_top, |d| d.border_b_1())
+			.when(!at_top, |d| d.border_t_1())
 			.border_color(theme.border)
 			.text_xs()
 			.font_family(theme.mono_font_family.clone())
@@ -1314,6 +1316,18 @@ impl Workspace {
 		});
 	}
 
+	/// Move the seek bar between the bottom of the window and just under the toolbar.
+	fn toggle_seek_bar_position(
+		&mut self,
+		_: &ToggleSeekBarPosition,
+		_: &mut Window,
+		cx: &mut Context<Self>,
+	) {
+		update_state(&self.state, cx, |s| {
+			s.settings.seek_bar_at_top = !s.settings.seek_bar_at_top
+		});
+	}
+
 	fn toggle_visualizer(&mut self, _: &ToggleVisualizer, _: &mut Window, cx: &mut Context<Self>) {
 		update_state(&self.state, cx, |s| {
 			s.settings.visualizer = !s.settings.visualizer
@@ -1381,6 +1395,8 @@ impl Render for Workspace {
 			LayoutClass::Standard | LayoutClass::Ultrawide => self.render_side_docks(window, cx),
 			LayoutClass::Portrait => self.render_stacked(window, cx),
 		};
+
+		let at_top = self.state.read(cx).settings.seek_bar_at_top;
 
 		v_flex()
 			.id("workspace")
@@ -1477,6 +1493,7 @@ impl Render for Workspace {
 			.on_action(cx.listener(Self::switch_panel_focus))
 			.on_action(cx.listener(Self::toggle_now_playing))
 			.on_action(cx.listener(Self::toggle_now_playing_position))
+			.on_action(cx.listener(Self::toggle_seek_bar_position))
 			.on_action(cx.listener(Self::toggle_visualizer))
 			.on_action(cx.listener(Self::toggle_visualizer_fps_limit))
 			.on_action(cx.listener(Self::change_visualizer))
@@ -1533,9 +1550,10 @@ impl Render for Workspace {
 			.on_action(cx.listener(|_, _: &Placeholder, _, _| {}))
 			.child(self.render_menu_bar())
 			.child(self.render_toolbar(cx))
+			.when(at_top, |d| d.child(self.render_seek_bar(true, cx)))
 			.children(self.render_visualizer(window, cx))
 			.child(panels)
-			.child(self.render_seek_bar(cx))
+			.when(!at_top, |d| d.child(self.render_seek_bar(false, cx)))
 			.child(self.render_status_bar(cx))
 			.when_some(self.palette.clone(), |d, palette| {
 				d.child(
