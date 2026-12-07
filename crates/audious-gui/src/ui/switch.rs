@@ -123,7 +123,7 @@ mod tests {
 
 	#[test]
 	fn on_uses_the_accent_colour() {
-		let theme = Theme::from_zed_colors(true, |_| None);
+		let theme = Theme::from_colors(true, |_| None);
 		assert_eq!(track_color(true, &theme), theme.primary);
 		assert_ne!(track_color(false, &theme), theme.primary);
 	}

@@ -1,13 +1,14 @@
 //! The About popup (About → About Audious…): what the app is, that it's vibecoded, and the two
-//! projects it's built on (Audacious and Zed), plus the licence notices for code taken from
-//! other projects.
+//! projects it's built on (Audacious and Zed), the built-in colour themes with their licences,
+//! plus the licence notices for code taken from other projects.
 //!
 //! The same content is also shown as the About page of the Settings window (see
 //! `settings_dialog.rs`), through [`body`].
 //!
 //! The text lives in the constants below so it's easy to edit.
 
-use crate::ui::{ActiveTheme, WindowExt, v_flex};
+use crate::theme::BUILT_IN_THEMES;
+use crate::ui::{ActiveTheme, WindowExt, h_flex, v_flex};
 use gpui::{
 	App, FontWeight, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement,
 	Styled, Window, div, px,
@@ -36,7 +37,19 @@ const ZED_URL: &str = "https://github.com/zed-industries/zed";
 const ZED_TITLE: &str = "Zed (code editor)";
 const ZED_TEXT: &str = "Audious is built with GPUI, the GPU-powered UI toolkit made for Zed, so \
 	the whole window is drawn on your graphics card. It also takes Zed's look and feel: side \
-	panels that dock, a command palette (Ctrl+Shift+P), quick search, and Zed's colour themes.";
+	panels that dock, a command palette (Ctrl+Shift+P), quick search, and the file format of \
+	Zed's colour themes.";
+
+const THEMES_HEADING: &str = "Built-in themes";
+const THEMES_TEXT: &str = "These colour themes come with Audious, so you don't need Zed to use \
+	them. Each is used under the MIT licence, which allows copying and changing it as long as \
+	its copyright notice and licence text come along.";
+const SHOW_LICENCES_LABEL: &str = "Show licence texts";
+
+/// Width of the licence texts popup, in pixels.
+const LICENCE_TEXTS_WIDTH: f32 = 600.0;
+/// Height of the scrollable area in the licence texts popup, in pixels.
+const LICENCE_TEXTS_HEIGHT: f32 = 420.0;
 
 const LICENCES_URL: &str = "https://github.com/mnstr0/audious/blob/main/THIRD-PARTY-NOTICES.md";
 const LICENCES_TITLE: &str = "Licences";
@@ -44,8 +57,8 @@ const LICENCES_TITLE: &str = "Licences";
 /// `THIRD-PARTY-NOTICES.md`, which the link below this text opens.
 const LICENCES_TEXT: &str = "Audious is licensed under MIT or Apache-2.0. It includes the \
 	Background Music effect from audacious-plugins (Copyright 2023 Michel Fleur, BSD 2-clause), \
-	colours from Zed's One Dark theme (Copyright (c) 2014 GitHub Inc., MIT), GPUI (Copyright \
-	2022 - 2025 Zed Industries, Inc., Apache-2.0) and Lucide icons (ISC). Full notices:";
+	the built-in themes listed above (MIT), GPUI (Copyright 2022 - 2025 Zed Industries, Inc., \
+	Apache-2.0) and Lucide icons (ISC). Full notices:";
 
 /// Opens the About popup, centred over `window`. Esc or a click outside closes it.
 pub fn open(window: &mut Window, cx: &mut App) {
@@ -96,6 +109,7 @@ pub fn body(cx: &App) -> impl IntoElement + use<> {
 					"zed-link", ZED_TITLE, ZED_TEXT, ZED_URL, cx,
 				)),
 		)
+		.child(themes_section(cx))
 		.child(project_section(
 			"licences-link",
 			LICENCES_TITLE,
@@ -103,6 +117,92 @@ pub fn body(cx: &App) -> impl IntoElement + use<> {
 			LICENCES_URL,
 			cx,
 		))
+}
+
+/// The built-in themes, each with its copyright line, licence and project link, then a link
+/// that opens their full licence texts.
+fn themes_section(cx: &App) -> impl IntoElement + use<> {
+	let theme = cx.theme();
+	// One line per theme: its name (a link to its project), then its copyright.
+	let mut list = v_flex().gap_1();
+	for family in BUILT_IN_THEMES {
+		list = list.child(
+			h_flex()
+				.gap_2()
+				.text_sm()
+				.child(
+					div()
+						.id(family.name)
+						.font_weight(FontWeight::MEDIUM)
+						.text_color(theme.primary)
+						.underline()
+						.cursor_pointer()
+						.hover(|style| style.opacity(0.8))
+						.on_click(move |_, _, cx| cx.open_url(family.url))
+						.child(family.name),
+				)
+				.child(format!("{}, MIT", family.copyright)),
+		);
+	}
+	v_flex()
+		.gap_2()
+		.child(
+			div()
+				.text_sm()
+				.font_weight(FontWeight::SEMIBOLD)
+				.text_color(theme.muted_foreground)
+				.child(THEMES_HEADING),
+		)
+		.child(div().text_sm().child(THEMES_TEXT))
+		.child(list)
+		.child(
+			div()
+				.id("show-theme-licences")
+				.text_sm()
+				.text_color(theme.primary)
+				.underline()
+				.cursor_pointer()
+				.hover(|style| style.opacity(0.8))
+				.on_click(|_, window, cx| open_licence_texts(window, cx))
+				.child(SHOW_LICENCES_LABEL),
+		)
+}
+
+/// Opens a popup with the full licence text of every built-in theme, in a scrollable area.
+/// It replaces the About popup; Esc or a click outside closes it.
+fn open_licence_texts(window: &mut Window, cx: &mut App) {
+	window.open_dialog(cx, |dialog, _, cx| {
+		dialog
+			.title("Theme licences")
+			.w(px(LICENCE_TEXTS_WIDTH))
+			.max_w(px(LICENCE_TEXTS_WIDTH))
+			.child(licence_texts(cx))
+	});
+}
+
+/// Each built-in theme's name above its licence, in a monospace font, one after another.
+fn licence_texts(cx: &App) -> impl IntoElement + use<> {
+	let theme = cx.theme();
+	let mut texts = v_flex()
+		.id("theme-licence-texts")
+		.h(px(LICENCE_TEXTS_HEIGHT))
+		.overflow_y_scroll()
+		.gap_4()
+		.pr_2();
+	for family in BUILT_IN_THEMES {
+		texts = texts.child(
+			v_flex()
+				.gap_1()
+				.child(div().font_weight(FontWeight::MEDIUM).child(family.name))
+				.child(
+					div()
+						.text_xs()
+						.font_family(theme.mono_font_family.clone())
+						.child(family.licence),
+				),
+		);
+	}
+	texts
 }
 
 /// The tinted box at the top that says the app is vibecoded. It uses the theme's warning
@@ -158,6 +258,21 @@ mod tests {
 	use super::*;
 
 	#[test]
+	fn credits_every_built_in_theme() {
+		let names: Vec<&str> = BUILT_IN_THEMES.iter().map(|f| f.name).collect();
+		for name in [
+			"Catppuccin",
+			"Dracula",
+			"Nightfox",
+			"One Dark",
+			"Tokyo Night",
+		] {
+			assert!(names.contains(&name), "{name} is not credited");
+		}
+		assert!(THEMES_TEXT.contains("MIT"));
+	}
+
+	#[test]
 	fn top_line_says_vibecoded() {
 		assert!(VIBECODED_TITLE.to_lowercase().contains("vibecoded"));
 	}
@@ -180,7 +295,7 @@ mod tests {
 	#[test]
 	fn licences_name_the_copied_work_and_link_to_the_notices() {
 		assert!(LICENCES_TEXT.contains("Copyright 2023 Michel Fleur"));
-		assert!(LICENCES_TEXT.contains("Copyright (c) 2014 GitHub Inc."));
+		assert!(LICENCES_TEXT.contains("built-in themes"));
 		assert!(LICENCES_URL.ends_with("/THIRD-PARTY-NOTICES.md"));
 	}
 }

@@ -42,6 +42,11 @@ pub fn measured_gains_file() -> PathBuf {
 	data_dir().join("replaygain.json")
 }
 
+/// `~/.config/audious/themes`: the user's own theme files, added to the built-in ones.
+pub fn themes_dir() -> PathBuf {
+	config_dir().join("themes")
+}
+
 pub fn playlists_dir() -> PathBuf {
 	data_dir().join("playlists")
 }

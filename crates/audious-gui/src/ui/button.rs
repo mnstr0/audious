@@ -396,6 +396,6 @@ mod tests {
 	}
 
 	fn test_theme() -> Theme {
-		Theme::from_zed_colors(true, |_| None)
+		Theme::from_colors(true, |_| None)
 	}
 }

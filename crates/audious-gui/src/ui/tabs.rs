@@ -709,7 +709,7 @@ mod tests {
 	use super::*;
 
 	fn theme() -> Theme {
-		Theme::from_zed_colors(true, |_| None)
+		Theme::from_colors(true, |_| None)
 	}
 
 	#[test]

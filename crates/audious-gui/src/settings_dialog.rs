@@ -25,7 +25,7 @@ use gpui::{
 use crate::about_dialog;
 use crate::bridge;
 use crate::state::{AppState, can_start_replaygain_scan, replaygain_scan_text};
-use crate::theme::{self, ZedSettings, ZedTheme};
+use crate::theme::{self, ColorTheme};
 use crate::workspace::{OUTPUT_MODE_TARGET, Workspace};
 use audious_library::settings::{Repeat, ReplayGain};
 
@@ -40,8 +40,7 @@ const DIALOG_CHROME_HEIGHT: f32 = 72.0;
 /// Things the popup lists that come from disk or the sound system. They are read once on a
 /// background thread when the popup opens, so the window never freezes.
 struct Choices {
-	themes: Vec<ZedTheme>,
-	zed: ZedSettings,
+	themes: Vec<ColorTheme>,
 	/// Output devices as `(id, name)`.
 	devices: Vec<(String, String)>,
 	/// Sound cards for exclusive mode as `(id, name)`.
@@ -56,7 +55,6 @@ impl Choices {
 			.unwrap_or_default();
 		Self {
 			themes: theme::installed_themes(),
-			zed: theme::zed_settings(true),
 			devices,
 			cards: crate::palette::sound_cards(),
 		}
@@ -252,7 +250,7 @@ fn theme_list(ctx: &Ctx, cx: &App) -> AnyElement {
 /// Shows theme number `index` across the app without saving it (a preview).
 fn preview_theme(ctx: &Ctx, index: usize, cx: &mut App) {
 	if let Some(t) = ctx.choices.themes.get(index) {
-		theme::apply(t, &ctx.choices.zed, cx);
+		theme::apply(t, cx);
 		cx.refresh_windows();
 	}
 }
@@ -270,7 +268,7 @@ fn apply_theme(ctx: &Ctx, name: &str, cx: &mut App) {
 	let Some(t) = ctx.choices.themes.iter().find(|t| t.name == name) else {
 		return;
 	};
-	theme::apply(t, &ctx.choices.zed, cx);
+	theme::apply(t, cx);
 	cx.refresh_windows();
 	update_state(&ctx.state, cx, |s| {
 		s.theme_name = name.to_string();

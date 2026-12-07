@@ -3,7 +3,7 @@
 //! There is one [`Theme`] for the whole app, stored as a GPUI *global* (a value the app keeps
 //! once and any code with access to the app can read). Views read it with `cx.theme()`, which
 //! the [`ActiveTheme`] trait provides. `crate::theme::apply` builds a new one whenever the user
-//! picks a Zed theme.
+//! picks a theme.
 
 use gpui::{App, Global, Hsla, Pixels, Rgba, SharedString, hsla, px};
 
@@ -110,13 +110,14 @@ const PRIMARY_TRACK_OPACITY: f32 = 0.2;
 const SYSTEM_UI_FONT: &str = ".SystemUIFont";
 
 impl Theme {
-	/// Build a theme from a Zed theme's colours.
+	/// Build a theme from a theme file's colours.
 	///
-	/// `color` looks up a Zed colour key such as `"panel.background"` and returns `None` if the
-	/// theme doesn't define it. For each of our colours several Zed keys are tried in order, so
+	/// `color` looks up a colour key such as `"panel.background"` (theme files use the colour
+	/// names of Zed's theme format) and returns `None` if the theme doesn't define it. For each
+	/// of our colours several keys are tried in order, so
 	/// a theme that leaves one out still gets a sensible colour. Fonts start at their defaults;
 	/// the caller sets them afterwards.
-	pub fn from_zed_colors(dark: bool, color: impl Fn(&str) -> Option<Hsla>) -> Self {
+	pub fn from_colors(dark: bool, color: impl Fn(&str) -> Option<Hsla>) -> Self {
 		// The first of `keys` the theme defines, else `fallback`.
 		let pick =
 			|keys: &[&str], fallback: Hsla| keys.iter().find_map(|k| color(k)).unwrap_or(fallback);
@@ -230,7 +231,7 @@ mod tests {
 		let red = hsla(0., 1., 0.5, 1.);
 		let blue = hsla(0.66, 1., 0.5, 1.);
 		let green = hsla(0.33, 1., 0.5, 1.);
-		let theme = Theme::from_zed_colors(
+		let theme = Theme::from_colors(
 			true,
 			lookup(&[
 				("text.accent", red),
@@ -247,7 +248,7 @@ mod tests {
 	#[test]
 	fn selected_tab_matches_the_seek_bar_track() {
 		let red = hsla(0., 1., 0.5, 1.);
-		let theme = Theme::from_zed_colors(true, lookup(&[("text.accent", red)]));
+		let theme = Theme::from_colors(true, lookup(&[("text.accent", red)]));
 		assert_eq!(theme.primary_track, red.opacity(0.2));
 		assert_eq!(theme.tab_active, theme.primary_track);
 	}
@@ -256,7 +257,7 @@ mod tests {
 	fn missing_keys_fall_back_along_the_chain() {
 		let grey = hsla(0., 0., 0.3, 1.);
 		let white = hsla(0., 0., 1., 1.);
-		let theme = Theme::from_zed_colors(true, lookup(&[("background", grey), ("text", white)]));
+		let theme = Theme::from_colors(true, lookup(&[("background", grey), ("text", white)]));
 		// No editor/panel/title-bar colours: they all use the window background.
 		assert_eq!(theme.window_background, grey);
 		assert_eq!(theme.background, grey);
@@ -271,15 +272,15 @@ mod tests {
 	#[test]
 	fn second_key_is_used_when_the_first_is_missing() {
 		let teal = hsla(0.5, 1., 0.5, 1.);
-		let theme = Theme::from_zed_colors(false, lookup(&[("surface.background", teal)]));
+		let theme = Theme::from_colors(false, lookup(&[("surface.background", teal)]));
 		assert_eq!(theme.sidebar, teal);
 		assert_eq!(theme.popover, teal);
 	}
 
 	#[test]
 	fn empty_theme_still_has_readable_text() {
-		let dark = Theme::from_zed_colors(true, |_| None);
-		let light = Theme::from_zed_colors(false, |_| None);
+		let dark = Theme::from_colors(true, |_| None);
+		let light = Theme::from_colors(false, |_| None);
 		assert!(dark.foreground.l > dark.background.l);
 		assert!(light.foreground.l < light.background.l);
 	}

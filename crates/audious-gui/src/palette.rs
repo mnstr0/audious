@@ -15,7 +15,7 @@ use gpui::{
 use crate::actions::{ApplyOutputSettings, palette_commands};
 use crate::script_fonts::ScriptFonts;
 use crate::state::AppState;
-use crate::theme::{self, ZedSettings, ZedTheme};
+use crate::theme::{self, ColorTheme};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
@@ -25,7 +25,7 @@ pub enum Mode {
 	Playlists,
 	/// Pick the sound card for exclusive output.
 	ExclusiveCard,
-	/// Pick a Zed theme, previewing each as it's selected.
+	/// Pick a colour theme, previewing each as it's selected.
 	Theme,
 	/// Pick which visualizer the band draws.
 	VisualizerPreset,
@@ -67,10 +67,9 @@ pub struct Palette {
 	/// Scroll position of the list, so the arrow keys can keep the selected row in view.
 	scroll: ScrollHandle,
 	commands: Vec<(&'static str, Box<dyn Action>)>,
-	/// Theme mode: installed themes, Zed's font settings, the theme to restore on cancel, and
-	/// whether a choice was confirmed.
-	themes: Vec<ZedTheme>,
-	zed: ZedSettings,
+	/// Theme mode: the available themes, the theme to restore on cancel, and whether a choice
+	/// was confirmed.
+	themes: Vec<ColorTheme>,
 	/// Exclusive-card mode: the sound cards as `(id, name)`, read once when the palette opens.
 	cards: Vec<(String, String)>,
 	original_theme: String,
@@ -117,7 +116,6 @@ impl Palette {
 			scroll: ScrollHandle::new(),
 			commands: palette_commands(),
 			themes: Vec::new(),
-			zed: ZedSettings::default(),
 			cards: Vec::new(),
 			original_theme: String::new(),
 			confirmed: false,
@@ -144,17 +142,15 @@ impl Palette {
 		this
 	}
 
-	/// Read the installed themes and Zed's font settings on the background executor (it parses
-	/// every theme file), then list them, starting on the current theme.
+	/// Read the available themes on the background executor (it parses every theme file), then
+	/// list them, starting on the current theme.
 	fn load_themes(&mut self, cx: &mut Context<Self>) {
-		let load =
-			cx.background_spawn(async { (theme::installed_themes(), theme::zed_settings(true)) });
+		let load = cx.background_spawn(async { theme::installed_themes() });
 		cx.spawn(async move |this, cx| {
-			let (themes, zed) = load.await;
+			let themes = load.await;
 			// Fails only if the palette was closed in the meantime.
 			let _ = this.update(cx, |this, cx| {
 				this.themes = themes;
-				this.zed = zed;
 				this.refresh(cx);
 				let current = &this.original_theme;
 				if let Some(i) = this.items.iter().position(
@@ -403,7 +399,7 @@ impl Palette {
 	/// Apply theme `index` to the whole app (a preview until confirmed).
 	fn preview_theme(&mut self, index: usize, cx: &mut Context<Self>) {
 		if let Some(t) = self.themes.get(index) {
-			theme::apply(t, &self.zed, cx);
+			theme::apply(t, cx);
 			cx.refresh_windows();
 		}
 	}

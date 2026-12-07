@@ -3,7 +3,7 @@
 Audious itself is licensed under either of the MIT licence ([`LICENSE-MIT`](LICENSE-MIT)) or the
 Apache Licence 2.0 ([`LICENSE-APACHE`](LICENSE-APACHE)), at your option. It also contains, or is
 built with, work from the projects below, each under its own licence. This file lists the parts
-taken from Audacious and Zed, plus the bundled icons. The Rust crates Audious depends on carry
+taken from Audacious and Zed, plus the bundled themes and icons. The Rust crates Audious depends on carry
 their own licence files.
 
 ## Background Music effect (from audacious-plugins)
@@ -33,12 +33,50 @@ the use of this software.
 ## One Dark colours (from Zed)
 
 The fallback theme in `crates/audious-gui/src/theme.rs` uses colours from One Dark in
-[Zed](https://github.com/zed-industries/zed)'s `assets/themes/one/one.json`.
+[Zed](https://github.com/zed-industries/zed)'s `assets/themes/one/one.json`. A copy of its
+licence is in `crates/audious-gui/assets/themes/LICENSE-one-dark`.
 
 ```
 The MIT License (MIT)
 
 Copyright (c) 2014 GitHub Inc.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+## Built-in themes (Zed theme extensions)
+
+The theme files in `crates/audious-gui/assets/themes/` are copied unchanged from the Zed
+extensions below and built into the program, so the themes work without Zed installed. Each is
+under the MIT licence; the copies are in `LICENSE-*` next to each file. The licence text is the
+same for all four, after its copyright line. The app shows these credits, and the full licence
+texts, in About → About Audious… → Built-in themes → Show licence texts.
+
+- Catppuccin (`catppuccin.json`), from [catppuccin/zed](https://github.com/catppuccin/zed): Copyright (c) 2021 Catppuccin
+- Dracula (`dracula.json`), from [dracula/zed](https://github.com/dracula/zed): Copyright (c) 2023 Dracula Theme
+- Nightfox (`nightfox.json`), from [cange/nightfox.zed](https://github.com/cange/nightfox.zed): Copyright (c) 2024 Christian Angermann
+- Tokyo Night (`tokyo-night.json`), from [ssaunderss/zed-tokyo-night](https://github.com/ssaunderss/zed-tokyo-night): Copyright (c) 2024 Austin Saunders
+
+```
+MIT License
+
+Copyright (c) <year> <copyright holder, as listed above>
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
@@ -141,5 +179,5 @@ licence terms apply. They are listed for credit:
 - Extra Stereo (`extra_stereo.rs`), after the Extra Stereo plugin.
 - Blur Scope visualizer (`visualizer.rs`), after the Blur Scope plugin. Audacious's Blur Scope
   is under the GPL; none of its code is used.
-- Zed's multi-pane layout, command palette and theme format, which Audious reads from your own
-  Zed installation at run time.
+- Zed's multi-pane layout, command palette and theme file format. Audious doesn't read anything
+  from a Zed installation.

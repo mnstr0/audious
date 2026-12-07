@@ -1,34 +1,37 @@
-//! Zed themes, applied to the UI.
+//! Colour themes, applied to the UI.
 //!
-//! Zed theme files (`{"themes": [{"name", "appearance", "style": {"background": "#rrggbbaa",
-//! ...}}]}`) are read from the user's Zed config and installed extensions, and their colors are
-//! mapped onto our own theme (`crate::ui::Theme`). The theme Zed itself is using is the default,
-//! so the player matches the editor.
+//! Theme files (`{"themes": [{"name", "appearance", "style": {"background": "#rrggbbaa",
+//! ...}}]}`, the format Zed's themes are written in) come from two places: the ones built into
+//! the program (`assets/themes/`) and any the user puts in `~/.config/audious/themes/`. Nothing
+//! is read from a Zed installation. Their colours are mapped onto our own theme
+//! (`crate::ui::Theme`). One Dark is the default until the user picks another.
 
-use std::path::PathBuf;
+use std::path::Path;
 use std::sync::OnceLock;
 
-use gpui::{App, Hsla, Rgba, px};
+use audious_library::paths;
+
+use gpui::{App, Hsla, Rgba};
 use serde_json::{Map, Value};
 
 use crate::system_font;
 
-/// A theme loaded from a Zed theme file.
+/// A colour theme, loaded from a theme file.
 #[derive(Debug, Clone)]
-pub struct ZedTheme {
+pub struct ColorTheme {
 	pub name: String,
 	pub dark: bool,
 	pub style: Map<String, Value>,
 }
 
-impl ZedTheme {
+impl ColorTheme {
 	/// A color from the theme's style, e.g. `"panel.background"`.
 	pub fn color(&self, key: &str) -> Option<Hsla> {
 		self.style.get(key)?.as_str().and_then(parse_hex)
 	}
 }
 
-/// Whether a Zed theme's style asks for the desktop to be blurred behind the window
+/// Whether a theme's style asks for the desktop to be blurred behind the window
 /// (`"background.appearance": "blurred"`). Opaque, transparent or missing means no blur.
 pub fn wants_blur(style: &Map<String, Value>) -> bool {
 	style.get("background.appearance").and_then(Value::as_str) == Some("blurred")
@@ -54,27 +57,9 @@ pub fn parse_hex(s: &str) -> Option<Hsla> {
 	}))
 }
 
-/// Folders Zed keeps themes in.
-fn theme_dirs() -> Vec<PathBuf> {
-	let mut dirs_out = Vec::new();
-	if let Some(config) = dirs::config_dir() {
-		dirs_out.push(config.join("zed/themes"));
-	}
-	if let Some(data) = dirs::data_dir() {
-		let installed = data.join("zed/extensions/installed");
-		if let Ok(entries) = std::fs::read_dir(&installed) {
-			let mut ext: Vec<PathBuf> = entries
-				.filter_map(|e| e.ok().map(|e| e.path().join("themes")))
-				.collect();
-			ext.sort();
-			dirs_out.extend(ext);
-		}
-	}
-	dirs_out
-}
-
-/// Parse a Zed theme file (it may contain several themes, e.g. light and dark variants).
-pub fn parse_theme_file(text: &str) -> Vec<ZedTheme> {
+/// Parse a theme file (it may contain several themes, e.g. light and dark variants). Comments
+/// and trailing commas are allowed.
+pub fn parse_theme_file(text: &str) -> Vec<ColorTheme> {
 	let parsed: Option<Value> = serde_json::from_str(text)
 		.ok()
 		.or_else(|| json5::from_str(text).ok());
@@ -88,7 +73,7 @@ pub fn parse_theme_file(text: &str) -> Vec<ZedTheme> {
 	themes
 		.iter()
 		.filter_map(|t| {
-			Some(ZedTheme {
+			Some(ColorTheme {
 				name: t.get("name")?.as_str()?.to_string(),
 				dark: t.get("appearance").and_then(Value::as_str) != Some("light"),
 				style: t.get("style")?.as_object()?.clone(),
@@ -97,98 +82,134 @@ pub fn parse_theme_file(text: &str) -> Vec<ZedTheme> {
 		.collect()
 }
 
-/// Every installed Zed theme, plus the bundled fallback, sorted by name.
-pub fn installed_themes() -> Vec<ZedTheme> {
-	let mut themes = vec![fallback_theme()];
-	for dir in theme_dirs() {
-		let Ok(entries) = std::fs::read_dir(&dir) else {
-			continue;
-		};
-		for entry in entries.flatten() {
-			let path = entry.path();
-			if path.extension().and_then(|e| e.to_str()) != Some("json") {
-				continue;
-			}
-			if let Ok(text) = std::fs::read_to_string(&path) {
-				themes.extend(parse_theme_file(&text));
-			}
-		}
-	}
+/// A theme family built into the program, with the credit its licence asks for.
+pub struct BuiltInTheme {
+	/// The family's name, e.g. "Catppuccin".
+	pub name: &'static str,
+	/// The copyright line from its licence.
+	pub copyright: &'static str,
+	/// The project it comes from.
+	pub url: &'static str,
+	/// The full licence text, shown in the About dialog.
+	pub licence: &'static str,
+	/// The theme file. `None` for One Dark, whose colours are in [`fallback_theme`].
+	json: Option<&'static str>,
+}
+
+/// Every theme family built into the program, so these themes work without Zed installed. The
+/// files and their licences are in `assets/themes/` (see the README there). The licences ask
+/// for their text to go with every copy, so the About dialog shows them.
+pub const BUILT_IN_THEMES: &[BuiltInTheme] = &[
+	BuiltInTheme {
+		name: "Catppuccin",
+		copyright: "Copyright (c) 2021 Catppuccin",
+		url: "https://github.com/catppuccin/zed",
+		licence: include_str!("../assets/themes/LICENSE-catppuccin"),
+		json: Some(include_str!("../assets/themes/catppuccin.json")),
+	},
+	BuiltInTheme {
+		name: "Dracula",
+		copyright: "Copyright (c) 2023 Dracula Theme",
+		url: "https://github.com/dracula/zed",
+		licence: include_str!("../assets/themes/LICENSE-dracula"),
+		json: Some(include_str!("../assets/themes/dracula.json")),
+	},
+	BuiltInTheme {
+		name: "Nightfox",
+		copyright: "Copyright (c) 2024 Christian Angermann",
+		url: "https://github.com/cange/nightfox.zed",
+		licence: include_str!("../assets/themes/LICENSE-nightfox"),
+		json: Some(include_str!("../assets/themes/nightfox.json")),
+	},
+	BuiltInTheme {
+		name: "One Dark",
+		copyright: "Copyright (c) 2014 GitHub Inc.",
+		url: "https://github.com/zed-industries/zed/tree/main/assets/themes/one",
+		licence: include_str!("../assets/themes/LICENSE-one-dark"),
+		json: None,
+	},
+	BuiltInTheme {
+		name: "Tokyo Night",
+		copyright: "Copyright (c) 2024 Austin Saunders",
+		url: "https://github.com/ssaunderss/zed-tokyo-night",
+		licence: include_str!("../assets/themes/LICENSE-tokyo-night"),
+		json: Some(include_str!("../assets/themes/tokyo-night.json")),
+	},
+];
+
+/// The themes built into the program (One Dark is added separately, by [`fallback_theme`]).
+fn built_in_themes() -> Vec<ColorTheme> {
+	BUILT_IN_THEMES
+		.iter()
+		.filter_map(|family| family.json)
+		.flat_map(parse_theme_file)
+		.collect()
+}
+
+/// Every theme we can offer, sorted by name: the user's own themes, then the built-in ones,
+/// then the abbreviated One Dark fallback. When two share a name, the earlier one is kept, so a
+/// user's theme file replaces a built-in theme of the same name.
+pub fn installed_themes() -> Vec<ColorTheme> {
+	let mut themes = themes_in_folder(&paths::themes_dir());
+	themes.extend(built_in_themes());
+	themes.push(fallback_theme());
+	sorted_unique(themes)
+}
+
+/// Sort themes by name (ignoring case) and drop repeated names, keeping the first of each.
+fn sorted_unique(mut themes: Vec<ColorTheme>) -> Vec<ColorTheme> {
+	// `sort_by_key` is stable: themes with the same name keep their order, so the first stays
+	// first and `dedup_by` (which keeps the first of each run) keeps it.
 	themes.sort_by_key(|t| t.name.to_lowercase());
-	themes.dedup_by(|a, b| a.name == b.name);
+	themes.dedup_by(|a, b| a.name.eq_ignore_ascii_case(&b.name));
 	themes
 }
 
-/// Fonts and theme name from Zed's settings.
-#[derive(Debug, Clone, Default, PartialEq)]
-pub struct ZedSettings {
-	pub theme: Option<String>,
-	pub ui_font_family: Option<String>,
-	pub ui_font_size: Option<f32>,
-	pub buffer_font_family: Option<String>,
-}
-
-/// Parse Zed's `settings.json` (JSONC: comments and trailing commas allowed). `theme` may be a
-/// name or `{"mode": "system"|"light"|"dark", "light": ..., "dark": ...}`; `prefer_dark` picks
-/// the variant in system mode.
-pub fn parse_zed_settings(text: &str, prefer_dark: bool) -> ZedSettings {
-	let Ok(v) = json5::from_str::<Value>(text) else {
-		return ZedSettings::default();
+/// The themes in every `.json` file in `dir`. A missing folder or an unreadable or broken file
+/// is skipped (and logged), so one bad file never stops the app from starting.
+fn themes_in_folder(dir: &Path) -> Vec<ColorTheme> {
+	let Ok(entries) = std::fs::read_dir(dir) else {
+		return Vec::new();
 	};
-	let theme = match v.get("theme") {
-		Some(Value::String(name)) => Some(name.clone()),
-		Some(Value::Object(sel)) => {
-			let dark = match sel.get("mode").and_then(Value::as_str) {
-				Some("light") => false,
-				Some("dark") => true,
-				_ => prefer_dark,
-			};
-			sel.get(if dark { "dark" } else { "light" })
-				.and_then(Value::as_str)
-				.map(String::from)
+	let mut files: Vec<_> = entries
+		.flatten()
+		.map(|entry| entry.path())
+		.filter(|path| path.extension().and_then(|e| e.to_str()) == Some("json"))
+		.collect();
+	// Sorted, so which of two same-named themes wins doesn't depend on the folder's order.
+	files.sort();
+	let mut themes = Vec::new();
+	for path in files {
+		match std::fs::read_to_string(&path) {
+			Ok(text) => {
+				let found = parse_theme_file(&text);
+				if found.is_empty() {
+					log::warn!("no themes found in {}", path.display());
+				}
+				themes.extend(found);
+			}
+			Err(e) => log::warn!("can't read theme file {}: {e}", path.display()),
 		}
-		_ => None,
-	};
-	let string = |key: &str| v.get(key).and_then(Value::as_str).map(String::from);
-	ZedSettings {
-		theme,
-		ui_font_family: string("ui_font_family"),
-		ui_font_size: v
-			.get("ui_font_size")
-			.and_then(Value::as_f64)
-			.map(|f| f as f32),
-		buffer_font_family: string("buffer_font_family"),
 	}
+	themes
 }
 
-pub fn zed_settings(prefer_dark: bool) -> ZedSettings {
-	dirs::config_dir()
-		.and_then(|c| std::fs::read_to_string(c.join("zed/settings.json")).ok())
-		.map(|t| parse_zed_settings(&t, prefer_dark))
-		.unwrap_or_default()
-}
-
-/// Choose a theme: `preferred` (from our settings) if installed, else Zed's, else the fallback.
-pub fn resolve<'a>(
-	themes: &'a [ZedTheme],
-	preferred: Option<&str>,
-	zed: &ZedSettings,
-) -> &'a ZedTheme {
+/// Choose a theme: `preferred` (from our settings) if it exists, else One Dark.
+pub fn resolve<'a>(themes: &'a [ColorTheme], preferred: Option<&str>) -> &'a ColorTheme {
 	let find = |name: &str| themes.iter().find(|t| t.name.eq_ignore_ascii_case(name));
 	preferred
 		.and_then(find)
-		.or_else(|| zed.theme.as_deref().and_then(find))
 		.or_else(|| find(FALLBACK_NAME))
 		.unwrap_or(&themes[0])
 }
 
 const FALLBACK_NAME: &str = "One Dark";
 
-/// Zed's default dark theme, abbreviated, for systems without Zed.
+/// Zed's One Dark theme, abbreviated: the default theme, and the one used if nothing else loads.
 ///
 /// The colours are copied from One Dark in Zed's `assets/themes/one/one.json`, which is under
 /// the MIT licence, Copyright (c) 2014 GitHub Inc. (see `THIRD-PARTY-NOTICES.md`).
-fn fallback_theme() -> ZedTheme {
+fn fallback_theme() -> ColorTheme {
 	let style = serde_json::json!({
 		"background": "#3b414dff",
 		"editor.background": "#282c33ff",
@@ -219,28 +240,25 @@ fn fallback_theme() -> ZedTheme {
 		"success": "#a1c181ff",
 		"info": "#74ade8ff",
 	});
-	ZedTheme {
+	ColorTheme {
 		name: FALLBACK_NAME.into(),
 		dark: true,
 		style: style.as_object().cloned().unwrap_or_default(),
 	}
 }
 
-/// Apply a Zed theme (and Zed's fonts) to the app.
-pub fn apply(theme: &ZedTheme, zed: &ZedSettings, cx: &mut App) {
-	let mut ours = crate::ui::Theme::from_zed_colors(theme.dark, |key| theme.color(key));
+/// Apply a theme (and the desktop's fonts) to the app.
+pub fn apply(theme: &ColorTheme, cx: &mut App) {
+	let mut ours = crate::ui::Theme::from_colors(theme.dark, |key| theme.color(key));
 	ours.blurred = wants_blur(&theme.style);
-	if let Some(size) = zed.ui_font_size {
-		ours.font_size = px(size);
-	}
-	// Fonts: the desktop's choice first, then Zed's, else a default. A family that isn't
-	// installed is skipped, because GPUI crashes when asked to draw text in a missing font.
+	// Fonts: the desktop's choice, else a default. A family that isn't installed is skipped,
+	// because GPUI crashes when asked to draw text in a missing font.
 	let system = system_font::detect();
 	let installed = installed_font_names(cx);
-	if let Some(f) = pick_font(&[&system.ui, &zed.ui_font_family], installed) {
+	if let Some(f) = pick_font(&[&system.ui], installed) {
 		ours.font_family = f.into();
 	}
-	let mono = pick_font(&[&system.mono, &zed.buffer_font_family], installed)
+	let mono = pick_font(&[&system.mono], installed)
 		.or_else(|| first_installed(COMMON_MONO_FONTS, installed));
 	if let Some(f) = mono {
 		ours.mono_font_family = f.into();
@@ -249,8 +267,7 @@ pub fn apply(theme: &ZedTheme, zed: &ZedSettings, cx: &mut App) {
 	log::info!("theme: {}", theme.name);
 }
 
-/// Monospace fonts found on most Linux desktops, tried when neither the desktop nor Zed
-/// names one.
+/// Monospace fonts found on most Linux desktops, tried when the desktop doesn't name one.
 const COMMON_MONO_FONTS: &[&str] = &[
 	"DejaVu Sans Mono",
 	"Noto Sans Mono",
@@ -320,50 +337,16 @@ mod tests {
 	fn pick_font_skips_missing_families() {
 		let installed = vec!["Noto Sans".to_string(), "IBM Plex Sans".to_string()];
 		let system = Some("Not Installed".to_string());
-		let zed = Some("IBM Plex Sans".to_string());
+		let second = Some("IBM Plex Sans".to_string());
 		assert_eq!(
-			pick_font(&[&system, &zed], &installed).as_deref(),
+			pick_font(&[&system, &second], &installed).as_deref(),
 			Some("IBM Plex Sans")
 		);
 		assert_eq!(
-			pick_font(&[&None, &zed], &installed).as_deref(),
+			pick_font(&[&None, &second], &installed).as_deref(),
 			Some("IBM Plex Sans")
 		);
 		assert_eq!(pick_font(&[&system, &None], &installed), None);
-	}
-
-	#[test]
-	fn zed_settings_theme_forms() {
-		let s = parse_zed_settings(
-			r#"{
-				// comments and trailing commas are allowed
-				"theme": "Dracula",
-				"buffer_font_family": "JetBrainsMono Nerd Font Mono",
-				"ui_font_size": 16,
-			}"#,
-			true,
-		);
-		assert_eq!(s.theme.as_deref(), Some("Dracula"));
-		assert_eq!(s.ui_font_size, Some(16.0));
-		assert_eq!(
-			s.buffer_font_family.as_deref(),
-			Some("JetBrainsMono Nerd Font Mono")
-		);
-
-		let sys = r#"{"theme": {"mode": "system", "light": "One Light", "dark": "Tokyo Night"}}"#;
-		assert_eq!(
-			parse_zed_settings(sys, true).theme.as_deref(),
-			Some("Tokyo Night")
-		);
-		assert_eq!(
-			parse_zed_settings(sys, false).theme.as_deref(),
-			Some("One Light")
-		);
-		let forced = r#"{"theme": {"mode": "light", "light": "One Light", "dark": "X"}}"#;
-		assert_eq!(
-			parse_zed_settings(forced, true).theme.as_deref(),
-			Some("One Light")
-		);
 	}
 
 	#[test]
@@ -377,41 +360,113 @@ mod tests {
 		assert_eq!(themes.len(), 3);
 		assert!(!themes[2].dark);
 
-		let zed = ZedSettings {
-			theme: Some("night".into()),
-			..Default::default()
-		};
 		assert_eq!(
-			resolve(&themes, None, &zed).name,
-			"Night",
-			"Zed's theme, case-insensitive"
-		);
-		assert_eq!(
-			resolve(&themes, Some("Day"), &zed).name,
+			resolve(&themes, Some("day"),).name,
 			"Day",
-			"our setting wins"
+			"our setting, case-insensitive"
 		);
 		assert_eq!(
-			resolve(&themes, Some("Missing"), &ZedSettings::default()).name,
-			FALLBACK_NAME
+			resolve(&themes, None).name,
+			FALLBACK_NAME,
+			"One Dark until the user picks a theme"
+		);
+		assert_eq!(resolve(&themes, Some("Missing")).name, FALLBACK_NAME);
+	}
+
+	#[test]
+	fn built_in_themes_load() {
+		let themes = built_in_themes();
+		for name in [
+			"Catppuccin Mocha",
+			"Catppuccin Latte",
+			"Dracula",
+			"Dracula Light (Alucard)",
+			"Nightfox - opaque",
+			"Carbonfox - blurred",
+			"Tokyo Night",
+			"Tokyo Night Storm",
+		] {
+			assert!(
+				themes.iter().any(|t| t.name == name),
+				"{name} missing from {:?}",
+				themes.iter().map(|t| &t.name).collect::<Vec<_>>()
+			);
+		}
+		for t in &themes {
+			assert!(
+				t.color("text").is_some() && t.color("background").is_some(),
+				"{} has no text or background colour",
+				t.name
+			);
+		}
+		assert!(themes.iter().any(|t| !t.dark), "has light themes too");
+		assert!(installed_themes().iter().any(|t| t.name == "Dracula"));
+	}
+
+	#[test]
+	fn every_built_in_theme_carries_its_licence() {
+		for family in BUILT_IN_THEMES {
+			assert!(
+				family.licence.contains(family.copyright),
+				"{}: the credited copyright line isn't in its licence file",
+				family.name
+			);
+			assert!(
+				family
+					.licence
+					.contains("The above copyright notice and this permission notice"),
+				"{}: licence file isn't the full MIT text",
+				family.name
+			);
+			assert!(family.url.starts_with("https://github.com/"));
+		}
+		assert!(
+			BUILT_IN_THEMES.iter().any(|f| f.name == FALLBACK_NAME),
+			"the One Dark fallback is credited too"
 		);
 	}
 
-	/// The user's real Zed setup, when present: the configured theme must be found.
 	#[test]
-	fn finds_installed_zed_theme() {
-		let zed = zed_settings(true);
-		let Some(name) = zed.theme.clone() else {
-			return;
+	fn users_theme_replaces_the_built_in_copy() {
+		let theme = |name: &str, text: &str| ColorTheme {
+			name: name.into(),
+			dark: true,
+			style: serde_json::json!({ "text": text })
+				.as_object()
+				.cloned()
+				.unwrap_or_default(),
 		};
-		let themes = installed_themes();
-		let t = resolve(&themes, None, &zed);
-		assert_eq!(
-			t.name.to_lowercase(),
-			name.to_lowercase(),
-			"installed: {:?}",
-			themes.iter().map(|t| &t.name).collect::<Vec<_>>()
+		let themes = sorted_unique(vec![
+			theme("dracula", "#111111"),
+			theme("Alpha", "#222222"),
+			theme("Dracula", "#333333"),
+		]);
+		let names: Vec<&str> = themes.iter().map(|t| t.name.as_str()).collect();
+		assert_eq!(names, ["Alpha", "dracula"]);
+		assert_eq!(themes[1].color("text"), parse_hex("#111111"));
+	}
+
+	#[test]
+	fn themes_folder_loads_good_files_and_skips_the_rest() {
+		let dir = std::env::temp_dir().join(format!("audious-themes-test-{}", std::process::id()));
+		std::fs::create_dir_all(&dir).expect("create a temporary folder");
+		let good = r##"{
+			// comments and trailing commas are allowed
+			"themes": [{"name": "Mine", "appearance": "light", "style": {"text": "#000000"},},],
+		}"##;
+		std::fs::write(dir.join("mine.json"), good).expect("write a theme file");
+		std::fs::write(dir.join("broken.json"), "{ not json").expect("write a broken file");
+		std::fs::write(dir.join("notes.txt"), good).expect("write a non-theme file");
+
+		let themes = themes_in_folder(&dir);
+		let names: Vec<&str> = themes.iter().map(|t| t.name.as_str()).collect();
+		assert_eq!(names, ["Mine"], "only the .json file that parses");
+		assert!(!themes[0].dark);
+
+		std::fs::remove_dir_all(&dir).expect("remove the temporary folder");
+		assert!(
+			themes_in_folder(&dir).is_empty(),
+			"a missing folder is no themes"
 		);
-		assert!(t.color("text").is_some() && t.color("background").is_some());
 	}
 }

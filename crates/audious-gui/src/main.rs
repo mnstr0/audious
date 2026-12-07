@@ -61,10 +61,9 @@ fn main() {
 			ui::init(cx);
 			actions::bind_keys(cx);
 
-			let zed = theme::zed_settings(true);
 			let themes = theme::installed_themes();
-			let chosen = theme::resolve(&themes, settings.theme.as_deref(), &zed).clone();
-			theme::apply(&chosen, &zed, cx);
+			let chosen = theme::resolve(&themes, settings.theme.as_deref()).clone();
+			theme::apply(&chosen, cx);
 			// Find fonts for scripts the UI font lacks (in the background; see script_fonts.rs).
 			let ui_family = cx.theme().font_family.clone();
 			script_fonts::start_detection(ui_family, cx);
