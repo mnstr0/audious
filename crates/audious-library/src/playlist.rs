@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Result, io_err};
-use crate::paths::write_atomic;
+use crate::paths::{parse_json, read_if_exists, write_atomic};
 use crate::tags::Track;
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -153,13 +153,10 @@ impl PlaylistStore {
 	/// empty playlist with its saved name.
 	pub fn load(&self) -> Result<Session> {
 		let path = self.dir.join(SESSION_FILE);
-		let text = match std::fs::read_to_string(&path) {
-			Ok(t) => t,
-			Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Session::default()),
-			Err(e) => return Err(io_err(&path)(e)),
+		let Some(text) = read_if_exists(&path)? else {
+			return Ok(Session::default());
 		};
-		let file: SessionFile =
-			serde_json::from_str(&text).map_err(|source| Error::Json { path, source })?;
+		let file: SessionFile = parse_json(&path, &text)?;
 		let playlists: Vec<Playlist> = file
 			.playlists
 			.into_iter()

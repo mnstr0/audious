@@ -5,6 +5,7 @@
 
 use std::fmt;
 
+use crate::display::rate;
 use crate::format::{StreamSpec, downmixes_to_stereo};
 use crate::output::{ASSUMED_SOURCE_BITS, DeviceCheck, OutputFormat, PIPELINE_BITS, format_bits};
 
@@ -161,7 +162,7 @@ impl fmt::Display for SignalPath {
 			// Only for the few seconds of a fade, so it goes before the lasting reasons.
 			f.write_str("crossfading")
 		} else if let Some((from, to)) = self.resampling {
-			write!(f, "resampling {} → {}", khz(from), khz(to))
+			write!(f, "resampling {} → {}", rate(from), rate(to))
 		} else if self.reduced_precision.is_some() {
 			f.write_str("reduced precision")
 		} else if let Some((from, to)) = self.dropped_channels {
@@ -241,15 +242,6 @@ impl SignalPath {
 			// Our samples are untouched, but the sound server may still resample or mix them.
 			"lossless to PipeWire"
 		}
-	}
-}
-
-/// `44.1 kHz`, `192 kHz`.
-fn khz(hz: u32) -> String {
-	if hz.is_multiple_of(1000) {
-		format!("{} kHz", hz / 1000)
-	} else {
-		format!("{:.1} kHz", hz as f64 / 1000.0)
 	}
 }
 

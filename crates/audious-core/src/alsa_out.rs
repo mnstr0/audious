@@ -16,13 +16,10 @@ use cpal::{I24, Sample};
 
 use crate::error::{Error, Result};
 use crate::format::StreamSpec;
-use crate::output::{self, DeviceCheck, OutputFormat, SampleFormat, Shared};
+use crate::output::{self, DeviceCheck, OutputFormat, PERIOD_MS, SampleFormat, Shared};
 
 /// Environment variable that forces one sample format (see [`configure`]).
 const FORMAT_ENV: &str = "AUDIOUS_ALSA_FORMAT";
-
-/// Length of one period in milliseconds. Small enough for responsive pause and seek.
-const PERIOD_MS: u32 = 20;
 
 /// How many periods the card's own buffer holds. More is safer against dropouts but makes
 /// pause and seek react later.

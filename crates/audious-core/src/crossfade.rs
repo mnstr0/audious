@@ -17,7 +17,7 @@ use std::time::Duration;
 
 use crate::error::Result;
 use crate::format::remap_channels;
-use crate::output::{DECLICK_SECONDS, Ramp};
+use crate::output::{Ramp, declick_frames};
 use crate::resample::Resampler;
 
 /// Holding starts this long before the fade is due. The exact end of a track is only known once
@@ -195,9 +195,10 @@ impl Fade {
 /// A track's tail, kept back while the output is reopened for a next track with another sample
 /// rate or channel count, so it can still be faded into that track afterwards.
 ///
-/// The reopen leaves a short silence in the middle of the outgoing track's ending. So the
-/// audio isn't cut off mid-waveform (heard as a click), the old stream ends with a
-/// [`DECLICK_SECONDS`] fade-out and the held part starts with an equally short fade-in.
+/// The reopen leaves a short silence in the middle of the outgoing track's ending. So the audio
+/// isn't cut off mid-waveform (heard as a click), the old stream ends with a
+/// [`DECLICK_SECONDS`](crate::output::DECLICK_SECONDS) fade-out and the held part starts with an
+/// equally short fade-in.
 pub(crate) struct HeldTail {
 	/// Interleaved samples, at `sample_rate` with `channels` channels.
 	samples: Vec<f32>,
@@ -207,9 +208,9 @@ pub(crate) struct HeldTail {
 
 impl HeldTail {
 	/// Split `tail` (`channels` channels at `sample_rate`) for an output about to be reopened.
-	/// Returns the first [`DECLICK_SECONDS`], faded out, to play at the very end of the old
-	/// stream, and the rest to hold. The held part is `None` if the tail is too short to hold
-	/// anything.
+	/// Returns the first [`DECLICK_SECONDS`](crate::output::DECLICK_SECONDS), faded out, to play at
+	/// the very end of the old stream, and the rest to hold. The held part is `None` if the tail is
+	/// too short to hold anything.
 	pub(crate) fn split(
 		mut tail: Vec<f32>,
 		channels: usize,
@@ -227,9 +228,9 @@ impl HeldTail {
 		(tail, held)
 	}
 
-	/// The held tail, ready to mix into the next track: converted to `sample_rate` and
-	/// `channels`, and starting with a [`DECLICK_SECONDS`] fade-in, since the new stream picks
-	/// the waveform up part-way through.
+	/// The held tail, ready to mix into the next track: converted to `sample_rate` and `channels`,
+	/// and starting with a [`DECLICK_SECONDS`](crate::output::DECLICK_SECONDS) fade-in, since the
+	/// new stream picks the waveform up part-way through.
 	pub(crate) fn convert(self, sample_rate: u32, channels: usize) -> Result<Vec<f32>> {
 		let channels = channels.max(1);
 		let mut samples = if self.sample_rate == sample_rate {
@@ -251,11 +252,6 @@ impl HeldTail {
 		declick(&mut samples[..frames * channels], channels, true);
 		Ok(samples)
 	}
-}
-
-/// Number of frames in [`DECLICK_SECONDS`] at `sample_rate`.
-fn declick_frames(sample_rate: u32) -> usize {
-	(f64::from(sample_rate) * DECLICK_SECONDS).round() as usize
 }
 
 /// Fade the whole of `samples` (interleaved, `channels` channels) in (`rising`) or out.

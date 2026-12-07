@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
-use audious_core::{Command, Decoder, Event, Player, PlayerConfig, output};
+use audious_core::{Command, Decoder, Event, Player, PlayerConfig, display, output};
 use clap::{Parser, Subcommand};
 
 #[derive(Parser)]
@@ -109,7 +109,7 @@ fn info(files: &[PathBuf]) -> Result<()> {
 		println!("  codec:     {}", i.codec);
 		println!("  stream:    {}", i.spec);
 		if let Some(d) = i.duration {
-			println!("  duration:  {}", fmt_time(d));
+			println!("  duration:  {}", display::time(d));
 		}
 		for (k, v) in &i.tags {
 			println!("  {k}: {v}");
@@ -170,9 +170,9 @@ fn play(config: PlayerConfig, files: Vec<PathBuf>) -> Result<()> {
 					Event::PathChanged(path) => eprintln!("\n  signal path: {path}"),
 					Event::Position { position: p, duration, underruns } => {
 						position = p;
-						let total = duration.map(fmt_time).unwrap_or_else(|| "--:--".into());
+						let total = duration.map(display::time).unwrap_or_else(|| "--:--".into());
 						let xruns = if underruns > 0 { format!("  underruns: {underruns}") } else { String::new() };
-						eprint!("\r  {} / {total}{xruns}   ", fmt_time(p));
+						eprint!("\r  {} / {total}{xruns}   ", display::time(p));
 						let _ = std::io::stderr().flush();
 					}
 					Event::Paused(true) => eprint!("\r  [paused]                 "),
@@ -239,14 +239,5 @@ fn parse_seek(arg: &str, current: Duration) -> Option<Duration> {
 		Some(current.saturating_sub(Duration::from_secs_f64(secs(rest)?)))
 	} else {
 		Some(Duration::from_secs_f64(secs(arg)?))
-	}
-}
-
-fn fmt_time(d: Duration) -> String {
-	let s = d.as_secs();
-	if s >= 3600 {
-		format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
-	} else {
-		format!("{}:{:02}", s / 60, s % 60)
 	}
 }

@@ -183,12 +183,12 @@ impl fmt::Display for DeviceCheck {
 	}
 }
 
-/// Target device period. Small enough for responsive pause/seek, large enough to be safe
-/// at 192 kHz.
-const TARGET_PERIOD_MS: u32 = 20;
+/// Target device period, for both outputs (cpal and exclusive ALSA). Small enough for
+/// responsive pause and seek, large enough to be safe at 192 kHz.
+pub(crate) const PERIOD_MS: u32 = 20;
 
 fn period_for(rate: u32, range: &cpal::SupportedBufferSize) -> Option<u32> {
-	let want = rate * TARGET_PERIOD_MS / 1000;
+	let want = rate * PERIOD_MS / 1000;
 	match *range {
 		cpal::SupportedBufferSize::Range { min, max } => Some(want.clamp(min, max)),
 		cpal::SupportedBufferSize::Unknown => None,
@@ -263,37 +263,41 @@ pub fn choose_format(device: &cpal::Device, spec: &StreamSpec) -> Result<OutputF
 		(ch_score, format_bits(fmt) >= source_bits, format_rank(fmt))
 	};
 
-	let native = configs
-		.iter()
-		.filter(|c| {
-			c.min_sample_rate() <= spec.sample_rate && spec.sample_rate <= c.max_sample_rate()
-		})
-		.max_by_key(|c| score(c.channels(), c.sample_format()));
-
-	if let Some(c) = native {
-		return Ok(OutputFormat {
-			sample_rate: spec.sample_rate,
-			channels: c.channels(),
-			sample_format: c.sample_format(),
-			period_frames: period_for(spec.sample_rate, c.buffer_size()),
+	// The best config that supports `rate`, if any.
+	let best_at = |rate: u32| {
+		configs
+			.iter()
+			.filter(|c| c.min_sample_rate() <= rate && rate <= c.max_sample_rate())
+			.max_by_key(|c| score(c.channels(), c.sample_format()))
+	};
+	let output_format =
+		|rate, channels, sample_format, buffer_range: &cpal::SupportedBufferSize| OutputFormat {
+			sample_rate: rate,
+			channels,
+			sample_format,
+			period_frames: period_for(rate, buffer_range),
 			check: DeviceCheck::Unverified,
 			packed: false,
-		});
+		};
+
+	if let Some(c) = best_at(spec.sample_rate) {
+		return Ok(output_format(
+			spec.sample_rate,
+			c.channels(),
+			c.sample_format(),
+			c.buffer_size(),
+		));
 	}
 
 	// Fall back to the device default rate and resample.
 	let default = device.default_output_config().map_err(device_err)?;
 	let rate = default.sample_rate();
-	let best = configs
-		.iter()
-		.filter(|c| c.min_sample_rate() <= rate && rate <= c.max_sample_rate())
-		.max_by_key(|c| score(c.channels(), c.sample_format()));
-	let (channels, sample_format, buffer_range) = match best {
-		Some(c) => (c.channels(), c.sample_format(), *c.buffer_size()),
+	let (channels, sample_format, buffer_range) = match best_at(rate) {
+		Some(c) => (c.channels(), c.sample_format(), c.buffer_size()),
 		None => (
 			default.channels(),
 			default.sample_format(),
-			*default.buffer_size(),
+			default.buffer_size(),
 		),
 	};
 	if format_rank(sample_format) == 0 {
@@ -301,14 +305,7 @@ pub fn choose_format(device: &cpal::Device, spec: &StreamSpec) -> Result<OutputF
 			"unsupported device sample format {sample_format}"
 		)));
 	}
-	Ok(OutputFormat {
-		sample_rate: rate,
-		channels,
-		sample_format,
-		period_frames: period_for(rate, &buffer_range),
-		check: DeviceCheck::Unverified,
-		packed: false,
-	})
+	Ok(output_format(rate, channels, sample_format, buffer_range))
 }
 
 /// State shared between the engine thread and the real-time callback. Lock-free.
@@ -527,6 +524,11 @@ where
 /// Far too short to hear as a fade, but long enough that the waveform no longer jumps.
 pub(crate) const DECLICK_SECONDS: f64 = 0.01;
 
+/// Number of frames in [`DECLICK_SECONDS`] at `sample_rate`.
+pub(crate) fn declick_frames(sample_rate: u32) -> usize {
+	(f64::from(sample_rate) * DECLICK_SECONDS).round() as usize
+}
+
 /// What an output remembers from one device buffer to the next: the last flush it handled, and
 /// the short fades that stop the sound from clicking when it is cut off or starts mid-track.
 ///
@@ -549,7 +551,7 @@ impl PeriodState {
 	/// State for a new output at `sample_rate`. An output opened while paused fades in when
 	/// playback resumes, since what is queued may start part-way through a track.
 	pub(crate) fn new(sample_rate: u32, shared: &Shared) -> Self {
-		let fade_frames = (f64::from(sample_rate) * DECLICK_SECONDS).round() as usize;
+		let fade_frames = declick_frames(sample_rate);
 		Self::with_fade_frames(fade_frames, shared)
 	}
 

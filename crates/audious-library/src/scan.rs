@@ -551,20 +551,7 @@ mod tests {
 			path: path.to_owned(),
 			mtime_ns: 1,
 			size: 1,
-			title: None,
-			artist: None,
-			album: None,
-			album_artist: None,
-			genre: None,
-			track_no: None,
-			disc_no: None,
-			year: None,
-			duration_ms: 0,
-			sample_rate: None,
-			bit_depth: None,
-			channels: None,
-			bitrate_kbps: None,
-			replay_gain: Default::default(),
+			..Default::default()
 		}
 	}
 

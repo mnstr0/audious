@@ -7,7 +7,10 @@
 //!
 //! Needs the files from `scripts/gen-test-audio.sh`; cases are skipped (with a note) without them.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
+
+mod common;
+use common::test_file;
 
 use audious_core::format::remap_channels;
 use audious_core::output::{self, SampleFormat};
@@ -21,21 +24,6 @@ const DEVICE_FORMATS: [SampleFormat; 4] = [
 	SampleFormat::F32,
 	SampleFormat::I16,
 ];
-
-fn test_file(name: &str) -> Option<PathBuf> {
-	let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-		.join("../../test-audio")
-		.join(name);
-	if path.exists() {
-		Some(path)
-	} else {
-		eprintln!(
-			"skipping: {} missing (run scripts/gen-test-audio.sh)",
-			path.display()
-		);
-		None
-	}
-}
 
 /// Integer PCM exactly as stored in a WAV file.
 struct Wav {

@@ -10,15 +10,8 @@ use audious_library::settings::ReplayGain;
 
 use crate::state::NowPlaying;
 
-/// `2:52`, or `1:02:03` past an hour.
-pub fn time(d: Duration) -> String {
-	let s = d.as_secs();
-	if s >= 3600 {
-		format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
-	} else {
-		format!("{}:{:02}", s / 60, s % 60)
-	}
-}
+// `time` (`2:52`) and `rate` (`44.1 kHz`) are shared with the terminal player.
+pub use audious_core::display::{rate, time};
 
 /// A track's length, like `4:12`, or `--:--` when it is unknown.
 pub fn total_time(duration: Option<Duration>) -> String {
@@ -51,15 +44,6 @@ pub fn file_size(bytes: u64) -> String {
 		format!("{:.1} KB", b / KB)
 	} else {
 		format!("{bytes} bytes")
-	}
-}
-
-/// `44.1 kHz`, `192 kHz`.
-pub fn rate(hz: u32) -> String {
-	if hz.is_multiple_of(1000) {
-		format!("{} kHz", hz / 1000)
-	} else {
-		format!("{:.1} kHz", hz as f64 / 1000.0)
 	}
 }
 

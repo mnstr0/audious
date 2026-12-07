@@ -1367,22 +1367,7 @@ mod tests {
 	fn one_track_library() -> Arc<Index> {
 		let track = Track {
 			path: "/m/a.flac".into(),
-			mtime_ns: 0,
-			size: 0,
-			title: None,
-			artist: None,
-			album: None,
-			album_artist: None,
-			genre: None,
-			track_no: None,
-			disc_no: None,
-			year: None,
-			duration_ms: 0,
-			sample_rate: None,
-			bit_depth: None,
-			channels: None,
-			bitrate_kbps: None,
-			replay_gain: Default::default(),
+			..Default::default()
 		};
 		Arc::new(Index::new(vec!["/m".into()], vec![track]))
 	}
@@ -2223,22 +2208,8 @@ mod tests {
 	fn playlist_duration_updates_after_edits() {
 		let track = |path: &str, secs: u64| Track {
 			path: path.into(),
-			mtime_ns: 0,
-			size: 0,
-			title: None,
-			artist: None,
-			album: None,
-			album_artist: None,
-			genre: None,
-			track_no: None,
-			disc_no: None,
-			year: None,
 			duration_ms: secs * 1000,
-			sample_rate: None,
-			bit_depth: None,
-			channels: None,
-			bitrate_kbps: None,
-			replay_gain: Default::default(),
+			..Default::default()
 		};
 		let mut s = AppState::new(Settings::default(), Session::default(), "x".into());
 		s.set_library(LoadedLibrary::new(Arc::new(Index::new(

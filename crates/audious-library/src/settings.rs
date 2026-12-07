@@ -4,8 +4,8 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::error::{Error, Result, io_err};
-use crate::paths::write_atomic;
+use crate::error::{Error, Result};
+use crate::paths::{parse_json, read_if_exists, write_atomic};
 
 /// The extra stereo intensity a new settings file starts with (the same default as Audacious).
 const DEFAULT_EXTRA_STEREO_INTENSITY: f32 = 2.5;
@@ -249,15 +249,10 @@ impl Settings {
 	}
 
 	fn try_load(path: &Path) -> Result<Self> {
-		let text = match std::fs::read_to_string(path) {
-			Ok(t) => t,
-			Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Self::default()),
-			Err(e) => return Err(io_err(path)(e)),
-		};
-		serde_json::from_str(&text).map_err(|source| Error::Json {
-			path: path.to_owned(),
-			source,
-		})
+		match read_if_exists(path)? {
+			Some(text) => parse_json(path, &text),
+			None => Ok(Self::default()),
+		}
 	}
 
 	/// Add a music folder to the end of the library's folder list. Existing folders are always

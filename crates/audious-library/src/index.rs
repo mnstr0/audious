@@ -6,8 +6,8 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::error::{Error, Result, io_err};
-use crate::paths::write_atomic;
+use crate::error::Result;
+use crate::paths::{parse_json, read_if_exists, write_json};
 use crate::tags::Track;
 
 /// Bump when the on-disk format changes; older caches are discarded and rebuilt.
@@ -56,31 +56,27 @@ impl Index {
 
 	/// Load a cached index. A missing file, or one from an older format, gives an empty index.
 	pub fn load(path: &Path) -> Result<Self> {
-		let text = match std::fs::read_to_string(path) {
-			Ok(t) => t,
-			Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Self::default()),
-			Err(e) => return Err(io_err(path)(e)),
-		};
-		let json_err = |source| Error::Json {
-			path: path.to_owned(),
-			source,
-		};
-		// Check the version before reading the tracks: an older cache may lack fields today's
-		// `Track` requires, and reading it in full would fail instead of being rebuilt.
-		let header: CacheHeader = serde_json::from_str(&text).map_err(json_err)?;
-		if header.version != INDEX_VERSION {
-			log::info!("library cache format changed; rebuilding");
+		let Some(text) = read_if_exists(path)? else {
 			return Ok(Self::default());
+		};
+		match parse_json::<Self>(path, &text) {
+			Ok(index) if index.version == INDEX_VERSION => Ok(index),
+			full => {
+				// Not today's format, or unreadable. Only the version tells which: an older
+				// cache may lack fields today's `Track` requires, so it gets rebuilt rather than
+				// reported as an error.
+				let header: CacheHeader = parse_json(path, &text)?;
+				if header.version != INDEX_VERSION {
+					log::info!("library cache format changed; rebuilding");
+					return Ok(Self::default());
+				}
+				full
+			}
 		}
-		serde_json::from_str(&text).map_err(json_err)
 	}
 
 	pub fn save(&self, path: &Path) -> Result<()> {
-		let json = serde_json::to_vec(self).map_err(|source| Error::Json {
-			path: path.to_owned(),
-			source,
-		})?;
-		write_atomic(path, &json)
+		write_json(path, self)
 	}
 
 	/// Group tracks into Artist → Album, sorted the way a library browser shows them:
@@ -116,13 +112,9 @@ impl Index {
 						}
 					})
 					.collect();
-				albums.sort_by(|a, b| {
-					// Undated albums after dated ones.
-					let year = |y: Option<u16>| y.unwrap_or(u16::MAX);
-					year(a.year)
-						.cmp(&year(b.year))
-						.then_with(|| sort_key(&a.title).cmp(&sort_key(&b.title)))
-				});
+				// By year (undated albums after dated ones), then title. Each album's key is
+				// worked out once, not on every comparison.
+				albums.sort_by_cached_key(|a| (a.year.unwrap_or(u16::MAX), sort_key(&a.title)));
 				ArtistNode { name, albums }
 			})
 			.collect()
@@ -153,22 +145,14 @@ pub(crate) mod tests {
 	pub fn track(path: &str, artist: &str, album: &str, title: &str) -> Track {
 		Track {
 			path: path.into(),
-			mtime_ns: 0,
-			size: 0,
 			title: Some(title.into()),
 			artist: Some(artist.into()),
 			album: Some(album.into()),
-			album_artist: None,
-			genre: None,
-			track_no: None,
-			disc_no: None,
-			year: None,
 			duration_ms: 1000,
 			sample_rate: Some(44_100),
 			bit_depth: Some(16),
 			channels: Some(2),
-			bitrate_kbps: None,
-			replay_gain: Default::default(),
+			..Default::default()
 		}
 	}
 
@@ -263,5 +247,14 @@ pub(crate) mod tests {
 		std::fs::write(&path, old).unwrap();
 		let loaded = Index::load(&path).expect("old cache should load as empty, not fail");
 		assert!(loaded.tracks.is_empty());
+	}
+
+	#[test]
+	fn current_cache_that_cannot_be_read_is_an_error() {
+		let dir = tempfile::tempdir().unwrap();
+		let path = dir.path().join("library.json");
+		let broken = format!(r#"{{"version":{INDEX_VERSION},"roots":[],"tracks":[{{"path":5}}]}}"#);
+		std::fs::write(&path, broken).unwrap();
+		assert!(Index::load(&path).is_err());
 	}
 }

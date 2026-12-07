@@ -14,10 +14,10 @@ use std::sync::atomic::AtomicBool;
 
 use serde::{Deserialize, Serialize};
 
-use crate::error::{Error, Result, io_err};
+use crate::error::Result;
 use crate::index::{CacheHeader, Index};
 use crate::loudness;
-use crate::paths::write_atomic;
+use crate::paths::{parse_json, read_if_exists, write_json};
 use crate::tags::{Track, TrackReplayGain};
 use audious_core::ReplayGainTags;
 
@@ -49,22 +49,22 @@ struct OnDisk {
 impl MeasuredGains {
 	/// Load the measured values. A missing file, or one in an older format, gives none.
 	pub fn load(path: &Path) -> Result<Self> {
-		let text = match std::fs::read_to_string(path) {
-			Ok(t) => t,
-			Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Self::default()),
-			Err(e) => return Err(io_err(path)(e)),
-		};
-		let json_err = |source| Error::Json {
-			path: path.to_owned(),
-			source,
-		};
-		// Version first, as in `Index::load`: an older file may not fit today's layout.
-		let header: CacheHeader = serde_json::from_str(&text).map_err(json_err)?;
-		if header.version != MEASURED_VERSION {
-			log::info!("measured ReplayGain format changed; starting again");
+		let Some(text) = read_if_exists(path)? else {
 			return Ok(Self::default());
-		}
-		let disk: OnDisk = serde_json::from_str(&text).map_err(json_err)?;
+		};
+		let disk = match parse_json::<OnDisk>(path, &text) {
+			Ok(disk) if disk.version == MEASURED_VERSION => disk,
+			full => {
+				// As in `Index::load`: an older file may not fit today's layout, so check its
+				// version before reporting an error.
+				let header: CacheHeader = parse_json(path, &text)?;
+				if header.version != MEASURED_VERSION {
+					log::info!("measured ReplayGain format changed; starting again");
+					return Ok(Self::default());
+				}
+				full?
+			}
+		};
 		Ok(Self {
 			entries: disk.entries.into_iter().collect(),
 		})
@@ -79,11 +79,7 @@ impl MeasuredGains {
 			version: MEASURED_VERSION,
 			entries,
 		};
-		let json = serde_json::to_vec(&disk).map_err(|source| Error::Json {
-			path: path.to_owned(),
-			source,
-		})?;
-		write_atomic(path, &json)
+		write_json(path, &disk)
 	}
 
 	/// The measured values for `track`, if it was measured and hasn't changed since.

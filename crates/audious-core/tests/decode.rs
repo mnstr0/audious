@@ -1,26 +1,12 @@
 //! Decode tests against files produced by `scripts/gen-test-audio.sh`.
 //! Tests are skipped (with a note) when `test-audio/` hasn't been generated.
 
-use std::path::PathBuf;
+mod common;
+use common::test_file;
 
 use audious_core::Decoder;
 
 const DURATION_SECS: f64 = 5.0;
-
-fn test_file(name: &str) -> Option<PathBuf> {
-	let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-		.join("../../test-audio")
-		.join(name);
-	if path.exists() {
-		Some(path)
-	} else {
-		eprintln!(
-			"skipping: {} missing (run scripts/gen-test-audio.sh)",
-			path.display()
-		);
-		None
-	}
-}
 
 /// Decode a whole file, returning (rate, channels, bits, interleaved samples).
 fn decode_all(name: &str) -> Option<(u32, u16, Option<u32>, Vec<f32>)> {

@@ -27,7 +27,7 @@ pub fn is_audio_file(path: &Path) -> bool {
 }
 
 /// One audio file in the library.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Track {
 	pub path: PathBuf,
 	/// Modification time (ns since the epoch) and size, used to detect changed files.
@@ -400,22 +400,7 @@ mod tests {
 	fn infers_artist_and_album_from_folders() {
 		let mut t = Track {
 			path: "/music/Alanis Morissette/So-Called Chaos/01.flac".into(),
-			mtime_ns: 0,
-			size: 0,
-			title: None,
-			artist: None,
-			album: None,
-			album_artist: None,
-			genre: None,
-			track_no: None,
-			disc_no: None,
-			year: None,
-			duration_ms: 0,
-			sample_rate: None,
-			bit_depth: None,
-			channels: None,
-			bitrate_kbps: None,
-			replay_gain: Default::default(),
+			..Default::default()
 		};
 		infer_from_folders(&mut t);
 		assert_eq!(t.display_artist(), "Alanis Morissette");

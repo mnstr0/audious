@@ -709,41 +709,31 @@ impl Engine {
 				}
 			}
 			Command::SetReplayGain(settings) => {
-				let before = self.audible_path();
-				self.config.replay_gain = settings;
-				self.emit_if_path_changed(before);
+				self.changing_path(|e| e.config.replay_gain = settings)
 			}
-			Command::SetEqualizer(settings) => {
-				let before = self.audible_path();
-				self.config.equalizer = settings;
-				if let Some(sink) = self.sink.as_mut() {
+			Command::SetEqualizer(settings) => self.changing_path(|e| {
+				e.config.equalizer = settings;
+				if let Some(sink) = e.sink.as_mut() {
 					sink.equalizer.set(settings);
 				}
-				self.emit_if_path_changed(before);
-			}
-			Command::SetExtraStereo(settings) => {
-				let before = self.audible_path();
-				self.config.extra_stereo = settings;
-				if let Some(sink) = self.sink.as_mut() {
+			}),
+			Command::SetExtraStereo(settings) => self.changing_path(|e| {
+				e.config.extra_stereo = settings;
+				if let Some(sink) = e.sink.as_mut() {
 					sink.extra_stereo.set(settings);
 				}
-				self.emit_if_path_changed(before);
-			}
-			Command::SetBackgroundMusic(on) => {
-				let before = self.audible_path();
-				self.config.background_music = on;
-				if let Some(sink) = self.sink.as_mut() {
+			}),
+			Command::SetBackgroundMusic(on) => self.changing_path(|e| {
+				e.config.background_music = on;
+				if let Some(sink) = e.sink.as_mut() {
 					// Turning it off hands back the audio it held, queued after what is pending.
-					sink.background_music.set_enabled(on, &mut self.pending);
+					sink.background_music.set_enabled(on, &mut e.pending);
 				}
-				self.emit_if_path_changed(before);
-			}
-			Command::SetSoftClipping(on) => {
-				let before = self.audible_path();
-				self.config.soft_clipping = on;
-				self.shared.soft_clip.store(on, Ordering::Relaxed);
-				self.emit_if_path_changed(before);
-			}
+			}),
+			Command::SetSoftClipping(on) => self.changing_path(|e| {
+				e.config.soft_clipping = on;
+				e.shared.soft_clip.store(on, Ordering::Relaxed);
+			}),
 			Command::SetRepeat(mode) => {
 				if mode == self.repeat {
 					return;
@@ -850,6 +840,14 @@ impl Engine {
 			Some(a) => Some(a.info.path.clone()),
 			None => self.decoding.as_ref().map(|d| d.dec.info().path.clone()),
 		}
+	}
+
+	/// Run `change` (which may alter what is done to the sound), then announce the signal path
+	/// if that changed what the listener hears (see [`Event::PathChanged`]).
+	fn changing_path(&mut self, change: impl FnOnce(&mut Self)) {
+		let before = self.audible_path();
+		change(self);
+		self.emit_if_path_changed(before);
 	}
 
 	/// The track that follows the current one, if any.
@@ -1007,15 +1005,49 @@ impl Engine {
 			base_pos,
 			crossfade_frames: 0,
 		});
-		let silence = self.silence_skipper(dec.info(), base_pos);
-		let tail = self.tail_hold(dec.info(), base_pos);
-		self.decoding = Some(Decoding {
+		self.decoding = Some(self.new_decoding(id, index, dec, base_pos));
+	}
+
+	/// A new [`Decoding`] for `dec`, decoded from `start`, with its silence skipper and
+	/// crossfade tail hold set up for that position.
+	fn new_decoding(
+		&self,
+		id: u64,
+		index: Option<usize>,
+		dec: Decoder,
+		start: Duration,
+	) -> Decoding {
+		Decoding {
 			id,
 			index,
+			silence: self.silence_skipper(dec.info(), start),
+			tail: self.tail_hold(dec.info(), start),
 			dec,
-			silence,
-			tail,
-		});
+		}
+	}
+
+	/// After a seek or a restart (which flushed the output), when the track being decoded
+	/// continues from `pos`: if it is already audible it carries on from there without a new
+	/// announcement; if not (startup), its boundary is added back, as the flush dropped it.
+	fn continue_after_jump(&mut self, pos: Duration) {
+		match self.audible.as_mut() {
+			Some(a) => {
+				a.base_pos = pos;
+				a.start_frame = self.frames_pushed;
+			}
+			None => {
+				if let Some(d) = &self.decoding {
+					self.boundaries.push_back(Boundary {
+						id: d.id,
+						frame: self.frames_pushed,
+						index: d.index,
+						info: d.dec.info().clone(),
+						base_pos: pos,
+						crossfade_frames: 0,
+					});
+				}
+			}
+		}
 	}
 
 	/// Make sure the open output can play `info`'s format, reopening it if not.
@@ -1074,30 +1106,8 @@ impl Engine {
 		if !self.ensure_sink(dec.info()) {
 			return;
 		}
-		match self.audible.as_mut() {
-			// Same track instance keeps playing from the new position: no announcement.
-			Some(a) => {
-				a.base_pos = actual;
-				a.start_frame = self.frames_pushed;
-			}
-			None => self.boundaries.push_back(Boundary {
-				id,
-				frame: self.frames_pushed,
-				index,
-				info: dec.info().clone(),
-				base_pos: actual,
-				crossfade_frames: 0,
-			}),
-		}
-		let silence = self.silence_skipper(dec.info(), actual);
-		let tail = self.tail_hold(dec.info(), actual);
-		self.decoding = Some(Decoding {
-			id,
-			index,
-			dec,
-			silence,
-			tail,
-		});
+		self.decoding = Some(self.new_decoding(id, index, dec, actual));
+		self.continue_after_jump(actual);
 	}
 
 	/// A silence skipper for a track starting at `start`. Leading silence is only trimmed when
@@ -1372,41 +1382,21 @@ impl Engine {
 			return;
 		}
 		self.flush();
-		let d = self.decoding.as_mut().expect("checked above");
+		// Taken out while it seeks, so `self` stays free to use; it goes back in either way.
+		let mut d = self.decoding.take().expect("checked above");
 		let actual = match d.dec.seek(pos) {
 			Ok(t) => t,
 			Err(e) => {
 				let path = d.dec.info().path.clone();
+				self.decoding = Some(d);
 				self.emit_file_error(path, e);
 				return;
 			}
 		};
-		// A shared borrow this time, so `self` can be read alongside it.
-		let d = self.decoding.as_ref().expect("checked above");
-		let silence = self.silence_skipper(d.dec.info(), actual);
-		// Anything held for a crossfade is from before the seek: start holding afresh.
-		let tail = self.tail_hold(d.dec.info(), actual);
-		let d = self.decoding.as_mut().expect("checked above");
-		d.silence = silence;
-		d.tail = tail;
-		match self.audible.as_mut() {
-			Some(a) => {
-				a.base_pos = actual;
-				a.start_frame = self.frames_pushed;
-			}
-			// Not audible yet (startup): the flush dropped its boundary, so add it back.
-			None => {
-				let d = self.decoding.as_ref().expect("checked above");
-				self.boundaries.push_back(Boundary {
-					id: d.id,
-					frame: self.frames_pushed,
-					index: d.index,
-					info: d.dec.info().clone(),
-					base_pos: actual,
-					crossfade_frames: 0,
-				});
-			}
-		}
+		// Fresh silence skipper and tail hold: anything held for a crossfade is from before
+		// the seek.
+		self.decoding = Some(self.new_decoding(d.id, d.index, d.dec, actual));
+		self.continue_after_jump(actual);
 	}
 
 	/// Swap in an edited queue without interrupting the current track.

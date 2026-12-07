@@ -6,6 +6,7 @@ mod background_music;
 pub mod codecs;
 mod crossfade;
 pub mod decode;
+pub mod display;
 pub mod engine;
 pub mod equalizer;
 pub mod error;

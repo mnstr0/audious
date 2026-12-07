@@ -2,7 +2,10 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::error::{Result, io_err};
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+
+use crate::error::{Error, Result, io_err};
 
 /// `~/.config/audious`
 pub fn config_dir() -> PathBuf {
@@ -41,6 +44,32 @@ pub fn measured_gains_file() -> PathBuf {
 
 pub fn playlists_dir() -> PathBuf {
 	data_dir().join("playlists")
+}
+
+/// The text of the file at `path`, or `None` if there is no such file.
+pub(crate) fn read_if_exists(path: &Path) -> Result<Option<String>> {
+	match std::fs::read_to_string(path) {
+		Ok(text) => Ok(Some(text)),
+		Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+		Err(e) => Err(io_err(path)(e)),
+	}
+}
+
+/// Parse `text`, read from `path`, as JSON. An error names the file.
+pub(crate) fn parse_json<T: DeserializeOwned>(path: &Path, text: &str) -> Result<T> {
+	serde_json::from_str(text).map_err(|source| Error::Json {
+		path: path.to_owned(),
+		source,
+	})
+}
+
+/// Save `value` to `path` as compact JSON, atomically (see [`write_atomic`]).
+pub(crate) fn write_json<T: Serialize>(path: &Path, value: &T) -> Result<()> {
+	let json = serde_json::to_vec(value).map_err(|source| Error::Json {
+		path: path.to_owned(),
+		source,
+	})?;
+	write_atomic(path, &json)
 }
 
 /// Write `contents` to `path` atomically (temp file + rename), creating parent directories.
