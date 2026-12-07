@@ -82,6 +82,16 @@ pub struct OpusDecoder {
 	params: AudioCodecParameters,
 	channels: usize,
 	gapless: bool,
+	/// Frames libopus produces at the very start of the stream that aren't part of the audio
+	/// (the "pre-skip" from the OpusHead header, usually 312 = 6.5 ms). RFC 7845 says a player
+	/// must throw them away; otherwise every Opus track starts 6.5 ms late, which leaves a gap
+	/// in gapless albums.
+	pre_skip: usize,
+	/// Pre-skip frames still to drop from the next packets.
+	pre_skip_left: usize,
+	/// True until the first packet after opening or a seek has been decoded. That packet tells
+	/// whether we are at the start of the stream, where the pre-skip applies.
+	at_new_position: bool,
 	buf: AudioBuffer<f32>,
 	interleaved: Vec<f32>,
 }
@@ -102,15 +112,14 @@ impl OpusDecoder {
 		let mut inner =
 			LibOpus::new(n).ok_or(Error::Unsupported("opus: failed to create decoder"))?;
 
-		// OpusHead output gain (Q7.8 dB, little-endian i16 at byte 16) must be applied by the player.
-		if let Some(head) = params.extra_data.as_deref()
-			&& head.len() >= 18
-			&& head.starts_with(b"OpusHead")
-		{
-			let gain = i16::from_le_bytes([head[16], head[17]]);
-			if gain != 0 {
-				inner.set_gain(i32::from(gain));
-			}
+		let head = params
+			.extra_data
+			.as_deref()
+			.and_then(OpusHead::parse)
+			.unwrap_or_default();
+		// The output gain must be applied by the player.
+		if head.output_gain != 0 {
+			inner.set_gain(i32::from(head.output_gain));
 		}
 
 		let mut params = params.clone();
@@ -120,6 +129,9 @@ impl OpusDecoder {
 			params,
 			channels: n,
 			gapless: opts.gapless,
+			pre_skip: head.pre_skip,
+			pre_skip_left: 0,
+			at_new_position: true,
 			buf: AudioBuffer::new(AudioSpec::new(RATE, channels), MAX_FRAMES),
 			interleaved: vec![0.0; MAX_FRAMES * n],
 		})
@@ -139,19 +151,58 @@ impl OpusDecoder {
 				*s = self.interleaved[i * self.channels + ch];
 			}
 		}
-		if self.gapless {
-			self.buf.trim(
-				packet.trim_start.get() as usize,
-				packet.trim_end.get() as usize,
-			);
+		if self.at_new_position {
+			// The pre-skip belongs to the start of the stream only. After a seek into the middle
+			// there is nothing to drop; after a seek back to the start there is again.
+			self.at_new_position = false;
+			self.pre_skip_left = if packet.pts.get() <= 0 {
+				self.pre_skip
+			} else {
+				0
+			};
 		}
+		// It can be longer than one packet (packets can be as short as 2.5 ms).
+		let skip = self.pre_skip_left.min(frames);
+		self.pre_skip_left -= skip;
+
+		let (mut start, mut end) = (skip, 0);
+		if self.gapless {
+			start += packet.trim_start.get() as usize;
+			end = packet.trim_end.get() as usize;
+		}
+		self.buf.trim(start, end);
 		Ok(())
+	}
+}
+
+/// The parts of the OpusHead header (RFC 7845, section 5.1) the decoder needs.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct OpusHead {
+	/// Frames to drop from the start of the stream.
+	pre_skip: usize,
+	/// Gain to apply, in Q7.8 dB (1/256 dB steps).
+	output_gain: i16,
+}
+
+impl OpusHead {
+	/// Read the header, or `None` if `bytes` isn't one. Layout: `OpusHead` (8 bytes), version,
+	/// channel count, pre-skip (little-endian u16 at byte 10), input rate (u32 at 12), output
+	/// gain (little-endian i16 at byte 16).
+	fn parse(bytes: &[u8]) -> Option<Self> {
+		if bytes.len() < 18 || !bytes.starts_with(b"OpusHead") {
+			return None;
+		}
+		Some(Self {
+			pre_skip: usize::from(u16::from_le_bytes([bytes[10], bytes[11]])),
+			output_gain: i16::from_le_bytes([bytes[16], bytes[17]]),
+		})
 	}
 }
 
 impl AudioDecoder for OpusDecoder {
 	fn reset(&mut self) {
 		self.inner.reset();
+		self.at_new_position = true;
 	}
 
 	fn codec_info(&self) -> &CodecInfo {
@@ -199,5 +250,40 @@ impl RegisterableAudioDecoder for OpusDecoder {
 			},
 		}];
 		CODECS
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	/// The header ffmpeg writes: pre-skip 312, output gain -1.5 dB (-384 in Q7.8).
+	fn header() -> Vec<u8> {
+		let mut head = b"OpusHead".to_vec();
+		head.extend_from_slice(&[1, 2]); // version, channels
+		head.extend_from_slice(&312u16.to_le_bytes());
+		head.extend_from_slice(&48_000u32.to_le_bytes());
+		head.extend_from_slice(&(-384i16).to_le_bytes());
+		head.push(0); // channel mapping family
+		head
+	}
+
+	#[test]
+	fn reads_pre_skip_and_gain_from_the_header() {
+		assert_eq!(
+			OpusHead::parse(&header()),
+			Some(OpusHead {
+				pre_skip: 312,
+				output_gain: -384
+			})
+		);
+	}
+
+	#[test]
+	fn rejects_what_is_not_a_header() {
+		assert_eq!(OpusHead::parse(&header()[..17]), None, "too short");
+		let mut wrong = header();
+		wrong[0] = b'X';
+		assert_eq!(OpusHead::parse(&wrong), None, "wrong magic");
 	}
 }

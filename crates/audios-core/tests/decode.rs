@@ -87,6 +87,54 @@ fn every_format_decodes_with_expected_spec_and_length() {
 	}
 }
 
+/// Gapless playback needs lossy decoders to trim the encoder's start-up delay and end padding,
+/// so a track decodes to exactly as many frames as went into the encoder. Otherwise a gapless
+/// album gets a short silence (and a click) at every track change.
+///
+/// Not covered, because they still come out long: AAC in MP4 (+1708 frames; symphonia reads
+/// the edit list that says how much to trim but doesn't apply it) and raw ADTS AAC (the format
+/// has nowhere to store the encoder delay at all).
+#[test]
+fn lossy_formats_decode_to_the_exact_length() {
+	for (name, rate) in [
+		("mp3_320_44k.mp3", 44_100),
+		("vorbis_48k.ogg", 48_000),
+		("opus_48k.opus", 48_000),
+	] {
+		let Some((_, ch, _, samples)) = decode_all(name) else {
+			continue;
+		};
+		let frames = samples.len() / ch as usize;
+		let expected = (DURATION_SECS * rate as f64) as usize;
+		assert_eq!(frames, expected, "{name}: decoded length");
+	}
+}
+
+/// Opus drops its pre-skip at the start of the stream only: again after a seek back to the
+/// start, but not after a seek into the middle.
+#[test]
+fn opus_pre_skip_is_dropped_again_after_seeking_to_the_start() {
+	let Some((_, _, _, full)) = decode_all("opus_48k.opus") else {
+		return;
+	};
+	let path = test_file("opus_48k.opus").expect("checked above");
+	let mut dec = Decoder::open(&path).expect("open");
+	// Play a little, then go back to the start.
+	for _ in 0..10 {
+		dec.next_chunk().expect("decode");
+	}
+	dec.seek(std::time::Duration::ZERO).expect("seek");
+	let mut again = Vec::new();
+	while let Some(chunk) = dec.next_chunk().expect("decode") {
+		again.extend_from_slice(chunk.samples);
+	}
+	assert_eq!(
+		again.len(),
+		full.len(),
+		"same length as a decode from the start"
+	);
+}
+
 /// The bit-perfect label relies on telling lossless codecs from lossy ones. Bit depth can't be
 /// used for that: ALAC is lossless but doesn't report one.
 #[test]
