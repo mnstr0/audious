@@ -18,8 +18,8 @@ use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 use gpui::{App, Entity};
 
 use crate::state::{
-	AppState, ReplayGainScan, ReplayGainSummary, can_start_replaygain_scan, engine_crossfade,
-	engine_equalizer, engine_extra_stereo, engine_replay_gain,
+	AppState, LoadedLibrary, ReplayGainScan, ReplayGainSummary, can_start_replaygain_scan,
+	engine_crossfade, engine_equalizer, engine_extra_stereo, engine_replay_gain,
 };
 
 /// Run `produce` on a new thread, handing it a sender; returns the receiving end.
@@ -104,11 +104,11 @@ pub fn start_player(state: &Entity<AppState>, cx: &mut App) {
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(200);
 
 enum LibraryMsg {
-	/// The library loaded from the cache file. Shared (`Arc`), because the scan keeps reading
-	/// it while the UI shows it.
-	Cached(Arc<Index>),
+	/// The library loaded from the cache file. Its index is shared (`Arc`), because the scan
+	/// keeps reading it while the UI shows it.
+	Cached(LoadedLibrary),
 	Progress(ScanProgress),
-	Done(Index, ScanStats),
+	Done(LoadedLibrary, ScanStats),
 	/// ReplayGain values measured earlier, for the files in the new library.
 	MeasuredGains(MeasuredMap),
 	Failed(String),
@@ -128,9 +128,15 @@ fn load_measured_gains(index: &Index) -> Result<MeasuredMap, String> {
 /// save the result.
 pub fn start_library(state: &Entity<AppState>, cx: &mut App) {
 	let roots: Vec<PathBuf> = state.read(cx).settings.music_roots.clone();
+	// Shared with the scan thread: setting it stops the scan. `Arc` lets both sides own it.
+	let cancel = Arc::new(AtomicBool::new(false));
 	// Mark the scan as running straight away, before its first progress message, so nothing
 	// that waits for the library (the ReplayGain scan button) can start in between.
 	state.update(cx, |s, cx| {
+		// A scan already running is out of date (the folders may have changed); stop it.
+		if let Some(old) = s.library_scan_cancel.replace(cancel.clone()) {
+			old.store(true, Ordering::Relaxed);
+		}
 		s.scan = Some(ScanProgress {
 			phase: ScanPhase::Walking,
 			done: 0,
@@ -138,29 +144,25 @@ pub fn start_library(state: &Entity<AppState>, cx: &mut App) {
 		});
 		cx.notify();
 	});
+	let scan_cancel = cancel.clone();
 	let mut rx = forward("audious-library", move |tx| {
 		let cache = paths::library_cache_file();
-		let previous = match Index::load(&cache) {
-			Ok(index) => index,
+		let (previous, cache_loaded) = match Index::load(&cache) {
+			Ok(index) => (index, true),
 			Err(e) => {
 				let _ = tx.unbounded_send(LibraryMsg::Failed(format!("library cache: {e}")));
-				Index::default()
+				(Index::default(), false)
 			}
 		};
-		// Only reuse entries if the cache was built from the same folders.
-		let previous = if previous.roots == roots {
-			previous
-		} else {
-			Index::default()
-		};
+		// Reused even if the music folders changed: the scan matches entries by path, so only
+		// files in a newly added folder are read, and tracks outside the folders are dropped.
 		let previous = Arc::new(previous);
-		let _ = tx.unbounded_send(LibraryMsg::Cached(previous.clone()));
+		let _ = tx.unbounded_send(LibraryMsg::Cached(LoadedLibrary::new(previous.clone())));
 
-		let cancel = AtomicBool::new(false);
 		let progress_tx = tx.clone();
 		// Each progress message redraws the window, so send at most a few per second.
 		let mut last_sent: Option<Instant> = None;
-		let result = scan(&roots, &previous, &cancel, |p| {
+		let result = scan(&roots, &previous, &scan_cancel, |p| {
 			if last_sent.is_some_and(|t| t.elapsed() < PROGRESS_INTERVAL) {
 				return;
 			}
@@ -168,30 +170,40 @@ pub fn start_library(state: &Entity<AppState>, cx: &mut App) {
 			let _ = progress_tx.unbounded_send(LibraryMsg::Progress(p));
 		});
 		if let Some((index, stats)) = result {
-			if let Err(e) = index.save(&cache) {
+			// The cache can be several megabytes; don't rewrite it when nothing changed.
+			let unchanged =
+				cache_loaded && index.roots == previous.roots && index.tracks == previous.tracks;
+			if !unchanged && let Err(e) = index.save(&cache) {
 				let _ = tx.unbounded_send(LibraryMsg::Failed(format!("saving library cache: {e}")));
 			}
 			// Worked out before `index` is handed over to the UI with `Done`.
 			let measured = load_measured_gains(&index);
-			let _ = tx.unbounded_send(LibraryMsg::Done(index, stats));
+			let library = LoadedLibrary::new(Arc::new(index));
+			let _ = tx.unbounded_send(LibraryMsg::Done(library, stats));
 			let _ = tx.unbounded_send(match measured {
 				Ok(map) => LibraryMsg::MeasuredGains(map),
 				Err(e) => LibraryMsg::Failed(e),
 			});
+		} else {
+			log::info!("library: scan stopped, a newer one replaces it");
 		}
 	});
 
 	let state = state.downgrade();
 	cx.spawn(async move |cx| {
 		while let Some(msg) = rx.next().await {
+			// A newer scan has replaced this one: ignore anything this one still sends.
+			if cancel.load(Ordering::Relaxed) {
+				break;
+			}
 			let alive = state.update(cx, |s, cx| {
 				match msg {
 					LibraryMsg::Cached(index) => s.set_library(index),
 					LibraryMsg::Progress(p) => s.scan = Some(p),
-					LibraryMsg::Done(index, stats) => {
+					LibraryMsg::Done(library, stats) => {
 						log::info!(
 							"library: {} tracks ({} added, {} updated, {} removed, {} kept)",
-							index.tracks.len(),
+							library.index.tracks.len(),
 							stats.added,
 							stats.updated,
 							stats.removed,
@@ -206,9 +218,9 @@ pub fn start_library(state: &Entity<AppState>, cx: &mut App) {
 						for (path, err) in &stats.failed {
 							log::warn!("unreadable: {}: {err}", path.display());
 						}
-						s.set_library(Arc::new(index));
+						s.set_library(library);
 						s.scan = None;
-						s.last_scan = Some(stats);
+						s.library_scan_cancel = None;
 					}
 					LibraryMsg::MeasuredGains(map) => {
 						log::info!("ReplayGain: {} measured files", map.len());

@@ -22,8 +22,6 @@ mod settings_dialog;
 mod sound_server;
 mod state;
 mod system_font;
-// Theme file metadata (`source`) is kept for a future theme picker.
-#[allow(dead_code)]
 mod theme;
 mod ui;
 mod visualizer;

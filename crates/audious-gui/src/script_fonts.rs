@@ -13,6 +13,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::process::Command;
+use std::sync::Arc;
 
 use gpui::{App, Div, Global, ParentElement, SharedString, Styled, prelude::FluentBuilder};
 
@@ -99,19 +100,25 @@ impl ScriptGroup {
 }
 
 /// Which font to use for each script group the UI font lacks, and which groups no installed
-/// font covers. Kept as a GPUI global once detection has finished.
+/// font covers. Kept as a GPUI global once detection has finished (see [`DetectedFonts`]).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ScriptFonts {
 	fonts: HashMap<ScriptGroup, SharedString>,
 	missing: HashSet<ScriptGroup>,
 }
 
-impl Global for ScriptFonts {}
+/// The GPUI global holding the detected fonts. Behind an `Arc` (a shared pointer), so views
+/// that ask for them on every redraw copy a pointer, not the font tables.
+struct DetectedFonts(Arc<ScriptFonts>);
+
+impl Global for DetectedFonts {}
 
 impl ScriptFonts {
 	/// The detected fonts, or none yet (detection runs in the background at startup).
-	pub fn current(cx: &App) -> ScriptFonts {
-		cx.try_global::<ScriptFonts>().cloned().unwrap_or_default()
+	pub fn current(cx: &App) -> Arc<ScriptFonts> {
+		cx.try_global::<DetectedFonts>()
+			.map(|detected| detected.0.clone())
+			.unwrap_or_default()
 	}
 
 	/// How to draw `text`: the text itself (with characters no font can show replaced by
@@ -186,7 +193,7 @@ pub fn start_detection(ui_family: SharedString, cx: &mut App) {
 		let fonts = detect.await;
 		// Fails only if the app is closing.
 		let _ = cx.update(|cx| {
-			cx.set_global(fonts);
+			cx.set_global(DetectedFonts(Arc::new(fonts)));
 			cx.refresh_windows();
 		});
 	})

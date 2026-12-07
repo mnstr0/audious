@@ -67,7 +67,7 @@ actions!(
 		ApplyOutputSettings,
 		/// Open the Settings popup.
 		OpenSettings,
-		/// Open the Settings popup on its Effects page.
+		/// Open the Effects popup.
 		OpenEffects,
 		/// Open the Settings popup on its Audio page, where the ReplayGain settings are.
 		OpenReplayGain,

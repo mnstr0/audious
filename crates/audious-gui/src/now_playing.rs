@@ -9,7 +9,7 @@ use crate::ui::IconName;
 use crate::ui::tooltip::Tooltip;
 use crate::ui::{ActiveTheme, h_flex, v_flex};
 use gpui::{
-	App, Context, Entity, FontWeight, Image, ImageFormat, ImageSource, InteractiveElement,
+	AnyView, App, Context, Entity, FontWeight, Image, ImageFormat, ImageSource, InteractiveElement,
 	IntoElement, ObjectFit, ParentElement, Render, RenderImage, SharedString,
 	StatefulInteractiveElement, Styled, StyledImage, Window, div, img, prelude::FluentBuilder, px,
 };
@@ -306,6 +306,28 @@ pub fn audio_tooltip(rows: Vec<(&'static str, String)>) -> Tooltip {
 	})
 }
 
+/// The tooltip on the signal-path line (status bar and now-playing panel): every audio detail
+/// of the playing track. It reads `state` only when it opens, so a redraw doesn't have to copy
+/// those details on the chance that the tooltip is shown.
+pub fn signal_path_tooltip(state: &Entity<AppState>, window: &mut Window, cx: &mut App) -> AnyView {
+	let s = state.read(cx);
+	let rows = match &s.now {
+		Some(now) => {
+			let settings = &s.settings;
+			let mut rows = format::audio_details(
+				now,
+				s.exclusive.as_ref(),
+				settings.volume,
+				&settings.music_roots,
+			);
+			format::add_effect_rows(&mut rows, format::effect_rows(&now.path, settings));
+			rows
+		}
+		None => Vec::new(),
+	};
+	audio_tooltip(rows).build(window, cx)
+}
+
 impl Render for NowPlayingPanel {
 	fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
 		let theme = cx.theme().clone();
@@ -407,12 +429,8 @@ impl Render for NowPlayingPanel {
 
 		// The green (bit-perfect / lossless) or orange (altered) signal-path line; hovering it
 		// shows every audio detail.
-		// The tooltip rows are only built when the tooltip opens, not on every redraw.
-		let tooltip_now = now.clone();
-		let tooltip_exclusive = s.exclusive.clone();
-		let tooltip_volume = s.settings.volume;
-		let tooltip_roots = s.settings.music_roots.clone();
-		let tooltip_effects = format::effect_rows(&now.path, &s.settings);
+		// Cloning an `Entity` copies a handle to the state, not the state itself.
+		let tooltip_state = self.state.clone();
 		// The label can be long ("ReplayGain · otherwise bit-perfect · extra stereo · ..."), so
 		// when the dock is too narrow it wraps between its parts: a part such as "background
 		// music" moves down whole. The dot stays on the first line, and so does the "Path" name.
@@ -448,16 +466,7 @@ impl Render for NowPlayingPanel {
 							.gap_x_2()
 							.children(path_parts),
 					)
-					.tooltip(move |window, cx| {
-						let mut rows = format::audio_details(
-							&tooltip_now,
-							tooltip_exclusive.as_ref(),
-							tooltip_volume,
-							&tooltip_roots,
-						);
-						format::add_effect_rows(&mut rows, tooltip_effects.clone());
-						audio_tooltip(rows).build(window, cx)
-					}),
+					.tooltip(move |window, cx| signal_path_tooltip(&tooltip_state, window, cx)),
 			);
 		// "Format" names the codec (how the sound is encoded); the container (the file's
 		// wrapper) is left to the signal-path tooltip, as for FLAC it would just repeat "FLAC".

@@ -17,7 +17,9 @@ use audious_core::{
 	SignalPath, TrackInfo,
 };
 use audious_library::settings::{Repeat, ReplayGain};
-use audious_library::{Index, Playlist, ScanProgress, ScanStats, Session, Settings, Track};
+use audious_library::{
+	Index, Playlist, ScanProgress, SearchHit, Searcher, Session, Settings, Track,
+};
 
 /// A ReplayGain scan in progress (see `bridge::start_replaygain_scan`).
 #[derive(Debug, Clone)]
@@ -87,8 +89,11 @@ pub struct AppState {
 	pub library: Arc<Index>,
 	/// Path → index into `library.tracks`.
 	track_lookup: HashMap<PathBuf, usize>,
+	/// Ctrl+P track search over `library`.
+	searcher: Searcher,
 	pub scan: Option<ScanProgress>,
-	pub last_scan: Option<ScanStats>,
+	/// Stops the running library scan. Set when a newer scan replaces it.
+	pub library_scan_cancel: Option<Arc<AtomicBool>>,
 	/// The ReplayGain scan, while it runs.
 	pub replaygain_scan: Option<ReplayGainScan>,
 	/// How the last ReplayGain scan ended, shown under its button.
@@ -241,6 +246,34 @@ pub fn seek_wheel_step(duration: Option<Duration>) -> f32 {
 	}
 }
 
+/// A library index plus the tables the app builds from it: a path lookup and the Ctrl+P search
+/// index. Both take a while for a big library, so `bridge.rs` builds this on its scan thread
+/// and the UI thread only installs it (see [`AppState::set_library`]).
+pub struct LoadedLibrary {
+	/// Shared (`Arc`), so the library panel and the scan can use the same index without copying.
+	pub index: Arc<Index>,
+	lookup: HashMap<PathBuf, usize>,
+	searcher: Searcher,
+}
+
+impl LoadedLibrary {
+	/// Build the lookup tables for `index`.
+	pub fn new(index: Arc<Index>) -> Self {
+		let lookup = index
+			.tracks
+			.iter()
+			.enumerate()
+			.map(|(i, t)| (t.path.clone(), i))
+			.collect();
+		let searcher = Searcher::new(&index);
+		Self {
+			index,
+			lookup,
+			searcher,
+		}
+	}
+}
+
 impl AppState {
 	/// Create the app state from saved settings and session, with an empty library and no
 	/// audio engine yet (call [`AppState::set_player`] to install one).
@@ -254,8 +287,9 @@ impl AppState {
 			rng: seed(),
 			library: Arc::new(Index::default()),
 			track_lookup: HashMap::new(),
+			searcher: Searcher::new(&Index::default()),
 			scan: None,
-			last_scan: None,
+			library_scan_cancel: None,
 			replaygain_scan: None,
 			last_replaygain_scan: None,
 			measured_gains: Arc::default(),
@@ -315,17 +349,24 @@ impl AppState {
 		}
 	}
 
-	/// Install a new library index. It arrives as an `Arc` (a shared pointer), so the same index
-	/// can be shared with the library panel without copying it.
-	pub fn set_library(&mut self, index: Arc<Index>) {
-		self.track_lookup = index
-			.tracks
-			.iter()
-			.enumerate()
-			.map(|(i, t)| (t.path.clone(), i))
-			.collect();
-		self.library = index;
+	/// Install a new library, with the lookup tables already built from it.
+	pub fn set_library(&mut self, library: LoadedLibrary) {
+		self.library = library.index;
+		self.track_lookup = library.lookup;
+		self.searcher = library.searcher;
 		self.edits += 1;
+	}
+
+	/// Ctrl+P track search: the best `limit` matches for `query`, each with the text it was
+	/// matched against ("title — artist — album").
+	pub fn search_tracks(&mut self, query: &str, limit: usize) -> Vec<(SearchHit, String)> {
+		let hits = self.searcher.search(query, limit);
+		hits.into_iter()
+			.map(|hit| {
+				let text = self.searcher.haystack(hit.track).to_string();
+				(hit, text)
+			})
+			.collect()
 	}
 
 	/// Total length of a playlist's known tracks. Cached, because the status bar asks on every
@@ -1392,11 +1433,22 @@ mod tests {
 	}
 
 	#[test]
+	fn track_search_uses_the_installed_library() {
+		let mut s = AppState::new(Settings::default(), Session::default(), "x".into());
+		assert!(s.search_tracks("a", 10).is_empty(), "empty library");
+		s.set_library(LoadedLibrary::new(one_track_library()));
+		let hits = s.search_tracks("a", 10);
+		assert_eq!(hits.len(), 1);
+		assert_eq!(hits[0].0.track, 0);
+		assert!(s.track(Path::new("/m/a.flac")).is_some());
+	}
+
+	#[test]
 	fn replaygain_scan_waits_for_the_library_scan() {
 		let mut s = AppState::new(Settings::default(), Session::default(), "x".into());
 		assert!(!can_start_replaygain_scan(&s), "empty library");
 
-		s.set_library(one_track_library());
+		s.set_library(LoadedLibrary::new(one_track_library()));
 		s.scan = Some(ScanProgress {
 			phase: ScanPhase::Reading,
 			done: 1,
@@ -2195,10 +2247,10 @@ mod tests {
 			replay_gain: Default::default(),
 		};
 		let mut s = AppState::new(Settings::default(), Session::default(), "x".into());
-		s.set_library(Arc::new(Index::new(
+		s.set_library(LoadedLibrary::new(Arc::new(Index::new(
 			vec![],
 			vec![track("/a", 10), track("/b", 20)],
-		)));
+		))));
 		let p = s.new_playlist("A", vec!["/a".into(), "/unknown".into()]);
 		assert_eq!(s.playlist_duration(p), Duration::from_secs(10));
 		// Asking again uses the cache and gives the same answer.

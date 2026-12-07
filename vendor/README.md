@@ -44,7 +44,7 @@ the upstream problem is fixed.
   2. Delete the `symphonia-format-isomp4` and `symphonia-codec-aac` lines under
      `[patch.crates-io]` and the two folders here.
   3. Run `cargo update -p symphonia`, then
-     `cargo test -p audios-core --test decode aac_in_mp4`.
+     `cargo test -p audious-core --test decode aac_in_mp4`.
   4. If `aac_in_mp4_decodes_to_the_exact_length` passes, upstream has it: done. If it fails
      (222208 frames instead of 220500), upstream doesn't yet: put the patches back, carried
      forward to the new version's source.
@@ -57,7 +57,7 @@ when it becomes necessary.
 ### proc-macro-error2 2.0.1 (will stop compiling on a future Rust)
 
 - **Where it comes from:** `gpui` 0.2.2 → `stacksafe` → `stacksafe-macro` →
-  `proc-macro-error2`. Only `audios-gui` needs it; `audios-core` and the terminal player don't.
+  `proc-macro-error2`. Only `audious-gui` needs it; `audious-core` and the terminal player don't.
   Check with `cargo tree -i proc-macro-error2`.
 - **Why:** `src/lib.rs` re-exports the private `extern crate proc_macro` (`pub use proc_macro;`
   inside `mod __export`, line 494). Rust accepts that today with a "future incompatibility"

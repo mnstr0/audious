@@ -158,6 +158,9 @@ pub enum Event {
 	VolumeChanged(f32),
 }
 
+/// How often [`Event::Position`] is sent while playing.
+const POSITION_INTERVAL: Duration = Duration::from_millis(100);
+
 #[derive(Debug, Clone)]
 pub struct PlayerConfig {
 	/// Output device selector (see [`output::find_device`]). `None` = system default.
@@ -168,8 +171,6 @@ pub struct PlayerConfig {
 	/// Play exclusively to this ALSA card (index, id or name substring), bypassing the sound
 	/// server. Overrides `device`. Linux only.
 	pub exclusive: Option<String>,
-	/// How often [`Event::Position`] is sent while playing.
-	pub position_interval: Duration,
 	/// ReplayGain settings to start with (see [`Command::SetReplayGain`]).
 	pub replay_gain: ReplayGainSettings,
 	/// Whether skip silence starts on (see [`Command::SetSkipSilence`]).
@@ -193,7 +194,6 @@ impl Default for PlayerConfig {
 			volume: 1.0,
 			buffer_ms: 500,
 			exclusive: None,
-			position_interval: Duration::from_millis(100),
 			replay_gain: ReplayGainSettings::default(),
 			skip_silence: false,
 			crossfade: None,
@@ -548,18 +548,19 @@ impl Engine {
 					// down) is carried out as one jump instead of a backlog.
 					let mut batch = vec![cmd];
 					batch.extend(commands.try_iter());
-					let batch = coalesce_seeks(batch);
-					let mut rest = batch.as_slice();
-					while let Some(cmd) = rest.first() {
+					let mut batch = coalesce_seeks(batch);
+					while !batch.is_empty() {
 						// A run of identical Next or Previous presses (the mouse thumb
 						// buttons, a held key) is one jump, not one track opening each.
-						let run = skip_run_length(rest);
-						match cmd {
-							Command::Next => self.skip_forward(run),
-							Command::Previous => self.skip_back(run),
-							other => self.handle(other.clone()),
+						let run = skip_run_length(&batch);
+						// `drain` moves the run's commands out of the batch (no copying); only
+						// the first one is needed.
+						match batch.drain(..run).next() {
+							Some(Command::Next) => self.skip_forward(run),
+							Some(Command::Previous) => self.skip_back(run),
+							Some(other) => self.handle(other),
+							None => break,
 						}
-						rest = &rest[run..];
 					}
 				}
 				Err(RecvTimeoutError::Timeout) => {}
@@ -751,7 +752,7 @@ impl Engine {
 				// The track lined up after the current one may now be wrong; re-run the queue
 				// logic, which replaces it if needed.
 				if let Some(i) = self.current_index() {
-					self.update_queue(self.queue.clone(), PlayingIndex::At(i));
+					self.replan_queue(PlayingIndex::At(i));
 				}
 			}
 		}
@@ -1411,6 +1412,13 @@ impl Engine {
 	/// Swap in an edited queue without interrupting the current track.
 	fn update_queue(&mut self, paths: Vec<PathBuf>, playing: PlayingIndex) {
 		self.queue = paths;
+		self.replan_queue(playing);
+	}
+
+	/// Work out again which track follows the current one (after the queue or the repeat mode
+	/// changed), and replace the one lined up if it is now wrong. `playing` says where the
+	/// current track is in the queue.
+	fn replan_queue(&mut self, playing: PlayingIndex) {
 		self.follow = None;
 		let Some(current) = self.current_id() else {
 			// Nothing playing; a waiting decoder (if any) belongs to the old queue.
@@ -1743,7 +1751,7 @@ impl Engine {
 				base_pos: b.base_pos,
 				crossfade_until: (b.crossfade_frames > 0).then(|| b.frame + b.crossfade_frames),
 			});
-			self.last_position = Instant::now() - self.config.position_interval;
+			self.last_position = Instant::now() - POSITION_INTERVAL;
 		}
 
 		// The crossfade into the playing track is over: it now plays on its own.
@@ -1771,7 +1779,7 @@ impl Engine {
 			return;
 		}
 
-		if self.last_position.elapsed() >= self.config.position_interval
+		if self.last_position.elapsed() >= POSITION_INTERVAL
 			&& let Some(position) = self.position()
 			&& (!self.shared.paused.load(Ordering::Relaxed)
 				|| self.last_sent_position != Some(position))

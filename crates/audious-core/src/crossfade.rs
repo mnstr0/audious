@@ -97,6 +97,13 @@ impl TailHold {
 	pub(crate) fn apply(&mut self, samples: &mut Vec<f32>) {
 		let max_held = self.fade_frames as usize * self.channels;
 		let hold_from = self.hold_from();
+		// Fast path for most chunks: nothing is held and no frame here starts holding (crossfade
+		// off, or the chunk ends before the hold point), so the samples pass through untouched.
+		let frames = samples.len().div_ceil(self.channels) as u64;
+		if self.held.is_empty() && (max_held == 0 || self.position + frames <= hold_from) {
+			self.position += frames;
+			return;
+		}
 		self.scratch.clear();
 		// Crossfade was turned off while samples were held: they go first.
 		if max_held == 0 {
@@ -350,6 +357,28 @@ mod tests {
 		run(&mut hold, &ramp(5));
 		hold.set_fade(None);
 		assert_eq!(run(&mut hold, &[6.0]), [4.0, 5.0, 6.0]);
+	}
+
+	#[test]
+	fn small_chunks_are_held_the_same_as_one_big_chunk() {
+		let fade = Some(Duration::from_secs(2));
+		let mut hold = TailHold::new(fade, Duration::ZERO, None, 1, 1);
+		let out: Vec<f32> = ramp(10)
+			.iter()
+			.flat_map(|&s| run(&mut hold, &[s]))
+			.collect();
+		assert_eq!(out, ramp(8));
+		assert_eq!(hold.take(), [9.0, 10.0]);
+	}
+
+	#[test]
+	fn frames_are_counted_while_crossfade_is_off() {
+		let mut hold = TailHold::new(None, Duration::ZERO, None, 1, 1);
+		assert_eq!(run(&mut hold, &ramp(10)), ramp(10));
+		// Turned on 10 s in: already past the 3 s minimum, so the next frame is held.
+		hold.set_fade(Some(Duration::from_secs(2)));
+		assert!(run(&mut hold, &[11.0]).is_empty());
+		assert_eq!(hold.take(), [11.0]);
 	}
 
 	#[test]

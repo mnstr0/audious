@@ -1,12 +1,9 @@
 //! The command palette (Ctrl+Shift+P), track finder (Ctrl+P) and rename prompt: one Zed-style
 //! overlay with a text box and a filtered list.
 
-use std::sync::Arc;
-
 use crate::ui::text_input::{Escape, Input, InputEvent, InputState, MoveDown, MoveUp};
 use crate::ui::{ActiveTheme, h_flex, v_flex};
 use audious_library::settings::VisualizerPreset;
-use audious_library::{Index, Searcher};
 use gpui::{
 	Action, App, AppContext, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable,
 	FontWeight, HighlightStyle, InteractiveElement, IntoElement, ParentElement, Render,
@@ -69,11 +66,12 @@ pub struct Palette {
 	/// Scroll position of the list, so the arrow keys can keep the selected row in view.
 	scroll: ScrollHandle,
 	commands: Vec<(&'static str, Box<dyn Action>)>,
-	searcher: Option<(Arc<Index>, Searcher)>,
 	/// Theme mode: installed themes, Zed's font settings, the theme to restore on cancel, and
 	/// whether a choice was confirmed.
 	themes: Vec<ZedTheme>,
 	zed: ZedSettings,
+	/// Exclusive-card mode: the sound cards as `(id, name)`, read once when the palette opens.
+	cards: Vec<(String, String)>,
 	original_theme: String,
 	confirmed: bool,
 }
@@ -117,16 +115,18 @@ impl Palette {
 			selected: 0,
 			scroll: ScrollHandle::new(),
 			commands: palette_commands(),
-			searcher: None,
 			themes: Vec::new(),
 			zed: ZedSettings::default(),
+			cards: Vec::new(),
 			original_theme: String::new(),
 			confirmed: false,
 		};
 		if mode == Mode::Theme {
-			this.themes = theme::installed_themes();
-			this.zed = theme::zed_settings(true);
 			this.original_theme = this.state.read(cx).theme_name.clone();
+			this.load_themes(cx);
+		}
+		if mode == Mode::ExclusiveCard {
+			this.cards = sound_cards();
 		}
 		this.refresh(cx);
 		// Start on the preset in use.
@@ -140,16 +140,31 @@ impl Palette {
 				this.selected = i;
 			}
 		}
-		// Start on the current theme.
-		if mode == Mode::Theme {
-			let current = this.original_theme.clone();
-			if let Some(i) = this.items.iter().position(
-				|item| matches!(item.kind, ItemKind::Theme(t) if this.themes[t].name == current),
-			) {
-				this.selected = i;
-			}
-		}
 		this
+	}
+
+	/// Read the installed themes and Zed's font settings on the background executor (it parses
+	/// every theme file), then list them, starting on the current theme.
+	fn load_themes(&mut self, cx: &mut Context<Self>) {
+		let load =
+			cx.background_spawn(async { (theme::installed_themes(), theme::zed_settings(true)) });
+		cx.spawn(async move |this, cx| {
+			let (themes, zed) = load.await;
+			// Fails only if the palette was closed in the meantime.
+			let _ = this.update(cx, |this, cx| {
+				this.themes = themes;
+				this.zed = zed;
+				this.refresh(cx);
+				let current = &this.original_theme;
+				if let Some(i) = this.items.iter().position(
+					|item| matches!(item.kind, ItemKind::Theme(t) if this.themes[t].name == *current),
+				) {
+					this.selected = i;
+				}
+				cx.notify();
+			});
+		})
+		.detach();
 	}
 
 	fn query(&self, cx: &App) -> String {
@@ -178,20 +193,12 @@ impl Palette {
 					.collect()
 			}
 			Mode::Tracks => {
-				let library = self.state.read(cx).library.clone();
-				if !self
-					.searcher
-					.as_ref()
-					.is_some_and(|(l, _)| Arc::ptr_eq(l, &library))
-				{
-					self.searcher = Some((library.clone(), Searcher::new(&library)));
-				}
-				let (_, searcher) = self.searcher.as_mut().expect("just built");
-				searcher
-					.search(&query, MAX_RESULTS)
-					.into_iter()
-					.map(|hit| {
-						let text = searcher.haystack(hit.track).to_string();
+				let hits = self
+					.state
+					.update(cx, |s, _| s.search_tracks(&query, MAX_RESULTS));
+				let library = &self.state.read(cx).library;
+				hits.into_iter()
+					.map(|(hit, text)| {
 						let track = &library.tracks[hit.track];
 						let detail = (track.duration_ms > 0)
 							.then(|| crate::format::time(track.duration()).into());
@@ -260,8 +267,8 @@ impl Palette {
 			}
 			Mode::ExclusiveCard => {
 				let q = query.to_lowercase();
-				sound_cards()
-					.into_iter()
+				self.cards
+					.iter()
 					.filter_map(|(id, name)| {
 						let label = format!("{name}  ({id})");
 						let highlights = subsequence(&label.to_lowercase(), &q)?;
@@ -269,7 +276,7 @@ impl Palette {
 							label: label.into(),
 							highlights,
 							detail: None,
-							kind: ItemKind::Card(id),
+							kind: ItemKind::Card(id.clone()),
 						})
 					})
 					.collect()

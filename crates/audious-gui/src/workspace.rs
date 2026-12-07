@@ -37,7 +37,7 @@ use crate::keybinds_dialog;
 use crate::layout::{self, LayoutClass};
 use crate::library_panel::LibraryPanel;
 use crate::menu_bar::MenuBar;
-use crate::now_playing::{NowPlayingPanel, PanelShape, audio_tooltip};
+use crate::now_playing::{NowPlayingPanel, PanelShape, signal_path_tooltip};
 use crate::palette::{Mode, Palette, PaletteEvent};
 use crate::playlist_view::PlaylistView;
 use crate::settings_dialog;
@@ -730,15 +730,7 @@ impl Workspace {
 				t.push_str(&format!(" · exclusive: {}", format::card_name(&x.card)));
 			}
 			let ok = n.path.is_unaltered();
-			// Inputs for the hover tooltip; its rows are only built when it opens.
-			let details = (
-				n.clone(),
-				s.exclusive.clone(),
-				s.settings.volume,
-				s.settings.music_roots.clone(),
-				format::effect_rows(&n.path, &s.settings),
-			);
-			(t, if ok { theme.success } else { theme.warning }, details)
+			(t, if ok { theme.success } else { theme.warning })
 		});
 		let playlist_info = s.session.playlists.get(s.session.active).map(|p| {
 			let total = s.playlist_duration(s.session.active);
@@ -785,7 +777,9 @@ impl Workspace {
 						.child(format_text),
 				)
 			})
-			.when_some(output, |d, (text, color, details)| {
+			.when_some(output, |d, (text, color)| {
+				// Cloning an `Entity` copies a handle to the state, not the state itself.
+				let state = self.state.clone();
 				d.child(
 					div()
 						.id("status-signal-path")
@@ -795,13 +789,7 @@ impl Workspace {
 						.text_color(color)
 						.child(text)
 						// Hover for every audio detail (codec, rates, device, buffer, ...).
-						.tooltip(move |window, cx| {
-							let (now, exclusive, volume, roots, effects) = &details;
-							let mut rows =
-								format::audio_details(now, exclusive.as_ref(), *volume, roots);
-							format::add_effect_rows(&mut rows, effects.clone());
-							audio_tooltip(rows).build(window, cx)
-						}),
+						.tooltip(move |window, cx| signal_path_tooltip(&state, window, cx)),
 				)
 			})
 			.when(s.underruns > 0, |d| {

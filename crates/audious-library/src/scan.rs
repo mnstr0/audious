@@ -489,6 +489,38 @@ mod tests {
 	}
 
 	#[test]
+	fn changing_music_folders_reuses_the_previous_index() {
+		let Some(flac) = test_audio("flac_16_44k.flac") else {
+			eprintln!("skipping: run scripts/gen-test-audio.sh");
+			return;
+		};
+		let dir = tempfile::tempdir().unwrap();
+		let first = dir.path().join("first");
+		let second = dir.path().join("second");
+		tagged_copy(&flac, &first.join("a.flac"), "A", "One", "a", 1);
+		tagged_copy(&flac, &first.join("b.flac"), "A", "One", "b", 2);
+		tagged_copy(&flac, &second.join("c.flac"), "C", "Two", "c", 1);
+
+		let (index, _) = run(std::slice::from_ref(&first), &Index::default());
+
+		// Adding a folder only reads the new folder's files.
+		let both = [first.clone(), second.clone()];
+		let (index, stats) = run(&both, &index);
+		assert_eq!(
+			(stats.added, stats.updated, stats.removed, stats.unchanged),
+			(1, 0, 0, 2)
+		);
+
+		// Removing a folder drops its tracks without re-reading the others.
+		let (index, stats) = run(std::slice::from_ref(&second), &index);
+		assert_eq!(
+			(stats.added, stats.updated, stats.removed, stats.unchanged),
+			(0, 0, 2, 1)
+		);
+		assert_eq!(index.tracks.len(), 1);
+	}
+
+	#[test]
 	fn collects_audio_from_folders() {
 		let dir = tempfile::tempdir().unwrap();
 		let root = dir.path();

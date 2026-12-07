@@ -1672,7 +1672,7 @@ mod tests {
 	#[test]
 	fn disc_and_track_columns_sort_by_their_own_number_first() {
 		let mut s = AppState::new(Settings::default(), Session::default(), "x".into());
-		s.set_library(Arc::new(Index::new(
+		s.set_library(crate::state::LoadedLibrary::new(Arc::new(Index::new(
 			vec![],
 			vec![
 				track("/d2t1", Some(2), Some(1)),
@@ -1680,7 +1680,7 @@ mod tests {
 				track("/d1t1", Some(1), Some(1)),
 				track("/untagged", None, None),
 			],
-		)));
+		))));
 		// "/outside" isn't in the library, so it has no numbers either.
 		let paths = ["/untagged", "/d2t1", "/outside", "/d1t2", "/d1t1"];
 		assert_eq!(

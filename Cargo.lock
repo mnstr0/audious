@@ -538,7 +538,6 @@ dependencies = [
  "crossbeam-channel",
  "ctrlc",
  "env_logger",
- "log",
 ]
 
 [[package]]

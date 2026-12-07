@@ -106,15 +106,6 @@ impl MeasuredGains {
 		);
 	}
 
-	/// Every measured file and its entry.
-	pub fn iter(&self) -> impl Iterator<Item = (&Path, &MeasuredEntry)> {
-		self.entries.iter().map(|(p, e)| (p.as_path(), e))
-	}
-
-	pub fn len(&self) -> usize {
-		self.entries.len()
-	}
-
 	pub fn is_empty(&self) -> bool {
 		self.entries.is_empty()
 	}

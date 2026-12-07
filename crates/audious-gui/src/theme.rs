@@ -5,7 +5,7 @@
 //! mapped onto our own theme (`crate::ui::Theme`). The theme Zed itself is using is the default,
 //! so the player matches the editor.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::OnceLock;
 
 use gpui::{App, Hsla, Rgba, px};
@@ -19,7 +19,6 @@ pub struct ZedTheme {
 	pub name: String,
 	pub dark: bool,
 	pub style: Map<String, Value>,
-	pub source: Option<PathBuf>,
 }
 
 impl ZedTheme {
@@ -75,7 +74,7 @@ fn theme_dirs() -> Vec<PathBuf> {
 }
 
 /// Parse a Zed theme file (it may contain several themes, e.g. light and dark variants).
-pub fn parse_theme_file(text: &str, source: Option<&Path>) -> Vec<ZedTheme> {
+pub fn parse_theme_file(text: &str) -> Vec<ZedTheme> {
 	let parsed: Option<Value> = serde_json::from_str(text)
 		.ok()
 		.or_else(|| json5::from_str(text).ok());
@@ -93,7 +92,6 @@ pub fn parse_theme_file(text: &str, source: Option<&Path>) -> Vec<ZedTheme> {
 				name: t.get("name")?.as_str()?.to_string(),
 				dark: t.get("appearance").and_then(Value::as_str) != Some("light"),
 				style: t.get("style")?.as_object()?.clone(),
-				source: source.map(Path::to_path_buf),
 			})
 		})
 		.collect()
@@ -112,7 +110,7 @@ pub fn installed_themes() -> Vec<ZedTheme> {
 				continue;
 			}
 			if let Ok(text) = std::fs::read_to_string(&path) {
-				themes.extend(parse_theme_file(&text, Some(&path)));
+				themes.extend(parse_theme_file(&text));
 			}
 		}
 	}
@@ -225,7 +223,6 @@ fn fallback_theme() -> ZedTheme {
 		name: FALLBACK_NAME.into(),
 		dark: true,
 		style: style.as_object().cloned().unwrap_or_default(),
-		source: None,
 	}
 }
 
@@ -376,7 +373,7 @@ mod tests {
 			{"name": "Day", "appearance": "light", "style": {"text": "#000000"}}
 		]}"##;
 		let mut themes = vec![fallback_theme()];
-		themes.extend(parse_theme_file(file, None));
+		themes.extend(parse_theme_file(file));
 		assert_eq!(themes.len(), 3);
 		assert!(!themes[2].dark);
 

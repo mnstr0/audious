@@ -83,8 +83,6 @@ pub struct Settings {
 	/// `None` uses a share of the window height.
 	pub portrait_library_height: Option<f32>,
 	pub window: Option<WindowSize>,
-	/// Playlist column widths in pixels, by column id.
-	pub columns: Vec<(String, f32)>,
 	/// Where playback was when the app last closed.
 	pub resume: Option<Resume>,
 }
@@ -217,7 +215,6 @@ impl Default for Settings {
 			now_playing_strip_height: None,
 			portrait_library_height: None,
 			window: None,
-			columns: Vec::new(),
 			resume: None,
 		}
 	}
