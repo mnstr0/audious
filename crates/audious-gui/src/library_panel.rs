@@ -17,7 +17,7 @@ use crate::state_update::update_state;
 use crate::ui::IconName;
 use crate::ui::button::{Button, ButtonCustomVariant};
 use crate::ui::marquee::marquee;
-use crate::ui::menu::{PopupMenu, PopupMenuItem};
+use crate::ui::menu::{DropdownMenu, PopupMenu, PopupMenuItem};
 use crate::ui::text_input::{Input, InputEvent, InputState, MoveDown};
 use crate::ui::{ActiveTheme, Scrollbar, focus_line, h_flex, v_flex};
 use crate::workspace::dock_heading;
@@ -165,6 +165,21 @@ fn is_album_expanded(expanded: &ExpandedAlbums, artist: &str, title: &str) -> bo
 	expanded
 		.get(artist)
 		.is_some_and(|titles| titles.contains(title))
+}
+
+/// Every artist's name, for opening the whole artist tree at once.
+fn all_artists(tree: &[ArtistNode]) -> HashSet<String> {
+	tree.iter().map(|artist| artist.name.clone()).collect()
+}
+
+/// Every album, by artist, for opening every album at once.
+fn all_albums(tree: &[ArtistNode]) -> ExpandedAlbums {
+	tree.iter()
+		.map(|artist| {
+			let titles = artist.albums.iter().map(|a| a.title.clone()).collect();
+			(artist.name.clone(), titles)
+		})
+		.collect()
 }
 
 /// Lower-case names for case-insensitive filtering.
@@ -595,6 +610,60 @@ impl LibraryPanel {
 			Row::Track(..) => return,
 		}
 		self.rebuild_rows();
+	}
+
+	/// Open every row one level down in the current view: every artist in the artist tree,
+	/// every album in the album list. The track list has nothing to open.
+	fn expand_all(&mut self, cx: &mut Context<Self>) {
+		match self.level {
+			ViewLevel::Artists => self.expanded_artists = all_artists(&self.tree),
+			ViewLevel::Albums => self.expanded_albums = all_albums(&self.tree),
+			ViewLevel::Tracks => return,
+		}
+		self.after_bulk_toggle(cx);
+	}
+
+	/// Close every open artist and album.
+	fn collapse_all(&mut self, cx: &mut Context<Self>) {
+		self.expanded_artists.clear();
+		self.expanded_albums.clear();
+		self.after_bulk_toggle(cx);
+	}
+
+	/// After many rows opened or closed at once: the highlighted row number no longer points
+	/// at the same row, so drop the highlight and go back to the top.
+	fn after_bulk_toggle(&mut self, cx: &mut Context<Self>) {
+		self.selected = None;
+		self.rebuild_rows();
+		self.scroll.scroll_to_item(0, ScrollStrategy::Top);
+		cx.notify();
+	}
+
+	/// The "⋯" button in the LIBRARY heading, with Expand All and Collapse All. Hidden in the
+	/// track list, where there is nothing to open or close.
+	fn tree_menu_button(&self, cx: &mut Context<Self>) -> Option<DropdownMenu> {
+		if self.level == ViewLevel::Tracks {
+			return None;
+		}
+		let panel = cx.entity().downgrade();
+		Some(
+			Button::new("lib-tree-menu")
+				.icon(IconName::Ellipsis)
+				.ghost()
+				.xsmall()
+				.tooltip("Library options")
+				.dropdown_menu_with_anchor(Corner::TopRight, move |menu: PopupMenu, _, _| {
+					let expand = panel.clone();
+					let collapse = panel.clone();
+					menu.item(PopupMenuItem::new("Expand All").on_click(move |_, cx| {
+						// Fails only if the panel was closed; then there is nothing to expand.
+						let _ = expand.update(cx, |this, cx| this.expand_all(cx));
+					}))
+					.item(PopupMenuItem::new("Collapse All").on_click(move |_, cx| {
+						let _ = collapse.update(cx, |this, cx| this.collapse_all(cx));
+					}))
+				}),
+		)
 	}
 
 	/// →: open the highlighted artist or album. Tracks and open rows stay as they are.
@@ -1201,7 +1270,15 @@ impl Render for LibraryPanel {
 					this.append(index, cx);
 				}
 			}))
-			.child(dock_heading("LIBRARY", cx))
+			.child(
+				h_flex()
+					.items_center()
+					.pr_2()
+					.child(dock_heading("LIBRARY", cx))
+					// Empty space that pushes the menu button to the right edge.
+					.child(div().flex_1())
+					.children(self.tree_menu_button(cx)),
+			)
 			.child(
 				v_flex()
 					.px_2()
@@ -1590,6 +1667,54 @@ mod tests {
 			vec![
 				Row::Album(0, 0),
 				Row::Album(0, 1),
+				Row::Album(1, 0),
+				Row::Track(1, 0, 0),
+				Row::Track(1, 0, 1),
+			]
+		);
+	}
+
+	#[test]
+	fn expand_all_opens_every_artist() {
+		let (tree, lower) = sample();
+		let rows = rows_artists(
+			&tree,
+			&lower,
+			"",
+			&all_artists(&tree),
+			&ExpandedAlbums::new(),
+			SortOrder::Library,
+		);
+		assert_eq!(
+			rows,
+			vec![
+				Row::Artist(0),
+				Row::Album(0, 0),
+				Row::Album(0, 1),
+				Row::Artist(1),
+				Row::Album(1, 0),
+			]
+		);
+	}
+
+	#[test]
+	fn expand_all_opens_every_album() {
+		let (tree, lower) = sample();
+		let rows = rows_albums(
+			&tree,
+			&lower,
+			"",
+			&all_albums(&tree),
+			sorted(&tree, &lower).albums(SortOrder::Library),
+		);
+		assert_eq!(
+			rows,
+			vec![
+				Row::Album(0, 0),
+				Row::Track(0, 0, 0),
+				Row::Track(0, 0, 1),
+				Row::Album(0, 1),
+				Row::Track(0, 1, 0),
 				Row::Album(1, 0),
 				Row::Track(1, 0, 0),
 				Row::Track(1, 0, 1),

@@ -54,6 +54,8 @@ icons! {
 	ChevronDown => "chevron-down.svg",
 	ChevronRight => "chevron-right.svg",
 	Close => "close.svg",
+	/// Three dots: a menu of more options.
+	Ellipsis => "ellipsis.svg",
 	/// Arrows pointing outwards: enter full screen.
 	Maximize2 => "maximize-2.svg",
 	/// Arrows pointing inwards: leave full screen.
