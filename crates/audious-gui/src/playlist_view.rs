@@ -1,7 +1,7 @@
 //! The center pane: playlist tabs and the track table (Audacious's playlist, Zed's look).
 
 use std::cell::Cell;
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -77,7 +77,11 @@ pub struct PlaylistView {
 	cursor: Option<usize>,
 	/// The playlist the selection belongs to; cleared on tab switch.
 	shown: usize,
+	/// The column the playlist is sorted by, and whether ascending. `None`: not sorted.
 	sort: Option<(Column, bool)>,
+	/// The playlist's order before the first header click, so a third click on the same
+	/// header can put it back. `None` while the playlist isn't sorted.
+	unsorted: Option<Vec<PathBuf>>,
 	/// What the view last drew from the app state; used to skip redraws when only the
 	/// playback position changed.
 	drawn: DrawnState,
@@ -249,6 +253,37 @@ fn tag_number(n: Option<u32>) -> SharedString {
 	n.map(|n| n.to_string()).unwrap_or_default().into()
 }
 
+/// The sort after clicking `column`'s header. A new column starts ascending, a second click
+/// makes it descending, and a third returns to unsorted (`None`).
+fn next_sort(current: Option<(Column, bool)>, column: Column) -> Option<(Column, bool)> {
+	match current {
+		Some((c, true)) if c == column => Some((column, false)),
+		Some((c, false)) if c == column => None,
+		_ => Some((column, true)),
+	}
+}
+
+/// The rearrange order that puts the `current` rows back in their `original` order. Rows added
+/// since then keep their relative order at the end; rows removed since then are skipped. A
+/// file listed twice is matched up occurrence by occurrence.
+fn restore_order(original: &[PathBuf], current: &[PathBuf]) -> Vec<usize> {
+	// Where each file sits now. Kept back to front, so `pop` hands out the first one.
+	let mut rows_of: HashMap<&std::path::Path, Vec<usize>> = HashMap::new();
+	for (row, path) in current.iter().enumerate().rev() {
+		rows_of.entry(path.as_path()).or_default().push(row);
+	}
+	let mut used = vec![false; current.len()];
+	let mut order = Vec::with_capacity(current.len());
+	for path in original {
+		if let Some(row) = rows_of.get_mut(path.as_path()).and_then(Vec::pop) {
+			used[row] = true;
+			order.push(row);
+		}
+	}
+	order.extend((0..current.len()).filter(|&row| !used[row]));
+	order
+}
+
 /// Sort key for the disc and track columns. The DISC column sorts by disc, then track, so each
 /// disc stays in order; TRACK sorts by track, then disc. Missing numbers sort last.
 fn number_sort_key(s: &AppState, path: &std::path::Path, column: Column) -> (u32, u32) {
@@ -370,6 +405,8 @@ impl PlaylistView {
 				// The selection belongs to the old tab. A drag in progress carries on: it
 				// remembers which playlist its rows came from.
 				this.clear_selection();
+				// So does the sort, and the order a third header click would restore.
+				this.forget_sort();
 			}
 			let drawn = DrawnState::of(state.read(cx));
 			// A playlist opened or closed: the renamed tab's position may now belong to another
@@ -394,6 +431,7 @@ impl PlaylistView {
 			anchor: None,
 			cursor: None,
 			sort: None,
+			unsorted: None,
 			press: None,
 			block_click: false,
 			keyboard_nav: false,
@@ -646,6 +684,8 @@ impl PlaylistView {
 		let first = first_row_after_drop(rows, gap);
 		let playlist = self.state.read(cx).session.active;
 		update_state(&self.state, cx, |s| s.rearrange(playlist, &order));
+		// Rows moved by hand are no longer in sorted order, and the new order is the one to keep.
+		self.forget_sort();
 		self.select_range(first, rows.len());
 	}
 
@@ -790,12 +830,24 @@ impl PlaylistView {
 		y != before || seconds == 0.0
 	}
 
+	/// Clicking a header cycles: ascending, descending, then back to the order before sorting.
 	fn sort_by(&mut self, column: Column, cx: &mut Context<Self>) {
-		let ascending = !matches!(self.sort, Some((c, true)) if c == column);
-		self.sort = Some((column, ascending));
 		let s = self.state.read(cx);
 		let playlist = s.session.active;
 		let Some(p) = s.session.playlists.get(playlist) else {
+			return;
+		};
+		let next = next_sort(self.sort, column);
+		// Remember the order from before the first sort; switching columns keeps it.
+		if self.sort.is_none() {
+			self.unsorted = Some(p.tracks.clone());
+		}
+		self.sort = next;
+		let Some((column, ascending)) = next else {
+			let original = self.unsorted.take().unwrap_or_default();
+			let order = restore_order(&original, &p.tracks);
+			update_state(&self.state, cx, |s| s.rearrange(playlist, &order));
+			self.clear_selection();
 			return;
 		};
 		let mut order: Vec<usize> = (0..p.tracks.len()).collect();
@@ -817,6 +869,12 @@ impl PlaylistView {
 		}
 		update_state(&self.state, cx, |s| s.rearrange(playlist, &order));
 		self.clear_selection();
+	}
+
+	/// Drop the sort arrow and the remembered unsorted order.
+	fn forget_sort(&mut self) {
+		self.sort = None;
+		self.unsorted = None;
 	}
 
 	// ----- Keyboard -----
@@ -1676,6 +1734,48 @@ mod tests {
 		let mut paths = paths.to_vec();
 		paths.sort_by_key(|p| number_sort_key(s, std::path::Path::new(p), column));
 		paths.into_iter().map(String::from).collect()
+	}
+
+	#[test]
+	fn header_clicks_cycle_ascending_descending_unsorted() {
+		let first = next_sort(None, Column::Title);
+		assert_eq!(first, Some((Column::Title, true)));
+		let second = next_sort(first, Column::Title);
+		assert_eq!(second, Some((Column::Title, false)));
+		assert_eq!(next_sort(second, Column::Title), None);
+	}
+
+	#[test]
+	fn another_header_starts_ascending() {
+		assert_eq!(
+			next_sort(Some((Column::Title, false)), Column::Artist),
+			Some((Column::Artist, true))
+		);
+	}
+
+	fn paths(names: &[&str]) -> Vec<PathBuf> {
+		names.iter().map(PathBuf::from).collect()
+	}
+
+	/// Apply a rearrange order the way `AppState::rearrange` does.
+	fn rearranged(rows: &[PathBuf], order: &[usize]) -> Vec<PathBuf> {
+		order.iter().map(|&i| rows[i].clone()).collect()
+	}
+
+	#[test]
+	fn restore_order_undoes_a_sort() {
+		let original = paths(&["c", "a", "b"]);
+		let sorted = paths(&["a", "b", "c"]);
+		let order = restore_order(&original, &sorted);
+		assert_eq!(rearranged(&sorted, &order), original);
+	}
+
+	#[test]
+	fn restore_order_keeps_duplicates_and_new_rows() {
+		let original = paths(&["b", "a", "b", "gone"]);
+		let current = paths(&["a", "new", "b", "b"]);
+		let order = restore_order(&original, &current);
+		assert_eq!(rearranged(&current, &order), paths(&["b", "a", "b", "new"]));
 	}
 
 	#[test]
