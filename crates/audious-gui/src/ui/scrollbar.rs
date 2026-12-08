@@ -23,8 +23,8 @@ use std::time::{Duration, Instant};
 use gpui::{
 	Animation, AnimationExt, App, Bounds, DispatchPhase, Div, ElementId, Entity, Hsla,
 	InteractiveElement, IntoElement, MouseButton, MouseMoveEvent, MouseUpEvent, ParentElement,
-	Pixels, RenderOnce, ScrollHandle, StatefulInteractiveElement, Styled, UniformListScrollHandle,
-	Window, canvas, div, point, px,
+	Pixels, RenderOnce, ScrollHandle, ScrollWheelEvent, StatefulInteractiveElement, Styled,
+	UniformListScrollHandle, Window, canvas, div, point, px,
 };
 
 use super::ActiveTheme;
@@ -55,7 +55,8 @@ const RUT_SHARE: f32 = 0.4;
 /// How long the bar takes to fade in or out.
 const FADE: Duration = Duration::from_millis(150);
 
-/// How long the mouse can stay still over the list before the bar fades away again.
+/// How long the list can go without the mouse moving or the wheel scrolling over it before
+/// the bar fades away again.
 const IDLE: Duration = Duration::from_millis(1200);
 
 /// The shortest the thumb gets, so it stays easy to grab in a very long list.
@@ -99,10 +100,10 @@ struct DragState {
 	grab: Option<f32>,
 	/// Whether the mouse is over the strip.
 	hovered: bool,
-	/// Whether the mouse moved over the list recently (see [`IDLE`]).
+	/// Whether the mouse moved or the wheel scrolled over the list recently (see [`IDLE`]).
 	active: bool,
-	/// When the mouse last moved over the list.
-	last_move: Option<Instant>,
+	/// When the mouse last moved or the wheel last scrolled over the list.
+	last_activity: Option<Instant>,
 	/// Whether the mouse has been over the list yet. Until then the bar is simply hidden,
 	/// instead of fading out when the list first appears.
 	touched: bool,
@@ -113,8 +114,8 @@ struct DragState {
 }
 
 impl DragState {
-	/// Whether the bar should be showing: the mouse moved over the list lately, is over the
-	/// strip, or the thumb is held.
+	/// Whether the bar should be showing: the mouse moved or the wheel scrolled over the list
+	/// lately, the mouse is over the strip, or the thumb is held.
 	fn shown(&self) -> bool {
 		self.active || self.hovered || self.grab.is_some()
 	}
@@ -137,7 +138,7 @@ enum Level {
 	/// Faded away: thin and see-through.
 	#[default]
 	Hidden,
-	/// Showing, because the mouse moved over the list.
+	/// Showing, because the mouse moved or the wheel scrolled over the list.
 	Shown,
 	/// Showing and slightly wider, because the mouse is on the strip or holding the thumb.
 	Big,
@@ -202,11 +203,11 @@ fn blend(from: f32, to: f32, progress: f32) -> f32 {
 	from + (to - from) * progress
 }
 
-/// The mouse moved over the list: show the bar, and start a timer that hides it again once the
-/// mouse has been still for [`IDLE`]. Only one timer runs at a time.
+/// The mouse moved or the wheel scrolled over the list: show the bar, and start a timer that
+/// hides it again once neither has happened for [`IDLE`]. Only one timer runs at a time.
 fn wake(state: &Entity<DragState>, cx: &mut App) {
 	let start_timer = state.update(cx, |s, cx| {
-		s.last_move = Some(Instant::now());
+		s.last_activity = Some(Instant::now());
 		let was_active = s.active;
 		if !was_active {
 			s.active = true;
@@ -223,7 +224,7 @@ fn wake(state: &Entity<DragState>, cx: &mut App) {
 		loop {
 			cx.background_executor().timer(IDLE).await;
 			let finished = state.update(cx, |s, cx| {
-				let still = s.last_move.is_some_and(|at| at.elapsed() < IDLE);
+				let still = s.last_activity.is_some_and(|at| at.elapsed() < IDLE);
 				if !still {
 					s.active = false;
 					cx.notify();
@@ -410,6 +411,17 @@ impl RenderOnce for Scrollbar {
 								&& list_bounds.bounds().contains(&event.position)
 							{
 								wake(&wake_state, cx);
+							}
+						});
+						// So does scrolling the wheel over it, even with the mouse held still,
+						// and the bar stays up for as long as the scrolling goes on.
+						let wheel_state = move_state.clone();
+						let wheel_bounds = move_list.clone();
+						window.on_mouse_event(move |event: &ScrollWheelEvent, phase, _, cx| {
+							if phase == DispatchPhase::Capture
+								&& wheel_bounds.bounds().contains(&event.position)
+							{
+								wake(&wheel_state, cx);
 							}
 						});
 						window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
