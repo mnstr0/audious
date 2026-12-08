@@ -21,9 +21,9 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-	Animation, AnimationExt, App, Bounds, DispatchPhase, Div, ElementId, Entity, Hsla,
-	InteractiveElement, IntoElement, MouseButton, MouseMoveEvent, MouseUpEvent, ParentElement,
-	Pixels, RenderOnce, ScrollHandle, ScrollWheelEvent, StatefulInteractiveElement, Styled,
+	Animation, AnimationExt, App, Bounds, DispatchPhase, Div, ElementId, Entity, HitboxBehavior,
+	Hsla, InteractiveElement, IntoElement, MouseButton, MouseExitEvent, MouseMoveEvent,
+	MouseUpEvent, ParentElement, Pixels, RenderOnce, ScrollHandle, ScrollWheelEvent, Styled,
 	UniformListScrollHandle, Window, canvas, div, point, px,
 };
 
@@ -118,6 +118,17 @@ impl DragState {
 	/// lately, the mouse is over the strip, or the thumb is held.
 	fn shown(&self) -> bool {
 		self.active || self.hovered || self.grab.is_some()
+	}
+
+	/// Records whether the mouse is over the strip. Returns true if that changed, so the caller
+	/// knows the bar needs redrawing.
+	fn set_hovered(&mut self, hovered: bool) -> bool {
+		if self.hovered == hovered {
+			return false;
+		}
+		self.hovered = hovered;
+		self.touched = true;
+		true
 	}
 
 	/// The level the thumb should be heading for.
@@ -240,6 +251,16 @@ fn wake(state: &Entity<DragState>, cx: &mut App) {
 	.detach();
 }
 
+/// Record whether the mouse is over the strip, redrawing the bar only when that changed.
+fn update_hover(state: &Entity<DragState>, hovered: bool, cx: &mut App) {
+	state.update(cx, |s, cx| {
+		if s.set_hovered(hovered) {
+			// Without this the window isn't redrawn, and the bar wouldn't fade.
+			cx.notify();
+		}
+	});
+}
+
 /// Scroll `base` so the thumb's top edge is at `thumb_top` pixels.
 fn scroll_to_thumb_top(base: &ScrollHandle, thumb_top: f32) {
 	let viewport = f32::from(base.bounds().size.height);
@@ -317,7 +338,6 @@ impl RenderOnce for Scrollbar {
 			}
 			(s.from, s.level, s.touched)
 		});
-		let hover_state = state.clone();
 		let fade = if touched { FADE } else { Duration::ZERO };
 		let top_of_list = viewport_bounds.top();
 
@@ -338,14 +358,6 @@ impl RenderOnce for Scrollbar {
 			.w(px(BAR_WIDTH))
 			// The rows under the strip get no hover or clicks, but the wheel still scrolls.
 			.block_mouse_except_scroll()
-			.on_hover(move |&hovered, _, cx| {
-				hover_state.update(cx, |s, cx| {
-					s.hovered = hovered;
-					s.touched = true;
-					// Without this the window isn't redrawn, and the bar wouldn't fade.
-					cx.notify();
-				});
-			})
 			.on_mouse_down(MouseButton::Left, move |event, window, cx| {
 				let y = f32::from(event.position.y - top_of_list);
 				// Grabbing the thumb keeps it under the mouse; clicking the empty track
@@ -396,13 +408,33 @@ impl RenderOnce for Scrollbar {
 						},
 					),
 			)
-			// An invisible layer that follows the mouse anywhere in the window while dragging.
+			// An invisible layer the size of the strip. It tracks whether the mouse is over the
+			// strip, and follows the mouse anywhere in the window while dragging.
 			.child(
 				canvas(
-					|_, _, _| (),
-					move |_, _, window, _| {
+					// A hitbox reports whether the mouse is over the strip and nothing in front
+					// of it (such as a dialog) is covering it.
+					|bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
+					move |_, strip, window, _| {
 						let move_state = move_state.clone();
 						let move_list = move_list.clone();
+						// GPUI's own `on_hover` only checks when the mouse moves inside the
+						// window, so it never notices the mouse leaving the window (to another
+						// display, say) and the bar would stay up. Track hovering here instead,
+						// and clear it when the mouse leaves.
+						let hover_state = move_state.clone();
+						window.on_mouse_event(move |_: &MouseMoveEvent, phase, window, cx| {
+							if phase == DispatchPhase::Bubble {
+								let hovered = strip.is_hovered(window) && !cx.has_active_drag();
+								update_hover(&hover_state, hovered, cx);
+							}
+						});
+						let exit_state = move_state.clone();
+						window.on_mouse_event(move |_: &MouseExitEvent, phase, _, cx| {
+							if phase == DispatchPhase::Bubble {
+								update_hover(&exit_state, false, cx);
+							}
+						});
 						let wake_state = move_state.clone();
 						let list_bounds = move_list.clone();
 						// Any mouse movement over the list brings the bar up.
@@ -502,6 +534,20 @@ mod tests {
 		state.hovered = false;
 		state.grab = Some(3.0);
 		assert!(state.shown());
+	}
+
+	#[test]
+	fn leaving_the_strip_lets_the_bar_fade() {
+		let mut state = DragState::default();
+		assert!(state.set_hovered(true));
+		assert_eq!(state.target(), Level::Big);
+		// Hovering again is no change, so nothing needs redrawing.
+		assert!(!state.set_hovered(true));
+		// The mouse leaves (for example out of the window): with no recent activity the bar
+		// heads back to hidden.
+		assert!(state.set_hovered(false));
+		assert_eq!(state.target(), Level::Hidden);
+		assert!(state.touched);
 	}
 
 	#[test]
