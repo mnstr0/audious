@@ -109,6 +109,10 @@ pub struct ColourGrid {
 	pub scope_wave: Hsla,
 	/// For Dynamic Blur Scope: the background, the cover's most common colour.
 	pub scope_background: Hsla,
+	/// For Dynamic Blur Scope: the colour older waveforms fade into, a third bold colour whose
+	/// hue is clearly different from both the waveform's and the background's. `None` if the
+	/// cover has no such colour.
+	pub scope_trail: Option<Hsla>,
 }
 
 /// The cover's [`ColourGrid`], averaged from its smallest copy (`copies` largest first, as
@@ -161,9 +165,11 @@ fn colour_grid(bgra: &[u8], width: usize, height: usize, n: usize) -> Option<Col
 		.map(|&[b, g, r, _]| average_colour(&[b.into(), g.into(), r.into(), 1]))
 		.collect();
 	let (scope_wave, scope_background) = scope_colours(&pixels);
+	let scope_trail = scope_trail(&pixels, scope_background, scope_wave);
 	Some(ColourGrid {
 		scope_wave,
 		scope_background,
+		scope_trail,
 		background: complementary(average_colour(&total)),
 		colours,
 	})
@@ -182,6 +188,12 @@ const WAVE_SATURATION: f32 = 0.8;
 const WAVE_LIGHTNESS: (f32, f32) = (0.4, 0.6);
 /// The waveform's lightness differs from the background's by at least this much.
 const WAVE_CONTRAST: f32 = 0.4;
+/// The trail colour's hue is at least this far from the waveform's and the background's (a
+/// sixth of the colour wheel, 60°), so it reads as a different colour rather than a shade.
+const TRAIL_HUE_APART: f32 = 1.0 / 6.0;
+/// The trail colour covers at least this share of the cover (1%), so a few stray pixels (or
+/// JPEG noise) don't decide it.
+const TRAIL_MIN_SHARE: f32 = 0.01;
 
 /// A group of similar colours in a cover: how many grid cells fell into it, and their average.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -208,6 +220,36 @@ fn scope_colours(colours: &[Hsla]) -> (Hsla, Hsla) {
 		.max_by(|a, b| accent_weight(a).total_cmp(&accent_weight(b)))
 		.map_or_else(|| complementary(background), |group| group.colour);
 	(stand_out_from(background, wave), background)
+}
+
+/// The colour older Dynamic Blur Scope waveforms fade into, for a cover's pixel `colours` and
+/// the scope's `background` and `wave` (from [`scope_colours`]).
+///
+/// Picked like the waveform: of the bold colours covering at least [`TRAIL_MIN_SHARE`] of the
+/// cover, whose hues are at least [`TRAIL_HUE_APART`] from both the waveform's and the
+/// background's, the one with the most colour overall ([`accent_weight`]). It is then made to
+/// stand out against the background the same way the waveform is ([`stand_out_from`]). `None`
+/// when the cover has no such colour, so the trail simply fades in the waveform's colour.
+fn scope_trail(colours: &[Hsla], background: Hsla, wave: Hsla) -> Option<Hsla> {
+	let min_pixels = colours.len() as f32 * TRAIL_MIN_SHARE;
+	let trail = colour_groups(colours)
+		.into_iter()
+		.filter(|group| group.cells as f32 >= min_pixels)
+		.filter(|group| is_bold(group.colour))
+		.filter(|group| hues_apart(group.colour, wave) && hues_apart(group.colour, background))
+		.max_by(|a, b| accent_weight(a).total_cmp(&accent_weight(b)))?;
+	Some(stand_out_from(background, trail.colour))
+}
+
+/// Whether bold colour `colour` is a clearly different colour from `other`: `other` is grey
+/// (it has no hue to clash with), or their hues are at least [`TRAIL_HUE_APART`] apart.
+fn hues_apart(colour: Hsla, other: Hsla) -> bool {
+	if !is_bold(other) {
+		return true;
+	}
+	// Hue goes round a circle (0 and 1 are both red), so take the shorter way round.
+	let apart = (colour.h - other.h).abs();
+	apart.min(1.0 - apart) >= TRAIL_HUE_APART
 }
 
 /// How strongly a group of colours stands out as an accent: how much of the cover it covers,
@@ -525,6 +567,58 @@ mod tests {
 		let yellow = rgb(0.9, 0.8, 0.1);
 		let (wave, _) = scope_colours(&cover(&[(navy, 10), (light_blue, 5), (yellow, 2)]));
 		assert!(hue_near(wave, yellow), "yellow, got {wave:?}");
+	}
+
+	/// The scope's `(wave, background, trail)` for a cover's pixel `colours`.
+	fn all_scope_colours(colours: &[Hsla]) -> (Hsla, Hsla, Option<Hsla>) {
+		let (wave, background) = scope_colours(colours);
+		(wave, background, scope_trail(colours, background, wave))
+	}
+
+	#[test]
+	fn red_and_green_on_black_fade_the_red_wave_into_green() {
+		// Like a black poster with a red picture and green lettering.
+		let black = rgb(0.02, 0.02, 0.02);
+		let red = rgb(0.9, 0.1, 0.05);
+		let green = rgb(0.2, 0.8, 0.4);
+		let (wave, background, trail) =
+			all_scope_colours(&cover(&[(black, 50), (red, 30), (green, 20)]));
+		assert!(background.l < 0.05, "black, got {background:?}");
+		assert!(hue_near(wave, red), "red, got {wave:?}");
+		let trail = trail.expect("a trail colour");
+		assert!(hue_near(trail, green), "green, got {trail:?}");
+		assert!(
+			trail.l - background.l >= WAVE_CONTRAST - 1e-4,
+			"stands out from the background, got {trail:?}"
+		);
+	}
+
+	#[test]
+	fn a_cover_without_a_third_colour_has_no_trail_colour() {
+		let white = rgb(1.0, 1.0, 1.0);
+		let red = rgb(0.86, 0.12, 0.12);
+		let grey = rgb(0.5, 0.5, 0.5);
+		let (_, _, trail) = all_scope_colours(&cover(&[(white, 60), (red, 10), (grey, 30)]));
+		assert_eq!(trail, None);
+	}
+
+	#[test]
+	fn a_neighbouring_hue_is_not_a_trail_colour() {
+		// Orange is a different group from red, but too close to it to read as a third colour.
+		let black = rgb(0.02, 0.02, 0.02);
+		let red = rgb(0.9, 0.1, 0.05);
+		let orange = rgb(1.0, 0.5, 0.0);
+		let (_, _, trail) = all_scope_colours(&cover(&[(black, 60), (red, 30), (orange, 10)]));
+		assert_eq!(trail, None);
+	}
+
+	#[test]
+	fn a_few_stray_pixels_are_not_a_trail_colour() {
+		let black = rgb(0.02, 0.02, 0.02);
+		let red = rgb(0.9, 0.1, 0.05);
+		let green = rgb(0.2, 0.8, 0.4);
+		let (_, _, trail) = all_scope_colours(&cover(&[(black, 700), (red, 299), (green, 1)]));
+		assert_eq!(trail, None);
 	}
 
 	#[test]

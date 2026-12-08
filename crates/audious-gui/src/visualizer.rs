@@ -58,6 +58,11 @@ const STROKE: f32 = 1.5;
 const STROKE_GROWTH: f32 = 0.3;
 /// How much of its brightness a waveform keeps per step it ages.
 const FADE: f32 = 0.85;
+/// Dynamic Blur Scope: how far a fading waveform has shifted into the trail colour (see
+/// [`wave_colour`]), as `(how faded, how shifted)` points from 0 to 1. Between two points the
+/// shift goes in a straight line. Half faded is 30% shifted, so most of the trail stays close
+/// to the wave colour; by 80% faded it is 80% shifted.
+const TRAIL_SHIFT: [(f32, f32); 4] = [(0.0, 0.0), (0.5, 0.3), (0.8, 0.8), (1.0, 1.0)];
 /// How long the flat centre line takes to fade away once playback is stopped and the trail has
 /// settled into it.
 const STOP_FADE: Duration = Duration::from_millis(400);
@@ -86,6 +91,8 @@ type Wave = Arc<[f32]>;
 struct ScopeColours {
 	/// The waveform.
 	wave: Hsla,
+	/// The colour older waveforms shift into as they fade; `None` keeps them in `wave`.
+	trail: Option<Hsla>,
 	/// Painted over the band's theme background, fading out with the picture when playback
 	/// stops; `None` leaves the theme background showing.
 	background: Option<Hsla>,
@@ -95,6 +102,7 @@ struct ScopeColours {
 fn theme_scope_colours(cx: &App) -> ScopeColours {
 	ScopeColours {
 		wave: cx.theme().primary,
+		trail: None,
 		background: None,
 	}
 }
@@ -263,6 +271,7 @@ impl VisualizerPanel {
 		match &self.shown {
 			Some(grid) => ScopeColours {
 				wave: grid.scope_wave,
+				trail: grid.scope_trail,
 				background: Some(grid.scope_background),
 			},
 			None => theme_scope_colours(cx),
@@ -299,7 +308,7 @@ impl VisualizerPanel {
 				// which of these thousands of overlapping quads lies on top of which. They are
 				// still drawn in the order painted (oldest first), so the picture is the same.
 				window.paint_layer(bounds, |window| {
-					paint_trail(bounds, &waves, colours.wave.opacity(fade), window)
+					paint_trail(bounds, &waves, colours, fade, window)
 				})
 			},
 		)
@@ -447,12 +456,14 @@ fn is_settled(history: &VecDeque<(Instant, Wave)>) -> bool {
 		.all(|(_, wave)| wave.iter().all(|&s| s == 0.0))
 }
 
-/// Draw the waveforms (each with its age) oldest first, so the newest ends up on top.
+/// Draw the waveforms (each with its age) oldest first, so the newest ends up on top, in
+/// `colours` (see [`wave_colour`]) with the whole picture at `fade` visibility.
 /// Any waveform fainter than [`MIN_ALPHA`] is skipped.
 fn paint_trail(
 	bounds: Bounds<Pixels>,
 	waves: &[(Duration, Wave)],
-	colour: Hsla,
+	colours: ScopeColours,
+	fade: f32,
 	window: &mut Window,
 ) {
 	let width = f32::from(bounds.size.width);
@@ -460,7 +471,7 @@ fn paint_trail(
 	let scale = window.scale_factor();
 	for (age, wave) in waves {
 		let (alpha, stroke) = trail_style(*age);
-		let colour = colour.opacity(alpha);
+		let colour = wave_colour(colours, alpha).opacity(fade * alpha);
 		if colour.a < MIN_ALPHA {
 			continue; // too faint to see, so not worth drawing
 		}
@@ -539,6 +550,47 @@ fn trail_style(age: Duration) -> (f32, f32) {
 	let alpha = FADE.powf(steps);
 	let stroke = STROKE + STROKE_GROWTH * steps;
 	(alpha, stroke)
+}
+
+/// The colour of a waveform that has faded to `alpha` brightness (1 = brand new). With a trail
+/// colour, it shifts from the wave colour to the trail colour as it fades, slowly at first and
+/// faster later (see [`trail_shift`]). Without one it stays the wave colour.
+fn wave_colour(colours: ScopeColours, alpha: f32) -> Hsla {
+	match colours.trail {
+		Some(trail) => mix(colours.wave, trail, trail_shift(1.0 - alpha)),
+		None => colours.wave,
+	}
+}
+
+/// How far (0 to 1) a waveform that is `faded` (0 = brand new, 1 = gone) has shifted into the
+/// trail colour: read off the [`TRAIL_SHIFT`] points, in a straight line between the two
+/// either side of `faded`.
+fn trail_shift(faded: f32) -> f32 {
+	let faded = faded.clamp(0.0, 1.0);
+	for pair in TRAIL_SHIFT.windows(2) {
+		let [(faded0, shift0), (faded1, shift1)] = [pair[0], pair[1]];
+		if faded <= faded1 {
+			let along = (faded - faded0) / (faded1 - faded0);
+			return shift0 + (shift1 - shift0) * along;
+		}
+	}
+	1.0
+}
+
+/// The colour `amount` of the way from `from` to `to` (0 gives `from`, 1 gives `to`). The hue
+/// turns the shorter way round the colour wheel, so red to green passes through orange and
+/// yellow, staying vivid, rather than through a muddy brown as mixing red and green paint would.
+fn mix(from: Hsla, to: Hsla, amount: f32) -> Hsla {
+	let amount = amount.clamp(0.0, 1.0);
+	let between = |a: f32, b: f32| a + (b - a) * amount;
+	// How far to turn the hue: wrapped into -½..½ of a turn, so it takes the shorter way.
+	let turn = (to.h - from.h + 0.5).rem_euclid(1.0) - 0.5;
+	Hsla {
+		h: (from.h + turn * amount).rem_euclid(1.0),
+		s: between(from.s, to.s),
+		l: between(from.l, to.l),
+		a: between(from.a, to.a),
+	}
 }
 
 /// The angle (radians, kept within one turn) after turning from `angle` for `elapsed` at
@@ -943,5 +995,79 @@ mod tests {
 			!inside[COLOUR_GRID * COLOUR_GRID - 1],
 			"the bottom-right corner is cut off"
 		);
+	}
+
+	fn colours(trail: Option<Hsla>) -> ScopeColours {
+		ScopeColours {
+			wave: gpui::hsla(0.0, 0.9, 0.5, 1.0), // red
+			trail,
+			background: None,
+		}
+	}
+
+	#[test]
+	fn a_new_waveform_is_the_wave_colour_and_an_old_one_the_trail_colour() {
+		let green = gpui::hsla(0.4, 0.8, 0.5, 1.0);
+		let colours = colours(Some(green));
+		assert_eq!(wave_colour(colours, 1.0), colours.wave);
+		let old = wave_colour(colours, 0.0);
+		let close = |a: f32, b: f32| (a - b).abs() < 1e-5;
+		assert!(
+			close(old.h, green.h) && close(old.s, green.s) && close(old.l, green.l),
+			"green, got {old:?}"
+		);
+	}
+
+	#[test]
+	fn a_half_faded_waveform_stays_close_to_the_wave_colour() {
+		let green = gpui::hsla(0.4, 0.8, 0.5, 1.0);
+		// Half faded is only 30% of the way from red to green.
+		let half = wave_colour(colours(Some(green)), 0.5);
+		assert!((half.h - 0.12).abs() < 1e-5, "orange, got {half:?}");
+		assert!((half.s - 0.87).abs() < 1e-5, "got {half:?}");
+	}
+
+	#[test]
+	fn the_trail_shift_follows_its_points() {
+		let close = |a: f32, b: f32| (a - b).abs() < 1e-5;
+		assert!(close(trail_shift(0.0), 0.0));
+		assert!(
+			close(trail_shift(0.25), 0.15),
+			"half way to the first point"
+		);
+		assert!(close(trail_shift(0.5), 0.3));
+		assert!(close(trail_shift(0.8), 0.8));
+		assert!(close(trail_shift(1.0), 1.0));
+	}
+
+	#[test]
+	fn the_trail_shift_never_goes_backwards() {
+		let shifts: Vec<f32> = (0..=100).map(|k| trail_shift(k as f32 / 100.0)).collect();
+		assert!(
+			shifts.windows(2).all(|pair| pair[1] >= pair[0]),
+			"got {shifts:?}"
+		);
+	}
+
+	#[test]
+	fn without_a_trail_colour_waveforms_keep_the_wave_colour() {
+		let colours = colours(None);
+		for alpha in [1.0, 0.5, 0.0] {
+			assert_eq!(wave_colour(colours, alpha), colours.wave);
+		}
+	}
+
+	#[test]
+	fn mixing_turns_the_hue_the_short_way_round() {
+		// From magenta-red (0.9) to orange (0.1): through red (0.0), not through green.
+		let from = gpui::hsla(0.9, 1.0, 0.5, 1.0);
+		let to = gpui::hsla(0.1, 1.0, 0.5, 1.0);
+		let middle = mix(from, to, 0.5);
+		assert!(
+			middle.h < 1e-5 || middle.h > 1.0 - 1e-5,
+			"red, got {middle:?}"
+		);
+		assert!((mix(from, to, 0.25).h - 0.95).abs() < 1e-5);
+		assert!((mix(to, from, 0.25).h - 0.05).abs() < 1e-5);
 	}
 }
