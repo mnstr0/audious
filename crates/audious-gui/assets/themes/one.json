@@ -1,0 +1,57 @@
+{
+	"source": "https://github.com/zed-industries/zed/tree/main/assets/themes/one",
+	"licence": "MIT, Copyright (c) 2014 GitHub Inc.",
+	"converted_from": "a Zed theme, by scripts/convert-zed-theme.py",
+	"themes": [
+		{
+			"name": "One Dark",
+			"appearance": "dark",
+			"blur": false,
+			"colors": {
+				"foreground": "#dce0e5ff",
+				"muted_foreground": "#a9afbcff",
+				"primary": "#74ade8ff",
+				"window_background": "#3b414dff",
+				"background": "#282c33ff",
+				"sidebar": "#2f343eff",
+				"muted": "#2e343eff",
+				"border": "#464b57ff",
+				"list_hover": "#363c46ff",
+				"list_active": "#454a56ff",
+				"tab_bar": "#2f343eff",
+				"title_bar": "#3b414dff",
+				"status_bar": "#3b414dff",
+				"popover": "#2f343eff",
+				"drop_target": "#83899480",
+				"success": "#a1c181ff",
+				"warning": "#dec184ff",
+				"danger": "#d07277ff"
+			}
+		},
+		{
+			"name": "One Light",
+			"appearance": "light",
+			"blur": false,
+			"colors": {
+				"foreground": "#242529ff",
+				"muted_foreground": "#58585aff",
+				"primary": "#5c78e2ff",
+				"window_background": "#dcdcddff",
+				"background": "#fafafaff",
+				"sidebar": "#ebebecff",
+				"muted": "#ebebecff",
+				"border": "#c9c9caff",
+				"list_hover": "#dfdfe0ff",
+				"list_active": "#cacacaff",
+				"tab_bar": "#ebebecff",
+				"title_bar": "#dcdcddff",
+				"status_bar": "#dcdcddff",
+				"popover": "#ebebecff",
+				"drop_target": "#7e808780",
+				"success": "#669f59ff",
+				"warning": "#a48819ff",
+				"danger": "#d36151ff"
+			}
+		}
+	]
+}

@@ -17,18 +17,22 @@
 //! time they are drawn (`get`) and write changes back straight away (`set`), so there is no
 //! "Save" button.
 
+use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui::{
 	AnyElement, App, Corner, ElementId, FontWeight, InteractiveElement, IntoElement, ParentElement,
-	Pixels, RenderOnce, SharedString, StatefulInteractiveElement, Styled, Window, div,
-	prelude::FluentBuilder, px,
+	Pixels, RenderOnce, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Window,
+	div, prelude::FluentBuilder, px,
 };
 
 use super::button::Button;
 use super::menu::PopupMenuItem;
 use super::switch::Switch;
-use super::{ActiveTheme, IconName, Theme, h_flex, v_flex};
+use super::{ActiveTheme, IconName, Scrollbar, Theme, h_flex, v_flex};
+
+/// Space kept clear on the right of a settings page for its scrollbar, in pixels.
+const SCROLLBAR_ROOM: f32 = 16.0;
 
 /// The tallest a drop-down's list gets before it scrolls (for long device lists).
 const DROPDOWN_MAX_HEIGHT: f32 = 300.0;
@@ -308,6 +312,18 @@ impl RenderOnce for Settings {
 			.unwrap_or(0);
 		let open = window.use_keyed_state(self.id.clone(), cx, |_, _| OpenPage(first));
 		let selected = open.read(cx).0.min(self.pages.len().saturating_sub(1));
+		// The page's scroll position and whether its scrollbar is held, kept between redraws
+		// like the open page.
+		let scroll = window
+			.use_keyed_state((self.id.clone(), "scroll"), cx, |_, _| ScrollHandle::new())
+			.read(cx)
+			.clone();
+		let dragging = window
+			.use_keyed_state((self.id.clone(), "scroll-dragging"), cx, |_, _| {
+				Rc::new(Cell::new(false))
+			})
+			.read(cx)
+			.clone();
 
 		let show_sidebar = self.pages.len() > 1;
 		let sidebar = v_flex()
@@ -345,12 +361,12 @@ impl RenderOnce for Settings {
 		let content =
 			v_flex()
 				.id("settings-content")
-				.flex_1()
-				.min_w_0()
-				.h_full()
+				.size_full()
 				.overflow_y_scroll()
+				.track_scroll(&scroll)
 				.pl_4()
-				.pr_2()
+				// Room for the scrollbar, so it never covers a control.
+				.pr(px(SCROLLBAR_ROOM))
 				.gap_5()
 				.when_some(page, |content, page| {
 					content
@@ -374,7 +390,21 @@ impl RenderOnce for Settings {
 			.size_full()
 			.items_start()
 			.when(show_sidebar, |row| row.child(sidebar))
-			.child(content)
+			// The page scrolls when it is taller than the window, with the player's scrollbar
+			// laid over its right edge.
+			.child(
+				div()
+					.relative()
+					.flex_1()
+					.min_w_0()
+					.h_full()
+					.child(content)
+					.child(Scrollbar::for_scroll_handle(
+						(self.id, "scrollbar"),
+						&scroll,
+						&dragging,
+					)),
+			)
 	}
 }
 

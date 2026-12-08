@@ -12,10 +12,10 @@ use gpui::{App, Global, Hsla, Pixels, Rgba, SharedString, hsla, px};
 pub struct Theme {
 	/// Whether this is a dark theme.
 	pub dark: bool,
-	/// Whether the theme wants the desktop blurred behind its see-through colours (Zed's
-	/// `"background.appearance": "blurred"`).
+	/// Whether the theme wants the desktop blurred behind its see-through colours (a theme
+	/// file's `"blur": true`).
 	pub blurred: bool,
-	/// The window's own colour, painted behind everything (Zed's `background`). In translucent
+	/// The window's own colour, painted behind everything. In translucent
 	/// themes the panels are see-through and this shows through them.
 	pub window_background: Hsla,
 	/// Main background (playlist, editor-like areas).
@@ -99,7 +99,7 @@ impl ActiveTheme for App {
 	}
 }
 
-/// The text size used when the user's Zed settings don't choose one.
+/// The normal text size.
 const DEFAULT_FONT_SIZE: f32 = 16.0;
 
 /// How strong the soft accent wash (`Theme::primary_track`) is: 0.0 is invisible, 1.0 the full
@@ -109,77 +109,100 @@ const PRIMARY_TRACK_OPACITY: f32 = 0.2;
 /// GPUI's name for the desktop's normal interface font.
 const SYSTEM_UI_FONT: &str = ".SystemUIFont";
 
+/// Every colour name a theme file may set: the colour fields of [`Theme`], with the same names.
+pub const COLOR_KEYS: &[&str] = &[
+	"window_background",
+	"background",
+	"foreground",
+	"muted",
+	"muted_foreground",
+	"primary",
+	"primary_track",
+	"secondary",
+	"border",
+	"sidebar",
+	"sidebar_border",
+	"list_hover",
+	"list_active",
+	"tab_bar",
+	"tab_active",
+	"table_head",
+	"table_head_foreground",
+	"table_hover",
+	"table_active",
+	"title_bar",
+	"status_bar",
+	"status_bar_border",
+	"popover",
+	"popover_foreground",
+	"drop_target",
+	"success",
+	"warning",
+	"danger",
+];
+
 impl Theme {
 	/// Build a theme from a theme file's colours.
 	///
-	/// `color` looks up a colour key such as `"panel.background"` (theme files use the colour
-	/// names of Zed's theme format) and returns `None` if the theme doesn't define it. For each
-	/// of our colours several keys are tried in order, so
-	/// a theme that leaves one out still gets a sensible colour. Fonts start at their defaults;
-	/// the caller sets them afterwards.
+	/// `color` looks up one of [`COLOR_KEYS`], such as `"sidebar"`, and returns `None` if the
+	/// theme doesn't set it. A colour that isn't set is worked out from the others (the table
+	/// head uses the tab bar's colour, hover is a faint wash of the text colour, and so on), so a
+	/// theme only needs the few colours it cares about. Fonts start at their defaults; the
+	/// caller sets them afterwards, and `blurred` too.
 	pub fn from_colors(dark: bool, color: impl Fn(&str) -> Option<Hsla>) -> Self {
-		// The first of `keys` the theme defines, else `fallback`.
-		let pick =
-			|keys: &[&str], fallback: Hsla| keys.iter().find_map(|k| color(k)).unwrap_or(fallback);
+		// The theme's colour for `key`, else `fallback`.
+		let pick = |key: &str, fallback: Hsla| color(key).unwrap_or(fallback);
 
-		// Every theme defines these; the fallbacks only matter for a broken theme file.
+		// Plain grey and off-white, for a theme that sets neither text nor background.
 		let (light, dark_grey) = (hsla(0., 0., 0.98, 1.), hsla(0., 0., 0.16, 1.));
 		let (bg_fallback, text_fallback) = if dark {
 			(dark_grey, light)
 		} else {
 			(light, dark_grey)
 		};
-		let text = pick(&["text"], text_fallback);
-		let window_bg = pick(&["background"], bg_fallback);
-		let editor_bg = pick(&["editor.background"], window_bg);
-		let panel_bg = pick(&["panel.background", "surface.background"], window_bg);
-		let muted_text = pick(&["text.muted"], text.opacity(0.7));
-		let accent = pick(&["text.accent"], text);
-		let border = pick(&["border"], muted_text.opacity(0.3));
-		let element = pick(&["element.background"], panel_bg);
-		let hover = pick(
-			&["ghost_element.hover", "element.hover"],
-			text.opacity(0.08),
-		);
-		let selected = pick(
-			&["ghost_element.selected", "element.selected"],
-			text.opacity(0.15),
-		);
+		let foreground = pick("foreground", text_fallback);
+		let window_background = pick("window_background", bg_fallback);
+		let sidebar = pick("sidebar", window_background);
+		let muted_foreground = pick("muted_foreground", foreground.opacity(0.7));
+		let primary = pick("primary", foreground);
+		let primary_track = pick("primary_track", primary.opacity(PRIMARY_TRACK_OPACITY));
+		let border = pick("border", muted_foreground.opacity(0.3));
+		let muted = pick("muted", sidebar);
+		let list_hover = pick("list_hover", foreground.opacity(0.08));
+		let list_active = pick("list_active", foreground.opacity(0.15));
+		let tab_bar = pick("tab_bar", sidebar);
 
 		Self {
 			dark,
 			blurred: false,
-			window_background: window_bg,
-			background: editor_bg,
-			foreground: text,
-			muted: element,
-			muted_foreground: muted_text,
-			primary: accent,
-			primary_track: accent.opacity(PRIMARY_TRACK_OPACITY),
-			secondary: element,
+			window_background,
+			background: pick("background", window_background),
+			foreground,
+			muted,
+			muted_foreground,
+			primary,
+			primary_track,
+			secondary: pick("secondary", muted),
 			border,
-			sidebar: panel_bg,
-			sidebar_border: border,
-			list_hover: hover,
-			list_active: selected,
-			tab_bar: pick(&["tab_bar.background"], panel_bg),
-			tab_active: accent.opacity(PRIMARY_TRACK_OPACITY), // same as `primary_track`
-			table_head: pick(&["tab_bar.background"], panel_bg),
-			table_head_foreground: muted_text,
-			table_hover: hover,
-			table_active: selected,
-			title_bar: pick(&["title_bar.background"], window_bg),
-			status_bar: pick(&["status_bar.background"], window_bg),
-			status_bar_border: border,
-			popover: pick(
-				&["elevated_surface.background", "surface.background"],
-				panel_bg,
-			),
-			popover_foreground: text,
-			drop_target: pick(&["drop_target.background"], accent.opacity(0.2)),
-			success: pick(&["success"], hsla(0.25, 0.4, 0.55, 1.)),
-			warning: pick(&["warning"], hsla(0.11, 0.6, 0.65, 1.)),
-			danger: pick(&["error"], hsla(0.0, 0.5, 0.6, 1.)),
+			sidebar,
+			sidebar_border: pick("sidebar_border", border),
+			list_hover,
+			list_active,
+			tab_bar,
+			tab_active: pick("tab_active", primary_track),
+			table_head: pick("table_head", tab_bar),
+			table_head_foreground: pick("table_head_foreground", muted_foreground),
+			table_hover: pick("table_hover", list_hover),
+			table_active: pick("table_active", list_active),
+			title_bar: pick("title_bar", window_background),
+			status_bar: pick("status_bar", window_background),
+			status_bar_border: pick("status_bar_border", border),
+			popover: pick("popover", sidebar),
+			popover_foreground: pick("popover_foreground", foreground),
+			drop_target: pick("drop_target", primary.opacity(0.2)),
+			success: pick("success", hsla(0.25, 0.4, 0.55, 1.)),
+			warning: pick("warning", hsla(0.11, 0.6, 0.65, 1.)),
+			danger: pick("danger", hsla(0.0, 0.5, 0.6, 1.)),
 			font_family: SYSTEM_UI_FONT.into(),
 			mono_font_family: SYSTEM_UI_FONT.into(),
 			font_size: px(DEFAULT_FONT_SIZE),
@@ -227,17 +250,13 @@ mod tests {
 		);
 	}
 	#[test]
-	fn uses_the_matching_zed_keys() {
+	fn uses_the_matching_colour_keys() {
 		let red = hsla(0., 1., 0.5, 1.);
 		let blue = hsla(0.66, 1., 0.5, 1.);
 		let green = hsla(0.33, 1., 0.5, 1.);
 		let theme = Theme::from_colors(
 			true,
-			lookup(&[
-				("text.accent", red),
-				("panel.background", blue),
-				("ghost_element.hover", green),
-			]),
+			lookup(&[("primary", red), ("sidebar", blue), ("list_hover", green)]),
 		);
 		assert_eq!(theme.primary, red);
 		assert_eq!(theme.sidebar, blue);
@@ -248,7 +267,7 @@ mod tests {
 	#[test]
 	fn selected_tab_matches_the_seek_bar_track() {
 		let red = hsla(0., 1., 0.5, 1.);
-		let theme = Theme::from_colors(true, lookup(&[("text.accent", red)]));
+		let theme = Theme::from_colors(true, lookup(&[("primary", red)]));
 		assert_eq!(theme.primary_track, red.opacity(0.2));
 		assert_eq!(theme.tab_active, theme.primary_track);
 	}
@@ -257,8 +276,11 @@ mod tests {
 	fn missing_keys_fall_back_along_the_chain() {
 		let grey = hsla(0., 0., 0.3, 1.);
 		let white = hsla(0., 0., 1., 1.);
-		let theme = Theme::from_colors(true, lookup(&[("background", grey), ("text", white)]));
-		// No editor/panel/title-bar colours: they all use the window background.
+		let theme = Theme::from_colors(
+			true,
+			lookup(&[("window_background", grey), ("foreground", white)]),
+		);
+		// No content/sidebar/title-bar colours: they all use the window background.
 		assert_eq!(theme.window_background, grey);
 		assert_eq!(theme.background, grey);
 		assert_eq!(theme.sidebar, grey);
@@ -270,11 +292,59 @@ mod tests {
 	}
 
 	#[test]
-	fn second_key_is_used_when_the_first_is_missing() {
+	fn unset_colours_follow_the_one_they_come_from() {
 		let teal = hsla(0.5, 1., 0.5, 1.);
-		let theme = Theme::from_colors(false, lookup(&[("surface.background", teal)]));
+		let theme = Theme::from_colors(false, lookup(&[("sidebar", teal)]));
 		assert_eq!(theme.sidebar, teal);
 		assert_eq!(theme.popover, teal);
+		assert_eq!(theme.tab_bar, teal);
+		assert_eq!(theme.table_head, teal, "via the tab bar");
+		assert_eq!(theme.secondary, teal, "via muted");
+	}
+
+	#[test]
+	fn every_colour_key_is_read() {
+		// Give each key its own colour, then check each lands in a different field: a key
+		// that `from_colors` forgot to read would leave two fields equal.
+		let colour_for = |key: &str| {
+			let index = COLOR_KEYS.iter().position(|k| *k == key)?;
+			Some(hsla(index as f32 / COLOR_KEYS.len() as f32, 1., 0.5, 1.))
+		};
+		let t = Theme::from_colors(true, colour_for);
+		let fields = [
+			t.window_background,
+			t.background,
+			t.foreground,
+			t.muted,
+			t.muted_foreground,
+			t.primary,
+			t.primary_track,
+			t.secondary,
+			t.border,
+			t.sidebar,
+			t.sidebar_border,
+			t.list_hover,
+			t.list_active,
+			t.tab_bar,
+			t.tab_active,
+			t.table_head,
+			t.table_head_foreground,
+			t.table_hover,
+			t.table_active,
+			t.title_bar,
+			t.status_bar,
+			t.status_bar_border,
+			t.popover,
+			t.popover_foreground,
+			t.drop_target,
+			t.success,
+			t.warning,
+			t.danger,
+		];
+		assert_eq!(fields.len(), COLOR_KEYS.len());
+		for (field, key) in fields.iter().zip(COLOR_KEYS) {
+			assert_eq!(Some(*field), colour_for(key), "{key}");
+		}
 	}
 
 	#[test]

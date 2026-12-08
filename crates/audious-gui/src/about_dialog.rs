@@ -7,11 +7,14 @@
 //!
 //! The text lives in the constants below so it's easy to edit.
 
+use std::cell::Cell;
+use std::rc::Rc;
+
 use crate::theme::BUILT_IN_THEMES;
-use crate::ui::{ActiveTheme, WindowExt, h_flex, v_flex};
+use crate::ui::{ActiveTheme, Scrollbar, WindowExt, h_flex, v_flex};
 use gpui::{
-	App, FontWeight, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement,
-	Styled, Window, div, px,
+	App, FontWeight, InteractiveElement, IntoElement, ParentElement, ScrollHandle,
+	StatefulInteractiveElement, Styled, Window, div, px,
 };
 
 /// Width of the popup, in pixels.
@@ -37,19 +40,21 @@ const ZED_URL: &str = "https://github.com/zed-industries/zed";
 const ZED_TITLE: &str = "Zed (code editor)";
 const ZED_TEXT: &str = "Audious is built with GPUI, the GPU-powered UI toolkit made for Zed, so \
 	the whole window is drawn on your graphics card. It also takes Zed's look and feel: side \
-	panels that dock, a command palette (Ctrl+Shift+P), quick search, and the file format of \
-	Zed's colour themes.";
+	panels that dock, a command palette (Ctrl+Shift+P) and quick search.";
 
 const THEMES_HEADING: &str = "Built-in themes";
-const THEMES_TEXT: &str = "These colour themes come with Audious, so you don't need Zed to use \
-	them. Each is used under the MIT licence, which allows copying and changing it as long as \
-	its copyright notice and licence text come along.";
+const THEMES_TEXT: &str = "These colour themes come with Audious, converted from their \
+	versions for the Zed editor to Audious's own theme format. Each is used under the MIT \
+	licence, which allows copying and changing it as long as its copyright notice and licence \
+	text come along.";
 const SHOW_LICENCES_LABEL: &str = "Show licence texts";
 
 /// Width of the licence texts popup, in pixels.
 const LICENCE_TEXTS_WIDTH: f32 = 600.0;
 /// Height of the scrollable area in the licence texts popup, in pixels.
 const LICENCE_TEXTS_HEIGHT: f32 = 420.0;
+/// Space kept clear on the right of the licence texts for the scrollbar, in pixels.
+const SCROLLBAR_ROOM: f32 = 16.0;
 
 const LICENCES_URL: &str = "https://github.com/mnstr0/audious/blob/main/THIRD-PARTY-NOTICES.md";
 const LICENCES_TITLE: &str = "Licences";
@@ -171,24 +176,35 @@ fn themes_section(cx: &App) -> impl IntoElement + use<> {
 /// Opens a popup with the full licence text of every built-in theme, in a scrollable area.
 /// It replaces the About popup; Esc or a click outside closes it.
 fn open_licence_texts(window: &mut Window, cx: &mut App) {
-	window.open_dialog(cx, |dialog, _, cx| {
+	// Made once here, not on every redraw, so the scroll position and the scrollbar's state
+	// last as long as the popup. The closure below gets its own handles to them (`move`).
+	let scroll = ScrollHandle::new();
+	let dragging = Rc::new(Cell::new(false));
+	window.open_dialog(cx, move |dialog, _, cx| {
 		dialog
 			.title("Theme licences")
 			.w(px(LICENCE_TEXTS_WIDTH))
 			.max_w(px(LICENCE_TEXTS_WIDTH))
-			.child(licence_texts(cx))
+			.child(licence_texts(&scroll, &dragging, cx))
 	});
 }
 
-/// Each built-in theme's name above its licence, in a monospace font, one after another.
-fn licence_texts(cx: &App) -> impl IntoElement + use<> {
+/// Each built-in theme's name above its licence, in a monospace font, one after another, in a
+/// scrolling area with the player's usual scrollbar over its right edge.
+fn licence_texts(
+	scroll: &ScrollHandle,
+	dragging: &Rc<Cell<bool>>,
+	cx: &App,
+) -> impl IntoElement + use<> {
 	let theme = cx.theme();
 	let mut texts = v_flex()
 		.id("theme-licence-texts")
-		.h(px(LICENCE_TEXTS_HEIGHT))
+		.size_full()
 		.overflow_y_scroll()
+		.track_scroll(scroll)
 		.gap_4()
-		.pr_2();
+		// Room for the scrollbar, so it never covers the text.
+		.pr(px(SCROLLBAR_ROOM));
 	for family in BUILT_IN_THEMES {
 		texts = texts.child(
 			v_flex()
@@ -202,7 +218,15 @@ fn licence_texts(cx: &App) -> impl IntoElement + use<> {
 				),
 		);
 	}
-	texts
+	div()
+		.relative()
+		.h(px(LICENCE_TEXTS_HEIGHT))
+		.child(texts)
+		.child(Scrollbar::for_scroll_handle(
+			"theme-licence-scrollbar",
+			scroll,
+			dragging,
+		))
 }
 
 /// The tinted box at the top that says the app is vibecoded. It uses the theme's warning
@@ -264,7 +288,7 @@ mod tests {
 			"Catppuccin",
 			"Dracula",
 			"Nightfox",
-			"One Dark",
+			"One Dark and One Light",
 			"Tokyo Night",
 		] {
 			assert!(names.contains(&name), "{name} is not credited");

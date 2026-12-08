@@ -5,21 +5,27 @@
 //! `window.push_notification(...)` through the [`WindowExt`] trait, which finds the window's
 //! overlay in a small app-wide registry.
 
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
 use gpui::{
 	AnchoredPositionMode, Animation, AnimationExt, AnyElement, App, BoxShadow, Context, Entity,
 	FocusHandle, FontWeight, Global, Hsla, InteractiveElement, IntoElement, KeyBinding,
-	MouseButton, ParentElement, Render, StatefulInteractiveElement, Styled, WeakEntity, Window,
-	WindowId, actions, anchored, div, hsla, point, prelude::FluentBuilder, px, relative,
+	MouseButton, ParentElement, Render, ScrollHandle, StatefulInteractiveElement, Styled,
+	WeakEntity, Window, WindowId, actions, anchored, div, hsla, point, prelude::FluentBuilder, px,
+	relative,
 };
 
 use super::button::Button;
 use super::dialog::{CloseHandler, Dialog};
 use super::notification::{Notification, NotificationKind, NotificationQueue};
 use super::spotlight::{SPOTLIGHT_DURATION, SPOTLIGHT_PADDING, spotlight_opacity, target_bounds};
-use super::{ActiveTheme, IconName, Theme, h_flex, v_flex};
+use super::{ActiveTheme, IconName, Scrollbar, Theme, h_flex, v_flex};
+
+/// Space between a dialog's edge and its contents, in pixels. The dialog's scrollbar sits in
+/// the right-hand strip of it.
+const DIALOG_PADDING: f32 = 16.0;
 
 actions!(audious_ui, [CloseDialog]);
 
@@ -56,6 +62,11 @@ pub struct Overlay {
 	/// Counts spotlights shown. Each one gets a new animation id, so asking again while the
 	/// ring is still showing starts its animation over.
 	spotlights_shown: usize,
+	/// Scroll position of the open dialog's contents, for its scrollbar. Replaced for each new
+	/// dialog, so it opens scrolled to the top.
+	body_scroll: ScrollHandle,
+	/// Whether the dialog's scrollbar thumb is being dragged (see [`Scrollbar::new`]).
+	body_dragging: Rc<Cell<bool>>,
 }
 
 impl Overlay {
@@ -69,6 +80,8 @@ impl Overlay {
 			notifications: NotificationQueue::default(),
 			spotlight: None,
 			spotlights_shown: 0,
+			body_scroll: ScrollHandle::new(),
+			body_dragging: Rc::new(Cell::new(false)),
 		}
 	}
 
@@ -132,6 +145,7 @@ impl Overlay {
 		self.close_dialog(window, cx);
 		self.restore_focus = window.focused(cx);
 		self.dialog = Some(build);
+		self.body_scroll = ScrollHandle::new();
 		window.focus(&self.focus);
 		cx.notify();
 	}
@@ -210,7 +224,7 @@ impl Overlay {
 					.max_h(relative(0.9))
 					.overflow_hidden()
 					.gap_3()
-					.p_4()
+					.p(px(DIALOG_PADDING))
 					// Solid even in see-through (blurred) themes, so the window underneath
 					// doesn't show through the text.
 					.bg(solid(theme.background))
@@ -241,15 +255,31 @@ impl Overlay {
 					)
 					// The content starts at its full height, so the dialog grows to fit it. Only
 					// when that is taller than the dialog may be (90% of the window) does it
-					// shrink and scroll, while the title row stays put.
+					// shrink and scroll, with the player's scrollbar, while the title row stays
+					// put.
 					.child(
 						v_flex()
-							.id("dialog-body")
-							.w_full()
+							.relative()
 							.flex_shrink()
 							.min_h_0()
-							.overflow_y_scroll()
-							.children(dialog.children),
+							// Reach into the dialog's right padding, so the scrollbar sits there
+							// instead of over the content; the content keeps its place.
+							.mr(px(-DIALOG_PADDING))
+							.child(
+								v_flex()
+									.id("dialog-body")
+									.flex_shrink()
+									.min_h_0()
+									.overflow_y_scroll()
+									.track_scroll(&self.body_scroll)
+									.pr(px(DIALOG_PADDING))
+									.children(dialog.children),
+							)
+							.child(Scrollbar::for_scroll_handle(
+								"dialog-scrollbar",
+								&self.body_scroll,
+								&self.body_dragging,
+							)),
 					),
 			)
 	}

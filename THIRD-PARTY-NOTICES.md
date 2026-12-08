@@ -30,11 +30,13 @@ implied. In no event shall the authors be liable for any damages arising from
 the use of this software.
 ```
 
-## One Dark colours (from Zed)
+## One Dark and One Light themes (from Zed)
 
-The fallback theme in `crates/audious-gui/src/theme.rs` uses colours from One Dark in
-[Zed](https://github.com/zed-industries/zed)'s `assets/themes/one/one.json`. A copy of its
-licence is in `crates/audious-gui/assets/themes/LICENSE-one-dark`.
+The built-in One Dark (the default theme) and One Light in
+`crates/audious-gui/assets/themes/one.json` are converted from
+[Zed](https://github.com/zed-industries/zed)'s `assets/themes/one/one.json`, keeping only the
+colours Audious uses. A copy of the licence is in
+`crates/audious-gui/assets/themes/LICENSE-one`.
 
 ```
 The MIT License (MIT)
@@ -60,11 +62,12 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-## Built-in themes (Zed theme extensions)
+## Built-in themes (from Zed theme extensions)
 
-The theme files in `crates/audious-gui/assets/themes/` are copied unchanged from the Zed
-extensions below and built into the program, so the themes work without Zed installed. Each is
-under the MIT licence; the copies are in `LICENSE-*` next to each file. The licence text is the
+The theme files below, in `crates/audious-gui/assets/themes/`, are converted from the Zed
+theme extensions listed into Audious's own theme format, keeping only the colours Audious uses
+(see the README in that folder). They are built into the program. Each is under the MIT
+licence; the copies are in `LICENSE-*` next to each file. The licence text is the
 same for all four, after its copyright line. The app shows these credits, and the full licence
 texts, in About → About Audious… → Built-in themes → Show licence texts.
 
@@ -179,5 +182,5 @@ licence terms apply. They are listed for credit:
 - Extra Stereo (`extra_stereo.rs`), after the Extra Stereo plugin.
 - Blur Scope visualizer (`visualizer.rs`), after the Blur Scope plugin. Audacious's Blur Scope
   is under the GPL; none of its code is used.
-- Zed's multi-pane layout, command palette and theme file format. Audious doesn't read anything
-  from a Zed installation.
+- Zed's multi-pane layout and command palette. Audious doesn't read anything from a Zed
+  installation, and its themes use Audious's own format.

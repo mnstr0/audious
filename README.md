@@ -16,7 +16,7 @@ A local hi-res music player for Linux, written in Rust. It offers bit-perfect ou
 Audious would not be possible without these free and open source projects:
 
 - **[Audacious](https://github.com/audacious-media-player/audacious)**, the lightweight audio player whose playlist-first design, audio engine conventions and playlist UI shaped this app.
-- **[Zed](https://github.com/zed-industries/zed)**, the code editor. Audious is built on its GPU-accelerated UI framework, GPUI, and borrows its multi-pane layout, command palette and colour theme format.
+- **[Zed](https://github.com/zed-industries/zed)**, the code editor. Audious is built on its GPU-accelerated UI framework, GPUI, and borrows its multi-pane layout and command palette.
 
 Thank you to everyone who builds and maintains them. Audious also stands on many other open source crates, listed under [Tech stack](#tech-stack).
 
@@ -45,7 +45,7 @@ Thank you to everyone who builds and maintains them. Audious also stands on many
 - GPUI window, Wayland-native, with client-side decorations
 - Library tree (artist, album, tracks) and a now-playing panel with album art
 - Playlist tabs with drag-to-reorder, find and search
-- Theming: built-in Catppuccin, Dracula, Nightfox, Tokyo Night and One Dark (the default) themes, plus your own theme files in `~/.config/audious/themes/`
+- Theming: built-in Catppuccin, Dracula, Nightfox, Tokyo Night, One Dark (the default) and One Light themes, plus your own theme files in `~/.config/audious/themes/` (format: [`crates/audious-gui/assets/themes/README.md`](crates/audious-gui/assets/themes/README.md))
 - MPRIS integration for KDE Plasma media controls and keyboard media keys
 - Resumes where you left off
 
@@ -146,7 +146,7 @@ The full list lives in [`crates/audious-gui/src/actions.rs`](crates/audious-gui/
 | Location | Contents |
 |---|---|
 | `~/.config/audious/settings.json` | Music folders, theme, output device, window size, volume |
-| `~/.config/audious/themes/` | Your own colour themes (optional; same file format as Zed themes) |
+| `~/.config/audious/themes/` | Your own colour themes (optional; see the theme format in `crates/audious-gui/assets/themes/README.md`) |
 | `~/.local/share/audious/playlists/` | Playlists and session state |
 
 The settings file and playlists folder are created on first use; the themes folder only if you make it. A corrupt settings file is saved as `settings.json.bad` so it can be recovered.

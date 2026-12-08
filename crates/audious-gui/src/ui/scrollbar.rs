@@ -1,4 +1,5 @@
-//! A scrollbar for a [`UniformListScrollHandle`] list (the playlist and the library).
+//! A scrollbar for a [`UniformListScrollHandle`] list (the playlist and the library), or for
+//! any scrolling `div` that tracks a [`ScrollHandle`] (the licence texts popup).
 //!
 //! It is laid over the right edge of the list. The thumb is as tall as the share of the list
 //! that is visible, so it shrinks as the list grows ("dynamic"), and the whole bar disappears
@@ -8,7 +9,11 @@
 //! ```ignore
 //! div().relative().flex_1()
 //!     .child(uniform_list(...).track_scroll(handle.clone()).size_full())
-//!     .child(Scrollbar::new("library-scrollbar", &handle))
+//!     .child(Scrollbar::new("library-scrollbar", &handle, &dragging))
+//!
+//! div().relative().h(px(400.))
+//!     .child(div().id("texts").size_full().overflow_y_scroll().track_scroll(&scroll)...)
+//!     .child(Scrollbar::for_scroll_handle("texts-scrollbar", &scroll, &dragging))
 //! ```
 
 use std::cell::Cell;
@@ -18,8 +23,8 @@ use std::time::{Duration, Instant};
 use gpui::{
 	Animation, AnimationExt, App, Bounds, DispatchPhase, Div, ElementId, Entity, Hsla,
 	InteractiveElement, IntoElement, MouseButton, MouseMoveEvent, MouseUpEvent, ParentElement,
-	Pixels, RenderOnce, StatefulInteractiveElement, Styled, UniformListScrollHandle, Window,
-	canvas, div, point, px,
+	Pixels, RenderOnce, ScrollHandle, StatefulInteractiveElement, Styled, UniformListScrollHandle,
+	Window, canvas, div, point, px,
 };
 
 use super::ActiveTheme;
@@ -234,9 +239,8 @@ fn wake(state: &Entity<DragState>, cx: &mut App) {
 	.detach();
 }
 
-/// Scroll `list` so the thumb's top edge is at `thumb_top` pixels.
-fn scroll_to_thumb_top(list: &UniformListScrollHandle, thumb_top: f32) {
-	let base = list.0.borrow().base_handle.clone();
+/// Scroll `base` so the thumb's top edge is at `thumb_top` pixels.
+fn scroll_to_thumb_top(base: &ScrollHandle, thumb_top: f32) {
 	let viewport = f32::from(base.bounds().size.height);
 	let max_scroll = f32::from(base.max_offset().height);
 	if let Some(thumb) = thumb_for(viewport, max_scroll, 0.0) {
@@ -245,11 +249,13 @@ fn scroll_to_thumb_top(list: &UniformListScrollHandle, thumb_top: f32) {
 	}
 }
 
-/// A draggable scrollbar for a list that tracks its scrolling with `list`.
+/// A draggable scrollbar for a list or scrolling area.
 #[derive(IntoElement)]
 pub struct Scrollbar {
 	id: ElementId,
-	list: UniformListScrollHandle,
+	/// The scroll position, size and limits of what the bar scrolls. A `ScrollHandle` is a
+	/// shared handle: clones all point at the same scroll state.
+	scroll: ScrollHandle,
 	dragging: Rc<Cell<bool>>,
 }
 
@@ -264,9 +270,24 @@ impl Scrollbar {
 		list: &UniformListScrollHandle,
 		dragging: &Rc<Cell<bool>>,
 	) -> Self {
+		// A uniform list keeps its scroll state in a plain `ScrollHandle` inside its own
+		// handle, created once with the list, so the bar can work with that alone.
+		let scroll = list.0.borrow().base_handle.clone();
+		Self::for_scroll_handle(id, &scroll, dragging)
+	}
+
+	/// A scrollbar for a scrolling `div` that calls `.track_scroll(scroll)`. Lay it over the
+	/// area in a `relative()` parent, like the list version. `dragging` works as in [`new`].
+	///
+	/// [`new`]: Scrollbar::new
+	pub fn for_scroll_handle(
+		id: impl Into<ElementId>,
+		scroll: &ScrollHandle,
+		dragging: &Rc<Cell<bool>>,
+	) -> Self {
 		Self {
 			id: id.into(),
-			list: list.clone(),
+			scroll: scroll.clone(),
 			dragging: dragging.clone(),
 		}
 	}
@@ -275,7 +296,7 @@ impl Scrollbar {
 impl RenderOnce for Scrollbar {
 	fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
 		let state = window.use_keyed_state(self.id.clone(), cx, |_, _| DragState::default());
-		let base = self.list.0.borrow().base_handle.clone();
+		let base = self.scroll.clone();
 		let viewport_bounds: Bounds<Pixels> = base.bounds();
 		let viewport = f32::from(viewport_bounds.size.height);
 		let max_scroll = f32::from(base.max_offset().height);
@@ -299,9 +320,9 @@ impl RenderOnce for Scrollbar {
 		let fade = if touched { FADE } else { Duration::ZERO };
 		let top_of_list = viewport_bounds.top();
 
-		let press_list = self.list.clone();
+		let press_list = self.scroll.clone();
 		let press_state = state.clone();
-		let move_list = self.list.clone();
+		let move_list = self.scroll.clone();
 		let move_state = state.clone();
 		let up_state = state.clone();
 		let press_flag = self.dragging.clone();
@@ -382,7 +403,7 @@ impl RenderOnce for Scrollbar {
 						let move_state = move_state.clone();
 						let move_list = move_list.clone();
 						let wake_state = move_state.clone();
-						let list_bounds = move_list.0.borrow().base_handle.clone();
+						let list_bounds = move_list.clone();
 						// Any mouse movement over the list brings the bar up.
 						window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
 							if phase == DispatchPhase::Capture

@@ -1,40 +1,46 @@
 //! Colour themes, applied to the UI.
 //!
-//! Theme files (`{"themes": [{"name", "appearance", "style": {"background": "#rrggbbaa",
-//! ...}}]}`, the format Zed's themes are written in) come from two places: the ones built into
-//! the program (`assets/themes/`) and any the user puts in `~/.config/audious/themes/`. Nothing
-//! is read from a Zed installation. Their colours are mapped onto our own theme
-//! (`crate::ui::Theme`). One Dark is the default until the user picks another.
+//! A theme file holds one or more themes, in Audious's own format:
+//!
+//! ```json
+//! {"themes": [{"name": "Night", "appearance": "dark", "blur": false,
+//!     "colors": {"foreground": "#dce0e5ff", "background": "#282c33ff", ...}}]}
+//! ```
+//!
+//! The colour names are the fields of `crate::ui::Theme` (listed in
+//! [`crate::ui::COLOR_KEYS`]); any left out are worked out from the others. The format is
+//! described in `assets/themes/README.md`. Themes come from two places: the ones built into the
+//! program (`assets/themes/`) and any the user puts in `~/.config/audious/themes/`. One Dark is
+//! the default until the user picks another.
 
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::OnceLock;
 
 use audious_library::paths;
 
 use gpui::{App, Hsla, Rgba};
-use serde_json::{Map, Value};
+use serde_json::Value;
 
 use crate::system_font;
+use crate::ui::COLOR_KEYS;
 
 /// A colour theme, loaded from a theme file.
 #[derive(Debug, Clone)]
 pub struct ColorTheme {
 	pub name: String,
 	pub dark: bool,
-	pub style: Map<String, Value>,
+	/// Whether the desktop should be blurred behind the theme's see-through colours.
+	pub blur: bool,
+	/// Colours by name (see [`COLOR_KEYS`]). Only the ones the file sets.
+	colors: HashMap<String, Hsla>,
 }
 
 impl ColorTheme {
-	/// A color from the theme's style, e.g. `"panel.background"`.
+	/// A colour the theme sets, e.g. `"sidebar"`.
 	pub fn color(&self, key: &str) -> Option<Hsla> {
-		self.style.get(key)?.as_str().and_then(parse_hex)
+		self.colors.get(key).copied()
 	}
-}
-
-/// Whether a theme's style asks for the desktop to be blurred behind the window
-/// (`"background.appearance": "blurred"`). Opaque, transparent or missing means no blur.
-pub fn wants_blur(style: &Map<String, Value>) -> bool {
-	style.get("background.appearance").and_then(Value::as_str) == Some("blurred")
 }
 
 /// Parse `#rgb`, `#rrggbb` or `#rrggbbaa`.
@@ -57,29 +63,109 @@ pub fn parse_hex(s: &str) -> Option<Hsla> {
 	}))
 }
 
+/// What came out of a theme file: the themes that could be read, and a message for each
+/// problem found (an unknown key, a colour that isn't valid, a theme without a name...).
+#[derive(Debug, Default)]
+pub struct ParsedThemes {
+	pub themes: Vec<ColorTheme>,
+	pub problems: Vec<String>,
+}
+
+/// Keys a theme file may have at the top, besides `themes`. They only describe the file.
+const FILE_INFO_KEYS: &[&str] = &["source", "licence", "converted_from"];
+
+/// Keys each theme may have.
+const THEME_KEYS: &[&str] = &["name", "appearance", "blur", "colors"];
+
 /// Parse a theme file (it may contain several themes, e.g. light and dark variants). Comments
-/// and trailing commas are allowed.
-pub fn parse_theme_file(text: &str) -> Vec<ColorTheme> {
-	let parsed: Option<Value> = serde_json::from_str(text)
-		.ok()
-		.or_else(|| json5::from_str(text).ok());
-	let Some(themes) = parsed
-		.as_ref()
-		.and_then(|v| v.get("themes"))
-		.and_then(Value::as_array)
-	else {
-		return Vec::new();
+/// and trailing commas are allowed. A theme with a problem in one colour is still loaded, without
+/// that colour; a theme with no name or appearance is skipped.
+pub fn parse_theme_file(text: &str) -> ParsedThemes {
+	let mut out = ParsedThemes::default();
+	let parsed = serde_json::from_str::<Value>(text).or_else(|_| json5::from_str::<Value>(text));
+	let file = match parsed {
+		Ok(Value::Object(file)) => file,
+		Ok(_) => {
+			out.problems.push("the file isn't a JSON object".into());
+			return out;
+		}
+		Err(e) => {
+			out.problems.push(format!("not valid JSON: {e}"));
+			return out;
+		}
 	};
-	themes
-		.iter()
-		.filter_map(|t| {
-			Some(ColorTheme {
-				name: t.get("name")?.as_str()?.to_string(),
-				dark: t.get("appearance").and_then(Value::as_str) != Some("light"),
-				style: t.get("style")?.as_object()?.clone(),
-			})
-		})
-		.collect()
+	for key in file.keys() {
+		if key != "themes" && !FILE_INFO_KEYS.contains(&key.as_str()) {
+			out.problems.push(format!("unknown key {key:?}"));
+		}
+	}
+	let Some(themes) = file.get("themes").and_then(Value::as_array) else {
+		out.problems.push("no \"themes\" list".into());
+		return out;
+	};
+	for (index, theme) in themes.iter().enumerate() {
+		match parse_theme(theme, &mut out.problems) {
+			Ok(theme) => out.themes.push(theme),
+			Err(problem) => out.problems.push(format!("theme {}: {problem}", index + 1)),
+		}
+	}
+	out
+}
+
+/// One entry of a theme file's `themes` list. Small problems are added to `problems`; a missing
+/// name or appearance is an error, because the theme can't be used without them.
+fn parse_theme(theme: &Value, problems: &mut Vec<String>) -> Result<ColorTheme, String> {
+	let theme = theme.as_object().ok_or("not a JSON object")?;
+	let name = theme
+		.get("name")
+		.and_then(Value::as_str)
+		.ok_or("no \"name\"")?
+		.to_string();
+	let dark = match theme.get("appearance").and_then(Value::as_str) {
+		Some("dark") => true,
+		Some("light") => false,
+		_ => {
+			return Err(format!(
+				"{name}: \"appearance\" must be \"dark\" or \"light\""
+			));
+		}
+	};
+	for key in theme.keys() {
+		if !THEME_KEYS.contains(&key.as_str()) {
+			problems.push(format!("{name}: unknown key {key:?}"));
+		}
+	}
+	let blur = match theme.get("blur") {
+		None => false,
+		Some(Value::Bool(blur)) => *blur,
+		Some(_) => {
+			problems.push(format!("{name}: \"blur\" must be true or false"));
+			false
+		}
+	};
+	let mut colors = HashMap::new();
+	if let Some(map) = theme.get("colors").and_then(Value::as_object) {
+		for (key, value) in map {
+			if !COLOR_KEYS.contains(&key.as_str()) {
+				problems.push(format!("{name}: unknown colour {key:?}"));
+				continue;
+			}
+			match value.as_str().and_then(parse_hex) {
+				Some(color) => {
+					colors.insert(key.clone(), color);
+				}
+				None => problems.push(format!(
+					"{name}: colour {key:?} must be like \"#rrggbb\" or \"#rrggbbaa\""
+				)),
+			}
+		}
+	}
+	Ok(ColorTheme {
+		name,
+		dark,
+		blur,
+		colors,
+	})
 }
 
 /// A theme family built into the program, with the credit its licence asks for.
@@ -92,8 +178,9 @@ pub struct BuiltInTheme {
 	pub url: &'static str,
 	/// The full licence text, shown in the About dialog.
 	pub licence: &'static str,
-	/// The theme file. `None` for One Dark, whose colours are in [`fallback_theme`].
-	json: Option<&'static str>,
+	/// The theme file, in Audious's format (converted from the project's Zed theme by
+	/// `scripts/convert-zed-theme.py`).
+	json: &'static str,
 }
 
 /// Every theme family built into the program, so these themes work without Zed installed. The
@@ -105,54 +192,60 @@ pub const BUILT_IN_THEMES: &[BuiltInTheme] = &[
 		copyright: "Copyright (c) 2021 Catppuccin",
 		url: "https://github.com/catppuccin/zed",
 		licence: include_str!("../assets/themes/LICENSE-catppuccin"),
-		json: Some(include_str!("../assets/themes/catppuccin.json")),
+		json: include_str!("../assets/themes/catppuccin.json"),
 	},
 	BuiltInTheme {
 		name: "Dracula",
 		copyright: "Copyright (c) 2023 Dracula Theme",
 		url: "https://github.com/dracula/zed",
 		licence: include_str!("../assets/themes/LICENSE-dracula"),
-		json: Some(include_str!("../assets/themes/dracula.json")),
+		json: include_str!("../assets/themes/dracula.json"),
 	},
 	BuiltInTheme {
 		name: "Nightfox",
 		copyright: "Copyright (c) 2024 Christian Angermann",
 		url: "https://github.com/cange/nightfox.zed",
 		licence: include_str!("../assets/themes/LICENSE-nightfox"),
-		json: Some(include_str!("../assets/themes/nightfox.json")),
+		json: include_str!("../assets/themes/nightfox.json"),
 	},
 	BuiltInTheme {
-		name: "One Dark",
+		name: "One Dark and One Light",
 		copyright: "Copyright (c) 2014 GitHub Inc.",
 		url: "https://github.com/zed-industries/zed/tree/main/assets/themes/one",
-		licence: include_str!("../assets/themes/LICENSE-one-dark"),
-		json: None,
+		licence: include_str!("../assets/themes/LICENSE-one"),
+		json: include_str!("../assets/themes/one.json"),
 	},
 	BuiltInTheme {
 		name: "Tokyo Night",
 		copyright: "Copyright (c) 2024 Austin Saunders",
 		url: "https://github.com/ssaunderss/zed-tokyo-night",
 		licence: include_str!("../assets/themes/LICENSE-tokyo-night"),
-		json: Some(include_str!("../assets/themes/tokyo-night.json")),
+		json: include_str!("../assets/themes/tokyo-night.json"),
 	},
 ];
 
-/// The themes built into the program (One Dark is added separately, by [`fallback_theme`]).
+/// The themes built into the program. Their files are checked by a test, so a problem here
+/// is a bug; it's logged rather than stopping the app.
 fn built_in_themes() -> Vec<ColorTheme> {
-	BUILT_IN_THEMES
-		.iter()
-		.filter_map(|family| family.json)
-		.flat_map(parse_theme_file)
-		.collect()
+	let mut themes = Vec::new();
+	for family in BUILT_IN_THEMES {
+		let parsed = parse_theme_file(family.json);
+		for problem in &parsed.problems {
+			log::warn!("built-in theme {}: {problem}", family.name);
+		}
+		themes.extend(parsed.themes);
+	}
+	themes
 }
 
-/// Every theme we can offer, sorted by name: the user's own themes, then the built-in ones,
-/// then the abbreviated One Dark fallback. When two share a name, the earlier one is kept, so a
-/// user's theme file replaces a built-in theme of the same name.
+/// Every theme we can offer, sorted by name: the user's own themes, then the built-in ones.
+/// When two share a name, the earlier one is kept, so a user's theme file replaces a built-in
+/// theme of the same name.
 pub fn installed_themes() -> Vec<ColorTheme> {
 	let mut themes = themes_in_folder(&paths::themes_dir());
 	themes.extend(built_in_themes());
-	themes.push(fallback_theme());
+	// Only kept if One Dark is somehow missing, so there is always a theme to show.
+	themes.push(last_resort_theme());
 	sorted_unique(themes)
 }
 
@@ -166,7 +259,7 @@ fn sorted_unique(mut themes: Vec<ColorTheme>) -> Vec<ColorTheme> {
 }
 
 /// The themes in every `.json` file in `dir`. A missing folder or an unreadable or broken file
-/// is skipped (and logged), so one bad file never stops the app from starting.
+/// is skipped, and every problem is logged, so one bad file never stops the app from starting.
 fn themes_in_folder(dir: &Path) -> Vec<ColorTheme> {
 	let Ok(entries) = std::fs::read_dir(dir) else {
 		return Vec::new();
@@ -182,11 +275,14 @@ fn themes_in_folder(dir: &Path) -> Vec<ColorTheme> {
 	for path in files {
 		match std::fs::read_to_string(&path) {
 			Ok(text) => {
-				let found = parse_theme_file(&text);
-				if found.is_empty() {
-					log::warn!("no themes found in {}", path.display());
+				let parsed = parse_theme_file(&text);
+				for problem in &parsed.problems {
+					log::warn!("theme file {}: {problem}", path.display());
 				}
-				themes.extend(found);
+				if parsed.themes.is_empty() {
+					log::warn!("no themes loaded from {}", path.display());
+				}
+				themes.extend(parsed.themes);
 			}
 			Err(e) => log::warn!("can't read theme file {}: {e}", path.display()),
 		}
@@ -205,52 +301,21 @@ pub fn resolve<'a>(themes: &'a [ColorTheme], preferred: Option<&str>) -> &'a Col
 
 const FALLBACK_NAME: &str = "One Dark";
 
-/// Zed's One Dark theme, abbreviated: the default theme, and the one used if nothing else loads.
-///
-/// The colours are copied from One Dark in Zed's `assets/themes/one/one.json`, which is under
-/// the MIT licence, Copyright (c) 2014 GitHub Inc. (see `THIRD-PARTY-NOTICES.md`).
-fn fallback_theme() -> ColorTheme {
-	let style = serde_json::json!({
-		"background": "#3b414dff",
-		"editor.background": "#282c33ff",
-		"panel.background": "#2f343eff",
-		"surface.background": "#2f343eff",
-		"elevated_surface.background": "#2f343eff",
-		"title_bar.background": "#3b414dff",
-		"status_bar.background": "#3b414dff",
-		"tab_bar.background": "#2f343eff",
-		"tab.active_background": "#282c33ff",
-		"tab.inactive_background": "#2f343eff",
-		"text": "#dce0e5ff",
-		"text.muted": "#a9afbcff",
-		"text.accent": "#74ade8ff",
-		"border": "#464b57ff",
-		"border.variant": "#363c46ff",
-		"border.focused": "#47679eff",
-		"element.background": "#2e343eff",
-		"element.hover": "#363c46ff",
-		"element.active": "#454a56ff",
-		"element.selected": "#454a56ff",
-		"ghost_element.hover": "#363c46ff",
-		"ghost_element.selected": "#454a56ff",
-		"scrollbar.thumb.background": "#c8ccd44c",
-		"scrollbar.thumb.hover_background": "#363c46ff",
-		"error": "#d07277ff",
-		"warning": "#dec184ff",
-		"success": "#a1c181ff",
-		"info": "#74ade8ff",
-	});
+/// A plain dark theme with no colours set (`ui::Theme::from_colors` fills them in), named like
+/// the default so `resolve` finds it. Used only if the built-in One Dark didn't load.
+fn last_resort_theme() -> ColorTheme {
 	ColorTheme {
 		name: FALLBACK_NAME.into(),
 		dark: true,
-		style: style.as_object().cloned().unwrap_or_default(),
+		blur: false,
+		colors: HashMap::new(),
 	}
 }
 
 /// Apply a theme (and the desktop's fonts) to the app.
 pub fn apply(theme: &ColorTheme, cx: &mut App) {
 	let mut ours = crate::ui::Theme::from_colors(theme.dark, |key| theme.color(key));
-	ours.blurred = wants_blur(&theme.style);
+	ours.blurred = theme.blur;
 	// Fonts: the desktop's choice, else a default. A family that isn't installed is skipped,
 	// because GPUI crashes when asked to draw text in a missing font.
 	let system = system_font::detect();
@@ -308,19 +373,67 @@ fn pick_font(candidates: &[&Option<String>], installed: &[String]) -> Option<Str
 mod tests {
 	use super::*;
 
+	/// The one theme in `file`, which must parse without problems.
+	fn only_theme(file: &str) -> ColorTheme {
+		let parsed = parse_theme_file(file);
+		assert!(parsed.problems.is_empty(), "{:?}", parsed.problems);
+		assert_eq!(parsed.themes.len(), 1);
+		parsed.themes.into_iter().next().expect("one theme")
+	}
+
 	#[test]
 	fn blur_only_when_the_theme_asks() {
-		let style = |v: Value| v.as_object().cloned().unwrap_or_default();
-		assert!(wants_blur(&style(
-			serde_json::json!({"background.appearance": "blurred"})
-		)));
-		assert!(!wants_blur(&style(
-			serde_json::json!({"background.appearance": "opaque"})
-		)));
-		assert!(!wants_blur(&style(
-			serde_json::json!({"background.appearance": "transparent"})
-		)));
-		assert!(!wants_blur(&style(serde_json::json!({}))));
+		let blurred =
+			only_theme(r#"{"themes": [{"name": "A", "appearance": "dark", "blur": true}]}"#);
+		assert!(blurred.blur);
+		let solid = only_theme(r#"{"themes": [{"name": "A", "appearance": "dark"}]}"#);
+		assert!(!solid.blur, "no blur unless asked");
+	}
+
+	#[test]
+	fn problems_are_reported_and_the_rest_still_loads() {
+		let file = r##"{
+			"themes": [
+				{
+					"name": "Typo",
+					"appearance": "dark",
+					"blurr": true,
+					"colors": {"foregrund": "#ffffff", "sidebar": "blue", "primary": "#ff0000"}
+				},
+				{"name": "No appearance"},
+				{"appearance": "light"}
+			],
+			"author": "someone"
+		}"##;
+		let parsed = parse_theme_file(file);
+		let names: Vec<&str> = parsed.themes.iter().map(|t| t.name.as_str()).collect();
+		assert_eq!(
+			names,
+			["Typo"],
+			"themes without a name or appearance are skipped"
+		);
+		let theme = &parsed.themes[0];
+		assert_eq!(
+			theme.color("primary"),
+			parse_hex("#ff0000"),
+			"good colours kept"
+		);
+		assert_eq!(theme.color("sidebar"), None, "bad colour dropped");
+		let problems = parsed.problems.join("\n");
+		for expected in [
+			"unknown key \"author\"",
+			"Typo: unknown key \"blurr\"",
+			"Typo: unknown colour \"foregrund\"",
+			"Typo: colour \"sidebar\"",
+			"theme 2: No appearance: \"appearance\"",
+			"theme 3: no \"name\"",
+		] {
+			assert!(
+				problems.contains(expected),
+				"missing {expected:?} in:\n{problems}"
+			);
+		}
+		assert!(!parse_theme_file("{ not json").problems.is_empty());
 	}
 
 	#[test]
@@ -352,16 +465,17 @@ mod tests {
 	#[test]
 	fn parse_and_resolve() {
 		let file = r##"{"themes": [
-			{"name": "Night", "appearance": "dark", "style": {"text": "#ffffff"}},
-			{"name": "Day", "appearance": "light", "style": {"text": "#000000"}}
+			{"name": "Night", "appearance": "dark", "colors": {"foreground": "#ffffff"}},
+			{"name": "Day", "appearance": "light", "colors": {"foreground": "#000000"}}
 		]}"##;
-		let mut themes = vec![fallback_theme()];
-		themes.extend(parse_theme_file(file));
+		let mut themes = vec![last_resort_theme()];
+		themes.extend(parse_theme_file(file).themes);
 		assert_eq!(themes.len(), 3);
 		assert!(!themes[2].dark);
+		assert_eq!(themes[2].color("foreground"), parse_hex("#000000"));
 
 		assert_eq!(
-			resolve(&themes, Some("day"),).name,
+			resolve(&themes, Some("day")).name,
 			"Day",
 			"our setting, case-insensitive"
 		);
@@ -385,6 +499,8 @@ mod tests {
 			"Carbonfox - blurred",
 			"Tokyo Night",
 			"Tokyo Night Storm",
+			"One Dark",
+			"One Light",
 		] {
 			assert!(
 				themes.iter().any(|t| t.name == name),
@@ -394,13 +510,27 @@ mod tests {
 		}
 		for t in &themes {
 			assert!(
-				t.color("text").is_some() && t.color("background").is_some(),
+				t.color("foreground").is_some() && t.color("window_background").is_some(),
 				"{} has no text or background colour",
 				t.name
 			);
 		}
 		assert!(themes.iter().any(|t| !t.dark), "has light themes too");
 		assert!(installed_themes().iter().any(|t| t.name == "Dracula"));
+	}
+
+	#[test]
+	fn built_in_theme_files_have_no_problems() {
+		for family in BUILT_IN_THEMES {
+			let parsed = parse_theme_file(family.json);
+			assert!(
+				parsed.problems.is_empty(),
+				"{}: {:?}",
+				family.name,
+				parsed.problems
+			);
+			assert!(!parsed.themes.is_empty(), "{} has no themes", family.name);
+		}
 	}
 
 	#[test]
@@ -421,8 +551,8 @@ mod tests {
 			assert!(family.url.starts_with("https://github.com/"));
 		}
 		assert!(
-			BUILT_IN_THEMES.iter().any(|f| f.name == FALLBACK_NAME),
-			"the One Dark fallback is credited too"
+			built_in_themes().iter().any(|t| t.name == FALLBACK_NAME),
+			"the default theme is a built-in one, so it is credited too"
 		);
 	}
 
@@ -431,10 +561,11 @@ mod tests {
 		let theme = |name: &str, text: &str| ColorTheme {
 			name: name.into(),
 			dark: true,
-			style: serde_json::json!({ "text": text })
-				.as_object()
-				.cloned()
-				.unwrap_or_default(),
+			blur: false,
+			colors: HashMap::from([(
+				"foreground".to_string(),
+				parse_hex(text).expect("valid hex"),
+			)]),
 		};
 		let themes = sorted_unique(vec![
 			theme("dracula", "#111111"),
@@ -443,7 +574,7 @@ mod tests {
 		]);
 		let names: Vec<&str> = themes.iter().map(|t| t.name.as_str()).collect();
 		assert_eq!(names, ["Alpha", "dracula"]);
-		assert_eq!(themes[1].color("text"), parse_hex("#111111"));
+		assert_eq!(themes[1].color("foreground"), parse_hex("#111111"));
 	}
 
 	#[test]
@@ -452,7 +583,7 @@ mod tests {
 		std::fs::create_dir_all(&dir).expect("create a temporary folder");
 		let good = r##"{
 			// comments and trailing commas are allowed
-			"themes": [{"name": "Mine", "appearance": "light", "style": {"text": "#000000"},},],
+			"themes": [{"name": "Mine", "appearance": "light", "colors": {"foreground": "#000000"},},],
 		}"##;
 		std::fs::write(dir.join("mine.json"), good).expect("write a theme file");
 		std::fs::write(dir.join("broken.json"), "{ not json").expect("write a broken file");
