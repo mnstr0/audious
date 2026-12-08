@@ -87,6 +87,8 @@ pub struct Settings {
 	pub portrait_library_height: Option<f32>,
 	/// Show the seek bar right under the toolbar instead of at the bottom of the window.
 	pub seek_bar_at_top: bool,
+	/// How big the cover art cache (`~/.cache/audious/covers/`) may grow, in megabytes.
+	pub cover_cache_mb: u32,
 	pub window: Option<WindowSize>,
 	/// Where playback was when the app last closed.
 	pub resume: Option<Resume>,
@@ -243,6 +245,7 @@ impl Default for Settings {
 			now_playing_strip_height: None,
 			portrait_library_height: None,
 			seek_bar_at_top: false,
+			cover_cache_mb: crate::cover_cache::DEFAULT_LIMIT_MB,
 			window: None,
 			resume: None,
 		}
@@ -372,6 +375,7 @@ mod tests {
 		);
 		assert!(!s.now_playing_at_bottom, "now playing starts at the top");
 		assert!(!s.seek_bar_at_top, "the seek bar starts at the bottom");
+		assert_eq!(s.cover_cache_mb, 500, "500 MB cover cache by default");
 		assert_eq!(
 			s.replay_gain,
 			ReplayGain::Off,

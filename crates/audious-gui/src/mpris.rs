@@ -13,6 +13,7 @@ use futures::{FutureExt, StreamExt};
 use gpui::{App, AsyncApp, Entity, WeakEntity};
 use mpris_server::{LoopStatus, Metadata, PlaybackStatus, Player, Time, TrackId};
 
+use audious_library::CoverCache;
 use audious_library::settings::Repeat;
 
 use crate::state::{AppState, Transport};
@@ -52,6 +53,8 @@ struct Snapshot {
 	shuffle: bool,
 	repeat: Repeat,
 	seek_generation: u64,
+	/// Size limit of the cover art cache, in megabytes.
+	cover_cache_mb: u32,
 }
 
 impl Snapshot {
@@ -72,6 +75,7 @@ impl Snapshot {
 			volume: s.settings.volume,
 			shuffle: s.settings.shuffle,
 			repeat: s.settings.repeat,
+			cover_cache_mb: s.settings.cover_cache_mb,
 			seek_generation: s.seek_generation,
 		}
 	}
@@ -167,8 +171,9 @@ pub fn start(state: &Entity<AppState>, cx: &mut App) {
 			let art = match &snap.track {
 				Some(path) if metadata_changed(last.as_ref(), &snap) => {
 					let path = path.clone();
+					let cache = CoverCache::new(snap.cover_cache_mb);
 					cx.background_executor()
-						.spawn(async move { audious_library::cover_art_file(&path) })
+						.spawn(async move { cache.cover_file(&path) })
 						.await
 				}
 				_ => None,
@@ -387,6 +392,7 @@ mod tests {
 			shuffle: false,
 			repeat: Repeat::Off,
 			seek_generation: 0,
+			cover_cache_mb: 500,
 		}
 	}
 

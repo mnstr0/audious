@@ -2,6 +2,7 @@
 //!
 //! Nothing here touches audio output; it's the data layer the GUI builds on.
 
+pub mod cover_cache;
 pub mod error;
 pub mod index;
 pub mod loudness;
@@ -13,6 +14,7 @@ pub mod search;
 pub mod settings;
 pub mod tags;
 
+pub use cover_cache::CoverCache;
 pub use error::{Error, Result};
 pub use index::{AlbumNode, ArtistNode, Index};
 pub use playlist::{Playlist, PlaylistStore, Session};
@@ -20,4 +22,4 @@ pub use scan::{ScanPhase, ScanProgress, ScanStats, collect_audio_files, scan};
 pub use search::{SearchHit, Searcher};
 pub use settings::Settings;
 
-pub use tags::{CoverArt, Track, cover_art, cover_art_file, is_audio_file, read_track};
+pub use tags::{CoverArt, Track, cover_art, is_audio_file, read_track};

@@ -282,32 +282,6 @@ pub fn cover_art(path: &Path) -> Option<CoverArt> {
 	folder_image(path.parent()?)
 }
 
-/// A file on disk holding the cover for `track`, for consumers that need a path or URL (e.g.
-/// MPRIS `mpris:artUrl`). Uses the folder's image if there is one; otherwise the embedded art
-/// is written once per album folder to `~/.cache/audious/art/`.
-pub fn cover_art_file(track: &Path) -> Option<PathBuf> {
-	let dir = track.parent()?;
-	if let Some(path) = folder_image_path(dir) {
-		return Some(path);
-	}
-	let art = cover_art(track)?;
-	use std::hash::{Hash, Hasher};
-	let mut h = std::collections::hash_map::DefaultHasher::new();
-	dir.hash(&mut h);
-	let ext = match art.mime.as_deref() {
-		Some("image/png") => "png",
-		Some("image/webp") => "webp",
-		_ => "jpg",
-	};
-	let file = crate::paths::cache_dir()
-		.join("art")
-		.join(format!("{:016x}.{ext}", h.finish()));
-	if !file.exists() {
-		crate::paths::write_atomic(&file, &art.data).ok()?;
-	}
-	Some(file)
-}
-
 fn folder_image(dir: &Path) -> Option<CoverArt> {
 	let chosen = folder_image_path(dir)?;
 	let mime = match chosen.extension()?.to_str()?.to_ascii_lowercase().as_str() {

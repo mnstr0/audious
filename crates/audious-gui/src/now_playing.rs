@@ -16,6 +16,7 @@ use gpui::{
 
 use audious_core::SignalPath;
 use audious_core::output::SampleFormat;
+use audious_library::CoverCache;
 
 use crate::cover::{self, ColourGrid};
 use crate::format;
@@ -140,15 +141,11 @@ impl NowPlayingPanel {
 
 	/// Load the cover for the playing track in the background (it may be on a network share).
 	fn load_art(&mut self, cx: &mut Context<Self>) {
-		let Some(path) = self
-			.state
-			.read(cx)
-			.now
-			.as_ref()
-			.map(|n| n.info.path.clone())
-		else {
+		let state = self.state.read(cx);
+		let Some(path) = state.now.as_ref().map(|n| n.info.path.clone()) else {
 			return;
 		};
+		let cache = CoverCache::new(state.settings.cover_cache_mb);
 		let have = self.art.as_ref().is_some_and(|(p, _)| *p == path);
 		if have || self.loading.as_ref() == Some(&path) {
 			return;
@@ -162,7 +159,7 @@ impl NowPlayingPanel {
 		let decode = move |image: Image| image.to_image_data(renderer);
 		let load = cx
 			.background_executor()
-			.spawn(async move { load_cover(&task_path, previous, decode) });
+			.spawn(async move { load_cover(&cache, &task_path, previous, decode) });
 		cx.spawn(async move |this, cx| {
 			let cover = load.await;
 			let _ = this.update(cx, |this, cx| {
@@ -214,15 +211,16 @@ fn release_cover_later(images: Vec<Arc<RenderImage>>, cx: &mut Context<NowPlayin
 	.detach();
 }
 
-/// Read and decode the cover of the track at `path`, and make its smaller copies. Runs on a
-/// background thread. Returns
+/// Read and decode the cover of the track at `path` (from `cache` when it was seen before), and
+/// make its smaller copies. Runs on a background thread. Returns
 /// `previous` again if the track has the same cover image (as tracks of one album usually do).
 fn load_cover(
+	cache: &CoverCache,
 	path: &Path,
 	previous: Option<Cover>,
 	decode: impl FnOnce(Image) -> anyhow::Result<Arc<RenderImage>>,
 ) -> Option<Cover> {
-	let art = audious_library::cover_art(path)?;
+	let art = cache.cover_art(path)?;
 	let mut hasher = DefaultHasher::new();
 	art.data.hash(&mut hasher);
 	let hash = hasher.finish();
@@ -554,14 +552,17 @@ mod tests {
 		let dir = std::env::temp_dir().join(format!("audious-album-test-{}", std::process::id()));
 		std::fs::create_dir_all(&dir).expect("create the test folder");
 		std::fs::write(dir.join("cover.jpg"), b"album cover").expect("write the cover");
+		// The test's own cache, removed with the folder at the end.
+		let cache = CoverCache::in_dir(dir.join("cache"), 1024 * 1024);
 		let decodes = Cell::new(0);
 		let decode = |_: Image| {
 			decodes.set(decodes.get() + 1);
 			Ok(red_cover())
 		};
 
-		let first = load_cover(&dir.join("01.flac"), None, decode).expect("first track's cover");
-		let second = load_cover(&dir.join("02.flac"), Some(first.clone()), decode)
+		let first =
+			load_cover(&cache, &dir.join("01.flac"), None, decode).expect("first track's cover");
+		let second = load_cover(&cache, &dir.join("02.flac"), Some(first.clone()), decode)
 			.expect("second track's cover");
 		assert_eq!(decodes.get(), 1, "the shared cover is decoded once");
 		assert!(second.same_as(&first), "the decoded cover is reused");
@@ -573,7 +574,7 @@ mod tests {
 
 		// A different cover (the next album) is decoded and gets its own colours.
 		std::fs::write(dir.join("cover.jpg"), b"another album").expect("rewrite the cover");
-		let third = load_cover(&dir.join("03.flac"), Some(second.clone()), decode)
+		let third = load_cover(&cache, &dir.join("03.flac"), Some(second.clone()), decode)
 			.expect("third track's cover");
 		assert_eq!(decodes.get(), 2, "a new cover is decoded");
 		assert!(!third.same_as(&second));

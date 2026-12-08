@@ -148,6 +148,7 @@ fn build_settings(ctx: &Ctx, page: Option<&'static str>) -> Settings {
 		.page(audio_page(ctx))
 		.page(playlist_page(ctx))
 		.page(song_info_page())
+		.page(advanced_page(ctx))
 		.page(about_page());
 	match page {
 		Some(page) => settings.initial_page(page),
@@ -952,6 +953,65 @@ fn song_info_page() -> SettingPage {
 	)
 }
 
+// ----- Advanced -----
+
+fn advanced_page(ctx: &Ctx) -> SettingPage {
+	SettingPage::new("Advanced").group(
+		SettingGroup::new()
+			.title("Cover art cache")
+			.description(
+				"Audious keeps a copy of each album's cover on this computer, so a cover it has \
+				 shown before appears straight away, even when your music is on a network share. \
+				 The copies are kept in ~/.cache/audious/covers; when they reach the limit, the \
+				 covers that haven't been shown for the longest are removed.",
+			)
+			.item(cover_cache_limit_item(ctx)),
+	)
+}
+
+/// Limits and step for the cover cache size field, in megabytes.
+const COVER_CACHE_FIELD: NumberFieldOptions = NumberFieldOptions {
+	min: 50.0,
+	max: 10_000.0,
+	step: 50.0,
+};
+
+fn cover_cache_limit_item(ctx: &Ctx) -> SettingItem {
+	let (read, write) = (ctx.state.clone(), ctx.state.clone());
+	SettingItem::new(
+		"Size limit (MB)",
+		SettingField::number_input(
+			COVER_CACHE_FIELD,
+			move |cx| f64::from(read.read(cx).settings.cover_cache_mb),
+			move |mb, cx| {
+				let mb = cover_cache_mb(mb);
+				update_state(&write, cx, |s| s.settings.cover_cache_mb = mb);
+				// A lower limit takes effect now, not only when the next new cover is stored.
+				// Deleting files is disk work, so it runs off the UI thread.
+				cx.background_spawn(async move {
+					if let Err(e) = audious_library::CoverCache::new(mb).trim() {
+						log::warn!("trimming the cover cache: {e}");
+					}
+				})
+				.detach();
+			},
+		),
+	)
+	.description(
+		"A cover is usually 0.1 to 1 MB, so 500 MB holds the covers of hundreds to thousands of albums.",
+	)
+}
+
+/// A value from the size field as whole megabytes, kept within the field's range.
+fn cover_cache_mb(value: f64) -> u32 {
+	if !value.is_finite() {
+		return audious_library::cover_cache::DEFAULT_LIMIT_MB;
+	}
+	value
+		.round()
+		.clamp(COVER_CACHE_FIELD.min, COVER_CACHE_FIELD.max) as u32
+}
+
 // ----- About -----
 
 /// The last page: the same text as the About popup, so it can be read without leaving Settings.
@@ -996,6 +1056,15 @@ mod tests {
 		}
 		assert_eq!(option_from_key(&Repeat::ALL, "sometimes"), None);
 		assert_eq!(option_from_key(&Repeat::ALL, "3"), None, "past the end");
+	}
+
+	#[test]
+	fn cover_cache_sizes_are_whole_megabytes_within_range() {
+		assert_eq!(cover_cache_mb(500.0), 500);
+		assert_eq!(cover_cache_mb(749.6), 750);
+		assert_eq!(cover_cache_mb(1.0), 50, "never below the minimum");
+		assert_eq!(cover_cache_mb(1e9), 10_000, "never above the maximum");
+		assert_eq!(cover_cache_mb(f64::NAN), 500, "nonsense gives the default");
 	}
 
 	#[test]
