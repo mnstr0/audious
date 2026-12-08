@@ -37,7 +37,7 @@ use crate::equalizer_dialog;
 use crate::format;
 use crate::keybinds_dialog;
 use crate::layout::{self, LayoutClass};
-use crate::library_panel::LibraryPanel;
+use crate::library_panel::{LibraryPanel, TrackPressed};
 use crate::menu_bar::MenuBar;
 use crate::now_playing::{NowPlayingPanel, PanelShape, signal_path_tooltip};
 use crate::palette::{Mode, Palette, PaletteEvent};
@@ -274,6 +274,15 @@ impl Workspace {
 		let playlist = cx.new(|cx| PlaylistView::new(state.clone(), cx));
 		let playlist_focus = playlist.focus_handle(cx);
 		let library = cx.new(|cx| LibraryPanel::new(state.clone(), window, cx));
+		// A press on a library track goes to the playlist, which handles dragging it in.
+		cx.subscribe(&library, |this, _, event: &TrackPressed, cx| {
+			// The event is only lent to this listener, so the paths are copied to hand over.
+			let paths = event.paths.clone();
+			this.playlist.update(cx, |playlist, _| {
+				playlist.press_library_tracks(paths, event.position)
+			});
+		})
+		.detach();
 		let now_playing = cx.new(|cx| NowPlayingPanel::new(state.clone(), cx));
 		let visualizer = cx.new(|cx| VisualizerPanel::new(state.clone(), now_playing.clone(), cx));
 		let menu_bar = cx.new(|_| MenuBar::new(state.clone(), playlist_focus));

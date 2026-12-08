@@ -2,7 +2,8 @@
 //!
 //! Click expands/collapses. Double-click an artist or album to open it as a new playlist and
 //! play it; double-click a track to add it to the current playlist and play it. The `+` button
-//! on hover appends to the current playlist without playing.
+//! on hover appends to the current playlist without playing. A track can also be dragged
+//! into the playlist, or onto one of its tabs.
 
 use std::cell::Cell;
 use std::cmp::Ordering;
@@ -22,10 +23,11 @@ use crate::ui::{ActiveTheme, Scrollbar, focus_line, h_flex, v_flex};
 use crate::workspace::dock_heading;
 use audious_library::{AlbumNode, ArtistNode, Index, ScanPhase, ScanProgress};
 use gpui::{
-	App, AppContext, ClickEvent, Context, Corner, Entity, FocusHandle, Focusable, FontWeight,
-	InteractiveElement, IntoElement, KeyDownEvent, Keystroke, ParentElement, Render,
-	ScrollStrategy, SharedString, StatefulInteractiveElement, Styled, UniformListScrollHandle,
-	Window, div, prelude::FluentBuilder, px, uniform_list,
+	App, AppContext, ClickEvent, Context, Corner, Entity, EventEmitter, FocusHandle, Focusable,
+	FontWeight, InteractiveElement, IntoElement, KeyDownEvent, Keystroke, MouseButton,
+	MouseDownEvent, ParentElement, Pixels, Point, Render, ScrollStrategy, SharedString,
+	StatefulInteractiveElement, Styled, UniformListScrollHandle, Window, div,
+	prelude::FluentBuilder, px, uniform_list,
 };
 
 use crate::actions::{
@@ -141,6 +143,17 @@ pub struct LibraryPanel {
 }
 
 const ROW_HEIGHT: f32 = 26.0;
+
+/// Sent when the left button goes down on a track. The playlist takes it from there: if the
+/// mouse then moves far enough, the track is being dragged and can be dropped into a playlist.
+pub struct TrackPressed {
+	/// The pressed track's file.
+	pub paths: Vec<PathBuf>,
+	/// Where the mouse was, in window pixels.
+	pub position: Point<Pixels>,
+}
+
+impl EventEmitter<TrackPressed> for LibraryPanel {}
 
 /// The expanded albums: artist name → titles of that artist's open albums. Kept by name so
 /// albums stay open when the tree is rebuilt, and nested so a lookup can use the names as they
@@ -687,6 +700,20 @@ impl LibraryPanel {
 		}
 	}
 
+	/// The left button went down on row `index`. If it is a track, tell the playlist, which
+	/// turns the press into a drag once the mouse moves far enough.
+	fn press(&mut self, index: usize, event: &MouseDownEvent, cx: &mut Context<Self>) {
+		let Some(&row) = self.rows.get(index) else {
+			return;
+		};
+		if matches!(row, Row::Track(..)) {
+			cx.emit(TrackPressed {
+				paths: self.paths(row),
+				position: event.position,
+			});
+		}
+	}
+
 	fn append(&mut self, index: usize, cx: &mut Context<Self>) {
 		let Some(&row) = self.rows.get(index) else {
 			return;
@@ -854,6 +881,8 @@ impl LibraryPanel {
 								.ghost()
 								.xsmall()
 								.tooltip("Add to current playlist")
+								// Pressing the button shouldn't also pick up the track.
+								.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
 								.on_click(cx.listener(move |this, _, _, cx| {
 									cx.stop_propagation();
 									this.append(i, cx);
@@ -863,6 +892,15 @@ impl LibraryPanel {
 					.on_hover(cx.listener(move |this, is_hovered: &bool, _, cx| {
 						this.set_hovered(i, *is_hovered, cx)
 					}))
+					// A press on a track may become a drag into the playlist.
+					.when(is_track, |d| {
+						d.on_mouse_down(
+							MouseButton::Left,
+							cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+								this.press(i, ev, cx)
+							}),
+						)
+					})
 					.on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
 						window.focus(&this.focus);
 						this.click(i, ev, cx)
