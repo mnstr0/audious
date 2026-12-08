@@ -1,6 +1,7 @@
 //! Standard file locations (XDG on Linux).
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -78,11 +79,70 @@ pub(crate) fn write_json<T: Serialize>(path: &Path, value: &T) -> Result<()> {
 }
 
 /// Write `contents` to `path` atomically (temp file + rename), creating parent directories.
+///
+/// Safe to call for the same `path` from several threads or processes at once: each call writes
+/// its own temporary file, and the last rename wins.
 pub fn write_atomic(path: &Path, contents: &[u8]) -> Result<()> {
 	if let Some(dir) = path.parent() {
 		std::fs::create_dir_all(dir).map_err(io_err(dir))?;
 	}
-	let tmp = path.with_extension("tmp");
-	std::fs::write(&tmp, contents).map_err(io_err(&tmp))?;
-	std::fs::rename(&tmp, path).map_err(io_err(path))
+	let tmp = unique_temp_path(path);
+	let written = std::fs::write(&tmp, contents)
+		.map_err(io_err(&tmp))
+		.and_then(|()| std::fs::rename(&tmp, path).map_err(io_err(path)));
+	if written.is_err() {
+		// Don't leave a stray temporary file behind; it may not exist, so ignore failure.
+		let _ = std::fs::remove_file(&tmp);
+	}
+	written
+}
+
+/// A temporary file name next to `path` that no other [`write_atomic`] call is using, e.g.
+/// `cover.jpg` -> `cover.jpg.4242-7.tmp` (process id, then a per-process counter).
+fn unique_temp_path(path: &Path) -> PathBuf {
+	static NEXT: AtomicU64 = AtomicU64::new(0);
+	let n = NEXT.fetch_add(1, Ordering::Relaxed);
+	let mut name = path.file_name().unwrap_or_default().to_owned();
+	name.push(format!(".{}-{n}.tmp", std::process::id()));
+	path.with_file_name(name)
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+	use std::sync::Barrier;
+	use std::thread;
+
+	#[test]
+	fn write_atomic_replaces_the_file() {
+		let dir = tempfile::tempdir().expect("temp dir");
+		let path = dir.path().join("sub").join("file.txt");
+		write_atomic(&path, b"first").expect("first write");
+		write_atomic(&path, b"second").expect("second write");
+		assert_eq!(std::fs::read(&path).expect("read"), b"second");
+		let names: Vec<_> = std::fs::read_dir(path.parent().expect("parent"))
+			.expect("list")
+			.map(|entry| entry.expect("entry").file_name())
+			.collect();
+		assert_eq!(names, ["file.txt"], "no temporary files left behind");
+	}
+
+	#[test]
+	fn concurrent_writes_to_the_same_file_all_succeed() {
+		const THREADS: usize = 8;
+		let dir = tempfile::tempdir().expect("temp dir");
+		let path = dir.path().join("cover.jpg");
+		for _ in 0..50 {
+			let barrier = Barrier::new(THREADS);
+			thread::scope(|scope| {
+				for _ in 0..THREADS {
+					scope.spawn(|| {
+						barrier.wait(); // start every write at the same moment
+						write_atomic(&path, b"picture").expect("concurrent write");
+					});
+				}
+			});
+			assert_eq!(std::fs::read(&path).expect("read"), b"picture");
+		}
+	}
 }
