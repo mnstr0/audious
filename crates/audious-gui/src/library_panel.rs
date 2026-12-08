@@ -10,10 +10,12 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::Instant;
 
 use crate::state_update::update_state;
 use crate::ui::IconName;
 use crate::ui::button::{Button, ButtonCustomVariant};
+use crate::ui::marquee::marquee;
 use crate::ui::menu::{PopupMenu, PopupMenuItem};
 use crate::ui::text_input::{Input, InputEvent, InputState, MoveDown};
 use crate::ui::{ActiveTheme, Scrollbar, focus_line, h_flex, v_flex};
@@ -134,6 +136,8 @@ pub struct LibraryPanel {
 	/// The row under the mouse. Only this row builds its "+" button, which keeps drawing
 	/// (and so scrolling) cheap.
 	hovered: Option<usize>,
+	/// When the mouse entered the hovered row; a long name starts sliding from this moment.
+	hover_started: Instant,
 }
 
 const ROW_HEIGHT: f32 = 26.0;
@@ -324,6 +328,7 @@ impl LibraryPanel {
 			scrollbar_drag: Rc::new(Cell::new(false)),
 			scan_text: None,
 			hovered: None,
+			hover_started: Instant::now(),
 		};
 		this.apply(initial);
 		this.sync_scan_text(cx);
@@ -677,6 +682,7 @@ impl LibraryPanel {
 		};
 		if hovered != self.hovered {
 			self.hovered = hovered;
+			self.hover_started = Instant::now();
 			cx.notify();
 		}
 	}
@@ -778,6 +784,7 @@ impl LibraryPanel {
 					}
 				};
 				let is_track = chevron.is_none();
+				let is_artist = matches!(row, Row::Artist(_));
 				let scrolling = self.scrollbar_drag.get();
 				let hovered = self.hovered == Some(i) && !scrolling;
 				h_flex()
@@ -804,18 +811,31 @@ impl LibraryPanel {
 								})
 							}),
 					)
-					.child(text_cell(
-						div()
-							.flex_1()
-							.min_w_0()
-							.truncate()
-							.when(matches!(row, Row::Artist(_)), |d| {
-								d.font_weight(FontWeight::MEDIUM)
-							})
-							.when(is_track, |d| d.text_color(muted)),
-						label,
-						&fonts,
-					))
+					.child(if hovered {
+						// The hovered row slides a name that is too long to fit.
+						let name = text_cell(
+							div()
+								.flex_shrink_0()
+								.whitespace_nowrap()
+								.when(is_artist, |d| d.font_weight(FontWeight::MEDIUM))
+								.when(is_track, |d| d.text_color(muted)),
+							label,
+							&fonts,
+						);
+						marquee(name, self.hover_started).into_any_element()
+					} else {
+						text_cell(
+							div()
+								.flex_1()
+								.min_w_0()
+								.truncate()
+								.when(is_artist, |d| d.font_weight(FontWeight::MEDIUM))
+								.when(is_track, |d| d.text_color(muted)),
+							label,
+							&fonts,
+						)
+						.into_any_element()
+					})
 					.when_some(detail, |d, text| {
 						d.child(
 							div()

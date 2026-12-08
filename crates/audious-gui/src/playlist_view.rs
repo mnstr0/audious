@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 use crate::state_update::update_state;
 use crate::ui::IconName;
 use crate::ui::button::{Button, ButtonCustomVariant};
+use crate::ui::marquee::marquee;
 use crate::ui::text_input::{Input, InputEvent, InputState};
 use crate::ui::{
 	ActiveTheme, DRAG_THRESHOLD, MAX_EDGE_SCROLL_STEP, Scrollbar, Tab, TabBar, TabHover, TabMove,
@@ -94,6 +95,10 @@ pub struct PlaylistView {
 	/// True while the keyboard is on the playlist tabs instead of the rows: ←/→ then switch
 	/// tab. Up from the first row enters it; Down or a click on a row leaves it.
 	tabs_focused: bool,
+	/// The track row under the mouse, and when the mouse entered it; long titles, artists and
+	/// albums in that row slide from this moment.
+	hovered_row: Option<usize>,
+	hover_started: Instant,
 	/// The playlist tab under the mouse, if any.
 	hovered_tab: Option<usize>,
 	/// Opens the hovered tab after `HOVER_SWITCH_DELAY` while tracks are dragged over it.
@@ -394,6 +399,8 @@ impl PlaylistView {
 			keyboard_nav: false,
 			focus_flash: 0,
 			tabs_focused: false,
+			hovered_row: None,
+			hover_started: Instant::now(),
 			hovered_tab: None,
 			hover_switch: None,
 			renaming: None,
@@ -1163,15 +1170,23 @@ impl PlaylistView {
 		let playing = s.playing_row(press.playlist) == Some(press.grabbed);
 		let theme = cx.theme();
 		let fonts = ScriptFonts::current(cx);
-		let row = track_row(press.grabbed, text, playing, s.transport, theme, &fonts)
-			.w(px(press.row_width))
-			.bg(theme.table_active)
-			.border_1()
-			.border_color(theme.primary)
-			.rounded_md()
-			.shadow_lg()
-			// See-through, so the drop line and the rows beneath stay visible.
-			.opacity(0.75);
+		let row = track_row(
+			press.grabbed,
+			text,
+			playing,
+			s.transport,
+			theme,
+			&fonts,
+			None,
+		)
+		.w(px(press.row_width))
+		.bg(theme.table_active)
+		.border_1()
+		.border_color(theme.primary)
+		.rounded_md()
+		.shadow_lg()
+		// See-through, so the drop line and the rows beneath stay visible.
+		.opacity(0.75);
 		let count = press.rows.len();
 		let row = row.when(count > 1, |row| {
 			row.relative().child(
@@ -1197,6 +1212,19 @@ impl PlaylistView {
 		Some(deferred(
 			anchored().position(corner).snap_to_window().child(row),
 		))
+	}
+
+	/// The mouse entered or left track row `row`.
+	fn set_hovered_row(&mut self, row: usize, hovered: bool, cx: &mut Context<Self>) {
+		if hovered {
+			self.hovered_row = Some(row);
+			self.hover_started = Instant::now();
+		} else if self.hovered_row == Some(row) {
+			self.hovered_row = None;
+		} else {
+			return;
+		}
+		cx.notify();
 	}
 
 	fn render_rows(
@@ -1246,7 +1274,12 @@ impl PlaylistView {
 				// the last row has no row below it, so it goes along that row's bottom.
 				let line_above = drop_gap == Some(row);
 				let line_below = drop_gap == Some(row_count) && row + 1 == row_count;
-				track_row(row, text, playing, transport, theme, &fonts)
+				let slide = (self.hovered_row == Some(row)
+					&& !dragging
+					&& !self.keyboard_nav
+					&& !self.scrollbar_drag.get())
+				.then_some(self.hover_started);
+				track_row(row, text, playing, transport, theme, &fonts, slide)
 					.id(("row", row))
 					.relative()
 					.when(dragging, |d| d.cursor_grabbing())
@@ -1274,6 +1307,9 @@ impl PlaylistView {
 					})
 					// Every left press might start a drag; the window-wide listeners added in
 					// `follow_mouse` take it from there.
+					.on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+						this.set_hovered_row(row, *hovered, cx)
+					}))
 					.on_mouse_down(
 						MouseButton::Left,
 						cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
@@ -1292,7 +1328,8 @@ impl PlaylistView {
 /// One track row's contents: disc, track, row number (or a play/pause icon on the playing
 /// track), title, artist, album and length, in the header's columns. The list rows and the
 /// see-through copy that follows the mouse during a drag are both built with this, so they
-/// always look alike.
+/// always look alike. With `slide` (when the mouse entered the row), titles, artists and albums
+/// too long for their column slide to their end and back.
 fn track_row(
 	row: usize,
 	text: RowText,
@@ -1300,6 +1337,7 @@ fn track_row(
 	transport: Transport,
 	theme: &Theme,
 	fonts: &ScriptFonts,
+	slide: Option<Instant>,
 ) -> gpui::Div {
 	let row_number = format!("{}", row + 1);
 	let number: gpui::AnyElement = if playing {
@@ -1340,7 +1378,14 @@ fn track_row(
 	};
 	// Title, artist and album of the playing row spin up to the glow on every track switch.
 	let spun = |name: &'static str, cell: gpui::Div, text: SharedString| -> gpui::AnyElement {
-		let cell = text_cell(cell, text, fonts);
+		let cell = match slide {
+			// The text keeps its natural width inside a sliding cell that clips it.
+			Some(started) => {
+				let name = text_cell(div().flex_shrink_0().whitespace_nowrap(), text, fonts);
+				cell.flex().child(marquee(name, started))
+			}
+			None => text_cell(cell, text, fonts),
+		};
 		if playing {
 			spin_up(cell, name, theme.primary, theme.muted_foreground).into_any_element()
 		} else {

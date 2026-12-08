@@ -10,6 +10,7 @@ mod dialog;
 mod flex;
 mod focus_line;
 mod icon;
+pub mod marquee;
 pub mod menu;
 pub mod notification;
 pub mod overlay;
