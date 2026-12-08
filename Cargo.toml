@@ -8,6 +8,9 @@ exclude = ["vendor"]
 version = "0.1.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
+# An app, not a library: never uploaded to crates.io. Also lets cargo-about (about.toml) skip
+# our own crates when listing dependency licences.
+publish = false
 
 [workspace.dependencies]
 audious-core = { path = "crates/audious-core" }

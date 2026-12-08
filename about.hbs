@@ -1,0 +1,28 @@
+# Rust crate licences
+
+Audious is built from the Rust crates below, each under its own licence. This file is generated
+by [cargo-about](https://github.com/EmbarkStudios/cargo-about) from `about.toml` and this
+template (`about.hbs`); don't edit it by hand, run `scripts/update-crate-licences.sh` instead.
+Code taken from other projects in other ways (the Audacious effect, themes, icons and patched
+crates) is credited in [`THIRD-PARTY-NOTICES.md`](THIRD-PARTY-NOTICES.md).
+
+## Overview
+
+{{#each overview}}
+- {{{name}}}: {{count}} crates
+{{/each}}
+
+{{#each licenses}}
+## {{{name}}}
+
+Used by:
+
+{{#each used_by}}
+- [{{crate.name}} {{crate.version}}]({{#if crate.repository}}{{crate.repository}}{{else}}https://crates.io/crates/{{crate.name}}{{/if}})
+{{/each}}
+
+```
+{{{text}}}
+```
+
+{{/each}}

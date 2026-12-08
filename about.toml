@@ -1,0 +1,32 @@
+# Settings for cargo-about, which writes THIRD-PARTY-CRATES.md: the licence of every Rust crate
+# built into Audious. Run scripts/update-crate-licences.sh to regenerate it.
+
+# Licences we accept. When a crate offers a choice ("MIT OR Apache-2.0"), the first one in this
+# list that it offers is used.
+accepted = [
+	"MIT",
+	"Apache-2.0",
+	"Apache-2.0 WITH LLVM-exception",
+	"MPL-2.0",
+	"BSD-3-Clause",
+	"BSD-2-Clause",
+	"ISC",
+	"Zlib",
+	"Unicode-3.0",
+	"BSL-1.0",
+	"Unlicense",
+	"0BSD",
+	"MIT-0",
+	"CC0-1.0",
+	"NCSA",
+]
+
+# Only the crates that end up in the Linux program: not Windows- or macOS-only crates, and not
+# build tools or test helpers, which aren't part of what we hand out.
+targets = ["x86_64-unknown-linux-gnu"]
+ignore-build-dependencies = true
+ignore-dev-dependencies = true
+
+# Leave out our own crates (marked `publish = false`); their licence is LICENSE-MIT and
+# LICENSE-APACHE, and the work they contain from other projects is in THIRD-PARTY-NOTICES.md.
+private = { ignore = true }

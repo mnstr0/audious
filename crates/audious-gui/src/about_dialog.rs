@@ -1,6 +1,7 @@
 //! The About popup (About → About Audious…): what the app is, that it's vibecoded, and the two
 //! projects it's built on (Audacious and Zed), the built-in colour themes with their licences,
-//! plus the licence notices for code taken from other projects.
+//! plus the licence notices for code taken from other projects. "Show licence texts" opens the
+//! full licence text of every theme and of everything in [`NOTICES`].
 //!
 //! The same content is also shown as the About page of the Settings window (see
 //! `settings_dialog.rs`), through [`body`].
@@ -59,11 +60,76 @@ const SCROLLBAR_ROOM: f32 = 16.0;
 const LICENCES_URL: &str = "https://github.com/mnstr0/audious/blob/main/THIRD-PARTY-NOTICES.md";
 const LICENCES_TITLE: &str = "Licences";
 /// The copyright lines of code taken from other projects. The full licence texts are in
-/// `THIRD-PARTY-NOTICES.md`, which the link below this text opens.
+/// [`NOTICES`] (shown by "Show licence texts") and in `THIRD-PARTY-NOTICES.md`, which the link
+/// below this text opens.
 const LICENCES_TEXT: &str = "Audious is licensed under MIT or Apache-2.0. It includes the \
-	Background Music effect from audacious-plugins (Copyright 2023 Michel Fleur, BSD 2-clause), \
-	the built-in themes listed above (MIT), GPUI (Copyright 2022 - 2025 Zed Industries, Inc., \
-	Apache-2.0) and Lucide icons (ISC). Full notices:";
+	Background Music effect from audacious-plugins (Copyright 2023 Michel Fleur, BSD-style \
+	licence), the built-in themes listed above (MIT), GPUI (Copyright 2022 - 2025 Zed \
+	Industries, Inc., Apache-2.0), Lucide icons (ISC), a patched copy of xattr (Copyright \
+	(c) 2015 Steven Allen, MIT) and Symphonia, mpris-server, nucleo-matcher and option-ext \
+	(MPL-2.0; their source, with Audious's changes to two Symphonia crates, is linked in the \
+	licence texts). Full notices:";
+
+const CRATES_URL: &str = "https://github.com/mnstr0/audious/blob/main/THIRD-PARTY-CRATES.md";
+/// Introduces the list of every Rust crate's licence (`THIRD-PARTY-CRATES.md`, made by
+/// `scripts/update-crate-licences.sh`), which the link below this text opens.
+const CRATES_TEXT: &str = "Audious is also built from more than 500 Rust crates, each under its \
+	own open-source licence (mostly MIT or Apache-2.0). All of them, with their licence texts:";
+
+/// Work from another project that is built into the program (other than the themes, which are
+/// in [`BUILT_IN_THEMES`]), with the credit and licence text its licence asks to come along.
+struct Notice {
+	/// What it is, as shown in the licence texts popup.
+	name: &'static str,
+	/// Who holds the copyright, and where its source can be found.
+	credit: &'static str,
+	/// The full licence text.
+	licence: &'static str,
+}
+
+/// Everything from other projects that the licence texts popup lists after the themes.
+const NOTICES: &[Notice] = &[
+	Notice {
+		name: "Background Music effect (from audacious-plugins)",
+		credit: "Copyright 2023 Michel Fleur. Ported to Rust in \
+			crates/audious-core/src/background_music.rs. \
+			https://github.com/audacious-media-player/audacious-plugins",
+		licence: include_str!("../assets/licences/LICENSE-background-music"),
+	},
+	Notice {
+		name: "GPUI (from Zed)",
+		credit: "Copyright 2022 - 2025 Zed Industries, Inc. Used as the gpui crate 0.2.2; the \
+			text field (ui/text_input.rs) and window frame (ui/window_frame.rs) are adapted \
+			from its input.rs and window_shadow.rs examples. \
+			https://github.com/zed-industries/zed",
+		licence: include_str!("../assets/licences/LICENSE-gpui"),
+	},
+	Notice {
+		name: "Lucide icons",
+		credit: "Copyright (c) 2026 Lucide Icons and Contributors; icons from Feather \
+			Copyright (c) 2013-present Cole Bemis. https://lucide.dev",
+		licence: include_str!("../assets/icons/LICENSE-LUCIDE"),
+	},
+	Notice {
+		name: "xattr",
+		credit: "Copyright (c) 2015 Steven Allen. A copy with a small fix is in Audious's \
+			vendor/xattr folder; also available under Apache-2.0. \
+			https://github.com/Stebalien/xattr",
+		licence: include_str!("../assets/licences/LICENSE-xattr"),
+	},
+	Notice {
+		name: "Symphonia, mpris-server, nucleo-matcher and option-ext",
+		credit: "Symphonia: Copyright (c) 2019-2026 The Project Symphonia Developers, \
+			https://github.com/pdeljanov/Symphonia. Audious changes symphonia-format-isomp4 and \
+			symphonia-codec-aac; the changed source is in Audious's vendor folder, \
+			https://github.com/mnstr0/audious/tree/main/vendor. \
+			mpris-server: Dave Patrick Caberto, https://github.com/SeaDve/mpris-server. \
+			nucleo-matcher: Pascal Kuthe, https://github.com/helix-editor/nucleo. \
+			option-ext: Simon Ochsenreither, https://github.com/soc/option-ext. \
+			All are under the Mozilla Public License 2.0, below.",
+		licence: include_str!("../assets/licences/LICENSE-MPL-2.0"),
+	},
+];
 
 /// Opens the About popup, centred over `window`. Esc or a click outside closes it.
 pub fn open(window: &mut Window, cx: &mut App) {
@@ -115,13 +181,24 @@ pub fn body(cx: &App) -> impl IntoElement + use<> {
 				)),
 		)
 		.child(themes_section(cx))
-		.child(project_section(
-			"licences-link",
-			LICENCES_TITLE,
-			LICENCES_TEXT,
-			LICENCES_URL,
-			cx,
-		))
+		.child(
+			v_flex()
+				.gap_1()
+				.child(project_section(
+					"licences-link",
+					LICENCES_TITLE,
+					LICENCES_TEXT,
+					LICENCES_URL,
+					cx,
+				))
+				.child(show_licences_link("show-all-licences", cx)),
+		)
+		.child(
+			v_flex()
+				.gap_0p5()
+				.child(div().text_sm().child(CRATES_TEXT))
+				.child(link("crates-link", CRATES_URL, cx)),
+		)
 }
 
 /// The built-in themes, each with its copyright line, licence and project link, then a link
@@ -160,20 +237,24 @@ fn themes_section(cx: &App) -> impl IntoElement + use<> {
 		)
 		.child(div().text_sm().child(THEMES_TEXT))
 		.child(list)
-		.child(
-			div()
-				.id("show-theme-licences")
-				.text_sm()
-				.text_color(theme.primary)
-				.underline()
-				.cursor_pointer()
-				.hover(|style| style.opacity(0.8))
-				.on_click(|_, window, cx| open_licence_texts(window, cx))
-				.child(SHOW_LICENCES_LABEL),
-		)
+		.child(show_licences_link("show-theme-licences", cx))
 }
 
-/// Opens a popup with the full licence text of every built-in theme, in a scrollable area.
+/// The "Show licence texts" link; clicking it opens the licence texts popup.
+fn show_licences_link(id: &'static str, cx: &App) -> impl IntoElement + use<> {
+	div()
+		.id(id)
+		.text_sm()
+		.text_color(cx.theme().primary)
+		.underline()
+		.cursor_pointer()
+		.hover(|style| style.opacity(0.8))
+		.on_click(|_, window, cx| open_licence_texts(window, cx))
+		.child(SHOW_LICENCES_LABEL)
+}
+
+/// Opens a popup with the full licence text of every built-in theme and of everything else
+/// from other projects ([`NOTICES`]), in a scrollable area.
 /// It replaces the About popup; Esc or a click outside closes it.
 fn open_licence_texts(window: &mut Window, cx: &mut App) {
 	// Made once here, not on every redraw, so the scroll position and the scrollbar's state
@@ -182,15 +263,16 @@ fn open_licence_texts(window: &mut Window, cx: &mut App) {
 	let dragging = Rc::new(Cell::new(false));
 	window.open_dialog(cx, move |dialog, _, cx| {
 		dialog
-			.title("Theme licences")
+			.title("Licences")
 			.w(px(LICENCE_TEXTS_WIDTH))
 			.max_w(px(LICENCE_TEXTS_WIDTH))
 			.child(licence_texts(&scroll, &dragging, cx))
 	});
 }
 
-/// Each built-in theme's name above its licence, in a monospace font, one after another, in a
-/// scrolling area with the player's usual scrollbar over its right edge.
+/// Each built-in theme's name above its licence, then each of [`NOTICES`] with its credit
+/// line, the licences in a monospace font, one after another, in a scrolling area with the
+/// player's usual scrollbar over its right edge.
 fn licence_texts(
 	scroll: &ScrollHandle,
 	dragging: &Rc<Cell<bool>>,
@@ -215,6 +297,20 @@ fn licence_texts(
 						.text_xs()
 						.font_family(theme.mono_font_family.clone())
 						.child(family.licence),
+				),
+		);
+	}
+	for notice in NOTICES {
+		texts = texts.child(
+			v_flex()
+				.gap_1()
+				.child(div().font_weight(FontWeight::MEDIUM).child(notice.name))
+				.child(div().text_sm().child(notice.credit))
+				.child(
+					div()
+						.text_xs()
+						.font_family(theme.mono_font_family.clone())
+						.child(notice.licence),
 				),
 		);
 	}
@@ -317,9 +413,30 @@ mod tests {
 	}
 
 	#[test]
+	fn every_notice_carries_its_credit_and_full_licence() {
+		for notice in NOTICES {
+			assert!(!notice.credit.is_empty(), "{} has no credit", notice.name);
+			assert!(
+				notice.licence.len() > 500,
+				"{}: licence text looks incomplete",
+				notice.name
+			);
+		}
+		let names: Vec<&str> = NOTICES.iter().map(|n| n.name).collect();
+		for name in ["audacious-plugins", "GPUI", "Lucide", "xattr", "Symphonia"] {
+			assert!(
+				names.iter().any(|n| n.contains(name)),
+				"{name} is not credited"
+			);
+		}
+		assert!(NOTICES[0].licence.contains("Copyright 2023 Michel Fleur"));
+	}
+
+	#[test]
 	fn licences_name_the_copied_work_and_link_to_the_notices() {
 		assert!(LICENCES_TEXT.contains("Copyright 2023 Michel Fleur"));
 		assert!(LICENCES_TEXT.contains("built-in themes"));
 		assert!(LICENCES_URL.ends_with("/THIRD-PARTY-NOTICES.md"));
+		assert!(CRATES_URL.ends_with("/THIRD-PARTY-CRATES.md"));
 	}
 }

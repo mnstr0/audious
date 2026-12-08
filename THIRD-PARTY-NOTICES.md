@@ -3,14 +3,22 @@
 Audious itself is licensed under either of the MIT licence ([`LICENSE-MIT`](LICENSE-MIT)) or the
 Apache Licence 2.0 ([`LICENSE-APACHE`](LICENSE-APACHE)), at your option. It also contains, or is
 built with, work from the projects below, each under its own licence. This file lists the parts
-taken from Audacious and Zed, plus the bundled themes and icons. The Rust crates Audious depends on carry
-their own licence files.
+taken from Audacious and Zed, the bundled themes and icons, the crates patched in `vendor/`, and
+the MPL-2.0 crates (whose licence asks binaries to say where their source is). Every Rust crate
+built into Audious, with its licence text, is listed in
+[`THIRD-PARTY-CRATES.md`](THIRD-PARTY-CRATES.md), made by `scripts/update-crate-licences.sh`
+(run it after changing dependencies). Include both files when handing out a build.
+
+The app shows the same credits and the full licence texts under About → About Audious… →
+Show licence texts. The copies it shows are in `crates/audious-gui/assets/licences/` (plus the
+theme and icon licences next to those files).
 
 ## Background Music effect (from audacious-plugins)
 
 `crates/audious-core/src/background_music.rs` is a port of the "Background Music" effect from
 [audacious-plugins](https://github.com/audacious-media-player/audacious-plugins)
-(`src/background_music/`).
+(`src/background_music/`). A copy of its licence is in
+`crates/audious-gui/assets/licences/LICENSE-background-music`.
 
 ```
 Copyright 2023 Michel Fleur
@@ -105,6 +113,13 @@ SOFTWARE.
 Audious is built with [GPUI](https://github.com/zed-industries/zed/tree/main/crates/gpui), used
 unmodified as the `gpui` crate (and its `gpui_*` helper crates), version 0.2.2.
 
+Two of Audious's files are adapted from examples that ship with GPUI, and say so at the top:
+
+- `crates/audious-gui/src/ui/text_input.rs`, from `examples/input.rs`;
+- `crates/audious-gui/src/ui/window_frame.rs`, from `examples/window_shadow.rs`.
+
+GPUI's licence, with its copyright line, is in `crates/audious-gui/assets/licences/LICENSE-gpui`.
+
 ```
 Copyright 2022 - 2025 Zed Industries, Inc.
 
@@ -122,6 +137,34 @@ limitations under the License.
 ```
 
 The full Apache Licence 2.0 text is in [`LICENSE-APACHE`](LICENSE-APACHE).
+
+## xattr (patched copy in `vendor/xattr`)
+
+Audious builds a copy of [xattr](https://github.com/Stebalien/xattr) 0.2.3 with a one-line fix
+(see `vendor/README.md`). It is under MIT or Apache-2.0; both licence files are in
+`vendor/xattr/`, and the MIT one is also in `crates/audious-gui/assets/licences/LICENSE-xattr`.
+
+```
+Copyright (c) 2015 Steven Allen
+```
+
+## Symphonia and other MPL-2.0 crates
+
+These crates are under the [Mozilla Public License 2.0](https://mozilla.org/MPL/2.0/). Its full
+text is in `crates/audious-gui/assets/licences/LICENSE-MPL-2.0` (and in each `vendor/symphonia-*`
+folder). Their source is available at the links below.
+
+- [Symphonia](https://github.com/pdeljanov/Symphonia), audio decoding: Copyright (c) 2019-2026
+  The Project Symphonia Developers. Audious changes two of its crates,
+  `symphonia-format-isomp4` and `symphonia-codec-aac`. The changed source is in
+  `vendor/symphonia-format-isomp4` and `vendor/symphonia-codec-aac` (each edit marked
+  `audios patch (gapless)`; see `vendor/README.md`), and stays under the MPL-2.0.
+- [mpris-server](https://github.com/SeaDve/mpris-server), KDE media controls: by Dave Patrick
+  Caberto. Used unmodified.
+- [nucleo-matcher](https://github.com/helix-editor/nucleo), library search: by Pascal Kuthe.
+  Used unmodified.
+- [option-ext](https://github.com/soc/option-ext), pulled in by GPUI's font code: by Simon
+  Ochsenreither. Used unmodified.
 
 ## Lucide icons
 
