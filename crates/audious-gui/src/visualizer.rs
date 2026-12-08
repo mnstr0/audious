@@ -20,6 +20,7 @@
 
 use std::collections::VecDeque;
 use std::f32::consts::TAU;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -68,6 +69,11 @@ const TRAIL_SHIFT: [(f32, f32); 4] = [(0.0, 0.0), (0.5, 0.3), (0.8, 0.8), (1.0, 
 const STOP_FADE: Duration = Duration::from_millis(400);
 /// Gap kept between the loudest peaks and the band's top and bottom edges (pixels).
 const MARGIN: f32 = 2.0;
+/// Blur Scope enlarges each track's waveforms so its loudest sample so far reaches the band's
+/// edges (many tracks are mastered to peak a little below full scale, e.g. at -1 dB). This is
+/// the quietest peak it enlarges up to (0.5 is -6 dB, so at most twice the size), so a quiet
+/// intro isn't blown up to full height before the loud part arrives.
+const MIN_PEAK: f32 = 0.5;
 
 /// Album Art: turntable speed, in turns per minute (33⅓).
 const RPM: f32 = 100.0 / 3.0;
@@ -132,6 +138,10 @@ pub struct VisualizerPanel {
 	stopped_at: Option<Instant>,
 	/// For Blur Scope: how visible the whole picture is, from 1 (fully) to 0 (gone).
 	fade: f32,
+	/// For Blur Scope: the loudest sample level of the playing track so far (see [`MIN_PEAK`]).
+	peak: f32,
+	/// For Blur Scope: the track `peak` belongs to, so it starts again for the next track.
+	peak_track: Option<PathBuf>,
 	/// When the last frame was drawn, to space the next one out when limited to 60 FPS.
 	last_frame: Instant,
 	/// The pending timer that draws the next frame while limited to 60 FPS. Replacing it
@@ -160,6 +170,8 @@ impl VisualizerPanel {
 			shown: None,
 			stopped_at: None,
 			fade: 1.0,
+			peak: 0.0,
+			peak_track: None,
 			last_frame: Instant::now(),
 			next_frame: None,
 		}
@@ -202,7 +214,25 @@ impl VisualizerPanel {
 		if let Some(scope) = state.scope() {
 			scope.snapshot_smoothed(&mut wave);
 		}
+		let track = state.now.as_ref().map(|now| now.info.path.as_path());
+		self.scale_to_peak(track, &mut wave);
 		record_frame(&mut self.history, now, Some(wave.into()))
+	}
+
+	/// Enlarge `wave` so the loudest sample heard so far in `track` reaches the band's edges.
+	/// Only the picture changes; the audio itself is never touched.
+	fn scale_to_peak(&mut self, track: Option<&Path>, wave: &mut [f32]) {
+		if self.peak_track.as_deref() != track {
+			// A new track: forget the old one's peak. The path is copied (once per track)
+			// because the state's copy may be gone by the time the next frame compares it.
+			self.peak_track = track.map(Path::to_path_buf);
+			self.peak = 0.0;
+		}
+		self.peak = held_peak(self.peak, wave);
+		let gain = display_gain(self.peak);
+		for sample in wave.iter_mut() {
+			*sample *= gain;
+		}
 	}
 
 	/// Once playback is stopped and the trail has settled, fade the picture away, then forget it. Returns whether
@@ -544,6 +574,19 @@ fn waveform_points(samples: &[f32], width: f32, height: f32) -> Vec<(f32, f32)> 
 		.collect()
 }
 
+/// The loudest sample level heard so far: the larger of `held` and the loudest sample (up or
+/// down) in `wave`. It only ever grows.
+fn held_peak(held: f32, wave: &[f32]) -> f32 {
+	wave.iter()
+		.fold(held, |peak, sample| peak.max(sample.abs()))
+}
+
+/// How much to enlarge waveforms so a sample at `peak` reaches the band's edges. Peaks below
+/// [`MIN_PEAK`] are treated as [`MIN_PEAK`], which caps the enlargement.
+fn display_gain(peak: f32) -> f32 {
+	1.0 / peak.max(MIN_PEAK)
+}
+
 /// Brightness (0–1) and line width for a waveform taken `age` ago (zero = brand new).
 fn trail_style(age: Duration) -> (f32, f32) {
 	let steps = age.as_secs_f32() / AGE_STEP.as_secs_f32();
@@ -701,6 +744,30 @@ mod tests {
 		let points = waveform_points(&[1.0, -1.0, 5.0, -5.0], 400.0, 100.0);
 		let ys: Vec<f32> = points.iter().map(|p| p.1).collect();
 		assert_eq!(ys, [MARGIN, 100.0 - MARGIN, MARGIN, 100.0 - MARGIN]);
+	}
+
+	#[test]
+	fn held_peak_takes_the_loudest_sample_either_way_and_never_drops() {
+		assert_eq!(held_peak(0.0, &[0.2, -0.88, 0.5]), 0.88);
+		assert_eq!(
+			held_peak(0.88, &[0.1, -0.3]),
+			0.88,
+			"quieter audio keeps the peak"
+		);
+	}
+
+	#[test]
+	fn the_held_peak_is_drawn_at_the_edge() {
+		// A track mastered to peak at -1.1 dB (0.88 of full scale) fills the band.
+		let gain = display_gain(0.88);
+		assert!((0.88 * gain - 1.0).abs() < 1e-6);
+		assert_eq!(display_gain(1.0), 1.0, "full-scale tracks stay as they are");
+	}
+
+	#[test]
+	fn quiet_peaks_are_enlarged_at_most_to_the_limit() {
+		assert_eq!(display_gain(0.0), 1.0 / MIN_PEAK);
+		assert_eq!(display_gain(0.1), 1.0 / MIN_PEAK);
 	}
 
 	#[test]
