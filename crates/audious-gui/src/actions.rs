@@ -139,6 +139,7 @@ pub fn bind_keys(cx: &mut App) {
 		KeyBinding::new("r", CycleRepeat, Some(NOT_TYPING_OR_LIBRARY)),
 		KeyBinding::new("ctrl-k ctrl-t", SelectTheme, Some(CONTEXT)),
 		KeyBinding::new("ctrl-,", OpenSettings, Some(CONTEXT)),
+		KeyBinding::new("ctrl-shift-e", OpenEffects, Some(CONTEXT)),
 		KeyBinding::new("ctrl-q", Quit, None),
 	]);
 }

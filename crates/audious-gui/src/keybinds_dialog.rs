@@ -52,6 +52,7 @@ const APP: Group = Group {
 	keybinds: &[
 		kb("ctrl-o", "Open files"),
 		kb("ctrl-,", "Settings"),
+		kb("ctrl-shift-e", "Effects"),
 		kb("ctrl-q", "Quit"),
 	],
 };
