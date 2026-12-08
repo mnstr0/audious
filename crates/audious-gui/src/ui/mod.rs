@@ -31,6 +31,7 @@ mod window_frame;
 pub fn init(cx: &mut gpui::App) {
 	overlay::init(cx);
 	menu::init(cx);
+	setting::init(cx);
 	text_input::init(cx);
 }
 

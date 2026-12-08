@@ -129,6 +129,17 @@ impl SliderState {
 		}
 	}
 
+	/// Move the value one step up or down from the keyboard. Reports the new value as final.
+	pub fn nudge(&mut self, up: bool, cx: &mut Context<Self>) {
+		let delta = if up { self.step } else { -self.step };
+		let value = (self.value + delta).clamp(self.min, self.max);
+		if value != self.value {
+			self.value = value;
+			cx.emit(SliderEvent::Release(value));
+			cx.notify();
+		}
+	}
+
 	/// How far `position` is along the slider from its low end (left, or bottom when
 	/// vertical), and the slider's length, both in pixels.
 	fn along(&self, position: Point<Pixels>) -> (f32, f32) {

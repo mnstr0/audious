@@ -53,6 +53,7 @@ const APP: Group = Group {
 		kb("ctrl-o", "Open files"),
 		kb("ctrl-,", "Settings"),
 		kb("ctrl-shift-e", "Effects"),
+		kb("ctrl-shift-q", "Equalizer"),
 		kb("ctrl-shift-o", "Choose output device"),
 		kb("ctrl-shift-x", "Exclusive output on / off"),
 		kb("ctrl-q", "Quit"),

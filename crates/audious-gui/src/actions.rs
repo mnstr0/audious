@@ -140,6 +140,7 @@ pub fn bind_keys(cx: &mut App) {
 		KeyBinding::new("ctrl-k ctrl-t", SelectTheme, Some(CONTEXT)),
 		KeyBinding::new("ctrl-,", OpenSettings, Some(CONTEXT)),
 		KeyBinding::new("ctrl-shift-e", OpenEffects, Some(CONTEXT)),
+		KeyBinding::new("ctrl-shift-q", OpenEqualizer, Some(CONTEXT)),
 		KeyBinding::new("ctrl-shift-o", ChooseExclusiveCard, Some(CONTEXT)),
 		KeyBinding::new("ctrl-shift-x", ToggleExclusive, Some(CONTEXT)),
 		KeyBinding::new("ctrl-q", Quit, None),

@@ -5,20 +5,22 @@
 //! itself is changed by the engine (see `audious_core::equalizer`); this file only shows and
 //! edits the settings.
 
+use std::cell::Cell;
 use std::rc::Rc;
 
 use audious_core::equalizer::{
 	BAND_COUNT, BAND_FREQUENCIES, MAX_GAIN_DB, PRESETS, matching_preset,
 };
 use gpui::{
-	App, AppContext, Corner, Entity, IntoElement, ParentElement, SharedString, Styled,
-	Subscription, Window, div, px,
+	App, AppContext, Corner, ElementId, Entity, FocusHandle, InteractiveElement, IntoElement,
+	ParentElement, SharedString, Styled, Subscription, Window, div, px,
 };
 
 use crate::state::{AppState, engine_equalizer};
 use crate::state_update::update_state;
 use crate::ui::button::Button;
 use crate::ui::menu::PopupMenuItem;
+use crate::ui::setting::{Activate, Decrease, Increase, focus_frame};
 use crate::ui::slider::{Slider, SliderEvent, SliderState};
 use crate::ui::{ActiveTheme, IconName, Switch, WindowExt, h_flex, v_flex};
 
@@ -34,12 +36,38 @@ const STEP_DB: f32 = 1.0;
 /// Name shown in the preset menu when the bands don't match any preset.
 const CUSTOM_PRESET: &str = "Custom";
 
+/// The keyboard focus of each control, in Tab order. Each is a tab stop, so Tab and Shift+Tab
+/// visit them in this order.
+struct Focus {
+	enabled: FocusHandle,
+	preset: FocusHandle,
+	reset: FocusHandle,
+	preamp: FocusHandle,
+	bands: Vec<FocusHandle>,
+}
+
+impl Focus {
+	fn new(cx: &App) -> Self {
+		let stop = || cx.focus_handle().tab_stop(true);
+		Self {
+			enabled: stop(),
+			preset: stop(),
+			reset: stop(),
+			preamp: stop(),
+			bands: (0..BAND_COUNT).map(|_| stop()).collect(),
+		}
+	}
+}
+
 /// Everything the popup's buttons and sliders need. Shared (`Rc`) between the closures that
 /// draw the popup and handle its clicks.
 struct Controls {
 	state: Entity<AppState>,
 	preamp: Entity<SliderState>,
 	bands: Vec<Entity<SliderState>>,
+	focus: Focus,
+	/// Set by Space or Enter on the preset row, to open the preset list.
+	open_presets: Rc<Cell<bool>>,
 	/// Keeps the sliders connected to the app state. A `Subscription` stops listening when it
 	/// is dropped, which happens when the popup closes and drops these controls.
 	_subscriptions: Vec<Subscription>,
@@ -48,12 +76,12 @@ struct Controls {
 /// Opens the Equalizer popup over `window`. Esc, the × or a click outside closes it.
 pub fn open(state: Entity<AppState>, window: &mut Window, cx: &mut App) {
 	let controls = Rc::new(new_controls(state, cx));
-	window.open_dialog(cx, move |dialog, _, cx| {
+	window.open_dialog(cx, move |dialog, window, cx| {
 		dialog
 			.title("Equalizer")
 			.w(px(DIALOG_WIDTH))
 			.max_w(px(DIALOG_WIDTH))
-			.child(body(&controls, cx))
+			.child(body(&controls, window, cx))
 	});
 }
 
@@ -84,6 +112,8 @@ fn new_controls(state: Entity<AppState>, cx: &mut App) -> Controls {
 		state,
 		preamp,
 		bands,
+		focus: Focus::new(cx),
+		open_presets: Rc::new(Cell::new(false)),
 		_subscriptions: subscriptions,
 	}
 }
@@ -109,46 +139,72 @@ fn slider_value(event: &SliderEvent) -> f32 {
 }
 
 /// Everything inside the popup: the controls row on top, the sliders below.
-fn body(controls: &Rc<Controls>, cx: &App) -> impl IntoElement + use<> {
+fn body(controls: &Rc<Controls>, window: &Window, cx: &App) -> impl IntoElement + use<> {
 	v_flex()
 		.gap_4()
-		.child(top_row(controls, cx))
-		.child(slider_row(controls, cx))
+		.child(top_row(controls, window, cx))
+		.child(slider_row(controls, window, cx))
 }
 
 /// The on/off switch on the left; the preset menu and Reset button on the right.
-fn top_row(controls: &Rc<Controls>, cx: &App) -> impl IntoElement + use<> {
+fn top_row(controls: &Rc<Controls>, window: &Window, cx: &App) -> impl IntoElement + use<> {
 	let eq = engine_equalizer(&controls.state.read(cx).settings);
-	let switch_state = controls.state.clone();
+	let focus = &controls.focus;
+	let (switch_state, toggle_state) = (controls.state.clone(), controls.state.clone());
+	let enabled = eq.enabled;
 	let reset = controls.clone();
+	let reset_by_key = controls.clone();
+	let open_presets = controls.open_presets.clone();
 	h_flex()
 		.justify_between()
 		.child(
-			h_flex()
+			focus_frame("equalizer-enabled-focus", &focus.enabled, false, window, cx)
+				.on_action(move |_: &Activate, _, cx| {
+					update_state(&toggle_state, cx, |s| {
+						s.update_settings(|settings| settings.equalizer = !enabled)
+					})
+				})
+				.flex()
+				.items_center()
 				.gap_2()
-				.child(
-					Switch::new("equalizer-enabled")
-						.checked(eq.enabled)
-						.on_click(move |on, _, cx| {
-							update_state(&switch_state, cx, |s| {
-								s.update_settings(|settings| settings.equalizer = on)
-							})
-						}),
-				)
+				.p_1()
+				.child(Switch::new("equalizer-enabled").checked(enabled).on_click(
+					move |on, _, cx| {
+						update_state(&switch_state, cx, |s| {
+							s.update_settings(|settings| settings.equalizer = on)
+						})
+					},
+				))
 				.child(div().text_sm().child("Enabled")),
 		)
 		.child(
 			h_flex()
 				.gap_2()
-				.child(div().text_sm().child("Preset"))
-				.child(preset_menu(controls, &eq.gains_db))
 				.child(
-					Button::new("equalizer-reset")
-						.label("Reset")
-						.outline()
-						.small()
-						.tooltip("Set the preamp and every band back to 0 dB")
-						.on_click(move |_, _, cx| reset_all(&reset, cx)),
+					focus_frame("equalizer-preset-focus", &focus.preset, false, window, cx)
+						.on_action(move |_: &Activate, window, _| {
+							open_presets.set(true);
+							window.refresh();
+						})
+						.flex()
+						.items_center()
+						.gap_2()
+						.p_1()
+						.child(div().text_sm().child("Preset"))
+						.child(preset_menu(controls, &eq.gains_db)),
+				)
+				.child(
+					focus_frame("equalizer-reset-focus", &focus.reset, false, window, cx)
+						.on_action(move |_: &Activate, _, cx| reset_all(&reset_by_key, cx))
+						.p_1()
+						.child(
+							Button::new("equalizer-reset")
+								.label("Reset")
+								.outline()
+								.small()
+								.tooltip("Set the preamp and every band back to 0 dB")
+								.on_click(move |_, _, cx| reset_all(&reset, cx)),
+						),
 				),
 		)
 }
@@ -156,6 +212,7 @@ fn top_row(controls: &Rc<Controls>, cx: &App) -> impl IntoElement + use<> {
 /// A button showing the current preset's name that opens the list of presets.
 fn preset_menu(controls: &Rc<Controls>, gains_db: &[f32; BAND_COUNT]) -> impl IntoElement {
 	let current = preset_name(gains_db);
+	let open_request = controls.open_presets.clone();
 	let controls = controls.clone();
 	Button::new("equalizer-preset")
 		.label(current)
@@ -172,6 +229,7 @@ fn preset_menu(controls: &Rc<Controls>, gains_db: &[f32; BAND_COUNT]) -> impl In
 				)
 			})
 		})
+		.open_request(open_request)
 }
 
 /// The name to show for `gains_db`: the matching preset, or "Custom" if none matches.
@@ -197,14 +255,19 @@ fn reset_all(controls: &Controls, cx: &mut App) {
 }
 
 /// The dB scale on the left, the preamp, then one column per band.
-fn slider_row(controls: &Rc<Controls>, cx: &App) -> impl IntoElement + use<> {
+fn slider_row(controls: &Rc<Controls>, window: &Window, cx: &App) -> impl IntoElement + use<> {
 	let theme = cx.theme();
 	let eq = engine_equalizer(&controls.state.read(cx).settings);
 	let bands = controls
 		.bands
 		.iter()
 		.zip(eq.gains_db.iter().zip(BAND_FREQUENCIES.iter()))
-		.map(|(slider, (&db, &freq))| slider_column(slider, db, band_label(freq), cx));
+		.enumerate()
+		.map(|(band, (slider, (&db, &freq)))| {
+			let focus = &controls.focus.bands[band];
+			let id = ("equalizer-band-focus", band);
+			slider_column(slider, db, band_label(freq), (id.into(), focus), window, cx)
+		});
 	h_flex()
 		.justify_center()
 		.gap_1()
@@ -213,6 +276,8 @@ fn slider_row(controls: &Rc<Controls>, cx: &App) -> impl IntoElement + use<> {
 			&controls.preamp,
 			eq.preamp_db,
 			"Preamp".into(),
+			("equalizer-preamp-focus".into(), &controls.focus.preamp),
+			window,
 			cx,
 		))
 		// A thin line between the preamp and the bands.
@@ -238,15 +303,23 @@ fn scale(cx: &App) -> impl IntoElement + use<> {
 		.child(format!("{} dB", gain_label(-MAX_GAIN_DB)))
 }
 
-/// One slider with its current value above it and its name below.
+/// One slider with its current value above it and its name below. `focus` is its element id
+/// and focus handle; with focus, Up and Down change the value.
 fn slider_column(
 	slider: &Entity<SliderState>,
 	db: f32,
 	name: SharedString,
+	focus: (ElementId, &FocusHandle),
+	window: &Window,
 	cx: &App,
 ) -> impl IntoElement + use<> {
 	let theme = cx.theme();
-	v_flex()
+	let (up, down) = (slider.clone(), slider.clone());
+	focus_frame(focus.0, focus.1, true, window, cx)
+		.on_action(move |_: &Increase, _, cx| up.update(cx, |s, cx| s.nudge(true, cx)))
+		.on_action(move |_: &Decrease, _, cx| down.update(cx, |s, cx| s.nudge(false, cx)))
+		.flex()
+		.flex_col()
 		.min_w(px(COLUMN_WIDTH))
 		.items_center()
 		.gap_1()

@@ -27,7 +27,24 @@ use super::{ActiveTheme, IconName, Scrollbar, Theme, h_flex, v_flex};
 /// the right-hand strip of it.
 const DIALOG_PADDING: f32 = 16.0;
 
-actions!(audious_ui, [CloseDialog]);
+/// Set when a dialog is about to be opened by a mouse click on a menu entry. Opening a dialog
+/// reads and clears it: a dialog opened by mouse waits for Tab before the keyboard drives it.
+#[derive(Default)]
+struct OpenedByMouse(bool);
+
+impl Global for OpenedByMouse {}
+
+/// Note that the next dialog to open was asked for with the mouse.
+pub fn mark_opened_by_mouse(cx: &mut App) {
+	cx.set_global(OpenedByMouse(true));
+}
+
+/// Forget [`mark_opened_by_mouse`] (the entry clicked did not open a dialog after all).
+pub fn clear_opened_by_mouse(cx: &mut App) {
+	cx.set_global(OpenedByMouse(false));
+}
+
+actions!(audious_ui, [CloseDialog, FocusNext, FocusPrevious]);
 
 /// The key context that is active while a dialog has keyboard focus. Named after the app so it
 /// can't clash with another library's "Dialog" bindings.
@@ -38,9 +55,14 @@ const NOTIFICATION_MARGIN: f32 = 16.0;
 /// Width of a notification.
 const NOTIFICATION_WIDTH: f32 = 340.0;
 
-/// Binds Esc to close the open dialog. Call once at startup.
+/// Binds Esc to close the open dialog, and Tab / Shift+Tab to move between its controls. Call
+/// once at startup.
 pub fn init(cx: &mut App) {
-	cx.bind_keys([KeyBinding::new("escape", CloseDialog, Some(DIALOG_CONTEXT))]);
+	cx.bind_keys([
+		KeyBinding::new("escape", CloseDialog, Some(DIALOG_CONTEXT)),
+		KeyBinding::new("tab", FocusNext, Some(DIALOG_CONTEXT)),
+		KeyBinding::new("shift-tab", FocusPrevious, Some(DIALOG_CONTEXT)),
+	]);
 }
 
 /// Builds a dialog's contents. Called every time the dialog is drawn, so what it shows stays
@@ -147,6 +169,22 @@ impl Overlay {
 		self.dialog = Some(build);
 		self.body_scroll = ScrollHandle::new();
 		window.focus(&self.focus);
+		// The dialog's controls only exist once it has been drawn, so wait two frames, then move
+		// focus to the first one. If the dialog put focus somewhere itself (a text box) or the
+		// user already clicked elsewhere, leave it alone.
+		// Not done when the dialog was opened with the mouse: then Tab starts the navigation.
+		let by_mouse = std::mem::take(&mut cx.default_global::<OpenedByMouse>().0);
+		let dialog_focus = self.focus.clone();
+		if !by_mouse {
+			window.on_next_frame(move |window, _| {
+				window.refresh();
+				window.on_next_frame(move |window, _| {
+					if dialog_focus.is_focused(window) {
+						window.focus_next();
+					}
+				});
+			});
+		}
 		cx.notify();
 	}
 
@@ -217,6 +255,9 @@ impl Overlay {
 					.on_action(cx.listener(|this, _: &CloseDialog, window, cx| {
 						this.close_dialog(window, cx)
 					}))
+					// Controls that are tab stops (see `setting.rs`) receive the focus.
+					.on_action(|_: &FocusNext, window, _| window.focus_next())
+					.on_action(|_: &FocusPrevious, window, _| window.focus_prev())
 					// A click inside the dialog must not reach the backdrop and close it.
 					.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
 					.when_some(dialog.width, |d, w| d.w(w))

@@ -21,15 +21,74 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui::{
-	AnyElement, App, Corner, ElementId, FontWeight, InteractiveElement, IntoElement, ParentElement,
-	Pixels, RenderOnce, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Window,
-	div, prelude::FluentBuilder, px,
+	AnyElement, App, Corner, Div, ElementId, FocusHandle, FontWeight, InteractiveElement,
+	IntoElement, KeyBinding, ParentElement, Pixels, RenderOnce, ScrollAnchor, ScrollHandle,
+	SharedString, Stateful, StatefulInteractiveElement, Styled, Window, actions, div,
+	prelude::FluentBuilder, px,
 };
 
 use super::button::Button;
 use super::menu::PopupMenuItem;
+use super::overlay::{FocusNext, FocusPrevious};
 use super::switch::Switch;
 use super::{ActiveTheme, IconName, Scrollbar, Theme, h_flex, v_flex};
+
+actions!(audious_setting, [Activate, Decrease, Increase]);
+
+/// The key context of a row or sidebar tab that can take keyboard focus.
+const FIELD_CONTEXT: &str = "AudiousField";
+
+/// Like [`FIELD_CONTEXT`] for upright sliders: Up/Down change the value, Left/Right move to the
+/// neighbouring control.
+const VERTICAL_FIELD_CONTEXT: &str = "AudiousVerticalField";
+
+/// A frame that can take keyboard focus, for popups with their own layout (the equalizer).
+/// Put the control inside it and add `on_action` handlers for [`Activate`], [`Increase`] and
+/// [`Decrease`]. `handle` must be a tab stop (`cx.focus_handle().tab_stop(true)`). It is
+/// highlighted while focused. `vertical` picks the upright-slider keys.
+pub fn focus_frame(
+	id: impl Into<ElementId>,
+	handle: &FocusHandle,
+	vertical: bool,
+	window: &Window,
+	cx: &App,
+) -> Stateful<Div> {
+	let context = if vertical {
+		VERTICAL_FIELD_CONTEXT
+	} else {
+		FIELD_CONTEXT
+	};
+	div()
+		.id(id)
+		.key_context(context)
+		.track_focus(handle)
+		.rounded_md()
+		.when(handle.is_focused(window), |frame| {
+			frame.bg(cx.theme().list_hover)
+		})
+}
+
+/// Binds the keys for a focused row: Up/Down move to the previous/next row (Tab and Shift+Tab
+/// do the same, bound by the dialog), Space/Enter flip a switch or open a drop-down, Left/Right
+/// change a number or slider. Call once at startup.
+pub fn init(cx: &mut App) {
+	let context = Some(FIELD_CONTEXT);
+	cx.bind_keys([
+		KeyBinding::new("up", FocusPrevious, context),
+		KeyBinding::new("down", FocusNext, context),
+		KeyBinding::new("space", Activate, context),
+		KeyBinding::new("enter", Activate, context),
+		KeyBinding::new("left", Decrease, context),
+		KeyBinding::new("right", Increase, context),
+	]);
+	let upright = Some(VERTICAL_FIELD_CONTEXT);
+	cx.bind_keys([
+		KeyBinding::new("up", Increase, upright),
+		KeyBinding::new("down", Decrease, upright),
+		KeyBinding::new("left", FocusPrevious, upright),
+		KeyBinding::new("right", FocusNext, upright),
+	]);
+}
 
 /// Space kept clear on the right of a settings page for its scrollbar, in pixels.
 const SCROLLBAR_ROOM: f32 = 16.0;
@@ -43,6 +102,10 @@ type Getter<T> = Rc<dyn Fn(&App) -> T>;
 type Setter<T> = Rc<dyn Fn(T, &mut App)>;
 /// Draws custom content.
 type RenderFn = Rc<dyn Fn(&mut Window, &mut App) -> AnyElement>;
+/// What a row does when Space or Enter is pressed on it.
+type ActivateHandler = Rc<dyn Fn(&mut Window, &mut App)>;
+/// What a row does when Right (`true`) or Left (`false`) is pressed on it.
+type StepHandler = Rc<dyn Fn(bool, &mut App)>;
 /// A drop-down's choices as `(id, label)`.
 type Options = Rc<Vec<(SharedString, SharedString)>>;
 
@@ -157,6 +220,8 @@ pub struct SettingItem {
 	kind: ItemKind,
 	description: Option<SharedString>,
 	disabled: bool,
+	/// For custom fields: what Left and Right do while the row has keyboard focus.
+	step: Option<StepHandler>,
 }
 
 impl SettingItem {
@@ -169,6 +234,7 @@ impl SettingItem {
 			},
 			description: None,
 			disabled: false,
+			step: None,
 		}
 	}
 
@@ -180,7 +246,15 @@ impl SettingItem {
 			})),
 			description: None,
 			disabled: false,
+			step: None,
 		}
+	}
+
+	/// For a row with a custom field: call `handler` with `true` for Right and `false` for Left
+	/// while the row has keyboard focus (e.g. to move a slider).
+	pub fn on_step(mut self, handler: impl Fn(bool, &mut App) + 'static) -> Self {
+		self.step = Some(Rc::new(handler));
+		self
 	}
 
 	/// A line of grey text under the title.
@@ -335,9 +409,23 @@ impl RenderOnce for Settings {
 			.border_r_1()
 			.border_color(theme.border)
 			.children(self.pages.iter().enumerate().map(|(index, page)| {
-				let open = open.clone();
+				let (open, select) = (open.clone(), open.clone());
+				let focus = window
+					.use_keyed_state(("settings-page-focus", index), cx, |_, cx| {
+						cx.focus_handle().tab_stop(true)
+					})
+					.read(cx)
+					.clone();
+				let focused = focus.is_focused(window);
 				div()
 					.id(("settings-page-tab", index))
+					.key_context(FIELD_CONTEXT)
+					.track_focus(&focus)
+					.on_action(move |_: &Activate, window, cx| {
+						select.update(cx, |open, _| open.0 = index);
+						window.refresh();
+					})
+					.when(focused && index != selected, |tab| tab.bg(theme.list_hover))
 					.px_2()
 					.py_1()
 					.rounded_sm()
@@ -380,7 +468,15 @@ impl RenderOnce for Settings {
 						})
 						.children(page.groups.into_iter().enumerate().map(
 							|(group_index, group)| {
-								render_group(group, selected, group_index, &theme, window, cx)
+								render_group(
+									group,
+									selected,
+									group_index,
+									&scroll,
+									&theme,
+									window,
+									cx,
+								)
 							},
 						))
 				});
@@ -413,6 +509,7 @@ fn render_group(
 	group: SettingGroup,
 	page_index: usize,
 	group_index: usize,
+	scroll: &ScrollHandle,
 	theme: &Theme,
 	window: &mut Window,
 	cx: &mut App,
@@ -424,7 +521,7 @@ fn render_group(
 		.map(|(item_index, item)| {
 			// A number unique within the form, for the ids of the row's controls.
 			let key = page_index * 10_000 + group_index * 100 + item_index;
-			render_item(item, key, item_index == 0, theme, window, cx)
+			render_item(item, key, item_index == 0, scroll, theme, window, cx)
 		})
 		.collect();
 	v_flex()
@@ -460,16 +557,61 @@ fn render_item(
 	item: SettingItem,
 	key: usize,
 	first: bool,
+	scroll: &ScrollHandle,
 	theme: &Theme,
 	window: &mut Window,
 	cx: &mut App,
 ) -> AnyElement {
+	// A drop-down opens when its row is activated from the keyboard, by setting this flag.
+	let open_request = window
+		.use_keyed_state(("setting-dropdown-open", key), cx, |_, _| {
+			Rc::new(Cell::new(false))
+		})
+		.read(cx)
+		.clone();
+	let (on_activate, on_step) = keyboard_handlers(&item, &open_request);
+	let focus = (on_activate.is_some() || on_step.is_some()).then(|| {
+		window
+			.use_keyed_state(("setting-row-focus", key), cx, |_, cx| {
+				cx.focus_handle().tab_stop(true)
+			})
+			.read(cx)
+			.clone()
+	});
+	let focused = focus.as_ref().is_some_and(|f| f.is_focused(window));
+	// Scroll the row into view once, when focus arrives (not on every redraw, which would fight
+	// the mouse wheel).
+	let was_focused = window
+		.use_keyed_state(("setting-row-was-focused", key), cx, |_, _| {
+			Rc::new(Cell::new(false))
+		})
+		.read(cx)
+		.clone();
+	let anchor = ScrollAnchor::for_handle(scroll.clone());
+	if was_focused.replace(focused) != focused && focused {
+		anchor.scroll_to(window, cx);
+	}
 	// A flex column, not a plain (block) `div`: inside a block, the row's content was laid
 	// out at its one-line width, so long descriptions ran off the page instead of wrapping
 	// and the field on the right was pushed out of view.
 	let row = v_flex()
+		.id(("setting-row", key))
 		.when(!first, |r| r.border_t_1().border_color(theme.border))
-		.when(item.disabled, |r| r.opacity(0.5));
+		.when(item.disabled, |r| r.opacity(0.5))
+		.when(focused, |r| r.bg(theme.list_hover))
+		.when_some(focus, |r, handle| {
+			r.key_context(FIELD_CONTEXT)
+				.track_focus(&handle)
+				.anchor_scroll(Some(anchor))
+		})
+		.when_some(on_activate, |r, handler| {
+			r.on_action(move |_: &Activate, window, cx| handler(window, cx))
+		})
+		.when_some(on_step, |r, handler| {
+			let decrease = handler.clone();
+			r.on_action(move |_: &Increase, _, cx| handler(true, cx))
+				.on_action(move |_: &Decrease, _, cx| decrease(false, cx))
+		});
 	match item.kind {
 		ItemKind::Custom(render) => row.p_3().child(render(window, cx)).into_any_element(),
 		ItemKind::Row { title, field } => row
@@ -494,9 +636,53 @@ fn render_item(
 								)
 							}),
 					)
-					.child(render_field(field, key, item.disabled, theme, window, cx)),
+					.child(render_field(
+						field,
+						key,
+						item.disabled,
+						open_request,
+						theme,
+						window,
+						cx,
+					)),
 			)
 			.into_any_element(),
+	}
+}
+
+/// What the keyboard does on a row that has focus: Space/Enter (`Activate`) and Left/Right
+/// (`step`). A row with neither (or a disabled one) can't take focus.
+fn keyboard_handlers(
+	item: &SettingItem,
+	open_request: &Rc<Cell<bool>>,
+) -> (Option<ActivateHandler>, Option<StepHandler>) {
+	if item.disabled {
+		return (None, None);
+	}
+	let ItemKind::Row { field, .. } = &item.kind else {
+		return (None, None);
+	};
+	match field {
+		SettingField::Switch { get, set } => {
+			let (get, set) = (get.clone(), set.clone());
+			let flip: ActivateHandler = Rc::new(move |_, cx| set(!get(cx), cx));
+			(Some(flip), None)
+		}
+		SettingField::Dropdown { .. } => {
+			let request = open_request.clone();
+			let open: ActivateHandler = Rc::new(move |window, _| {
+				request.set(true);
+				window.refresh();
+			});
+			(Some(open), None)
+		}
+		SettingField::Number { options, get, set } => {
+			let (options, get, set) = (*options, get.clone(), set.clone());
+			let step: StepHandler =
+				Rc::new(move |up, cx| set(step_value(get(cx), options, up), cx));
+			(None, Some(step))
+		}
+		SettingField::Custom(_) => (None, item.step.clone()),
 	}
 }
 
@@ -505,6 +691,7 @@ fn render_field(
 	field: SettingField,
 	key: usize,
 	disabled: bool,
+	open_request: Rc<Cell<bool>>,
 	theme: &Theme,
 	window: &mut Window,
 	cx: &mut App,
@@ -546,6 +733,7 @@ fn render_field(
 						)
 					})
 				})
+				.open_request(open_request)
 				.into_any_element()
 		}
 		SettingField::Number { options, get, set } => {

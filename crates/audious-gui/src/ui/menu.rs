@@ -7,6 +7,7 @@
 //! Keyboard: Up/Down move the highlight (skipping separators and greyed-out entries), Enter
 //! picks, Esc closes.
 
+use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui::{
@@ -17,6 +18,7 @@ use gpui::{
 };
 
 use super::button::Button;
+use super::overlay;
 use super::{ActiveTheme, Icon, IconName, h_flex, v_flex};
 
 actions!(audious_menu, [SelectPrevious, SelectNext, Confirm, Dismiss]);
@@ -34,6 +36,8 @@ pub fn init(cx: &mut App) {
 	cx.bind_keys([
 		KeyBinding::new("up", SelectPrevious, context),
 		KeyBinding::new("down", SelectNext, context),
+		KeyBinding::new("tab", SelectNext, context),
+		KeyBinding::new("shift-tab", SelectPrevious, context),
 		KeyBinding::new("enter", Confirm, context),
 		KeyBinding::new("escape", Dismiss, context),
 	]);
@@ -115,6 +119,8 @@ pub struct PopupMenu {
 	action_context: Option<FocusHandle>,
 	/// The tallest the menu may get before it scrolls, if limited.
 	max_height: Option<gpui::Pixels>,
+	/// Gets keyboard focus back when the menu closes by Esc or by picking an entry.
+	return_focus: Option<FocusHandle>,
 }
 
 impl EventEmitter<DismissEvent> for PopupMenu {}
@@ -142,6 +148,7 @@ impl PopupMenu {
 				focus: cx.focus_handle(),
 				action_context: None,
 				max_height: None,
+				return_focus: None,
 			};
 			build(menu, window, cx)
 		})
@@ -229,8 +236,21 @@ impl PopupMenu {
 		cx.notify();
 	}
 
-	/// Run entry `index` and close the menu.
-	fn confirm(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+	/// Highlight the first entry, so the arrow keys and Enter act on it straight away.
+	fn select_first(&mut self) {
+		let selectable: Vec<bool> = self.entries.iter().map(Entry::selectable).collect();
+		self.selected = next_selectable(&selectable, None, true);
+	}
+
+	/// Run entry `index` and close the menu. `by_mouse` says whether it was clicked (as opposed
+	/// to picked with Enter), which decides how a dialog it opens starts out.
+	fn confirm(
+		&mut self,
+		index: usize,
+		by_mouse: bool,
+		window: &mut Window,
+		cx: &mut Context<Self>,
+	) {
 		let Some(Entry::Item {
 			action,
 			handler,
@@ -244,11 +264,18 @@ impl PopupMenu {
 		let handler = handler.clone();
 		cx.emit(DismissEvent);
 		// Focus the target first, so the action travels from there up to its handler.
-		if let Some(target) = &self.action_context {
+		if let Some(target) = self.action_context.as_ref().or(self.return_focus.as_ref()) {
 			window.focus(target);
+		}
+		if by_mouse {
+			overlay::mark_opened_by_mouse(cx);
 		}
 		if let Some(action) = action {
 			window.dispatch_action(action, cx);
+		}
+		if by_mouse {
+			// Runs after the action, so a click that opened no dialog leaves nothing behind.
+			cx.defer(overlay::clear_opened_by_mouse);
 		}
 		if let Some(handler) = handler {
 			handler(window, cx);
@@ -388,7 +415,7 @@ impl Render for PopupMenu {
 								}
 							}))
 							.on_click(cx.listener(
-								move |this, _, window, cx| this.confirm(index, window, cx),
+								move |this, _, window, cx| this.confirm(index, true, window, cx),
 							))
 						})
 						.when(tick_column, |row| {
@@ -421,10 +448,15 @@ impl Render for PopupMenu {
 			.on_action(cx.listener(|this, _: &SelectNext, _, cx| this.move_selection(true, cx)))
 			.on_action(cx.listener(|this, _: &Confirm, window, cx| {
 				if let Some(index) = this.selected {
-					this.confirm(index, window, cx);
+					this.confirm(index, false, window, cx);
 				}
 			}))
-			.on_action(cx.listener(|_, _: &Dismiss, _, cx| cx.emit(DismissEvent)))
+			.on_action(cx.listener(|this, _: &Dismiss, window, cx| {
+				cx.emit(DismissEvent);
+				if let Some(previous) = &this.return_focus {
+					window.focus(previous);
+				}
+			}))
 			// A click elsewhere closes the menu. It is deferred so that a click on the menu's
 			// own title (which toggles it) is handled first and doesn't reopen it.
 			.on_mouse_down_out(cx.listener(|_, _, window, cx| {
@@ -462,6 +494,17 @@ pub struct DropdownMenu {
 	trigger: Button,
 	anchor: Corner,
 	build: BuildMenu,
+	/// Set from outside (e.g. by a key press on the row holding the button) to open the menu.
+	open_request: Option<Rc<Cell<bool>>>,
+}
+
+impl DropdownMenu {
+	/// Open the menu the next time it is drawn whenever `request` has been set to `true`.
+	/// The flag is cleared again once the menu has opened.
+	pub fn open_request(mut self, request: Rc<Cell<bool>>) -> Self {
+		self.open_request = Some(request);
+		self
+	}
 }
 
 impl Button {
@@ -476,8 +519,44 @@ impl Button {
 			trigger: self,
 			anchor,
 			build: Rc::new(build),
+			open_request: None,
 		}
 	}
+}
+
+/// Opens a drop-down's menu and gives it keyboard focus. When it closes, the focus goes back
+/// to whatever had it before.
+fn open_dropdown(
+	build: &BuildMenu,
+	state: &Entity<DropdownState>,
+	from_keyboard: bool,
+	window: &mut Window,
+	cx: &mut App,
+) {
+	let previous = window.focused(cx);
+	let build = build.clone();
+	let menu = PopupMenu::build(window, cx, move |menu, window, cx| build(menu, window, cx));
+	menu.update(cx, |menu, _| {
+		menu.return_focus = previous;
+		// Opened with a key: start on the first entry. Opened with the mouse: Tab does that.
+		if from_keyboard {
+			menu.select_first();
+		}
+	});
+	let closer = state.clone();
+	let dismiss = cx.subscribe(&menu, move |_, _: &DismissEvent, cx| {
+		closer.update(cx, |s, cx| {
+			s.menu = None;
+			s._dismiss = None;
+			cx.notify();
+		});
+	});
+	window.focus(&menu.focus_handle(cx));
+	state.update(cx, |s, cx| {
+		s.menu = Some(menu);
+		s._dismiss = Some(dismiss);
+		cx.notify();
+	});
 }
 
 impl RenderOnce for DropdownMenu {
@@ -487,31 +566,17 @@ impl RenderOnce for DropdownMenu {
 			menu: None,
 			_dismiss: None,
 		});
-		let open_menu = state.read(cx).menu.clone();
 		let build = self.build;
+		let requested = self.open_request.as_ref().is_some_and(|r| r.replace(false));
+		if requested && state.read(cx).menu.is_none() {
+			open_dropdown(&build, &state, true, window, cx);
+		}
+		let open_menu = state.read(cx).menu.clone();
 		let opener = state.clone();
 		let trigger = self
 			.trigger
 			.selected(open_menu.is_some())
-			.on_click(move |_, window, cx| {
-				let build = build.clone();
-				let menu =
-					PopupMenu::build(window, cx, move |menu, window, cx| build(menu, window, cx));
-				let closer = opener.clone();
-				let dismiss = cx.subscribe(&menu, move |_, _: &DismissEvent, cx| {
-					closer.update(cx, |s, cx| {
-						s.menu = None;
-						s._dismiss = None;
-						cx.notify();
-					});
-				});
-				window.focus(&menu.focus_handle(cx));
-				opener.update(cx, |s, cx| {
-					s.menu = Some(menu);
-					s._dismiss = Some(dismiss);
-					cx.notify();
-				});
-			});
+			.on_click(move |_, window, cx| open_dropdown(&build, &opener, false, window, cx));
 
 		// The menu hangs from a zero-size point at the button's bottom edge: its left corner
 		// for a TopLeft anchor, its right corner for TopRight.

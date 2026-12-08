@@ -208,6 +208,7 @@ fn extra_stereo_intensity_item(
 	intensity: &Entity<SliderState>,
 ) -> SettingItem {
 	let (state, intensity) = (state.clone(), intensity.clone());
+	let slider = intensity.clone();
 	SettingItem::new(
 		"Extra stereo intensity",
 		SettingField::render(move |_, cx| {
@@ -239,6 +240,8 @@ fn extra_stereo_intensity_item(
 		}),
 	)
 	.description("From 1 (no change) to 5 (widest).")
+	// Left and Right nudge the slider when the row has keyboard focus.
+	.on_step(move |up, cx| slider.update(cx, |slider, cx| slider.nudge(up, cx)))
 }
 
 /// A crossfade length from the number field: whole seconds within the field's range.
