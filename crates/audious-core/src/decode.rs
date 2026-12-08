@@ -514,7 +514,7 @@ mod tests {
 			let expected = decode_rest(&mut plain);
 
 			// Opened while the copy is still running: reads mix memory and file.
-			let preload = Preload::start(&path);
+			let preload = Preload::start_after(&path, Duration::ZERO);
 			let mut early = Decoder::open_preloaded(&path, &preload).expect("open early");
 			assert_eq!(early.info().spec, plain.info().spec, "{name}");
 			assert_eq!(early.info().duration, plain.info().duration, "{name}");

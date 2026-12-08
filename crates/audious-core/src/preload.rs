@@ -7,6 +7,31 @@
 //! The decoder reads through a [`ProgressiveSource`]: every byte that has already been copied
 //! comes from memory, everything else from the file. Once the copy is complete, the disk or
 //! network can no longer interrupt the track.
+//!
+//! The copy starts [`START_DELAY`] after the track does, not at once: copying a large file
+//! fills a slow network link, and everything else the app reads from the share right when a
+//! track starts (its cover art, for the window and the desktop's media controls) would queue
+//! behind it for seconds.
+//!
+//! # Known risk: gaps early in a track on a network share (NAS, SMB/CIFS, NFS)
+//!
+//! Because of [`START_DELAY`], the first part of every track plays straight from the share
+//! with no protection: about `START_DELAY` plus the time the copy takes. During that stretch a
+//! network stall longer than the engine's buffer (about half a second) is heard as a gap,
+//! dropout or stutter. Once the copy is complete, the share can no longer cause gaps.
+//!
+//! If you are investigating gaps, dropouts or silence on a network share, check whether they
+//! happen only in the first few seconds of a track:
+//! - Only early in the track: this delay is the likely cause. Shortening `START_DELAY` narrows
+//!   the unprotected stretch, but brings back slow cover art (see below).
+//! - Later in the track, after the `loaded ... into memory` debug log line: not this delay.
+//!   Check whether the file is over [`MAX_PRELOAD_BYTES`] (never copied), or whether the copy
+//!   failed (warnings starting `loading ... into memory failed`).
+//!
+//! Why the delay exists (AUD-91): with the copy starting at once, cover art for a new album
+//! took about 2.6 s to appear instead of about 0.2 s. That was measured on a ~28 MB/s SMB share
+//! with 60-75 MB 24-bit/96 kHz FLAC files, where small reads queued behind the copy's large
+//! ones. A local cover cache would remove the need for the delay entirely.
 
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
@@ -21,6 +46,17 @@ pub const MAX_PRELOAD_BYTES: u64 = 1 << 30; // 1 GiB
 
 /// How much the loader thread reads from the file at a time.
 const CHUNK_BYTES: usize = 1 << 20; // 1 MiB
+
+/// How long the loader waits before it starts copying, so the small reads the app makes when a
+/// track starts (cover art) get the disk or network to themselves. Playback doesn't wait for
+/// this: until the copy starts, the decoder reads from the file.
+///
+/// Trade-off: until the copy has started and caught up, a network stall can be heard as a gap.
+/// See "Known risk" in the module docs before changing this value.
+pub const START_DELAY: Duration = Duration::from_secs(2);
+
+/// How often the loader checks, while waiting to start, whether the track was skipped.
+const START_DELAY_STEP: Duration = Duration::from_millis(50);
 
 /// How long the loader waits before retrying a copy that failed, e.g. because the network
 /// dropped for a moment.
@@ -55,15 +91,20 @@ pub struct Preload {
 }
 
 impl Preload {
-	/// Start copying `path` into memory on a background thread. Returns at once: all file
-	/// access, including opening the file, happens on that thread.
+	/// Start copying `path` into memory on a background thread, after [`START_DELAY`].
+	/// Returns at once: all file access, including opening the file, happens on that thread.
 	pub fn start(path: &Path) -> Self {
+		Self::start_after(path, START_DELAY)
+	}
+
+	/// Like [`Preload::start`], but the copy begins after `delay` (tests use no delay).
+	pub(crate) fn start_after(path: &Path, delay: Duration) -> Self {
 		let loaded = Arc::new(Mutex::new(Loaded::default()));
 		let thread_loaded = Arc::clone(&loaded);
 		let thread_path = path.to_owned();
 		let spawned = std::thread::Builder::new()
 			.name("audious-preload".into())
-			.spawn(move || load(&thread_path, &thread_loaded, MAX_PRELOAD_BYTES));
+			.spawn(move || load(&thread_path, &thread_loaded, MAX_PRELOAD_BYTES, delay));
 		if let Err(e) = spawned {
 			log::warn!(
 				"could not start loading {} into memory: {e}",
@@ -99,9 +140,15 @@ impl Preload {
 	}
 }
 
-/// The loader thread: copy `path` into `loaded`, chunk by chunk, unless it is over `limit` bytes.
-/// If reading fails, it tries once more after [`RETRY_DELAY`], carrying on from where it stopped.
-fn load(path: &Path, loaded: &Arc<Mutex<Loaded>>, limit: u64) {
+/// The loader thread: wait `delay`, then copy `path` into `loaded`, chunk by chunk, unless it is
+/// over `limit` bytes. If reading fails, it tries once more after [`RETRY_DELAY`], carrying on
+/// from where it stopped.
+fn load(path: &Path, loaded: &Arc<Mutex<Loaded>>, limit: u64, delay: Duration) {
+	if !wait_unless_abandoned(loaded, delay) {
+		lock(loaded).done = true;
+		log::debug!("not loading {}: no longer needed", path.display());
+		return;
+	}
 	let started = Instant::now();
 	let mut result = copy_file(path, loaded, limit);
 	if let Err(e) = &result {
@@ -135,6 +182,27 @@ fn load(path: &Path, loaded: &Arc<Mutex<Loaded>>, limit: u64) {
 	}
 }
 
+/// Wait `delay`, checking every [`START_DELAY_STEP`] whether anyone still needs the copy.
+/// Returns false as soon as nobody does (the track was skipped), true once `delay` has passed.
+fn wait_unless_abandoned(loaded: &Arc<Mutex<Loaded>>, delay: Duration) -> bool {
+	let deadline = Instant::now() + delay;
+	loop {
+		if is_abandoned(loaded) {
+			return false;
+		}
+		let left = deadline.saturating_duration_since(Instant::now());
+		if left.is_zero() {
+			return true;
+		}
+		std::thread::sleep(left.min(START_DELAY_STEP));
+	}
+}
+
+/// True if the loader thread holds the only reference to `loaded`: the track was skipped.
+fn is_abandoned(loaded: &Arc<Mutex<Loaded>>) -> bool {
+	Arc::strong_count(loaded) == 1
+}
+
 /// How a call to [`copy_file`] ended.
 enum Copy {
 	Complete,
@@ -165,7 +233,7 @@ fn copy_file(path: &Path, loaded: &Arc<Mutex<Loaded>>, limit: u64) -> io::Result
 	let mut chunk = vec![0; CHUNK_BYTES];
 	loop {
 		// If this thread holds the only reference, the track was skipped: stop reading.
-		if Arc::strong_count(loaded) == 1 {
+		if is_abandoned(loaded) {
 			return Ok(Copy::Abandoned);
 		}
 		// Read without holding the lock, so the decoder is never kept waiting on the disk.
@@ -327,7 +395,7 @@ mod tests {
 		let loaded = Arc::new(Mutex::new(Loaded::default()));
 		// Hold a second reference, as a decoder would, so the loader doesn't stop early.
 		let _reader = Arc::clone(&loaded);
-		load(&file.path, &loaded, MAX_PRELOAD_BYTES);
+		load(&file.path, &loaded, MAX_PRELOAD_BYTES, Duration::ZERO);
 		let state = lock(&loaded);
 		assert!(state.done);
 		assert!(state.bytes == file.contents);
@@ -338,7 +406,7 @@ mod tests {
 		let file = TempFile::new("limit", 1_000);
 		let loaded = Arc::new(Mutex::new(Loaded::default()));
 		let _reader = Arc::clone(&loaded);
-		load(&file.path, &loaded, 999);
+		load(&file.path, &loaded, 999, Duration::ZERO);
 		let state = lock(&loaded);
 		assert!(state.done);
 		assert!(state.bytes.is_empty());
@@ -367,6 +435,7 @@ mod tests {
 			Path::new("/nonexistent/audious/song.flac"),
 			&loaded,
 			MAX_PRELOAD_BYTES,
+			Duration::ZERO,
 		);
 		let state = lock(&loaded);
 		assert!(state.done);
@@ -377,7 +446,46 @@ mod tests {
 	fn loader_stops_when_nobody_needs_the_copy() {
 		let file = TempFile::new("abandoned", 3 * CHUNK_BYTES);
 		let loaded = Arc::new(Mutex::new(Loaded::default()));
-		load(&file.path, &loaded, MAX_PRELOAD_BYTES);
+		load(&file.path, &loaded, MAX_PRELOAD_BYTES, Duration::ZERO);
+		let state = lock(&loaded);
+		assert!(state.done);
+		assert!(state.bytes.is_empty());
+	}
+
+	#[test]
+	fn the_copy_waits_before_it_starts() {
+		let file = TempFile::new("delayed", 1_000);
+		let preload = Preload::start_after(&file.path, Duration::from_millis(500));
+		std::thread::sleep(Duration::from_millis(100));
+		{
+			let state = lock(&preload.loaded);
+			assert!(
+				state.bytes.is_empty() && !state.done,
+				"copied before the delay"
+			);
+		}
+		let deadline = Instant::now() + Duration::from_secs(10);
+		while !preload.is_finished() {
+			assert!(Instant::now() < deadline, "preload did not finish");
+			std::thread::sleep(Duration::from_millis(5));
+		}
+		assert!(lock(&preload.loaded).bytes == file.contents);
+	}
+
+	#[test]
+	fn skipping_during_the_delay_stops_the_loader() {
+		let file = TempFile::new("skipped", 1_000);
+		let loaded = Arc::new(Mutex::new(Loaded::default()));
+		// Nobody else holds the buffer, as after a skip: the loader gives up without copying,
+		// long before the 10 s delay is over.
+		let started = Instant::now();
+		load(
+			&file.path,
+			&loaded,
+			MAX_PRELOAD_BYTES,
+			Duration::from_secs(10),
+		);
+		assert!(started.elapsed() < Duration::from_secs(1));
 		let state = lock(&loaded);
 		assert!(state.done);
 		assert!(state.bytes.is_empty());
