@@ -538,6 +538,48 @@ impl Render for NowPlayingPanel {
 #[cfg(test)]
 mod tests {
 	use super::*;
+	use image::{Frame, ImageBuffer, Rgba};
+	use std::cell::Cell;
+
+	/// A small solid red image, standing in for a decoded cover.
+	fn red_cover() -> Arc<RenderImage> {
+		let buffer = ImageBuffer::from_pixel(8, 8, Rgba([30, 30, 200, 255]));
+		Arc::new(RenderImage::new(vec![Frame::new(buffer)]))
+	}
+
+	#[test]
+	fn the_next_track_of_an_album_reuses_the_cover_and_its_colours() {
+		// The tracks aren't real audio files, so their folder's cover.jpg is used. Its bytes
+		// needn't be a real image either: `decode` below ignores them.
+		let dir = std::env::temp_dir().join(format!("audious-album-test-{}", std::process::id()));
+		std::fs::create_dir_all(&dir).expect("create the test folder");
+		std::fs::write(dir.join("cover.jpg"), b"album cover").expect("write the cover");
+		let decodes = Cell::new(0);
+		let decode = |_: Image| {
+			decodes.set(decodes.get() + 1);
+			Ok(red_cover())
+		};
+
+		let first = load_cover(&dir.join("01.flac"), None, decode).expect("first track's cover");
+		let second = load_cover(&dir.join("02.flac"), Some(first.clone()), decode)
+			.expect("second track's cover");
+		assert_eq!(decodes.get(), 1, "the shared cover is decoded once");
+		assert!(second.same_as(&first), "the decoded cover is reused");
+		let same_grid = match (&first.grid, &second.grid) {
+			(Some(a), Some(b)) => Arc::ptr_eq(a, b),
+			_ => false,
+		};
+		assert!(same_grid, "the colours are reused, not worked out again");
+
+		// A different cover (the next album) is decoded and gets its own colours.
+		std::fs::write(dir.join("cover.jpg"), b"another album").expect("rewrite the cover");
+		let third = load_cover(&dir.join("03.flac"), Some(second.clone()), decode)
+			.expect("third track's cover");
+		assert_eq!(decodes.get(), 2, "a new cover is decoded");
+		assert!(!third.same_as(&second));
+
+		std::fs::remove_dir_all(&dir).ok();
+	}
 
 	#[test]
 	fn tracks_in_one_folder_are_the_same_album() {

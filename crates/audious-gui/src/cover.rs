@@ -104,6 +104,10 @@ pub struct ColourGrid {
 	pub colours: Vec<Hsla>,
 	/// The complementary colour of the cover's average, painted behind the record.
 	pub background: Hsla,
+	/// For Dynamic Blur Scope: the waveform colour, the cover's most colourful shade made bright.
+	pub scope_wave: Hsla,
+	/// For Dynamic Blur Scope: the background, a dark shade of the cover's average colour.
+	pub scope_background: Hsla,
 }
 
 /// The cover's [`ColourGrid`], averaged from its smallest copy (`copies` largest first, as
@@ -146,11 +150,52 @@ fn colour_grid(bgra: &[u8], width: usize, height: usize, n: usize) -> Option<Col
 			*sum += value;
 		}
 	}
+	// A cell is empty only when the image is smaller than the grid; it comes out black.
+	let colours: Vec<Hsla> = cells.iter().map(average_colour).collect();
+	let average = average_colour(&total);
 	Some(ColourGrid {
-		// A cell is empty only when the image is smaller than the grid; it comes out black.
-		colours: cells.iter().map(average_colour).collect(),
-		background: complementary(average_colour(&total)),
+		scope_wave: scope_wave(&colours),
+		scope_background: scope_background(average),
+		background: complementary(average),
+		colours,
 	})
+}
+
+/// Lightness range the Dynamic Blur Scope waveform is kept in, so it stands out against
+/// [`SCOPE_BACKGROUND_LIGHTNESS`] without washing out to white.
+const SCOPE_WAVE_LIGHTNESS: (f32, f32) = (0.6, 0.8);
+/// Lightness of the Dynamic Blur Scope background: a deep shade of the cover's colour.
+const SCOPE_BACKGROUND_LIGHTNESS: f32 = 0.12;
+
+/// The Dynamic Blur Scope waveform colour: the most colourful of `colours`, with its lightness
+/// brought into [`SCOPE_WAVE_LIGHTNESS`]. A grey cover gives a light grey.
+fn scope_wave(colours: &[Hsla]) -> Hsla {
+	let most_colourful = colours
+		.iter()
+		.copied()
+		.max_by(|a, b| colourfulness(*a).total_cmp(&colourfulness(*b)))
+		.unwrap_or_default();
+	let (lightest_dark, darkest_light) = SCOPE_WAVE_LIGHTNESS;
+	Hsla {
+		l: most_colourful.l.clamp(lightest_dark, darkest_light),
+		a: 1.0,
+		..most_colourful
+	}
+}
+
+/// How strong a colour looks (0 for greys, black and white; 1 for a pure hue). Saturation alone
+/// isn't enough: a nearly black pixel can have full saturation but still looks black.
+fn colourfulness(colour: Hsla) -> f32 {
+	colour.s * (1.0 - (2.0 * colour.l - 1.0).abs())
+}
+
+/// The Dynamic Blur Scope background: `average` (the cover's average colour) darkened to
+/// [`SCOPE_BACKGROUND_LIGHTNESS`], keeping its hue and saturation.
+fn scope_background(average: Hsla) -> Hsla {
+	Hsla {
+		l: SCOPE_BACKGROUND_LIGHTNESS,
+		..average
+	}
 }
 
 /// The average colour from blue, green and red sums over `count` pixels (`[b, g, r, count]`).
@@ -284,6 +329,45 @@ mod tests {
 			background.g > 0.99 && background.b > 0.99,
 			"cyan, got {background:?}"
 		);
+	}
+
+	fn rgb(r: f32, g: f32, b: f32) -> Hsla {
+		gpui::Rgba { r, g, b, a: 1.0 }.into()
+	}
+
+	#[test]
+	fn the_scope_wave_is_the_most_colourful_cell() {
+		let grey = rgb(0.5, 0.5, 0.5);
+		let dull_red = rgb(0.6, 0.4, 0.4);
+		let vivid_blue = rgb(0.1, 0.2, 0.9);
+		let wave = scope_wave(&[grey, dull_red, vivid_blue, grey]);
+		assert!((wave.h - vivid_blue.h).abs() < 1e-4, "blue, got {wave:?}");
+	}
+
+	#[test]
+	fn a_nearly_black_cell_is_not_counted_as_colourful() {
+		// Fully saturated, but so dark it looks black.
+		let almost_black = rgb(0.02, 0.0, 0.0);
+		let soft_green = rgb(0.4, 0.6, 0.4);
+		let wave = scope_wave(&[almost_black, soft_green]);
+		assert!((wave.h - soft_green.h).abs() < 1e-4, "green, got {wave:?}");
+	}
+
+	#[test]
+	fn the_scope_wave_is_bright_but_not_white() {
+		let (low, high) = SCOPE_WAVE_LIGHTNESS;
+		for colour in [rgb(0.1, 0.0, 0.0), rgb(1.0, 1.0, 0.95), rgb(0.5, 0.5, 0.5)] {
+			let wave = scope_wave(&[colour]);
+			assert!((low..=high).contains(&wave.l), "{colour:?} gave {wave:?}");
+		}
+	}
+
+	#[test]
+	fn the_scope_background_is_a_dark_shade_of_the_average() {
+		let average = rgb(0.9, 0.6, 0.2);
+		let background = scope_background(average);
+		assert_eq!(background.l, SCOPE_BACKGROUND_LIGHTNESS);
+		assert_eq!((background.h, background.s), (average.h, average.s));
 	}
 
 	#[test]

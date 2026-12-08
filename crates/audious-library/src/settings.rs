@@ -148,6 +148,10 @@ pub enum VisualizerPreset {
 	/// The waveform with a fading, smeared trail behind it (like Audacious's Blur Scope).
 	#[default]
 	BlurScope,
+	/// Blur Scope coloured from the playing track's album art: the waveform takes the cover's
+	/// most colourful shade and the background a dark shade of its average colour. Tracks
+	/// without art use the normal Blur Scope colours.
+	DynamicBlurScope,
 	/// The playing track's album art, blurred and turning like a record at 33⅓ rpm.
 	/// Replaced the old plain oscilloscope, so a saved `"oscilloscope"` loads as this.
 	#[serde(alias = "oscilloscope")]
@@ -156,13 +160,17 @@ pub enum VisualizerPreset {
 
 impl VisualizerPreset {
 	/// Every preset, in the order they are listed in the picker.
-	pub const ALL: [VisualizerPreset; 2] =
-		[VisualizerPreset::BlurScope, VisualizerPreset::AlbumArt];
+	pub const ALL: [VisualizerPreset; 3] = [
+		VisualizerPreset::BlurScope,
+		VisualizerPreset::DynamicBlurScope,
+		VisualizerPreset::AlbumArt,
+	];
 
 	/// The name shown in the picker.
 	pub fn label(self) -> &'static str {
 		match self {
 			VisualizerPreset::BlurScope => "Blur Scope",
+			VisualizerPreset::DynamicBlurScope => "Dynamic Blur Scope",
 			VisualizerPreset::AlbumArt => "Album Art",
 		}
 	}
@@ -403,6 +411,23 @@ mod tests {
 			s.portrait_library_height, None,
 			"never resized: default height"
 		);
+	}
+
+	#[test]
+	fn dynamic_blur_scope_is_saved_by_its_kebab_case_name() {
+		let dir = tempfile::tempdir().unwrap();
+		let path = dir.path().join("settings.json");
+		let s = Settings {
+			visualizer_preset: VisualizerPreset::DynamicBlurScope,
+			..Default::default()
+		};
+		s.save(&path).unwrap();
+		let saved = std::fs::read_to_string(&path).unwrap();
+		assert!(
+			saved.contains(r#""dynamic-blur-scope""#),
+			"saved as {saved}"
+		);
+		assert_eq!(Settings::load(&path), s);
 	}
 
 	#[test]

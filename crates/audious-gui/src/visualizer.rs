@@ -10,6 +10,9 @@
 //!   this one. Each run is a plain rectangle (a GPUI quad), which the GPU draws far more cheaply
 //!   than an anti-aliased line (a path). Only the idea is borrowed: this code is written from
 //!   scratch and contains none of Audacious's Blur Scope code, which is under the GPL.
+//! - **Dynamic Blur Scope**: Blur Scope in colours taken from the playing track's cover (picked
+//!   once per track, in the background, see [`ColourGrid`]). Tracks without a cover use the
+//!   normal Blur Scope colours.
 //! - **Album Art**: the playing track's cover, blurred, turning like a record at 33⅓ rpm. GPUI
 //!   can't blur or rotate an image, so the cover is boiled down once per track (in the
 //!   background) to a small grid of colours. Each frame those colours are drawn as soft, blurred
@@ -23,7 +26,7 @@ use std::time::{Duration, Instant};
 use crate::ui::ActiveTheme;
 use audious_library::settings::VisualizerPreset;
 use gpui::{
-	AnyElement, Bounds, BoxShadow, ContentMask, Context, Corners, Entity, Hsla, IntoElement,
+	AnyElement, App, Bounds, BoxShadow, ContentMask, Context, Corners, Entity, Hsla, IntoElement,
 	ParentElement, Pixels, Render, Styled, Task, Window, black, canvas, div, fill, point, px, size,
 };
 
@@ -78,6 +81,24 @@ const DISC_FILL: f32 = 0.85;
 /// of all its samples.
 type Wave = Arc<[f32]>;
 
+/// The colours a Blur Scope is drawn in.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct ScopeColours {
+	/// The waveform.
+	wave: Hsla,
+	/// Painted over the band's theme background, fading out with the picture when playback
+	/// stops; `None` leaves the theme background showing.
+	background: Option<Hsla>,
+}
+
+/// The normal Blur Scope colours, from the theme.
+fn theme_scope_colours(cx: &App) -> ScopeColours {
+	ScopeColours {
+		wave: cx.theme().primary,
+		background: None,
+	}
+}
+
 /// Draws the chosen visualizer. Redraws itself every frame while music plays.
 pub struct VisualizerPanel {
 	state: Entity<AppState>,
@@ -95,8 +116,9 @@ pub struct VisualizerPanel {
 	/// For Album Art: whether the speed is easing up or down (after a stop) instead of being at
 	/// full speed or still (play and pause).
 	easing: bool,
-	/// For Album Art: the cover last drawn, kept so it can keep turning while winding down (the
-	/// state forgets the track the moment playback stops).
+	/// For Album Art and Dynamic Blur Scope: the cover last drawn, kept so it can keep turning
+	/// (or colouring the fading scope) after a stop (the state forgets the track the moment
+	/// playback stops).
 	shown: Option<Arc<ColourGrid>>,
 	/// For Blur Scope: when playback stopped and the picture began fading away; `None` otherwise.
 	stopped_at: Option<Instant>,
@@ -229,19 +251,40 @@ impl VisualizerPanel {
 		self.now_playing.read(cx).cover_grid(path)
 	}
 
-	fn render_blur_scope(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+	/// For Dynamic Blur Scope: the colours of the playing track's cover. While stopped, the last
+	/// cover's colours are kept so the picture fades out in them; a track without a cover (or
+	/// nothing played yet) gets the theme's colours.
+	fn dynamic_scope_colours(&mut self, cx: &Context<Self>) -> ScopeColours {
+		match self.current_art(cx) {
+			Some(grid) => self.shown = Some(grid),
+			None if self.state.read(cx).transport != Transport::Stopped => self.shown = None,
+			None => {} // stopped: the state has forgotten the track, but the picture is fading
+		}
+		match &self.shown {
+			Some(grid) => ScopeColours {
+				wave: grid.scope_wave,
+				background: Some(grid.scope_background),
+			},
+			None => theme_scope_colours(cx),
+		}
+	}
+
+	fn render_blur_scope(
+		&mut self,
+		colours: ScopeColours,
+		window: &mut Window,
+		cx: &mut Context<Self>,
+	) -> AnyElement {
 		// The album art record isn't drawn now, so keep its speed in step with playback: switching
 		// to it while music plays then starts at full speed, and only a real stop winds it up.
 		self.last_turn = None;
 		self.easing = self.state.read(cx).transport == Transport::Stopped;
 		self.speed = if self.easing { 0.0 } else { 1.0 };
-		self.shown = None;
 		let now = Instant::now();
 		if self.advance(now, cx) {
 			// Draw again on the next display frame (GPUI paces these to the monitor's refresh).
 			self.request_next_frame(window, cx);
 		}
-		let colour = cx.theme().primary;
 		// The canvas paints later, after this function returns, so it gets its own copy of
 		// the waveforms, each with its age.
 		let waves = waves_with_ages(&self.history);
@@ -249,11 +292,14 @@ impl VisualizerPanel {
 		canvas(
 			|_, _, _| {},
 			move |bounds, _, window, _| {
+				if let Some(background) = colours.background {
+					window.paint_quad(fill(bounds, background.opacity(fade)));
+				}
 				// Inside a layer, every quad shares one draw order, so GPUI skips working out
 				// which of these thousands of overlapping quads lies on top of which. They are
 				// still drawn in the order painted (oldest first), so the picture is the same.
 				window.paint_layer(bounds, |window| {
-					paint_trail(bounds, &waves, colour.opacity(fade), window)
+					paint_trail(bounds, &waves, colours.wave.opacity(fade), window)
 				})
 			},
 		)
@@ -296,12 +342,21 @@ impl Render for VisualizerPanel {
 		self.last_frame = Instant::now();
 		let preset = self.state.read(cx).settings.visualizer_preset;
 		let content = match preset {
-			VisualizerPreset::BlurScope => self.render_blur_scope(window, cx),
+			VisualizerPreset::BlurScope => {
+				self.shown = None;
+				let colours = theme_scope_colours(cx);
+				self.render_blur_scope(colours, window, cx)
+			}
+			VisualizerPreset::DynamicBlurScope => {
+				let colours = self.dynamic_scope_colours(cx);
+				self.render_blur_scope(colours, window, cx)
+			}
 			VisualizerPreset::AlbumArt => self.render_album_art(window, cx),
 		};
 		// Album Art paints its own background (from the cover); black shows when there's none.
+		// Dynamic Blur Scope paints the cover's colour over the theme's.
 		let background = match preset {
-			VisualizerPreset::BlurScope => cx.theme().sidebar,
+			VisualizerPreset::BlurScope | VisualizerPreset::DynamicBlurScope => cx.theme().sidebar,
 			VisualizerPreset::AlbumArt => black(),
 		};
 		div().size_full().bg(background).child(content)
