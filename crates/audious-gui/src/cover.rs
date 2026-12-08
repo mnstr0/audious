@@ -104,9 +104,10 @@ pub struct ColourGrid {
 	pub colours: Vec<Hsla>,
 	/// The complementary colour of the cover's average, painted behind the record.
 	pub background: Hsla,
-	/// For Dynamic Blur Scope: the waveform colour, the cover's most colourful shade made bright.
+	/// For Dynamic Blur Scope: the waveform colour, the cover's most common bold colour that
+	/// differs from the background, adjusted to stand out against it.
 	pub scope_wave: Hsla,
-	/// For Dynamic Blur Scope: the background, a dark shade of the cover's average colour.
+	/// For Dynamic Blur Scope: the background, the cover's most common colour.
 	pub scope_background: Hsla,
 }
 
@@ -152,35 +153,101 @@ fn colour_grid(bgra: &[u8], width: usize, height: usize, n: usize) -> Option<Col
 	}
 	// A cell is empty only when the image is smaller than the grid; it comes out black.
 	let colours: Vec<Hsla> = cells.iter().map(average_colour).collect();
-	let average = average_colour(&total);
+	// The scope colours come from the pixels themselves, not the cells: averaging a cell turns
+	// a thin bold line (say, red pen on white) into a pale tint of it.
+	let (pixel_bytes, _) = bgra[..width * height * 4].as_chunks::<4>();
+	let pixels: Vec<Hsla> = pixel_bytes
+		.iter()
+		.map(|&[b, g, r, _]| average_colour(&[b.into(), g.into(), r.into(), 1]))
+		.collect();
+	let (scope_wave, scope_background) = scope_colours(&pixels);
 	Some(ColourGrid {
-		scope_wave: scope_wave(&colours),
-		scope_background: scope_background(average),
-		background: complementary(average),
+		scope_wave,
+		scope_background,
+		background: complementary(average_colour(&total)),
 		colours,
 	})
 }
 
-/// Lightness range the Dynamic Blur Scope waveform is kept in, so it stands out against
-/// [`SCOPE_BACKGROUND_LIGHTNESS`] without washing out to white.
-const SCOPE_WAVE_LIGHTNESS: (f32, f32) = (0.6, 0.8);
-/// Lightness of the Dynamic Blur Scope background: a deep shade of the cover's colour.
-const SCOPE_BACKGROUND_LIGHTNESS: f32 = 0.12;
+/// Colours less colourful than this (see [`colourfulness`]) count as greys: too dull to be a
+/// bold waveform, and too close to grey for their hue to mean much.
+const BOLD: f32 = 0.2;
+/// Two bold colours whose hues are closer than this (a twelfth of the colour wheel, 30°) count
+/// as the same colour, so the waveform isn't a lighter or darker shade of the background.
+const SAME_HUE: f32 = 1.0 / 12.0;
+/// The waveform is made at least this saturated, so it looks bold.
+const WAVE_SATURATION: f32 = 0.8;
+/// A bold waveform's lightness is kept in this range, where a hue looks strongest (red rather
+/// than pink or maroon), before it is moved away from the background's (see [`stand_out_from`]).
+const WAVE_LIGHTNESS: (f32, f32) = (0.4, 0.6);
+/// The waveform's lightness differs from the background's by at least this much.
+const WAVE_CONTRAST: f32 = 0.4;
 
-/// The Dynamic Blur Scope waveform colour: the most colourful of `colours`, with its lightness
-/// brought into [`SCOPE_WAVE_LIGHTNESS`]. A grey cover gives a light grey.
-fn scope_wave(colours: &[Hsla]) -> Hsla {
-	let most_colourful = colours
+/// A group of similar colours in a cover: how many grid cells fell into it, and their average.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct ColourGroup {
+	cells: usize,
+	colour: Hsla,
+}
+
+/// The Dynamic Blur Scope colours for a cover's pixel `colours`, as `(wave, background)`.
+///
+/// The background is the cover's most common colour. The waveform is the cover's strongest
+/// accent: of the other colours that are bold and a different hue, the one with the most
+/// colour overall ([`accent_weight`]), so a small vivid red beats a large dull tan. A cover in
+/// only one colour gets that colour's opposite on the colour wheel, and a grey cover a
+/// contrasting grey. Either way the waveform is then made bold and lighter or darker than the
+/// background (see [`stand_out_from`]).
+fn scope_colours(colours: &[Hsla]) -> (Hsla, Hsla) {
+	let groups = colour_groups(colours);
+	let background = groups.first().map_or(gpui::black(), |group| group.colour);
+	let wave = groups
 		.iter()
-		.copied()
-		.max_by(|a, b| colourfulness(*a).total_cmp(&colourfulness(*b)))
-		.unwrap_or_default();
-	let (lightest_dark, darkest_light) = SCOPE_WAVE_LIGHTNESS;
-	Hsla {
-		l: most_colourful.l.clamp(lightest_dark, darkest_light),
-		a: 1.0,
-		..most_colourful
+		.skip(1)
+		.filter(|group| is_bold(group.colour) && !same_hue(group.colour, background))
+		.max_by(|a, b| accent_weight(a).total_cmp(&accent_weight(b)))
+		.map_or_else(|| complementary(background), |group| group.colour);
+	(stand_out_from(background, wave), background)
+}
+
+/// How strongly a group of colours stands out as an accent: how much of the cover it covers,
+/// times how colourful it is.
+fn accent_weight(group: &ColourGroup) -> f32 {
+	group.cells as f32 * colourfulness(group.colour)
+}
+
+/// Sort `colours` into groups of similar colour, most common first. Each of red, green and
+/// blue is split into four bands (dark to bright), so there are at most 64 groups.
+fn colour_groups(colours: &[Hsla]) -> Vec<ColourGroup> {
+	// For each group: the red, green and blue sums, and how many colours were added.
+	let mut sums = [[0.0f32; 4]; 64];
+	for &colour in colours {
+		let rgb = gpui::Rgba::from(colour);
+		let band = |value: f32| ((value * 4.0) as usize).min(3);
+		let sum = &mut sums[band(rgb.r) * 16 + band(rgb.g) * 4 + band(rgb.b)];
+		sum[0] += rgb.r;
+		sum[1] += rgb.g;
+		sum[2] += rgb.b;
+		sum[3] += 1.0;
 	}
+	let mut groups: Vec<ColourGroup> = sums
+		.iter()
+		.filter(|sum| sum[3] > 0.0)
+		.map(|&[r, g, b, count]| ColourGroup {
+			cells: count as usize,
+			colour: gpui::Rgba {
+				r: r / count,
+				g: g / count,
+				b: b / count,
+				a: 1.0,
+			}
+			.into(),
+		})
+		.collect();
+	// Most cells first (`Reverse` flips the order). The sort keeps equally common groups in
+	// their order, so the result never varies.
+	groups.sort_by_key(|group| std::cmp::Reverse(group.cells));
+	groups
 }
 
 /// How strong a colour looks (0 for greys, black and white; 1 for a pure hue). Saturation alone
@@ -189,12 +256,45 @@ fn colourfulness(colour: Hsla) -> f32 {
 	colour.s * (1.0 - (2.0 * colour.l - 1.0).abs())
 }
 
-/// The Dynamic Blur Scope background: `average` (the cover's average colour) darkened to
-/// [`SCOPE_BACKGROUND_LIGHTNESS`], keeping its hue and saturation.
-fn scope_background(average: Hsla) -> Hsla {
+/// Whether `colour` is colourful enough to make a bold waveform.
+fn is_bold(colour: Hsla) -> bool {
+	colourfulness(colour) >= BOLD
+}
+
+/// Whether two colours look like the same colour: both bold with hues within [`SAME_HUE`]. A
+/// bold colour never matches a grey one.
+fn same_hue(a: Hsla, b: Hsla) -> bool {
+	if !is_bold(a) || !is_bold(b) {
+		return false;
+	}
+	// Hue goes round a circle (0 and 1 are both red), so take the shorter way round.
+	let apart = (a.h - b.h).abs();
+	apart.min(1.0 - apart) < SAME_HUE
+}
+
+/// `wave` adjusted to stand out against `background`. Bold colours are made at least
+/// [`WAVE_SATURATION`] saturated and brought into [`WAVE_LIGHTNESS`], their strongest tone
+/// (greys stay grey). Then the lightness is moved at least [`WAVE_CONTRAST`] away from the
+/// background's, lighter on a dark background and darker on a light one.
+fn stand_out_from(background: Hsla, wave: Hsla) -> Hsla {
+	let (s, l) = if is_bold(wave) {
+		let (darkest, lightest) = WAVE_LIGHTNESS;
+		(wave.s.max(WAVE_SATURATION), wave.l.clamp(darkest, lightest))
+	} else {
+		(wave.s, wave.l)
+	};
+	// `max` then `min` rather than `clamp`: rounding can put the limits a hair the wrong way
+	// round (0.5 - 0.4 is just under 0.1 in `f32`), and `clamp` panics when they are.
+	let l = if background.l < 0.5 {
+		l.max(background.l + WAVE_CONTRAST).min(0.9)
+	} else {
+		l.min(background.l - WAVE_CONTRAST).max(0.1)
+	};
 	Hsla {
-		l: SCOPE_BACKGROUND_LIGHTNESS,
-		..average
+		s,
+		l,
+		a: 1.0,
+		..wave
 	}
 }
 
@@ -335,39 +435,144 @@ mod tests {
 		gpui::Rgba { r, g, b, a: 1.0 }.into()
 	}
 
-	#[test]
-	fn the_scope_wave_is_the_most_colourful_cell() {
-		let grey = rgb(0.5, 0.5, 0.5);
-		let dull_red = rgb(0.6, 0.4, 0.4);
-		let vivid_blue = rgb(0.1, 0.2, 0.9);
-		let wave = scope_wave(&[grey, dull_red, vivid_blue, grey]);
-		assert!((wave.h - vivid_blue.h).abs() < 1e-4, "blue, got {wave:?}");
+	/// `count` copies of each colour, as a cover's grid would hold them.
+	fn cover(colours: &[(Hsla, usize)]) -> Vec<Hsla> {
+		colours
+			.iter()
+			.flat_map(|&(colour, count)| std::iter::repeat_n(colour, count))
+			.collect()
+	}
+
+	fn hue_near(colour: Hsla, expected: Hsla) -> bool {
+		let apart = (colour.h - expected.h).abs();
+		apart.min(1.0 - apart) < 0.02
 	}
 
 	#[test]
-	fn a_nearly_black_cell_is_not_counted_as_colourful() {
+	fn the_scope_background_is_the_most_common_colour() {
+		let navy = rgb(0.05, 0.1, 0.4);
+		let red = rgb(0.9, 0.1, 0.1);
+		let (_, background) = scope_colours(&cover(&[(red, 3), (navy, 10), (red, 2)]));
+		assert!(
+			(gpui::Rgba::from(background).b - 0.4).abs() < 0.01,
+			"navy, got {background:?}"
+		);
+		assert!(hue_near(background, navy));
+	}
+
+	#[test]
+	fn the_scope_wave_is_the_most_common_bold_colour_after_the_background() {
+		let navy = rgb(0.05, 0.1, 0.4);
+		let red = rgb(0.9, 0.1, 0.1);
+		let green = rgb(0.1, 0.8, 0.2);
+		let (wave, _) = scope_colours(&cover(&[(navy, 10), (green, 2), (red, 4)]));
+		assert!(hue_near(wave, red), "red, got {wave:?}");
+	}
+
+	#[test]
+	fn a_small_vivid_accent_beats_a_larger_dull_one() {
+		let navy = rgb(0.05, 0.1, 0.4);
+		let tan = rgb(0.7, 0.6, 0.45);
+		let red = rgb(0.9, 0.1, 0.1);
+		let (wave, _) = scope_colours(&cover(&[(navy, 20), (tan, 8), (red, 3)]));
+		assert!(hue_near(wave, red), "red, got {wave:?}");
+	}
+
+	#[test]
+	fn red_pen_on_white_gives_a_strong_red_wave_on_white() {
+		// A 64-pixel white cover with three thin red lines, like a pen drawing. Averaged into
+		// grid cells the lines would turn pale pink; the wave should still be a true red.
+		let (width, height) = (64, 64);
+		let mut bgra = [255u8, 255, 255, 255].repeat(width * height);
+		for y in 0..height {
+			for x in [10, 30, 50] {
+				bgra[(y * width + x) * 4..][..4].copy_from_slice(&[30, 30, 220, 255]);
+			}
+		}
+		let grid = colour_grid(&bgra, width, height, COLOUR_GRID).expect("a grid");
+		let red = rgb(0.86, 0.12, 0.12);
+		assert!(
+			grid.scope_background.l > 0.95,
+			"white, got {:?}",
+			grid.scope_background
+		);
+		let wave = grid.scope_wave;
+		assert!(hue_near(wave, red), "red, got {wave:?}");
+		assert!(wave.s >= WAVE_SATURATION, "saturated, got {wave:?}");
+		let (darkest, lightest) = WAVE_LIGHTNESS;
+		assert!(
+			(darkest..=lightest).contains(&wave.l),
+			"strong tone, got {wave:?}"
+		);
+	}
+
+	#[test]
+	fn dull_colours_are_skipped_for_the_wave() {
+		let navy = rgb(0.05, 0.1, 0.4);
+		let grey = rgb(0.5, 0.5, 0.5);
 		// Fully saturated, but so dark it looks black.
 		let almost_black = rgb(0.02, 0.0, 0.0);
-		let soft_green = rgb(0.4, 0.6, 0.4);
-		let wave = scope_wave(&[almost_black, soft_green]);
-		assert!((wave.h - soft_green.h).abs() < 1e-4, "green, got {wave:?}");
+		let orange = rgb(1.0, 0.5, 0.0);
+		let colours = cover(&[(navy, 10), (grey, 5), (almost_black, 4), (orange, 2)]);
+		let (wave, _) = scope_colours(&colours);
+		assert!(hue_near(wave, orange), "orange, got {wave:?}");
 	}
 
 	#[test]
-	fn the_scope_wave_is_bright_but_not_white() {
-		let (low, high) = SCOPE_WAVE_LIGHTNESS;
-		for colour in [rgb(0.1, 0.0, 0.0), rgb(1.0, 1.0, 0.95), rgb(0.5, 0.5, 0.5)] {
-			let wave = scope_wave(&[colour]);
-			assert!((low..=high).contains(&wave.l), "{colour:?} gave {wave:?}");
+	fn a_shade_of_the_background_colour_is_skipped_for_the_wave() {
+		let navy = rgb(0.05, 0.1, 0.4);
+		let light_blue = rgb(0.4, 0.6, 1.0);
+		let yellow = rgb(0.9, 0.8, 0.1);
+		let (wave, _) = scope_colours(&cover(&[(navy, 10), (light_blue, 5), (yellow, 2)]));
+		assert!(hue_near(wave, yellow), "yellow, got {wave:?}");
+	}
+
+	#[test]
+	fn a_cover_in_one_colour_gets_the_opposite_colour_for_the_wave() {
+		let red = rgb(0.8, 0.1, 0.1);
+		let (wave, background) = scope_colours(&cover(&[(red, 16)]));
+		assert!(hue_near(wave, complementary(background)), "got {wave:?}");
+	}
+
+	#[test]
+	fn a_grey_cover_gets_a_contrasting_grey_wave() {
+		let dark_grey = rgb(0.2, 0.2, 0.2);
+		let (wave, background) = scope_colours(&cover(&[(dark_grey, 16)]));
+		assert_eq!(wave.s, 0.0, "no colour is invented");
+		assert!(wave.l - background.l >= WAVE_CONTRAST - 1e-4);
+	}
+
+	#[test]
+	fn the_wave_is_bold_and_stands_out_from_dark_and_light_backgrounds() {
+		let muted_red = rgb(0.6, 0.3, 0.3);
+		for background in [
+			rgb(0.05, 0.1, 0.4),
+			rgb(0.95, 0.95, 0.85),
+			rgb(0.5, 0.5, 0.5),
+		] {
+			let wave = stand_out_from(background, muted_red);
+			assert!(wave.s >= WAVE_SATURATION, "bold, got {wave:?}");
+			// A pale accent isn't left pale: away from a mid-grey background, it is in its
+			// strongest tone.
+			if (background.l - 0.5).abs() > WAVE_CONTRAST {
+				let (darkest, lightest) = WAVE_LIGHTNESS;
+				assert!((darkest..=lightest).contains(&wave.l), "{wave:?}");
+			}
+			assert!(
+				(wave.l - background.l).abs() >= WAVE_CONTRAST - 1e-4,
+				"{wave:?} against {background:?}"
+			);
 		}
 	}
 
 	#[test]
-	fn the_scope_background_is_a_dark_shade_of_the_average() {
-		let average = rgb(0.9, 0.6, 0.2);
-		let background = scope_background(average);
-		assert_eq!(background.l, SCOPE_BACKGROUND_LIGHTNESS);
-		assert_eq!((background.h, background.s), (average.h, average.s));
+	fn hues_match_the_short_way_round_the_colour_wheel() {
+		let red = rgb(0.9, 0.1, 0.1);
+		let crimson = rgb(0.9, 0.1, 0.25);
+		let teal = rgb(0.1, 0.7, 0.7);
+		assert!(same_hue(red, crimson), "both reds, either side of 0");
+		assert!(!same_hue(red, teal));
+		assert!(!same_hue(red, rgb(0.5, 0.5, 0.5)), "grey matches nothing");
 	}
 
 	#[test]
