@@ -724,7 +724,12 @@ impl LibraryPanel {
 								.rows
 								.get(i + 1)
 								.is_some_and(|r| matches!(r, Row::Album(x, _) if *x == ai));
-						(0.0, Some(open), a.name.clone().into(), None)
+						let count = a.albums.len();
+						let detail = format!(
+							"{count} {}",
+							if count == 1 { "release" } else { "releases" }
+						);
+						(0.0, Some(open), a.name.clone().into(), Some(detail.into()))
 					}
 					Row::Album(ai, bi) => {
 						let artist = &self.tree[ai];
