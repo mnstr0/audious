@@ -977,6 +977,7 @@ impl Engine {
 		self.flush();
 		self.clear_tracks();
 		while index < self.queue.len() {
+			release_other_preloads(&mut self.preloads, &self.queue[index]);
 			match open_at(
 				&mut self.preloads,
 				&self.measured_gains,
@@ -1866,6 +1867,14 @@ fn open_at(
 	Ok((dec, pos))
 }
 
+/// Drop every background copy in `preloads` except the one for `path`, which tells their loader
+/// threads to stop. Opening a track can take many seconds on a slow network share, and the
+/// engine can't clean up while it waits: without this, the copy of the track we just left would
+/// keep filling the link and slow the open down further.
+fn release_other_preloads(preloads: &mut Vec<Preload>, path: &Path) {
+	preloads.retain(|p| p.path() == path);
+}
+
 /// The background copy of `path` in `preloads`, starting one if there is none.
 fn preload_for<'a>(preloads: &'a mut Vec<Preload>, path: &Path) -> &'a Preload {
 	let index = match preloads.iter().position(|p| p.path() == path) {
@@ -1943,6 +1952,20 @@ mod tests {
 				other => format!("{other:?}"),
 			})
 			.collect()
+	}
+
+	#[test]
+	fn starting_a_track_releases_the_copies_of_other_tracks() {
+		let wait = Duration::from_secs(60);
+		let keep = Path::new("/nonexistent/keep.flac");
+		let mut preloads = vec![
+			Preload::start_after(Path::new("/nonexistent/old.flac"), wait),
+			Preload::start_after(keep, wait),
+			Preload::start_after(Path::new("/nonexistent/next.flac"), wait),
+		];
+		release_other_preloads(&mut preloads, keep);
+		let left: Vec<&Path> = preloads.iter().map(Preload::path).collect();
+		assert_eq!(left, [keep]);
 	}
 
 	#[test]
