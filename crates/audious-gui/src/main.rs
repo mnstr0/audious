@@ -10,6 +10,7 @@ mod effects_dialog;
 mod equalizer_dialog;
 mod format;
 mod keybinds_dialog;
+mod lava_lamp;
 mod layout;
 mod library_panel;
 mod menu_bar;

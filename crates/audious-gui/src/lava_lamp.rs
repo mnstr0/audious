@@ -1,0 +1,916 @@
+//! The **Lava Lamp** visualizer: the visualizer band is the glass, filled with ASCII-art wax.
+//!
+//! Each blob of wax rises from a pool at the bottom, lingers near the top and sinks back. The
+//! blobs are *metaballs*: each one gives off a "glow" that weakens with distance, the glows of
+//! all the blobs (and the pool) add up, and every character cell is drawn with a denser
+//! character (`.` up to `@`) the stronger the glow there. Where two blobs come close their
+//! glows add up between them, so they melt together just like real wax.
+//!
+//! To look molten rather than like rigid balls, the blobs are ovals that slowly breathe, the
+//! whole picture is bent by slow overlapping waves (like looking through hot glass), and a
+//! gentle ripple moves each character a step up or down the ramp so the edges shimmer.
+//!
+//! The music drives it two ways. Loudness *heats* the lamp: the wax moves faster and swells.
+//! Beats (a sudden jump in loudness) set off a *burst* somewhere in the lamp that shoves nearby
+//! blobs outward; they spring back and settle.
+//!
+//! The movement and lettering ideas are inspired by meltform (github.com/BDesBrisay/meltform),
+//! an ASCII lava lamp for the browser. Only the ideas are borrowed; this code is our own.
+//!
+//! The simulation here is plain maths with no GPU or window code, so it can be unit-tested.
+//! [`paint_lamp`] then draws soft GPU glows behind the blobs and the characters on top.
+
+use std::f32::consts::TAU;
+use std::hash::{BuildHasher, RandomState};
+use std::time::Duration;
+
+use gpui::{
+	App, Bounds, BoxShadow, ContentMask, Corners, Hsla, Pixels, SharedString, TextRun, Window,
+	font, point, px, size,
+};
+
+/// The size characters are drawn at (pixels). Small, so the 140-pixel band fits about a dozen
+/// rows and the blobs look round rather than blocky.
+const FONT_SIZE: f32 = 10.0;
+/// The height of one row of characters (pixels). Tight, so there are no gaps between rows.
+const LINE_HEIGHT: f32 = 10.0;
+/// Width of one character cell when the font can't tell us (as a share of the font size).
+const FALLBACK_CELL_WIDTH: f32 = 0.6;
+
+/// The characters wax is drawn with, faintest to densest.
+const GLYPHS: [char; 10] = ['.', ':', ';', '+', '*', 'x', 'X', '#', '%', '@'];
+/// Cells whose glow is below this stay empty. A single blob's glow is exactly 1 at its edge
+/// (see [`glow`]), so this leaves a faint halo of characters just outside each blob.
+const THRESHOLD: f32 = 0.6;
+/// How much glow above [`THRESHOLD`] counts as full strength: the densest character and the
+/// brightest colour.
+const FULL_STRENGTH: f32 = 1.9;
+/// How many steps up or down the ramp the shimmer moves a character at most, and how fast the
+/// ripple travels.
+const SHIMMER: f32 = 0.35;
+const SHIMMER_SPEED: f32 = 0.8;
+/// Each cell gets a fixed bit of roughness, so the edges look grainy rather than perfectly
+/// smooth: this much extra (or less) glow...
+const GRAIN: f32 = 0.04;
+/// ...and this many extra (or fewer) steps of shimmer.
+const GRAIN_SHIMMER: f32 = 0.25;
+
+/// How many brightness levels the characters are drawn in. More would look no smoother but
+/// would split each row into more pieces of text.
+const SHADES: u8 = 8;
+/// The faintest characters' opacity, as a share of the accent colour's.
+const FAINTEST: f32 = 0.3;
+/// How far the brightest cores move from the accent colour towards white (dark themes) or
+/// black (light themes), so they look hot.
+const CORE_SHIFT: f32 = 0.35;
+
+/// The soft glow behind each blob: its opacity (a share of the accent colour's), its size and
+/// its blur (both as multiples of the blob's radius).
+const GLOW_OPACITY: f32 = 0.22;
+const GLOW_SPREAD: f32 = 1.3;
+const GLOW_BLUR: f32 = 0.8;
+/// The glow along the pool at the bottom: its opacity and how tall it is (a share of the band).
+const POOL_GLOW_OPACITY: f32 = 0.18;
+const POOL_GLOW_HEIGHT: f32 = 0.15;
+
+/// Fewest and most blobs. Each reshuffle (see [`LavaLamp::reshuffle`]) picks a number from
+/// this range, all equally likely, whatever the band's shape.
+const MIN_BLOBS: usize = 3;
+const MAX_BLOBS: usize = 5;
+/// Blob radius, as a share of the band's height, before the random size of each blob.
+const BLOB_RADIUS: f32 = 0.17;
+/// Blobs are a little taller than wide, like rising wax.
+const BLOB_TALLNESS: f32 = 1.15;
+/// About this share of the blobs are thick blobs (picked afresh on each reshuffle; one of the
+/// first two always is, so even a narrow band with only two blobs gets one)...
+const THICK_SHARE: f32 = 0.33;
+/// ...this many times the size of a middling blob...
+const THICK_SIZE: f32 = 1.6;
+/// ...and this many times slower to rise and sink, since a bigger lump of wax is heavier.
+const THICK_SLOWDOWN: f32 = 1.4;
+/// How much each blob's width and height breathe in and out (a share of its size).
+const BREATHE: f32 = 0.1;
+/// How far each blob's height travels: from just inside the pool to near the top.
+const LOWEST: f32 = -0.05;
+const HIGHEST: f32 = 0.85;
+/// The pool of wax at the bottom of the lamp: its glow at the very bottom, and how quickly it
+/// weakens going up (the height, as a share of the band, over which it drops to about a third).
+const POOL_GLOW: f32 = 1.5;
+const POOL_DEPTH: f32 = 0.08;
+/// The heat-haze bend: how far the picture is pushed sideways and up or down at most (in band
+/// heights).
+const WARP_X: f32 = 0.07;
+const WARP_Y: f32 = 0.05;
+
+/// The slowest and quickest a blob takes to rise and sink back, in lamp seconds (see
+/// [`LavaLamp::advance`]: a hot lamp's clock runs faster than real time).
+const SLOWEST_TRIP: f32 = 26.0;
+const QUICKEST_TRIP: f32 = 14.0;
+/// How much faster the lamp runs when the music is at full heat: 1 + this.
+const HEAT_SPEEDUP: f32 = 2.0;
+/// How much bigger the blobs grow at full heat: 1 + this.
+const HEAT_SWELL: f32 = 0.25;
+/// How quickly the heat follows the music's loudness (seconds to get about two thirds of the
+/// way), so the lamp warms and cools smoothly instead of jumping on every drum hit.
+const HEAT_TIME: f32 = 0.6;
+/// Loudness (RMS of the samples, 0 to 1) is multiplied by this to give the heat it aims for.
+/// Typical music sits around 0.1–0.3, which then gives a heat of about 0.3–0.9.
+const HEAT_GAIN: f32 = 3.0;
+/// A frame longer than this (e.g. after the window was hidden) only moves the lamp on this much,
+/// so the blobs don't leap.
+const MAX_STEP: Duration = Duration::from_millis(100);
+
+/// Beats: the loudness right now is smoothed over this long (seconds), which irons out the
+/// wobble of a single snapshot...
+const LEVEL_TIME: f32 = 0.04;
+/// ...and compared with the loudness averaged over this long.
+const AVERAGE_TIME: f32 = 1.0;
+/// A beat is when the loudness right now is this many times the average...
+const BEAT_RATIO: f32 = 1.5;
+/// ...the average is at least this loud (so near-silence doesn't count)...
+const MIN_AVERAGE: f32 = 0.02;
+/// ...and at least this long has passed since the last beat (seconds).
+const BEAT_GAP: f32 = 0.3;
+/// How many bursts are remembered at once; a new beat replaces the oldest.
+const MAX_BURSTS: usize = 6;
+/// A burst stops pushing this long after its beat (seconds). By then the bounce has died away.
+const BURST_LIFE: f32 = 2.5;
+/// How far a full-strength burst pushes a blob right next to it (band heights) before the spring
+/// pulls it back, and how far away a blob can be and still feel it.
+const PUSH: f32 = 0.35;
+const PUSH_REACH: f32 = 1.2;
+/// The bounce after a push: how many times a second it swings, and how quickly it dies away
+/// (seconds to shrink to about a third).
+const SPRING_RATE: f32 = 0.9;
+const SPRING_DECAY: f32 = 0.45;
+
+/// One beat's burst: where it went off (`x` as a share of the band's width, `y` up from the
+/// bottom as a share of its height), when, and how hard (0 means an empty slot).
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+struct Burst {
+	x: f32,
+	y: f32,
+	at: f32,
+	force: f32,
+}
+
+/// The lamp's state. It is a few dozen numbers, so it is `Copy` (copied automatically like a
+/// number), which lets the painter get its own copy. `Default` gives a cold lamp at the start of
+/// its cycle (every number 0, no bursts).
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct LavaLamp {
+	/// Lamp seconds since it was switched on. It runs faster than real time when hot, and moves
+	/// the blobs and the heat haze.
+	time: f32,
+	/// Real seconds of playing since it was switched on. It times the shimmer and the bursts.
+	clock: f32,
+	/// How hot the lamp is, from 0 (silence) to 1 (loud).
+	heat: f32,
+	/// For beats: the loudness right now (lightly smoothed, see [`LEVEL_TIME`]).
+	level: f32,
+	/// For beats: the average loudness lately (see [`AVERAGE_TIME`]).
+	average: f32,
+	/// For beats: the `clock` time of the last beat.
+	last_beat: f32,
+	/// How many beats there have been; picks where each burst goes off.
+	beats: usize,
+	/// The latest bursts (see [`MAX_BURSTS`]).
+	bursts: [Burst; MAX_BURSTS],
+	/// Picks how many blobs there are, how big each is and which are thick (see
+	/// [`LavaLamp::reshuffle`]). The same seed always gives the same lamp.
+	seed: u32,
+}
+
+/// One row of the picture: its characters, and how bright each one is drawn (0 to
+/// [`SHADES`] − 1).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Row {
+	text: String,
+	shades: Vec<u8>,
+}
+
+/// One blob of wax: where its middle is and how wide and tall it is (half-widths), all in band
+/// heights (so `y` goes from 0 at the bottom to 1 at the top, and `x` from 0 at the left to the
+/// band's aspect ratio).
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Blob {
+	x: f32,
+	y: f32,
+	radius_x: f32,
+	radius_y: f32,
+}
+
+impl LavaLamp {
+	/// Pick a new random number of blobs and new random blob sizes. The blobs carry on moving
+	/// from where the lamp's clock is, so only their sizes and lanes change.
+	pub fn reshuffle(&mut self) {
+		self.seed = fresh_seed();
+	}
+
+	/// Move the lamp on by `elapsed` real time, while the music's samples are `samples`.
+	pub fn advance(&mut self, elapsed: Duration, samples: &[f32]) {
+		let seconds = elapsed.min(MAX_STEP).as_secs_f32();
+		self.clock += seconds;
+		let loudness = rms(samples);
+		self.level = follow(self.level, loudness, seconds, LEVEL_TIME);
+		self.average = follow(self.average, loudness, seconds, AVERAGE_TIME);
+		if is_beat(self.level, self.average) && self.clock - self.last_beat >= BEAT_GAP {
+			self.burst(beat_force(self.level, self.average));
+		}
+		let target = (loudness * HEAT_GAIN).min(1.0);
+		self.heat = follow(self.heat, target, seconds, HEAT_TIME);
+		self.time += seconds * (1.0 + HEAT_SPEEDUP * self.heat);
+	}
+
+	/// Set off a burst of `force` (0 to 1) for a beat, at a different spot each time.
+	fn burst(&mut self, force: f32) {
+		let slot = self.beats % MAX_BURSTS;
+		// Keep the number small, so `random` stays precise however long the music plays.
+		let seed = self.beats % 1000;
+		self.bursts[slot] = Burst {
+			x: 0.1 + 0.8 * random(seed, 5),
+			y: 0.25 + 0.5 * random(seed, 6),
+			at: self.clock,
+			force,
+		};
+		self.beats += 1;
+		self.last_beat = self.clock;
+	}
+
+	/// The blobs at this moment, for a band `aspect` times as wide as it is tall, each moved by
+	/// any bursts still bouncing.
+	fn blobs(&self, aspect: f32) -> Vec<Blob> {
+		let count = blob_count(self.seed);
+		(0..count)
+			.map(|i| {
+				let mut blob = blob_home(i, count, aspect, self.time, self.heat, self.seed);
+				let (dx, dy) = self.push(blob.x, blob.y, aspect);
+				blob.x += dx;
+				blob.y += dy;
+				blob
+			})
+			.collect()
+	}
+
+	/// How far the live bursts move a blob whose middle would be at `(x, y)`: away from each
+	/// burst, more the closer it is, bouncing back over time (see [`spring`]).
+	fn push(&self, x: f32, y: f32, aspect: f32) -> (f32, f32) {
+		self.bursts
+			.iter()
+			.filter(|burst| burst.force > 0.0 && self.clock - burst.at < BURST_LIFE)
+			.fold((0.0, 0.0), |(total_x, total_y), burst| {
+				let (dx, dy) = (x - burst.x * aspect, y - burst.y);
+				let distance = dx.hypot(dy);
+				// Right on top of the burst there's no "away" direction, so no push.
+				if distance >= PUSH_REACH || distance < 1e-4 {
+					return (total_x, total_y);
+				}
+				let nearness = 1.0 - distance / PUSH_REACH;
+				let amount = burst.force * PUSH * nearness * spring(self.clock - burst.at);
+				(
+					total_x + dx / distance * amount,
+					total_y + dy / distance * amount,
+				)
+			})
+	}
+
+	/// The picture as rows of characters, top row first, for a grid `columns` × `rows` whose
+	/// cells are `cell_width` × `cell_height` pixels.
+	pub fn rows(&self, columns: usize, rows: usize, cell_width: f32, cell_height: f32) -> Vec<Row> {
+		let height = rows as f32 * cell_height;
+		if columns == 0 || rows == 0 || height <= 0.0 {
+			return Vec::new();
+		}
+		let aspect = columns as f32 * cell_width / height;
+		let blobs = self.blobs(aspect);
+		(0..rows)
+			.map(|row| {
+				// Heights go up from the bottom (0) to the top (1); widths are measured in band
+				// heights too, so blobs come out round whatever shape the cells are.
+				let y = 1.0 - (row as f32 + 0.5) * cell_height / height;
+				let (text, shades) = (0..columns)
+					.map(|column| {
+						let x = (column as f32 + 0.5) * cell_width / height;
+						let (warped_x, warped_y) = warp(x, y, self.time);
+						let grain = random(column, row) * 2.0 - 1.0;
+						let glow = glow(&blobs, warped_x, warped_y) + GRAIN * grain;
+						let shimmer = shimmer(column, row, self.clock) + GRAIN_SHIMMER * grain;
+						cell(glow, shimmer)
+					})
+					.unzip();
+				Row { text, shades }
+			})
+			.collect()
+	}
+}
+
+/// Move `value` a share of the way towards `target`: more the longer `seconds` was, getting
+/// about two thirds of the way in `time` seconds. So it changes at the same pace at any frame
+/// rate.
+fn follow(value: f32, target: f32, seconds: f32, time: f32) -> f32 {
+	let share = 1.0 - (-seconds / time).exp();
+	value + (target - value) * share
+}
+
+/// Whether loudness `level` is a beat compared with the `average` loudness lately.
+fn is_beat(level: f32, average: f32) -> bool {
+	average >= MIN_AVERAGE && level > average * BEAT_RATIO
+}
+
+/// How hard a beat hits (0.4 to 1): harder the more it jumps above the average.
+fn beat_force(level: f32, average: f32) -> f32 {
+	(level / average - 1.0).clamp(0.4, 1.0)
+}
+
+/// The bounce of a pushed blob `age` seconds after the burst: it swings out to about 0.6, back a
+/// little past where it started, and settles at 0.
+fn spring(age: f32) -> f32 {
+	(TAU * SPRING_RATE * age).sin() * (-age / SPRING_DECAY).exp()
+}
+
+/// How many blobs the lamp has with `seed`: [`MIN_BLOBS`] to [`MAX_BLOBS`], all equally likely.
+fn blob_count(seed: u32) -> usize {
+	let choices = MAX_BLOBS - MIN_BLOBS + 1;
+	// `seeded` is always below 1, so this is 0 to `choices - 1`; `min` is only a safety net.
+	let extra = (seeded(seed, 0, 0) * choices as f32) as usize;
+	MIN_BLOBS + extra.min(choices - 1)
+}
+
+/// Where blob number `i` of `count` would be at lamp time `time` and `heat`, in a band `aspect`
+/// wide, before any bursts push it.
+///
+/// Each blob has its own lane (an equal share of the width), trip time and starting point,
+/// picked by [`random`] from its number, and a size picked from its number and `seed` (see
+/// [`blob_size`]).
+fn blob_home(i: usize, count: usize, aspect: f32, time: f32, heat: f32, seed: u32) -> Blob {
+	let mut trip = QUICKEST_TRIP + (SLOWEST_TRIP - QUICKEST_TRIP) * random(i, 0);
+	if is_thick(i, seed) {
+		trip *= THICK_SLOWDOWN;
+	}
+	let phase = time / trip + random(i, 1);
+	// `0.5 - 0.5 cos` rises smoothly from 0 to 1 and back, slowing at the bottom and the top
+	// the way warm wax lingers before it turns round.
+	let rise = 0.5 - 0.5 * (TAU * phase).cos();
+	let y = LOWEST + (HIGHEST - LOWEST) * rise;
+	// Drift a little side to side within its lane, on its own slower rhythm.
+	let lane = aspect / count as f32;
+	let sway = 0.3 * lane * (TAU * (time / (trip * 1.7) + random(i, 2))).sin();
+	let x = (i as f32 + 0.5) * lane + sway;
+	// Width and height breathe on different rhythms, so the blob squashes and stretches.
+	let breathe_x = 1.0 + BREATHE * (TAU * (time / (trip * 0.45) + random(i, 3))).sin();
+	let breathe_y = 1.0 + BREATHE * (TAU * (time / (trip * 0.38) + random(i, 7))).cos();
+	let radius = BLOB_RADIUS * blob_size(i, seed) * (1.0 + HEAT_SWELL * heat);
+	Blob {
+		x,
+		y,
+		radius_x: radius * breathe_x,
+		radius_y: radius * BLOB_TALLNESS * breathe_y,
+	}
+}
+
+/// Whether blob number `i` is one of the thick blobs with `seed` (see [`THICK_SHARE`]).
+fn is_thick(i: usize, seed: u32) -> bool {
+	let always_thick = seed as usize % MIN_BLOBS;
+	i == always_thick || seeded(seed, i, 1) < THICK_SHARE
+}
+
+/// How big blob number `i` is with `seed`, compared with a middling blob, before breathing and
+/// heat. Normal blobs are 0.75 to 1.25; thick blobs are [`THICK_SIZE`] times 0.9 to 1.1, so
+/// even the smallest thick blob is bigger than the biggest normal one.
+fn blob_size(i: usize, seed: u32) -> f32 {
+	let pick = seeded(seed, i, 2);
+	if is_thick(i, seed) {
+		THICK_SIZE * (0.9 + 0.2 * pick)
+	} else {
+		0.75 + 0.5 * pick
+	}
+}
+
+/// A new, unpredictable seed. The standard library's `RandomState` (made to scramble hash
+/// tables) starts from fresh random keys, so hashing anything with it gives a random number.
+fn fresh_seed() -> u32 {
+	// Keep the low 32 bits of the 64-bit hash; any of its bits are equally random.
+	RandomState::new().hash_one(0_u8) as u32
+}
+
+/// A repeatable "random" number from 0 to 1 for `seed` and the whole numbers `a` and `b` (a blob
+/// and which of its properties). It mixes the bits with multiplications and shifts (a standard
+/// integer hash), which stays exact for any seed, unlike [`random`]'s sine trick, which gets
+/// coarse for big numbers.
+fn seeded(seed: u32, a: usize, b: usize) -> f32 {
+	let mut h = seed ^ (a as u32).wrapping_mul(0x9E37_79B9) ^ (b as u32).wrapping_mul(0x85EB_CA6B);
+	h ^= h >> 16;
+	h = h.wrapping_mul(0x7FEB_352D);
+	h ^= h >> 15;
+	h = h.wrapping_mul(0x846C_A68B);
+	h ^= h >> 16;
+	// The top 24 bits, as a share of 2^24: always below 1.
+	(h >> 8) as f32 / (1 << 24) as f32
+}
+
+/// A repeatable "random" number from 0 to 1 for the pair of whole numbers `a` and `b` (a blob
+/// and which of its properties, or a cell's column and row). It's a well-known shader trick:
+/// the sine of a big number jumps about unpredictably.
+fn random(a: usize, b: usize) -> f32 {
+	let n = (a as f32 * 12.9898 + b as f32 * 78.233).sin() * 43_758.547;
+	n - n.floor()
+}
+
+/// The heat-haze bend: where to read the wax for the point `(x, y)` at lamp time `time`. A few
+/// slow waves of different sizes are added up (one bent by another), so the picture ripples
+/// unevenly, like looking through hot glass. It moves points at most [`WARP_X`] sideways and
+/// [`WARP_Y`] up or down.
+fn warp(x: f32, y: f32, time: f32) -> (f32, f32) {
+	let sideways = 0.67 * (y * 4.1 + time * 0.45 + (x * 1.3 + time * 0.2).sin()).sin()
+		+ 0.33 * (y * 7.3 - time * 0.31).sin();
+	let upwards =
+		0.67 * (x * 3.4 - time * 0.28).sin() + 0.33 * (x * 1.2 + y * 2.1 + time * 0.15).sin();
+	(x + WARP_X * sideways, y + WARP_Y * upwards)
+}
+
+/// The total glow of every blob and the pool at `(x, y)` (in band heights, `y` up from the
+/// bottom). A blob's glow is 1 at its oval edge, more inside and less outside (falling with the
+/// square of the distance).
+fn glow(blobs: &[Blob], x: f32, y: f32) -> f32 {
+	let pool = POOL_GLOW * (-y.max(0.0) / POOL_DEPTH).exp();
+	blobs.iter().fold(pool, |total, blob| {
+		// Distance measured in blob radii, so the oval's edge is at 1.
+		let across = (x - blob.x) / blob.radius_x;
+		let up = (y - blob.y) / blob.radius_y;
+		// The tiny floor stops a division by zero right at a blob's middle.
+		total + 1.0 / (across * across + up * up).max(1e-6)
+	})
+}
+
+/// The shimmer for the cell at `column` and `row` at `clock` seconds: a diagonal ripple that
+/// nudges the cell's character up to [`SHIMMER`] steps up or down the ramp.
+fn shimmer(column: usize, row: usize, clock: f32) -> f32 {
+	SHIMMER * (column as f32 * 1.7 + row as f32 * 2.4 + clock * SHIMMER_SPEED).sin()
+}
+
+/// The character and brightness (0 to [`SHADES`] − 1) for a cell with `glow`, moved `shimmer`
+/// steps along the ramp. A space where the glow is below [`THRESHOLD`].
+fn cell(glow: f32, shimmer: f32) -> (char, u8) {
+	if glow < THRESHOLD {
+		return (' ', 0);
+	}
+	let strength = ((glow - THRESHOLD) / FULL_STRENGTH).clamp(0.0, 1.0);
+	let last = GLYPHS.len() - 1;
+	let step = (strength * GLYPHS.len() as f32 + shimmer).floor();
+	let glyph = GLYPHS[(step.max(0.0) as usize).min(last)];
+	let shade = (strength * f32::from(SHADES - 1)).round() as u8;
+	(glyph, shade)
+}
+
+/// The colour for brightness `shade`: from faint accent colour up to a solid core that is a bit
+/// lighter (dark themes) or darker (light themes) than the accent, so it looks hot.
+fn shade_colour(wax: Hsla, dark: bool, shade: u8) -> Hsla {
+	let strength = f32::from(shade.min(SHADES - 1)) / f32::from(SHADES - 1);
+	let core = if dark { 1.0 } else { 0.0 };
+	Hsla {
+		l: wax.l + (core - wax.l) * CORE_SHIFT * strength * strength,
+		a: wax.a * (FAINTEST + (1.0 - FAINTEST) * strength),
+		..wax
+	}
+}
+
+/// The loudness of `samples`: the root of their mean square (0 for silence, about 0.7 for a
+/// full-scale sine wave).
+fn rms(samples: &[f32]) -> f32 {
+	if samples.is_empty() {
+		return 0.0;
+	}
+	let sum: f32 = samples.iter().map(|s| s * s).sum();
+	(sum / samples.len() as f32).sqrt()
+}
+
+/// Split `row` into runs of characters drawn at the same brightness, as `(byte length, shade)`.
+/// Spaces join whichever run they are next to, since their colour doesn't show, so a row has as
+/// few runs as possible. (Every character is ASCII, so one character is one byte.)
+fn shade_runs(row: &Row) -> Vec<(usize, u8)> {
+	let mut runs: Vec<(usize, u8)> = Vec::new();
+	for (ch, &shade) in row.text.chars().zip(&row.shades) {
+		match runs.last_mut() {
+			Some((len, last)) if ch == ' ' || shade == *last => *len += 1,
+			_ => runs.push((1, shade)),
+		}
+	}
+	runs
+}
+
+/// How the lamp is drawn: in the theme's accent colour and monospace font.
+pub struct LampStyle {
+	/// The accent colour the wax is drawn in.
+	pub wax: Hsla,
+	/// Whether the theme is dark (the hottest wax then gets lighter rather than darker).
+	pub dark: bool,
+	/// The font the characters are drawn in.
+	pub font_family: SharedString,
+}
+
+/// Draw `lamp` filling `bounds` in `style`: soft glows behind the blobs and the pool, then the
+/// rows of characters. The grid is centred, so any spare pixels are shared evenly round the
+/// edges.
+pub fn paint_lamp(
+	bounds: Bounds<Pixels>,
+	lamp: LavaLamp,
+	style: LampStyle,
+	window: &mut Window,
+	cx: &mut App,
+) {
+	let font = font(style.font_family).bold();
+	let font_size = px(FONT_SIZE);
+	let text_system = window.text_system().clone();
+	let font_id = text_system.resolve_font(&font);
+	let cell_width = text_system
+		.em_width(font_id, font_size)
+		.map_or(FONT_SIZE * FALLBACK_CELL_WIDTH, f32::from);
+	if cell_width <= 0.0 {
+		return;
+	}
+	let width = f32::from(bounds.size.width);
+	let height = f32::from(bounds.size.height);
+	let columns = (width / cell_width) as usize;
+	let rows = (height / LINE_HEIGHT) as usize;
+	let grid = Bounds::centered_at(
+		bounds.center(),
+		size(
+			px(columns as f32 * cell_width),
+			px(rows as f32 * LINE_HEIGHT),
+		),
+	);
+	// Glows are blurred past the band's edges, so keep everything inside it.
+	window.with_content_mask(Some(ContentMask { bounds }), |window| {
+		// Inside a layer GPUI draws shadows before text, and the layer itself goes before the
+		// text painted after it, so the glows end up behind the characters.
+		window.paint_layer(grid, |window| paint_glows(grid, &lamp, style.wax, window));
+		let rows = lamp.rows(columns, rows, cell_width, LINE_HEIGHT);
+		for (index, row) in rows.iter().enumerate() {
+			let runs: Vec<TextRun> = shade_runs(row)
+				.into_iter()
+				.map(|(len, shade)| TextRun {
+					len,
+					font: font.clone(),
+					color: shade_colour(style.wax, style.dark, shade),
+					background_color: None,
+					underline: None,
+					strikethrough: None,
+				})
+				.collect();
+			// `force_width` puts every character exactly one cell apart, so the columns line
+			// up even if the theme's font isn't monospaced.
+			let line = text_system.shape_line(
+				row.text.clone().into(),
+				font_size,
+				&runs,
+				Some(px(cell_width)),
+			);
+			let origin = point(
+				grid.origin.x,
+				grid.origin.y + px(index as f32 * LINE_HEIGHT),
+			);
+			if let Err(err) = line.paint(origin, px(LINE_HEIGHT), window, cx) {
+				log::warn!("could not draw the lava lamp: {err}");
+				return;
+			}
+		}
+	});
+}
+
+/// Paint a soft glow in `wax` colour behind each blob and along the pool, filling `grid` (the area the
+/// characters cover). A box shadow with rounded corners is a blurred oval, drawn by the GPU.
+fn paint_glows(grid: Bounds<Pixels>, lamp: &LavaLamp, wax: Hsla, window: &mut Window) {
+	let band = f32::from(grid.size.height);
+	if band <= 0.0 {
+		return;
+	}
+	let aspect = f32::from(grid.size.width) / band;
+	let glow = |opacity: f32, blur: f32| BoxShadow {
+		color: wax.opacity(wax.a * opacity),
+		offset: point(px(0.0), px(0.0)),
+		blur_radius: px(blur),
+		spread_radius: px(0.0),
+	};
+	let pool = Bounds::from_corners(
+		point(grid.origin.x, grid.bottom() - px(band * POOL_GLOW_HEIGHT)),
+		point(grid.right(), grid.bottom()),
+	);
+	let pool_blur = band * POOL_GLOW_HEIGHT;
+	window.paint_shadows(
+		pool,
+		Corners::all(px(0.0)),
+		&[glow(POOL_GLOW_OPACITY, pool_blur)],
+	);
+	for blob in lamp.blobs(aspect) {
+		// Blob positions are in band heights with `y` going up; the screen's `y` goes down.
+		let centre = point(
+			grid.origin.x + px(blob.x * band),
+			grid.origin.y + px((1.0 - blob.y) * band),
+		);
+		let wide = blob.radius_x * band * GLOW_SPREAD * 2.0;
+		let tall = blob.radius_y * band * GLOW_SPREAD * 2.0;
+		let oval = Bounds::centered_at(centre, size(px(wide), px(tall)));
+		let corners = Corners::all(px(wide.min(tall) / 2.0));
+		let blur = blob.radius_x.min(blob.radius_y) * band * GLOW_BLUR;
+		window.paint_shadows(oval, corners, &[glow(GLOW_OPACITY, blur)]);
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	/// A lamp with its clock at `clock` and one full-strength burst in the middle at time 0.
+	fn lamp_with_burst(clock: f32) -> LavaLamp {
+		let mut lamp = LavaLamp {
+			clock,
+			..LavaLamp::default()
+		};
+		lamp.bursts[0] = Burst {
+			x: 0.5,
+			y: 0.5,
+			at: 0.0,
+			force: 1.0,
+		};
+		lamp
+	}
+
+	#[test]
+	fn cells_go_from_empty_to_solid() {
+		assert_eq!(cell(0.0, 0.0), (' ', 0));
+		assert_eq!(cell(THRESHOLD - 0.01, 0.0).0, ' ');
+		assert_eq!(cell(THRESHOLD, 0.0), ('.', 0));
+		assert_eq!(cell(100.0, 0.0), ('@', SHADES - 1));
+	}
+
+	#[test]
+	fn shimmer_moves_a_character_but_never_off_the_ramp() {
+		let middle = THRESHOLD + FULL_STRENGTH * 0.5;
+		assert_ne!(cell(middle, -0.6).0, cell(middle, 0.6).0);
+		assert_eq!(cell(THRESHOLD, -5.0).0, '.');
+		assert_eq!(cell(100.0, 5.0).0, '@');
+	}
+
+	#[test]
+	fn oval_blob_glow_is_one_at_its_edges() {
+		let blob = Blob {
+			x: 1.0,
+			y: 0.5,
+			radius_x: 0.2,
+			radius_y: 0.3,
+		};
+		// Far above the pool, so only the blob counts.
+		let pool = POOL_GLOW * (-0.5 / POOL_DEPTH).exp();
+		let side = glow(&[blob], 1.2, 0.5) - pool;
+		assert!((side - 1.0).abs() < 1e-4, "glow at side was {side}");
+		let top = glow(&[blob], 1.0, 0.8) - POOL_GLOW * (-0.8 / POOL_DEPTH).exp();
+		assert!((top - 1.0).abs() < 1e-4, "glow at top was {top}");
+	}
+
+	#[test]
+	fn pool_fills_the_bottom_and_not_the_top() {
+		assert_ne!(cell(glow(&[], 3.0, 0.0), 0.0).0, ' ', "bottom is wax");
+		assert_eq!(cell(glow(&[], 3.0, 1.0), 0.0).0, ' ', "top is empty glass");
+	}
+
+	#[test]
+	fn warp_bends_only_a_little() {
+		for step in 0..500 {
+			let (x, y, time) = (step as f32 * 0.03, step as f32 * 0.002, step as f32 * 0.7);
+			let (warped_x, warped_y) = warp(x, y, time);
+			assert!((warped_x - x).abs() <= WARP_X + 1e-5);
+			assert!((warped_y - y).abs() <= WARP_Y + 1e-5);
+		}
+	}
+
+	#[test]
+	fn rows_have_the_requested_size() {
+		let rows = LavaLamp::default().rows(80, 12, 6.0, 10.0);
+		assert_eq!(rows.len(), 12);
+		for row in &rows {
+			assert_eq!(row.text.chars().count(), 80);
+			assert_eq!(row.shades.len(), 80);
+		}
+		assert!(LavaLamp::default().rows(0, 12, 6.0, 10.0).is_empty());
+		assert!(LavaLamp::default().rows(80, 0, 6.0, 10.0).is_empty());
+	}
+
+	#[test]
+	fn bottom_row_is_the_pool() {
+		let rows = LavaLamp::default().rows(80, 12, 6.0, 10.0);
+		let bottom = rows.last().expect("there are rows");
+		assert!(
+			bottom.text.chars().all(|ch| ch != ' '),
+			"bottom row: {:?}",
+			bottom.text
+		);
+	}
+
+	#[test]
+	fn blob_count_is_three_to_five_and_each_turns_up() {
+		let counts: std::collections::HashSet<usize> = (0..300).map(blob_count).collect();
+		let expected: std::collections::HashSet<usize> = (3..=5).collect();
+		assert_eq!(counts, expected);
+	}
+
+	#[test]
+	fn seeds_change_the_blob_count_and_sizes() {
+		assert_ne!(
+			(0..10).map(blob_count).collect::<Vec<_>>(),
+			vec![blob_count(0); 10],
+			"different seeds give different counts"
+		);
+		assert_ne!(blob_size(3, 1), blob_size(3, 2));
+		assert_eq!(blob_size(3, 1), blob_size(3, 1), "same seed, same lamp");
+	}
+
+	#[test]
+	fn reshuffling_picks_a_new_seed() {
+		let mut lamp = LavaLamp::default();
+		let seeds: std::collections::HashSet<u32> = (0..20)
+			.map(|_| {
+				lamp.reshuffle();
+				lamp.seed
+			})
+			.collect();
+		assert!(seeds.len() > 15, "only {} different seeds", seeds.len());
+	}
+
+	#[test]
+	fn seeded_is_repeatable_and_in_range() {
+		for seed in [0, 1, 12_345, u32::MAX] {
+			for a in 0..40 {
+				let r = seeded(seed, a, 2);
+				assert!((0.0..1.0).contains(&r));
+				assert_eq!(r, seeded(seed, a, 2));
+			}
+		}
+	}
+
+	#[test]
+	fn blobs_stay_inside_the_band() {
+		for step in 0..200 {
+			let time = step as f32 * 0.7;
+			for i in 0..8 {
+				let blob = blob_home(i, 8, 7.0, time, 1.0, 42);
+				assert!((0.0..=7.0).contains(&blob.x), "x {} at {time}", blob.x);
+				// A hair of slack for rounding at the very top and bottom of a trip.
+				let range = LOWEST - 1e-5..=HIGHEST + 1e-5;
+				assert!(range.contains(&blob.y), "y {} at {time}", blob.y);
+			}
+		}
+	}
+
+	#[test]
+	fn every_lamp_has_thick_blobs_bigger_than_any_normal_blob() {
+		for seed in 0..200 {
+			assert!(
+				(0..MIN_BLOBS).any(|i| is_thick(i, seed)),
+				"seed {seed}: even the fewest blobs include a thick one"
+			);
+			let (thick, normal): (Vec<usize>, Vec<usize>) =
+				(0..MAX_BLOBS).partition(|&i| is_thick(i, seed));
+			let smallest_thick = thick
+				.iter()
+				.map(|&i| blob_size(i, seed))
+				.fold(f32::MAX, f32::min);
+			let biggest_normal = normal
+				.iter()
+				.map(|&i| blob_size(i, seed))
+				.fold(0.0, f32::max);
+			assert!(smallest_thick > biggest_normal, "seed {seed}");
+		}
+	}
+
+	#[test]
+	fn random_is_repeatable_and_in_range() {
+		for a in 0..50 {
+			for b in 0..5 {
+				let r = random(a, b);
+				assert!((0.0..1.0).contains(&r));
+				assert_eq!(r, random(a, b));
+			}
+		}
+	}
+
+	#[test]
+	fn loud_music_heats_and_speeds_up_the_lamp() {
+		let mut quiet = LavaLamp::default();
+		let mut loud = LavaLamp::default();
+		let silence = [0.0; 512];
+		let music = [0.3; 512];
+		for _ in 0..60 {
+			quiet.advance(Duration::from_millis(16), &silence);
+			loud.advance(Duration::from_millis(16), &music);
+		}
+		assert_eq!(quiet.heat, 0.0);
+		assert!(loud.heat > 0.5, "heat {}", loud.heat);
+		assert!(loud.time > quiet.time);
+	}
+
+	#[test]
+	fn long_frames_dont_make_the_blobs_leap() {
+		let mut lamp = LavaLamp::default();
+		lamp.advance(Duration::from_secs(10), &[]);
+		assert!((lamp.time - MAX_STEP.as_secs_f32()).abs() < 1e-6);
+	}
+
+	#[test]
+	fn silence_has_no_beats() {
+		let mut lamp = LavaLamp::default();
+		for _ in 0..300 {
+			lamp.advance(Duration::from_millis(16), &[0.0; 512]);
+		}
+		assert_eq!(lamp.beats, 0);
+	}
+
+	#[test]
+	fn steady_music_stops_making_beats_once_settled() {
+		let mut lamp = LavaLamp::default();
+		let music = [0.2; 512];
+		for _ in 0..300 {
+			lamp.advance(Duration::from_millis(16), &music);
+		}
+		let settled = lamp.beats;
+		for _ in 0..300 {
+			lamp.advance(Duration::from_millis(16), &music);
+		}
+		assert_eq!(lamp.beats, settled);
+	}
+
+	#[test]
+	fn a_loud_hit_after_quiet_music_is_a_beat() {
+		let mut lamp = LavaLamp::default();
+		for _ in 0..300 {
+			lamp.advance(Duration::from_millis(16), &[0.05; 512]);
+		}
+		let before = lamp.beats;
+		for _ in 0..5 {
+			lamp.advance(Duration::from_millis(16), &[0.5; 512]);
+		}
+		assert_eq!(lamp.beats, before + 1, "one beat, not one per frame");
+		let newest = lamp.bursts[before % MAX_BURSTS];
+		assert!(newest.force > 0.0);
+		assert!((0.1..=0.9).contains(&newest.x));
+		assert!((0.25..=0.75).contains(&newest.y));
+	}
+
+	#[test]
+	fn a_burst_pushes_a_nearby_blob_away_and_lets_it_settle() {
+		let aspect = 4.0;
+		let right_of_burst = 0.5 * aspect + 0.3;
+		let (dx, dy) = lamp_with_burst(0.25).push(right_of_burst, 0.5, aspect);
+		assert!(dx > 0.05, "pushed right, by {dx}");
+		assert!(dy.abs() < 1e-6, "not up or down");
+		let after = lamp_with_burst(BURST_LIFE + 0.1).push(right_of_burst, 0.5, aspect);
+		assert_eq!(after, (0.0, 0.0), "the burst has worn off");
+		let far = lamp_with_burst(0.25).push(0.5 * aspect + PUSH_REACH + 0.1, 0.5, aspect);
+		assert_eq!(far, (0.0, 0.0), "too far away to feel it");
+	}
+
+	#[test]
+	fn spring_swings_out_back_and_settles() {
+		assert_eq!(spring(0.0), 0.0);
+		assert!(spring(0.25) > 0.4, "swings out");
+		assert!(spring(0.8) < 0.0, "swings back past home");
+		assert!(spring(BURST_LIFE).abs() < 0.01, "settled by the end");
+	}
+
+	#[test]
+	fn rms_of_silence_and_full_scale() {
+		assert_eq!(rms(&[]), 0.0);
+		assert_eq!(rms(&[0.0; 4]), 0.0);
+		assert!((rms(&[1.0, -1.0]) - 1.0).abs() < 1e-6);
+	}
+
+	#[test]
+	fn shade_runs_merge_spaces_and_cover_the_row() {
+		let row = Row {
+			text: "  ..**  @@".into(),
+			shades: vec![0, 0, 1, 1, 4, 4, 0, 0, 7, 7],
+		};
+		let runs = shade_runs(&row);
+		assert_eq!(runs, vec![(2, 0), (2, 1), (4, 4), (2, 7)]);
+	}
+
+	#[test]
+	fn cores_are_more_solid_and_hotter_than_edges() {
+		let wax = Hsla {
+			h: 0.05,
+			s: 0.8,
+			l: 0.5,
+			a: 1.0,
+		};
+		let (edge, core) = (
+			shade_colour(wax, true, 0),
+			shade_colour(wax, true, SHADES - 1),
+		);
+		assert!(core.a > edge.a);
+		assert!(core.l > wax.l, "dark theme: core lighter");
+		assert!(
+			shade_colour(wax, false, SHADES - 1).l < wax.l,
+			"light theme: core darker"
+		);
+		assert_eq!(core.h, wax.h, "same hue as the theme");
+	}
+}

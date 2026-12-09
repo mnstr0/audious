@@ -158,14 +158,18 @@ pub enum VisualizerPreset {
 	/// Replaced the old plain oscilloscope, so a saved `"oscilloscope"` loads as this.
 	#[serde(alias = "oscilloscope")]
 	AlbumArt,
+	/// An ASCII-art lava lamp in the theme's accent colour, filling the whole band. The blobs
+	/// drift faster and swell when the music gets louder.
+	LavaLamp,
 }
 
 impl VisualizerPreset {
 	/// Every preset, in the order they are listed in the picker.
-	pub const ALL: [VisualizerPreset; 3] = [
+	pub const ALL: [VisualizerPreset; 4] = [
 		VisualizerPreset::BlurScope,
 		VisualizerPreset::DynamicBlurScope,
 		VisualizerPreset::AlbumArt,
+		VisualizerPreset::LavaLamp,
 	];
 
 	/// The name shown in the picker.
@@ -174,6 +178,7 @@ impl VisualizerPreset {
 			VisualizerPreset::BlurScope => "Blur Scope",
 			VisualizerPreset::DynamicBlurScope => "Dynamic Blur Scope",
 			VisualizerPreset::AlbumArt => "Album Art",
+			VisualizerPreset::LavaLamp => "Lava Lamp",
 		}
 	}
 }
@@ -521,5 +526,14 @@ mod tests {
 		assert_eq!(Settings::load(&path), Settings::default());
 		assert!(path.with_extension("json.bad").exists());
 		assert!(!path.exists());
+	}
+
+	#[test]
+	fn lava_lamp_preset_is_saved_as_lava_lamp() {
+		let saved = serde_json::to_string(&VisualizerPreset::LavaLamp).unwrap();
+		assert_eq!(saved, r#""lava-lamp""#);
+		let loaded: VisualizerPreset = serde_json::from_str(&saved).unwrap();
+		assert_eq!(loaded, VisualizerPreset::LavaLamp);
+		assert!(VisualizerPreset::ALL.contains(&VisualizerPreset::LavaLamp));
 	}
 }

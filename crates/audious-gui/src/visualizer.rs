@@ -17,6 +17,9 @@
 //!   can't blur or rotate an image, so the cover is boiled down once per track (in the
 //!   background) to a small grid of colours. Each frame those colours are drawn as soft, blurred
 //!   GPU circles at turned positions, which looks like a blurred cover spinning.
+//! - **Lava Lamp**: an ASCII-art lava lamp in the theme's accent colour, with the band as its
+//!   glass (see [`crate::lava_lamp`]). Louder music makes the wax move faster and swell, and
+//!   beats push the blobs about.
 
 use std::collections::VecDeque;
 use std::f32::consts::TAU;
@@ -25,13 +28,14 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crate::ui::ActiveTheme;
-use audious_library::settings::VisualizerPreset;
+use audious_library::settings::{Settings, VisualizerPreset};
 use gpui::{
 	AnyElement, App, Bounds, BoxShadow, ContentMask, Context, Corners, Entity, Hsla, IntoElement,
 	ParentElement, Pixels, Render, Styled, Task, Window, black, canvas, div, fill, point, px, size,
 };
 
 use crate::cover::{COLOUR_GRID, ColourGrid};
+use crate::lava_lamp::{LampStyle, LavaLamp, paint_lamp};
 use crate::now_playing::NowPlayingPanel;
 use crate::state::{AppState, Transport};
 
@@ -142,6 +146,16 @@ pub struct VisualizerPanel {
 	peak: f32,
 	/// For Blur Scope: the track `peak` belongs to, so it starts again for the next track.
 	peak_track: Option<PathBuf>,
+	/// For Lava Lamp: where the wax is and how hot the lamp is.
+	lava: LavaLamp,
+	/// For Lava Lamp: when the wax was last moved on; `None` while paused or stopped, so it
+	/// doesn't jump when playback resumes.
+	last_lava: Option<Instant>,
+	/// For Lava Lamp: whether the lamp was on screen when the state last changed, so switching
+	/// it on can be noticed (see [`Self::reshuffle_lava_if_needed`]).
+	lava_showing: bool,
+	/// For Lava Lamp: the album last played (see [`album_key`]), so a new album can be noticed.
+	lava_album: Option<String>,
 	/// When the last frame was drawn, to space the next one out when limited to 60 FPS.
 	last_frame: Instant,
 	/// The pending timer that draws the next frame while limited to 60 FPS. Replacing it
@@ -157,8 +171,16 @@ impl VisualizerPanel {
 		now_playing: Entity<NowPlayingPanel>,
 		cx: &mut Context<Self>,
 	) -> Self {
-		cx.observe(&state, |_, _, cx| cx.notify()).detach();
+		cx.observe(&state, |this, _, cx| {
+			this.reshuffle_lava_if_needed(cx);
+			cx.notify();
+		})
+		.detach();
 		cx.observe(&now_playing, |_, _, cx| cx.notify()).detach();
+		// Starting the app with the lamp showing counts as switching it on.
+		let mut lava = LavaLamp::default();
+		lava.reshuffle();
+		let lava_showing = lava_is_showing(&state.read(cx).settings);
 		Self {
 			state,
 			history: VecDeque::new(),
@@ -172,6 +194,10 @@ impl VisualizerPanel {
 			fade: 1.0,
 			peak: 0.0,
 			peak_track: None,
+			lava,
+			last_lava: None,
+			lava_showing,
+			lava_album: None,
 			last_frame: Instant::now(),
 			next_frame: None,
 		}
@@ -374,6 +400,75 @@ impl VisualizerPanel {
 		.size_full()
 		.into_any_element()
 	}
+
+	/// For Lava Lamp: pick new blob sizes and a new number of blobs when the lamp is switched on
+	/// (the band shown or Lava Lamp picked) or a new album starts playing. Called whenever the
+	/// app state changes. The panel isn't drawn while the band is hidden, so this watches the
+	/// state rather than waiting for the next frame.
+	fn reshuffle_lava_if_needed(&mut self, cx: &App) {
+		let state = self.state.read(cx);
+		let showing = lava_is_showing(&state.settings);
+		let album = state.now.as_ref().map(|now| {
+			// The file's album tag, else the library's. (Not `now_labels`, which says
+			// "Unknown Album" for every untagged track and would lump them all together.)
+			let path = &now.info.path;
+			let tag = now.info.album.as_deref();
+			let library = state.track(path).and_then(|track| track.album.as_deref());
+			album_key(tag.or(library), path)
+		});
+		let switched_on = showing && !self.lava_showing;
+		// While stopped there is no album; remembering the last one means playing the same
+		// album again isn't counted as a change.
+		let new_album = album.is_some() && album != self.lava_album;
+		if showing && (switched_on || new_album) {
+			self.lava.reshuffle();
+		}
+		self.lava_showing = showing;
+		if album.is_some() {
+			self.lava_album = album;
+		}
+	}
+
+	/// For Lava Lamp: move the wax on while music plays, heated by how loud it is. Paused or
+	/// stopped, the wax stays where it is (and nothing animates). Returns whether to keep
+	/// animating.
+	fn heat_lava(&mut self, cx: &Context<Self>) -> bool {
+		let state = self.state.read(cx);
+		if state.transport != Transport::Playing {
+			self.last_lava = None;
+			return false;
+		}
+		let now = Instant::now();
+		let elapsed = self.last_lava.map_or(Duration::ZERO, |last| now - last);
+		self.last_lava = Some(now);
+		let mut samples = vec![0.0; SAMPLES];
+		if let Some(scope) = state.scope() {
+			scope.snapshot(&mut samples);
+		}
+		self.lava.advance(elapsed, &samples);
+		true
+	}
+
+	fn render_lava_lamp(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+		if self.heat_lava(cx) {
+			self.request_next_frame(window, cx);
+		}
+		let lamp = self.lava;
+		let theme = cx.theme();
+		let style = LampStyle {
+			wax: theme.primary,
+			dark: theme.dark,
+			// The font name is a `SharedString` (a cheaply shared string), so this copies a
+			// pointer, not the text. The canvas needs its own because it paints after `render`.
+			font_family: theme.mono_font_family.clone(),
+		};
+		canvas(
+			|_, _, _| {},
+			move |bounds, _, window, cx| paint_lamp(bounds, lamp, style, window, cx),
+		)
+		.size_full()
+		.into_any_element()
+	}
 }
 
 impl Render for VisualizerPanel {
@@ -391,14 +486,37 @@ impl Render for VisualizerPanel {
 				self.render_blur_scope(colours, window, cx)
 			}
 			VisualizerPreset::AlbumArt => self.render_album_art(window, cx),
+			VisualizerPreset::LavaLamp => {
+				self.shown = None;
+				self.render_lava_lamp(window, cx)
+			}
 		};
 		// Album Art paints its own background (from the cover); black shows when there's none.
 		// Dynamic Blur Scope paints the cover's colour over the theme's.
 		let background = match preset {
-			VisualizerPreset::BlurScope | VisualizerPreset::DynamicBlurScope => cx.theme().sidebar,
+			VisualizerPreset::BlurScope
+			| VisualizerPreset::DynamicBlurScope
+			| VisualizerPreset::LavaLamp => cx.theme().sidebar,
 			VisualizerPreset::AlbumArt => black(),
 		};
 		div().size_full().bg(background).child(content)
+	}
+}
+
+/// Whether `settings` put the Lava Lamp on screen: the band is shown and Lava Lamp is picked.
+fn lava_is_showing(settings: &Settings) -> bool {
+	settings.visualizer && settings.visualizer_preset == VisualizerPreset::LavaLamp
+}
+
+/// What counts as "the album" for reshuffling the Lava Lamp: the album name, or for a track
+/// without one, the folder it is in (an untagged album is usually one folder).
+fn album_key(album: Option<&str>, path: &Path) -> String {
+	match album {
+		Some(album) => album.to_string(),
+		None => path
+			.parent()
+			.map(|folder| folder.display().to_string())
+			.unwrap_or_default(),
 	}
 }
 
@@ -716,6 +834,30 @@ fn in_disc(x: f32, y: f32, side: f32) -> bool {
 #[cfg(test)]
 mod tests {
 	use super::*;
+
+	#[test]
+	fn album_key_is_the_album_or_else_the_folder() {
+		let path = Path::new("/music/Some Band/First Album/01 Song.flac");
+		assert_eq!(album_key(Some("First Album"), path), "First Album");
+		assert_eq!(album_key(None, path), "/music/Some Band/First Album");
+		let next_track = Path::new("/music/Some Band/First Album/02 Other.flac");
+		assert_eq!(album_key(None, path), album_key(None, next_track));
+	}
+
+	#[test]
+	fn lava_shows_only_when_the_band_is_on_and_lava_is_picked() {
+		let mut settings = Settings {
+			visualizer: true,
+			visualizer_preset: VisualizerPreset::LavaLamp,
+			..Settings::default()
+		};
+		assert!(lava_is_showing(&settings));
+		settings.visualizer = false;
+		assert!(!lava_is_showing(&settings));
+		settings.visualizer = true;
+		settings.visualizer_preset = VisualizerPreset::BlurScope;
+		assert!(!lava_is_showing(&settings));
+	}
 
 	#[test]
 	fn silence_is_a_flat_middle_line() {
