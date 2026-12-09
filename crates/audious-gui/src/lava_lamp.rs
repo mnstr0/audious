@@ -34,8 +34,8 @@ use std::f32::consts::TAU;
 use std::time::Duration;
 
 use gpui::{
-	App, Bounds, BoxShadow, ContentMask, Corners, Hsla, Pixels, SharedString, TextRun, Window,
-	font, point, px, size,
+	Bounds, BoxShadow, ContentMask, Corners, Font, FontId, GlyphId, Hsla, Pixels, SharedString,
+	TextRun, Window, WindowTextSystem, black, font, point, px, size,
 };
 
 /// The size characters are drawn at (pixels). Small, so the 140-pixel band fits about a dozen
@@ -660,20 +660,6 @@ fn rms(samples: &[f32]) -> f32 {
 	(sum / samples.len() as f32).sqrt()
 }
 
-/// Split `row` into runs of characters drawn at the same brightness, as `(byte length, shade)`.
-/// Spaces join whichever run they are next to, since their colour doesn't show, so a row has as
-/// few runs as possible. (Every character is ASCII, so one character is one byte.)
-fn shade_runs(row: &Row) -> Vec<(usize, u8)> {
-	let mut runs: Vec<(usize, u8)> = Vec::new();
-	for (ch, &shade) in row.text.chars().zip(&row.shades) {
-		match runs.last_mut() {
-			Some((len, last)) if ch == ' ' || shade == *last => *len += 1,
-			_ => runs.push((1, shade)),
-		}
-	}
-	runs
-}
-
 /// The colours the wax is drawn in.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum WaxColours {
@@ -723,13 +709,7 @@ pub struct LampStyle {
 /// Draw `lamp` filling `bounds` in `style`: soft glows behind the blobs and the pool, then the
 /// rows of characters. The grid is centred, so any spare pixels are shared evenly round the
 /// edges.
-pub fn paint_lamp(
-	bounds: Bounds<Pixels>,
-	lamp: LavaLamp,
-	style: LampStyle,
-	window: &mut Window,
-	cx: &mut App,
-) {
+pub fn paint_lamp(bounds: Bounds<Pixels>, lamp: LavaLamp, style: LampStyle, window: &mut Window) {
 	let font = font(style.font_family).bold();
 	let font_size = px(FONT_SIZE);
 	let text_system = window.text_system().clone();
@@ -759,36 +739,88 @@ pub fn paint_lamp(
 		window.paint_layer(grid, |window| paint_glows(grid, &lamp, glow, window));
 		let shading = style.colours.shading();
 		let rows = lamp.rows(columns, rows, cell_width, LINE_HEIGHT, shading);
-		for (index, row) in rows.iter().enumerate() {
-			let runs: Vec<TextRun> = shade_runs(row)
-				.into_iter()
-				.map(|(len, shade)| TextRun {
-					len,
-					font: font.clone(),
-					color: style.colours.shade(style.dark, shade),
-					background_color: None,
-					underline: None,
-					strikethrough: None,
-				})
-				.collect();
-			// `force_width` puts every character exactly one cell apart, so the columns line
-			// up even if the theme's font isn't monospaced.
-			let line = text_system.shape_line(
-				row.text.clone().into(),
-				font_size,
-				&runs,
-				Some(px(cell_width)),
-			);
-			let origin = point(
-				grid.origin.x,
-				grid.origin.y + px(index as f32 * LINE_HEIGHT),
-			);
-			if let Err(err) = line.paint(origin, px(LINE_HEIGHT), window, cx) {
-				log::warn!("could not draw the lava lamp: {err}");
-				return;
+		let glyphs = ShapedGlyphs::shape(&text_system, &font, font_size);
+		// The colour of each brightness level, worked out once per frame rather than per cell.
+		let colours: [Hsla; SHADES as usize] =
+			std::array::from_fn(|shade| style.colours.shade(style.dark, shade as u8));
+		window.paint_layer(grid, |window| {
+			for (index, row) in rows.iter().enumerate() {
+				let baseline = grid.origin.y + px(index as f32 * LINE_HEIGHT) + glyphs.baseline;
+				for (column, (ch, &shade)) in row.text.chars().zip(&row.shades).enumerate() {
+					// Spaces (empty glass) have no glyph, so there's nothing to draw.
+					let Some((font_id, glyph_id)) = glyphs.get(ch) else {
+						continue;
+					};
+					// Every character sits exactly one cell apart, so the columns line up even
+					// if the theme's font isn't monospaced.
+					let origin = point(grid.origin.x + px(column as f32 * cell_width), baseline);
+					let colour = colours[usize::from(shade.min(SHADES - 1))];
+					if let Err(err) =
+						window.paint_glyph(origin, font_id, glyph_id, font_size, colour)
+					{
+						log::warn!("could not draw the lava lamp: {err}");
+						return;
+					}
+				}
+			}
+		});
+	});
+}
+
+/// The wax characters ([`GLYPHS`]), shaped by the font so each frame only has to place them.
+///
+/// Shaping (asking the font which glyph to draw for each character and where) is the slow
+/// part of drawing text. GPUI only remembers a shaped line until the next frame, and only if
+/// its text is exactly the same; the lamp's rows change every frame, so shaping them was
+/// redone from scratch every time. The ten characters on their own never change, so GPUI's
+/// cache keeps them, and the lamp places each one in its cell itself.
+struct ShapedGlyphs {
+	/// The font and glyph for each of [`GLYPHS`], in the same order. `None` if the font has
+	/// nothing to draw for it.
+	glyphs: [Option<(FontId, GlyphId)>; GLYPHS.len()],
+	/// How far down from the top of a row the characters' baseline is (the line they sit on),
+	/// centring them in the row the same way GPUI centres a line of text.
+	baseline: Pixels,
+}
+
+impl ShapedGlyphs {
+	/// Shape [`GLYPHS`] in `font` at `font_size`.
+	fn shape(text_system: &WindowTextSystem, font: &Font, font_size: Pixels) -> Self {
+		let text: String = GLYPHS.iter().collect();
+		let run = TextRun {
+			len: text.len(),
+			font: font.clone(),
+			// The colour isn't used for shaping; each cell picks its own when it's drawn.
+			color: black(),
+			background_color: None,
+			underline: None,
+			strikethrough: None,
+		};
+		let layout = text_system.layout_line(&text, font_size, &[run], None);
+		let mut glyphs = [None; GLYPHS.len()];
+		// A run is a stretch drawn in one font (a fallback font fills in any character the
+		// theme's font lacks). Every character is ASCII, so a glyph's byte index in the text is
+		// also its place in `GLYPHS`.
+		for run in &layout.runs {
+			for glyph in &run.glyphs {
+				if let Some(slot) = glyphs.get_mut(glyph.index) {
+					*slot = Some((run.font_id, glyph.id));
+				}
 			}
 		}
-	});
+		let padding_top = (px(LINE_HEIGHT) - layout.ascent - layout.descent) / 2.0;
+		Self {
+			glyphs,
+			baseline: padding_top + layout.ascent,
+		}
+	}
+
+	/// The font and glyph to draw `ch` with, or `None` for a space or any other character
+	/// that isn't one of [`GLYPHS`].
+	fn get(&self, ch: char) -> Option<(FontId, GlyphId)> {
+		let index = GLYPHS.iter().position(|&glyph| glyph == ch)?;
+		self.glyphs[index]
+	}
 }
 
 /// Paint a soft glow in `wax` colour behind each blob and along the pool, filling `grid` (the area the
@@ -1176,16 +1208,6 @@ mod tests {
 		assert_eq!(rms(&[]), 0.0);
 		assert_eq!(rms(&[0.0; 4]), 0.0);
 		assert!((rms(&[1.0, -1.0]) - 1.0).abs() < 1e-6);
-	}
-
-	#[test]
-	fn shade_runs_merge_spaces_and_cover_the_row() {
-		let row = Row {
-			text: "  ..**  @@".into(),
-			shades: vec![0, 0, 1, 1, 4, 4, 0, 0, 7, 7],
-		};
-		let runs = shade_runs(&row);
-		assert_eq!(runs, vec![(2, 0), (2, 1), (4, 4), (2, 7)]);
 	}
 
 	#[test]

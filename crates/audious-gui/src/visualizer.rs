@@ -509,11 +509,11 @@ impl VisualizerPanel {
 		};
 		canvas(
 			|_, _, _| {},
-			move |bounds, _, window, cx| {
+			move |bounds, _, window, _| {
 				if let Some(background) = colours.background {
 					window.paint_quad(fill(bounds, background));
 				}
-				paint_lamp(bounds, lamp, style, window, cx)
+				paint_lamp(bounds, lamp, style, window)
 			},
 		)
 		.size_full()
