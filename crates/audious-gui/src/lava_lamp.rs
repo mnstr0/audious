@@ -186,6 +186,21 @@ const PUSH_REACH: f32 = 1.2;
 const SPRING_RATE: f32 = 0.9;
 const SPRING_DECAY: f32 = 0.45;
 
+/// After a stop: how long the blobs take to sink into the pool (seconds), and how long they take
+/// to float back up when the music starts again.
+const SINK_SECONDS: f32 = 3.0;
+const RISE_SECONDS: f32 = 2.0;
+/// After a stop: how quickly the heat dies away (seconds to get about two thirds of the way).
+/// Slower than [`HEAT_TIME`], so the lamp is seen to cool rather than snap cold.
+const COOL_TIME: f32 = 1.0;
+/// Below this heat a cooling lamp counts as cold, and stops being redrawn once it is resting.
+const COLD: f32 = 0.005;
+/// How high a resting blob's middle sits, in its own heights (radii): low enough that its bottom
+/// melts into the pool.
+const REST_HEIGHT: f32 = 0.3;
+/// How much cooler resting wax is than wax afloat (taken off its hotness at full rest).
+const REST_CHILL: f32 = 0.3;
+
 /// One beat's burst: where it went off (`x` as a share of the band's width, `y` up from the
 /// bottom as a share of its height), when, and how hard (0 means an empty slot).
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -216,6 +231,9 @@ pub struct LavaLamp {
 	/// and beats are measured against it, so effects that turn the whole song up or down don't
 	/// change the lamp. 0 until music is heard.
 	typical: f32,
+	/// How far the blobs have sunk to rest in the pool after a stop, from 0 (floating as usual) to 1
+	/// (resting at the bottom).
+	rest: f32,
 	/// For beats: the `clock` time of the last beat.
 	last_beat: f32,
 	/// How many beats there have been; picks where each burst goes off.
@@ -255,10 +273,38 @@ impl LavaLamp {
 		self.seed = seed;
 	}
 
+	/// A cold lamp with its blobs already resting in the pool, as it is before any music plays.
+	pub fn resting() -> Self {
+		Self {
+			rest: 1.0,
+			..Self::default()
+		}
+	}
+
+	/// After a stop: move the lamp on by `elapsed` real time with no music, so it cools and its
+	/// blobs sink to rest in the pool. Returns whether it is still changing (`false` once it is
+	/// cold and every blob has landed, so it needn't be redrawn until the music starts again).
+	pub fn cool(&mut self, elapsed: Duration) -> bool {
+		let seconds = elapsed.min(MAX_STEP).as_secs_f32();
+		// The clock keeps running so the shimmer and any bouncing bursts carry on while it sinks.
+		self.clock += seconds;
+		self.level = follow(self.level, 0.0, seconds, LEVEL_TIME);
+		self.average = follow(self.average, 0.0, seconds, AVERAGE_TIME);
+		self.heat = follow(self.heat, 0.0, seconds, COOL_TIME);
+		if self.heat < COLD {
+			self.heat = 0.0;
+		}
+		self.time += seconds * (1.0 + HEAT_SPEEDUP * self.heat);
+		self.rest = (self.rest + seconds / SINK_SECONDS).min(1.0);
+		self.rest < 1.0 || self.heat > 0.0
+	}
+
 	/// Move the lamp on by `elapsed` real time, while the music's samples are `samples`.
 	pub fn advance(&mut self, elapsed: Duration, samples: &[f32]) {
 		let seconds = elapsed.min(MAX_STEP).as_secs_f32();
 		self.clock += seconds;
+		// Any blobs resting after a stop float back up.
+		self.rest = (self.rest - seconds / RISE_SECONDS).max(0.0);
 		let loudness = rms(samples);
 		self.level = follow(self.level, loudness, seconds, LEVEL_TIME);
 		self.average = follow(self.average, loudness, seconds, AVERAGE_TIME);
@@ -288,15 +334,18 @@ impl LavaLamp {
 	}
 
 	/// The blobs at this moment, for a band `aspect` times as wide as it is tall, each moved by
-	/// any bursts still bouncing.
+	/// any bursts still bouncing, and sunk towards the pool as far as the lamp is resting.
 	fn blobs(&self, aspect: f32) -> Vec<Blob> {
 		let count = blob_count(self.seed);
+		let sunk = smoothstep(self.rest);
 		(0..count)
 			.map(|i| {
 				let mut blob = blob_home(i, count, aspect, self.time, self.heat, self.seed);
 				let (dx, dy) = self.push(blob.x, blob.y, aspect);
 				blob.x += dx;
 				blob.y += dy;
+				let resting_y = REST_HEIGHT * blob.radius_y;
+				blob.y += (resting_y - blob.y) * sunk;
 				blob
 			})
 			.collect()
@@ -373,7 +422,8 @@ impl LavaLamp {
 	/// see [`strength`]). Adds up thickness, the music's heat and any beat's flash.
 	fn hotness(&self, strength: f32) -> f32 {
 		let hot = HOT_BASE + HOT_THICKNESS * strength + HOT_MUSIC * self.heat + self.flare();
-		hot.clamp(0.0, 1.0)
+		let chill = REST_CHILL * smoothstep(self.rest);
+		(hot - chill).clamp(0.0, 1.0)
 	}
 
 	/// How much hotter the live bursts make the whole lamp: most just after a beat, fading over
@@ -400,6 +450,13 @@ pub enum Shading {
 /// The brightness level (0 to [`SHADES`] − 1) for `hotness` (0 to 1).
 fn hot_shade(hotness: f32) -> u8 {
 	(hotness.clamp(0.0, 1.0) * f32::from(SHADES - 1)).round() as u8
+}
+
+/// Ease `share` (0 to 1) so a movement starts and ends gently: 0 stays 0, 1 stays 1, and the
+/// middle speeds up and slows down smoothly, the way wax drifts down and settles.
+fn smoothstep(share: f32) -> f32 {
+	let share = share.clamp(0.0, 1.0);
+	share * share * (3.0 - 2.0 * share)
 }
 
 /// Move `value` a share of the way towards `target`: more the longer `seconds` was, getting
@@ -1087,6 +1144,51 @@ mod tests {
 		let mut lamp = LavaLamp::default();
 		lamp.advance(Duration::from_secs(10), &[]);
 		assert!((lamp.time - MAX_STEP.as_secs_f32()).abs() < 1e-6);
+	}
+
+	#[test]
+	fn stopping_cools_the_lamp_and_sinks_every_blob_to_the_pool() {
+		let mut lamp = LavaLamp::default();
+		for _ in 0..120 {
+			lamp.advance(Duration::from_millis(16), &[0.3; 512]);
+		}
+		assert!(lamp.heat > 0.5);
+		let mut frames = 0;
+		while lamp.cool(Duration::from_millis(16)) {
+			frames += 1;
+			assert!(frames < 1000, "the lamp never settled");
+		}
+		assert_eq!(lamp.heat, 0.0);
+		assert_eq!(lamp.rest, 1.0);
+		for blob in lamp.blobs(4.0) {
+			assert!(blob.y < blob.radius_y, "blob still afloat at {}", blob.y);
+		}
+		// Once settled it stays settled.
+		assert!(!lamp.cool(Duration::from_millis(16)));
+	}
+
+	#[test]
+	fn music_floats_resting_blobs_back_up() {
+		let mut lamp = LavaLamp::resting();
+		let resting: Vec<f32> = lamp.blobs(4.0).iter().map(|blob| blob.y).collect();
+		for _ in 0..200 {
+			lamp.advance(Duration::from_millis(16), &[0.3; 512]);
+		}
+		assert_eq!(lamp.rest, 0.0);
+		let afloat = lamp.blobs(4.0);
+		assert!(
+			afloat
+				.iter()
+				.zip(&resting)
+				.any(|(blob, &low)| blob.y > low + 0.1)
+		);
+	}
+
+	#[test]
+	fn resting_wax_is_colder() {
+		let afloat = LavaLamp::default();
+		let resting = LavaLamp::resting();
+		assert!(resting.hotness(0.5) < afloat.hotness(0.5));
 	}
 
 	#[test]
