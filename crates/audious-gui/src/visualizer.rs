@@ -19,12 +19,14 @@
 //!   GPU circles at turned positions, which looks like a blurred cover spinning.
 //! - **Lava Lamp**: an ASCII-art lava lamp in the theme's accent colour, with the band as its
 //!   glass (see [`crate::lava_lamp`]). Louder music makes the wax move faster and swell, and
-//!   beats push the blobs about.
+//!   beats push the blobs about. How many blobs there are and how big is worked out from the
+//!   playing track's cover (or, without one, its album), so it stays the same for as long as
+//!   the cover does, in both Lava Lamps.
 //! - **Dynamic Lava Lamp**: Lava Lamp in colours taken from the playing track's cover, like
 //!   Dynamic Blur Scope. The band takes the cover's most common colour, and the wax is shaded by
 //!   *hot zones* (see [`crate::lava_lamp`]): it runs from a cool colour through the cover's
-//!   accent to a glowing core where it is hottest. Tracks without a cover use the normal Lava
-//!   Lamp colours.
+//!   accent to a glowing core where it is hottest. A track without a cover gets exactly the
+//!   normal Lava Lamp: the theme's colours and the same blobs.
 
 use std::collections::VecDeque;
 use std::f32::consts::TAU;
@@ -33,14 +35,14 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crate::ui::ActiveTheme;
-use audious_library::settings::{Settings, VisualizerPreset};
+use audious_library::settings::VisualizerPreset;
 use gpui::{
 	AnyElement, App, Bounds, BoxShadow, ContentMask, Context, Corners, Entity, Hsla, IntoElement,
 	ParentElement, Pixels, Render, Styled, Task, Window, black, canvas, div, fill, point, px, size,
 };
 
 use crate::cover::{COLOUR_GRID, ColourGrid};
-use crate::lava_lamp::{LampStyle, LavaLamp, WaxColours, dimmed, paint_lamp};
+use crate::lava_lamp::{LampStyle, LavaLamp, WaxColours, album_seed, art_seed, dimmed, paint_lamp};
 use crate::now_playing::NowPlayingPanel;
 use crate::state::{AppState, Transport};
 
@@ -177,11 +179,6 @@ pub struct VisualizerPanel {
 	/// For Lava Lamp: when the wax was last moved on; `None` while paused or stopped, so it
 	/// doesn't jump when playback resumes.
 	last_lava: Option<Instant>,
-	/// For Lava Lamp: whether the lamp was on screen when the state last changed, so switching
-	/// it on can be noticed (see [`Self::reshuffle_lava_if_needed`]).
-	lava_showing: bool,
-	/// For Lava Lamp: the album last played (see [`album_key`]), so a new album can be noticed.
-	lava_album: Option<String>,
 	/// When the last frame was drawn, to space the next one out when limited to 60 FPS.
 	last_frame: Instant,
 	/// The pending timer that draws the next frame while limited to 60 FPS. Replacing it
@@ -197,16 +194,17 @@ impl VisualizerPanel {
 		now_playing: Entity<NowPlayingPanel>,
 		cx: &mut Context<Self>,
 	) -> Self {
+		// A new track (state) or a newly loaded cover (now-playing panel) may change the blobs.
 		cx.observe(&state, |this, _, cx| {
-			this.reshuffle_lava_if_needed(cx);
+			this.pick_lava_blobs(cx);
 			cx.notify();
 		})
 		.detach();
-		cx.observe(&now_playing, |_, _, cx| cx.notify()).detach();
-		// Starting the app with the lamp showing counts as switching it on.
-		let mut lava = LavaLamp::default();
-		lava.reshuffle();
-		let lava_showing = lava_is_showing(&state.read(cx).settings);
+		cx.observe(&now_playing, |this, _, cx| {
+			this.pick_lava_blobs(cx);
+			cx.notify();
+		})
+		.detach();
 		Self {
 			state,
 			history: VecDeque::new(),
@@ -220,10 +218,8 @@ impl VisualizerPanel {
 			fade: 1.0,
 			peak: 0.0,
 			peak_track: None,
-			lava,
+			lava: LavaLamp::default(),
 			last_lava: None,
-			lava_showing,
-			lava_album: None,
 			last_frame: Instant::now(),
 			next_frame: None,
 		}
@@ -336,7 +332,7 @@ impl VisualizerPanel {
 	}
 
 	/// The playing track's cover grid, if it has been loaded and the track has one.
-	fn current_art(&self, cx: &Context<Self>) -> Option<Arc<ColourGrid>> {
+	fn current_art(&self, cx: &App) -> Option<Arc<ColourGrid>> {
 		let path = &self.state.read(cx).now.as_ref()?.info.path;
 		self.now_playing.read(cx).cover_grid(path)
 	}
@@ -453,13 +449,13 @@ impl VisualizerPanel {
 		.into_any_element()
 	}
 
-	/// For Lava Lamp: pick new blob sizes and a new number of blobs when the lamp is switched on
-	/// (the band shown or Lava Lamp picked) or a new album starts playing. Called whenever the
-	/// app state changes. The panel isn't drawn while the band is hidden, so this watches the
-	/// state rather than waiting for the next frame.
-	fn reshuffle_lava_if_needed(&mut self, cx: &App) {
+	/// For both Lava Lamps: pick the number and sizes of the blobs from the playing track's
+	/// cover, so they change only when the cover does (see [`lava_seed`]). Called whenever the
+	/// app state changes or a cover finishes loading, even while the lamp is hidden, so it is
+	/// already right when the lamp is shown.
+	fn pick_lava_blobs(&mut self, cx: &App) {
+		let art = self.current_art(cx);
 		let state = self.state.read(cx);
-		let showing = lava_is_showing(&state.settings);
 		let album = state.now.as_ref().map(|now| {
 			// The file's album tag, else the library's. (Not `now_labels`, which says
 			// "Unknown Album" for every untagged track and would lump them all together.)
@@ -468,16 +464,9 @@ impl VisualizerPanel {
 			let library = state.track(path).and_then(|track| track.album.as_deref());
 			album_key(tag.or(library), path)
 		});
-		let switched_on = showing && !self.lava_showing;
-		// While stopped there is no album; remembering the last one means playing the same
-		// album again isn't counted as a change.
-		let new_album = album.is_some() && album != self.lava_album;
-		if showing && (switched_on || new_album) {
-			self.lava.reshuffle();
-		}
-		self.lava_showing = showing;
-		if album.is_some() {
-			self.lava_album = album;
+		let colours = art.as_ref().map(|grid| grid.colours.as_slice());
+		if let Some(seed) = lava_seed(colours, album.as_deref()) {
+			self.lava.set_seed(seed);
 		}
 	}
 
@@ -570,18 +559,21 @@ impl Render for VisualizerPanel {
 	}
 }
 
-/// Whether `settings` put a Lava Lamp on screen: the band is shown and Lava Lamp or Dynamic
-/// Lava Lamp is picked.
-fn lava_is_showing(settings: &Settings) -> bool {
-	settings.visualizer
-		&& matches!(
-			settings.visualizer_preset,
-			VisualizerPreset::LavaLamp | VisualizerPreset::DynamicLavaLamp
-		)
+/// The seed that decides both Lava Lamps' blobs, from the playing track's cover `colours` (see
+/// [`ColourGrid`]) or, for a track without a cover, its `album` (see [`album_key`]). `None`
+/// when nothing is playing, which keeps the blobs as they are. The same cover always gives the
+/// same blobs, so they only change when the cover does.
+fn lava_seed(colours: Option<&[Hsla]>, album: Option<&str>) -> Option<u32> {
+	match (colours, album) {
+		(Some(colours), _) => Some(art_seed(colours)),
+		(None, Some(album)) => Some(album_seed(album)),
+		(None, None) => None,
+	}
 }
 
-/// What counts as "the album" for reshuffling the Lava Lamp: the album name, or for a track
-/// without one, the folder it is in (an untagged album is usually one folder).
+/// What counts as "the album" for a track without a cover, when picking the Lava Lamp's blobs:
+/// the album name, or for a track without one, the folder it is in (an untagged album is
+/// usually one folder).
 fn album_key(album: Option<&str>, path: &Path) -> String {
 	match album {
 		Some(album) => album.to_string(),
@@ -917,18 +909,25 @@ mod tests {
 	}
 
 	#[test]
-	fn lava_shows_only_when_the_band_is_on_and_lava_is_picked() {
-		let mut settings = Settings {
-			visualizer: true,
-			visualizer_preset: VisualizerPreset::LavaLamp,
-			..Settings::default()
-		};
-		assert!(lava_is_showing(&settings));
-		settings.visualizer = false;
-		assert!(!lava_is_showing(&settings));
-		settings.visualizer = true;
-		settings.visualizer_preset = VisualizerPreset::BlurScope;
-		assert!(!lava_is_showing(&settings));
+	fn lava_blobs_follow_the_cover() {
+		let cover = [gpui::hsla(0.1, 0.5, 0.4, 1.0)];
+		// Same cover, different album names (e.g. a deluxe edition): same blobs.
+		assert_eq!(
+			lava_seed(Some(&cover), Some("Album")),
+			lava_seed(Some(&cover), Some("Album (Deluxe)"))
+		);
+		// The cover wins over the album name.
+		assert_eq!(
+			lava_seed(Some(&cover), Some("Album")),
+			Some(art_seed(&cover))
+		);
+	}
+
+	#[test]
+	fn lava_blobs_follow_the_album_without_a_cover() {
+		assert_eq!(lava_seed(None, Some("Album")), Some(album_seed("Album")));
+		// Nothing playing: keep the blobs as they are.
+		assert_eq!(lava_seed(None, None), None);
 	}
 
 	#[test]

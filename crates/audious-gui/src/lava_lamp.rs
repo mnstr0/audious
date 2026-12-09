@@ -29,7 +29,6 @@
 //! [`paint_lamp`] then draws soft GPU glows behind the blobs and the characters on top.
 
 use std::f32::consts::TAU;
-use std::hash::{BuildHasher, RandomState};
 use std::time::Duration;
 
 use gpui::{
@@ -99,15 +98,15 @@ const GLOW_BLUR: f32 = 0.8;
 const POOL_GLOW_OPACITY: f32 = 0.18;
 const POOL_GLOW_HEIGHT: f32 = 0.15;
 
-/// Fewest and most blobs. Each reshuffle (see [`LavaLamp::reshuffle`]) picks a number from
-/// this range, all equally likely, whatever the band's shape.
+/// Fewest and most blobs. Each seed (see [`LavaLamp::set_seed`]) picks a number from this
+/// range, all equally likely, whatever the band's shape.
 const MIN_BLOBS: usize = 3;
 const MAX_BLOBS: usize = 5;
 /// Blob radius, as a share of the band's height, before the random size of each blob.
 const BLOB_RADIUS: f32 = 0.17;
 /// Blobs are a little taller than wide, like rising wax.
 const BLOB_TALLNESS: f32 = 1.15;
-/// About this share of the blobs are thick blobs (picked afresh on each reshuffle; one of the
+/// About this share of the blobs are thick blobs (picked by the seed; one of the
 /// first two always is, so even a narrow band with only two blobs gets one)...
 const THICK_SHARE: f32 = 0.33;
 /// ...this many times the size of a middling blob...
@@ -203,7 +202,7 @@ pub struct LavaLamp {
 	/// The latest bursts (see [`MAX_BURSTS`]).
 	bursts: [Burst; MAX_BURSTS],
 	/// Picks how many blobs there are, how big each is and which are thick (see
-	/// [`LavaLamp::reshuffle`]). The same seed always gives the same lamp.
+	/// [`LavaLamp::set_seed`]). The same seed always gives the same lamp.
 	seed: u32,
 }
 
@@ -227,10 +226,12 @@ struct Blob {
 }
 
 impl LavaLamp {
-	/// Pick a new random number of blobs and new random blob sizes. The blobs carry on moving
-	/// from where the lamp's clock is, so only their sizes and lanes change.
-	pub fn reshuffle(&mut self) {
-		self.seed = fresh_seed();
+	/// Pick the number of blobs and their sizes from `seed` (see [`art_seed`] and
+	/// [`album_seed`]). The same seed always gives the same blobs, so setting the seed it already
+	/// has changes nothing. The blobs carry on moving from where the lamp's clock is, so a new
+	/// seed only changes their sizes and lanes.
+	pub fn set_seed(&mut self, seed: u32) {
+		self.seed = seed;
 	}
 
 	/// Move the lamp on by `elapsed` real time, while the music's samples are `samples`.
@@ -460,11 +461,30 @@ fn blob_size(i: usize, seed: u32) -> f32 {
 	}
 }
 
-/// A new, unpredictable seed. The standard library's `RandomState` (made to scramble hash
-/// tables) starts from fresh random keys, so hashing anything with it gives a random number.
-fn fresh_seed() -> u32 {
-	// Keep the low 32 bits of the 64-bit hash; any of its bits are equally random.
-	RandomState::new().hash_one(0_u8) as u32
+/// The lamp's seed for a cover boiled down to `colours` (see [`LavaLamp::set_seed`]). It is
+/// worked out from the colours alone, so the same cover always gives the same blobs: on every
+/// track of its album, in both Lava Lamps, and after a restart.
+pub fn art_seed(colours: &[Hsla]) -> u32 {
+	let bytes = colours
+		.iter()
+		.flat_map(|colour| [colour.h, colour.s, colour.l, colour.a])
+		.flat_map(|part| part.to_bits().to_le_bytes());
+	hash_bytes(bytes)
+}
+
+/// The lamp's seed for a track without a cover, from its `album` name (or folder): the same
+/// album always gives the same blobs.
+pub fn album_seed(album: &str) -> u32 {
+	hash_bytes(album.bytes())
+}
+
+/// A repeatable 32-bit number for `bytes`: the FNV-1a hash, which mixes in one byte at a time.
+/// (The standard library's hashers are free to change between Rust versions, so a cover could
+/// get different blobs after an update; this one never changes.)
+fn hash_bytes(bytes: impl Iterator<Item = u8>) -> u32 {
+	bytes.fold(0x811C_9DC5, |hash, byte| {
+		(hash ^ u32::from(byte)).wrapping_mul(0x0100_0193)
+	})
 }
 
 /// A repeatable "random" number from 0 to 1 for `seed` and the whole numbers `a` and `b` (a blob
@@ -888,15 +908,33 @@ mod tests {
 	}
 
 	#[test]
-	fn reshuffling_picks_a_new_seed() {
-		let mut lamp = LavaLamp::default();
-		let seeds: std::collections::HashSet<u32> = (0..20)
-			.map(|_| {
-				lamp.reshuffle();
-				lamp.seed
-			})
+	fn the_same_cover_always_gives_the_same_seed() {
+		let cover = [
+			gpui::hsla(0.1, 0.5, 0.4, 1.0),
+			gpui::hsla(0.6, 0.3, 0.2, 1.0),
+		];
+		let same_cover = cover;
+		assert_eq!(art_seed(&cover), art_seed(&same_cover));
+		let other_cover = [
+			gpui::hsla(0.1, 0.5, 0.4, 1.0),
+			gpui::hsla(0.6, 0.3, 0.25, 1.0),
+		];
+		assert_ne!(art_seed(&cover), art_seed(&other_cover));
+	}
+
+	#[test]
+	fn the_same_album_always_gives_the_same_seed() {
+		assert_eq!(album_seed("First Album"), album_seed("First Album"));
+		assert_ne!(album_seed("First Album"), album_seed("Second Album"));
+	}
+
+	#[test]
+	fn different_covers_give_lamps_of_every_size() {
+		// Many covers between them should use every blob count, not just one or two.
+		let counts: std::collections::HashSet<usize> = (0..50)
+			.map(|i| blob_count(art_seed(&[gpui::hsla(i as f32 / 50.0, 0.5, 0.5, 1.0)])))
 			.collect();
-		assert!(seeds.len() > 15, "only {} different seeds", seeds.len());
+		assert_eq!(counts.len(), MAX_BLOBS - MIN_BLOBS + 1);
 	}
 
 	#[test]
