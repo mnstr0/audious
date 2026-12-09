@@ -5,7 +5,7 @@
 
 use std::rc::Rc;
 
-use gpui::{AnyElement, App, IntoElement, Pixels, SharedString, Window};
+use gpui::{AnyElement, App, IntoElement, Pixels, ScrollHandle, SharedString, Window};
 
 /// What runs when a dialog closes.
 pub type CloseHandler = Rc<dyn Fn(&mut Window, &mut App)>;
@@ -24,12 +24,20 @@ pub struct Dialog {
 	pub(super) max_width: Option<Pixels>,
 	pub(super) children: Vec<AnyElement>,
 	pub(super) on_close: Option<CloseHandler>,
+	/// The scroll position of the dialog's contents; set by the overlay that draws it.
+	pub(super) body_scroll: ScrollHandle,
 }
 
 impl Dialog {
 	/// An empty dialog.
 	pub fn new() -> Self {
 		Self::default()
+	}
+
+	/// The scrolling area the dialog's contents sit in. Contents that the keyboard can move
+	/// through use it to scroll what gets focus into view.
+	pub fn body_scroll(&self) -> ScrollHandle {
+		self.body_scroll.clone()
 	}
 
 	/// The heading at the top.

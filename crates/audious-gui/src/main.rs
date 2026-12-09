@@ -60,6 +60,7 @@ fn main() {
 		.run(move |cx: &mut App| {
 			ui::init(cx);
 			actions::bind_keys(cx);
+			menu_bar::init(cx);
 
 			let themes = theme::installed_themes();
 			let chosen = theme::resolve(&themes, settings.theme.as_deref()).clone();

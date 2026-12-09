@@ -1,6 +1,6 @@
 # Audious
 
-A local hi-res music player for Linux, written in Rust. It offers bit-perfect output, an exclusive mode for direct DAC access, a library scanner, playlist management and a Wayland-native desktop GUI.
+A local hi-res music player for Linux, written in Rust. It offers bit-perfect output, an exclusive mode for direct DAC access, a library scanner, playlist management and a Wayland-native desktop GUI that is fully navigable from the keyboard: one hand on `W A S D` reaches playback, the library, the menus and the settings.
 
 <p align="center">
 	<img src="assets/screenshots/audious-gui.png" alt="The audious desktop player: a waveform visualiser across the top, the library tree on the left, playlist tabs in the centre and the now-playing panel with album art and bit-perfect output details on the right" width="100%">
@@ -53,6 +53,7 @@ Thank you to everyone who builds and maintains them. Audious also stands on many
 - Library tree (artist, album, tracks) and a now-playing panel with album art
 - Playlist tabs with drag-to-reorder, find and search
 - Theming: built-in Catppuccin, Dracula, Nightfox, Tokyo Night, One Dark (the default) and One Light themes, plus your own theme files in `~/.config/audious/themes/` (format: [`crates/audious-gui/assets/themes/README.md`](crates/audious-gui/assets/themes/README.md))
+- Fully keyboard-navigable: every arrow key has a `W A S D` twin, the menus and popups (Settings, Effects, Equalizer) work from the keyboard, and no shortcut clashes with KDE Plasma's own ([Keyboard shortcuts](#keyboard-shortcuts-gui))
 - MPRIS integration for KDE Plasma media controls and keyboard media keys
 - Resumes where you left off
 
@@ -128,25 +129,102 @@ ZED_DEVICE_ID=0x1234 cargo run --bin audious-gui      # force a specific GPU (PC
 
 ## Keyboard shortcuts (GUI)
 
+The player is built to be used with the left hand resting on `W A S D`, with `Shift`, `Ctrl` and `Alt` under the little finger and thumb.
+
+- **Every arrow key has a WASD twin** that does the same thing: `W` = `↑`, `A` = `←`, `S` = `↓`, `D` = `→`.
+- **Modifiers mean the same thing everywhere.** On its own a key moves, `Shift` turns it into a player control, `Alt` moves things around.
+- **No clashes with KDE Plasma.** Nothing uses `Meta` or `Ctrl + Alt`, or any other shortcut Plasma sets up out of the box, and a test keeps it that way.
+
+Help → View Keybinds… (`Shift + F1`) shows the full list inside the app.
+
+### The WASD grid
+
+| | `W` / `S` (`↑` / `↓`) | `A` / `D` (`←` / `→`) |
+|---|---|---|
+| **On its own** | Select the track above / below | Seek backward / forward 5 s |
+| **`Shift`** | Volume up / down | Previous / next track |
+| **`Alt`** | Move the selected tracks up / down | Focus the library / the playlist |
+
+### Playback
+
 | Shortcut | Action |
 |---|---|
 | `Space` | Play / pause |
-| `Ctrl + .` | Stop |
-| `Ctrl + →` / `←` | Next / previous track |
-| `→` / `←` | Seek forward / backward 5 s |
-| `Ctrl + ↑` / `↓` | Volume up / down |
-| `M` | Mute |
-| `Ctrl + P` | Find track |
-| `Ctrl + B` | Toggle library panel |
-| `Ctrl + Alt + B` | Toggle now-playing panel |
-| `Ctrl + Shift + P` | Command palette |
+| `Shift + Space` | Stop |
+| `V` | Mute / unmute |
+| `R` | Repeat: off, playlist, track |
+| `Shift + R` | Shuffle on / off |
+
+### Tracks and playlists
+
+| Shortcut | Action |
+|---|---|
+| `F` or `Enter` | Play the selected track |
+| `X` or `Delete` | Remove the selected tracks |
+| `Ctrl + A` | Select all |
+| `C` | Scroll to the playing track |
+| `Ctrl + F` | Find a track |
+| `Alt + Q` / `Alt + E` | Move the selected tracks to the previous / next playlist |
+| `Alt + O` | Sort menu: pick a column to sort by (again for the other direction) |
+| `Q` / `E` (`Ctrl + PgUp` / `PgDn`) | Previous / next playlist |
+| `Shift + Q` / `Shift + E` (`Ctrl + Shift + PgUp` / `PgDn`) | Move the playlist tab left / right |
 | `Ctrl + T` | New playlist |
+| `Ctrl + W` | Close playlist |
+| `Ctrl + Shift + T` | Reopen the last closed playlist |
+| `F2` | Rename playlist |
+| `Ctrl + E` | Find a playlist by name |
+
+### Library
+
+Typing a letter in the library starts a search, so the library uses the arrow keys and `Ctrl` / `Alt` combinations instead of bare letters.
+
+| Shortcut | Action |
+|---|---|
+| `↑` / `↓` | Move the highlight |
+| `→` / `←` | Open / close an artist or album |
+| `Ctrl + →` / `Ctrl + ←` | Open / close all of them |
+| `Enter` | Play |
+| `Alt + E` or `Ctrl + Enter` | Add to the current playlist |
+| `Alt + 1` / `2` / `3` | Show artists / albums / tracks |
+| `Alt + O` | Sort menu: library order, A–Z or Z–A |
+| `Esc` | Leave the search box |
+
+### Focus, view and popups
+
+| Shortcut | Action |
+|---|---|
+| `Tab` | Switch focus between the playlist and the library |
+| `Shift + Tab` | Show which panel has focus |
+| `F10` or `Alt + F` | Open the menus |
+| `F1` | Command palette |
+| `Shift + F1` | List of every shortcut |
+| `Ctrl + B` | Show / hide the library |
+| `Ctrl + Shift + B` | Show / hide the now-playing panel |
+| `Ctrl + Shift + V` | Show / hide the visualizer |
+| `F11` | Full screen |
 | `Ctrl + O` | Open files |
+| `Ctrl + Shift + S` | Settings |
+| `Ctrl + Shift + E` | Effects |
+| `Ctrl + Shift + Q` | Equalizer |
+| `Ctrl + Shift + G` | ReplayGain |
+| `Ctrl + Shift + D` | Choose the output device |
+| `Ctrl + Shift + X` | Exclusive output on / off |
 | `Ctrl + Q` | Quit |
 
-In the library (click a row first): `↑` / `↓` move the highlight, `Enter` plays it, `Ctrl + Enter` adds it to the current playlist, and `Esc` leaves the filter.
+### Inside menus and popups
 
-The full list lives in [`crates/audious-gui/src/actions.rs`](crates/audious-gui/src/actions.rs).
+| Shortcut | Action |
+|---|---|
+| `W` / `S` (`↑` / `↓`) | Previous / next setting or menu entry |
+| `A` / `D` (`←` / `→`) | Change a value; in the menu bar, move to the next menu |
+| `Q` / `E` | Previous / next Settings page |
+| `F`, `Space` or `Enter` | Switch on / off, open a drop-down, pick an entry |
+| `Tab` / `Shift + Tab` | Next / previous control |
+| `Esc` | Close |
+
+While a popup or menu is open, the single-key player shortcuts are switched off, so a key the popup doesn't use never seeks, mutes or removes tracks behind it. `Ctrl` and function-key shortcuts still work. In the licence texts popup, `W` / `S` scroll the text.
+
+The bindings live in [`crates/audious-gui/src/actions.rs`](crates/audious-gui/src/actions.rs) (app-wide) and the widget files in [`crates/audious-gui/src/ui/`](crates/audious-gui/src/ui/) (menus and popups).
 
 ## Configuration and data
 

@@ -89,7 +89,7 @@ pub struct AppState {
 	pub library: Arc<Index>,
 	/// Path → index into `library.tracks`.
 	track_lookup: HashMap<PathBuf, usize>,
-	/// Ctrl+P track search over `library`.
+	/// Ctrl+F track search over `library`.
 	searcher: Searcher,
 	pub scan: Option<ScanProgress>,
 	/// Stops the running library scan. Set when a newer scan replaces it.
@@ -246,7 +246,7 @@ pub fn seek_wheel_step(duration: Option<Duration>) -> f32 {
 	}
 }
 
-/// A library index plus the tables the app builds from it: a path lookup and the Ctrl+P search
+/// A library index plus the tables the app builds from it: a path lookup and the Ctrl+F search
 /// index. Both take a while for a big library, so `bridge.rs` builds this on its scan thread
 /// and the UI thread only installs it (see [`AppState::set_library`]).
 pub struct LoadedLibrary {
@@ -357,7 +357,7 @@ impl AppState {
 		self.edits += 1;
 	}
 
-	/// Ctrl+P track search: the best `limit` matches for `query`, each with the text it was
+	/// Ctrl+F track search: the best `limit` matches for `query`, each with the text it was
 	/// matched against ("title — artist — album").
 	pub fn search_tracks(&mut self, query: &str, limit: usize) -> Vec<(SearchHit, String)> {
 		let hits = self.searcher.search(query, limit);
@@ -1242,6 +1242,17 @@ pub fn index_after_move(index: usize, from: usize, to: usize) -> usize {
 	}
 }
 
+/// The tab next to `index` among `count` tabs: the one on the right if `forward`, otherwise the
+/// one on the left. `None` at either end (it doesn't wrap round).
+pub fn neighbour_tab(index: usize, count: usize, forward: bool) -> Option<usize> {
+	if forward {
+		let next = index + 1;
+		(next < count).then_some(next)
+	} else {
+		index.checked_sub(1).filter(|&left| left < count)
+	}
+}
+
 /// Translate the engine queue through a playlist edit.
 ///
 /// `queue[i]` is the playlist row of engine entry `i`; `origin[new_row]` is the old row each
@@ -1373,6 +1384,15 @@ fn snap_volume(volume: f32) -> f32 {
 #[cfg(test)]
 mod tests {
 	use super::*;
+
+	#[test]
+	fn neighbour_tabs_stop_at_the_ends() {
+		assert_eq!(neighbour_tab(1, 3, true), Some(2));
+		assert_eq!(neighbour_tab(1, 3, false), Some(0));
+		assert_eq!(neighbour_tab(2, 3, true), None, "last tab");
+		assert_eq!(neighbour_tab(0, 3, false), None, "first tab");
+		assert_eq!(neighbour_tab(0, 1, true), None, "only tab");
+	}
 	use audious_library::ScanPhase;
 
 	fn one_track_library() -> Arc<Index> {

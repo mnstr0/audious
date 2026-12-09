@@ -21,19 +21,22 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui::{
-	AnyElement, App, Corner, Div, ElementId, FocusHandle, FontWeight, InteractiveElement,
-	IntoElement, KeyBinding, ParentElement, Pixels, RenderOnce, ScrollAnchor, ScrollHandle,
-	SharedString, Stateful, StatefulInteractiveElement, Styled, Window, actions, div,
-	prelude::FluentBuilder, px,
+	AnyElement, App, Corner, Div, ElementId, Entity, FocusHandle, FontWeight, InteractiveElement,
+	IntoElement, KeyBinding, ParentElement, Pixels, RenderOnce, ScrollHandle, SharedString,
+	Stateful, StatefulInteractiveElement, Styled, Window, actions, div, prelude::FluentBuilder, px,
 };
 
 use super::button::Button;
 use super::menu::PopupMenuItem;
 use super::overlay::{FocusNext, FocusPrevious};
+use super::reveal::reveal_when_focused;
 use super::switch::Switch;
 use super::{ActiveTheme, IconName, Scrollbar, Theme, h_flex, v_flex};
 
-actions!(audious_setting, [Activate, Decrease, Increase]);
+actions!(
+	audious_setting,
+	[Activate, Decrease, Increase, PreviousPage, NextPage]
+);
 
 /// The key context of a row or sidebar tab that can take keyboard focus.
 const FIELD_CONTEXT: &str = "AudiousField";
@@ -68,24 +71,44 @@ pub fn focus_frame(
 		})
 }
 
-/// Binds the keys for a focused row: Up/Down move to the previous/next row (Tab and Shift+Tab
-/// do the same, bound by the dialog), Space/Enter flip a switch or open a drop-down, Left/Right
-/// change a number or slider. Call once at startup.
+/// The keyed-state name of the flag that hands keyboard focus to a page's first row.
+const FOCUS_FIRST_ROW: &str = "settings-focus-first-row";
+
+/// Q/E switch pages anywhere in a dialog, except while typing in a text box.
+const PAGE_KEYS_CONTEXT: &str = "AudiousDialog && !AudiousInput";
+
+/// Binds the keys for a focused row: W/S or ↑/↓ move to the previous/next row (Tab and
+/// Shift+Tab do the same, bound by the dialog), Space/Enter/F flip a switch or open a
+/// drop-down, A/D or ←/→ change a number or slider. Q/E open the previous/next page of a
+/// form with a sidebar. Call once at startup.
 pub fn init(cx: &mut App) {
+	cx.bind_keys([
+		KeyBinding::new("q", PreviousPage, Some(PAGE_KEYS_CONTEXT)),
+		KeyBinding::new("e", NextPage, Some(PAGE_KEYS_CONTEXT)),
+	]);
 	let context = Some(FIELD_CONTEXT);
 	cx.bind_keys([
+		KeyBinding::new("w", FocusPrevious, context),
 		KeyBinding::new("up", FocusPrevious, context),
+		KeyBinding::new("s", FocusNext, context),
 		KeyBinding::new("down", FocusNext, context),
 		KeyBinding::new("space", Activate, context),
 		KeyBinding::new("enter", Activate, context),
+		KeyBinding::new("f", Activate, context),
+		KeyBinding::new("a", Decrease, context),
 		KeyBinding::new("left", Decrease, context),
+		KeyBinding::new("d", Increase, context),
 		KeyBinding::new("right", Increase, context),
 	]);
 	let upright = Some(VERTICAL_FIELD_CONTEXT);
 	cx.bind_keys([
+		KeyBinding::new("w", Increase, upright),
 		KeyBinding::new("up", Increase, upright),
+		KeyBinding::new("s", Decrease, upright),
 		KeyBinding::new("down", Decrease, upright),
+		KeyBinding::new("a", FocusPrevious, upright),
 		KeyBinding::new("left", FocusPrevious, upright),
+		KeyBinding::new("d", FocusNext, upright),
 		KeyBinding::new("right", FocusNext, upright),
 	]);
 }
@@ -211,9 +234,12 @@ enum ItemKind {
 		title: SharedString,
 		field: SettingField,
 	},
-	/// Custom content across the whole row.
-	Custom(RenderFn),
+	/// Custom content across the whole row, given the page's scroll handle.
+	Custom(PageRenderFn),
 }
+
+/// Draws a row's custom content; it gets the scroll handle of the page it is on.
+type PageRenderFn = Rc<dyn Fn(&ScrollHandle, &mut Window, &mut App) -> AnyElement>;
 
 /// One row of a settings group.
 pub struct SettingItem {
@@ -240,9 +266,18 @@ impl SettingItem {
 
 	/// A row filled with custom content, drawn by `render`.
 	pub fn render<E: IntoElement>(render: impl Fn(&mut Window, &mut App) -> E + 'static) -> Self {
+		Self::render_in_page(move |_, window, cx| render(window, cx))
+	}
+
+	/// Like [`Self::render`], for content with its own focusable parts: `render` also gets the
+	/// page's scroll handle, to scroll a part that receives keyboard focus into view (see
+	/// [`super::reveal::reveal_when_focused`]).
+	pub fn render_in_page<E: IntoElement>(
+		render: impl Fn(&ScrollHandle, &mut Window, &mut App) -> E + 'static,
+	) -> Self {
 		Self {
-			kind: ItemKind::Custom(Rc::new(move |window, cx| {
-				render(window, cx).into_any_element()
+			kind: ItemKind::Custom(Rc::new(move |scroll, window, cx| {
+				render(scroll, window, cx).into_any_element()
 			})),
 			description: None,
 			disabled: false,
@@ -399,6 +434,21 @@ impl RenderOnce for Settings {
 			.read(cx)
 			.clone();
 
+		// Set when a page is opened from the keyboard; see `show_page`.
+		let focus_first_row = focus_first_row_flag(window, cx);
+		// The sidebar tabs' keyboard focus, one per page, kept between redraws. They are not tab
+		// stops: Tab and W/S move through the open page's rows, and Q/E change the page.
+		let tabs: Rc<[FocusHandle]> = (0..self.pages.len())
+			.map(|index| {
+				window
+					.use_keyed_state(("settings-page-focus", index), cx, |_, cx| {
+						cx.focus_handle().tab_stop(false)
+					})
+					.read(cx)
+					.clone()
+			})
+			.collect();
+
 		let show_sidebar = self.pages.len() > 1;
 		let sidebar = v_flex()
 			.w(self.sidebar_width)
@@ -410,20 +460,16 @@ impl RenderOnce for Settings {
 			.border_color(theme.border)
 			.children(self.pages.iter().enumerate().map(|(index, page)| {
 				let (open, select) = (open.clone(), open.clone());
-				let focus = window
-					.use_keyed_state(("settings-page-focus", index), cx, |_, cx| {
-						cx.focus_handle().tab_stop(true)
-					})
-					.read(cx)
-					.clone();
+				let focus = tabs[index].clone();
 				let focused = focus.is_focused(window);
+				let tab_focus = focus.clone();
+				let flag = focus_first_row.clone();
 				div()
 					.id(("settings-page-tab", index))
 					.key_context(FIELD_CONTEXT)
 					.track_focus(&focus)
 					.on_action(move |_: &Activate, window, cx| {
-						select.update(cx, |open, _| open.0 = index);
-						window.refresh();
+						show_page(&select, &tab_focus, index, &flag, window, cx)
 					})
 					.when(focused && index != selected, |tab| tab.bg(theme.list_hover))
 					.px_2()
@@ -481,11 +527,27 @@ impl RenderOnce for Settings {
 						))
 				});
 
-		// A form with a single page has nothing to switch between, so it skips the sidebar.
+		// The page's rows are built by now, so a request to focus its first row has been met
+		// (or the page has no row that can take focus). Don't let it linger for later.
+		focus_first_row.set(false);
+
+		// A form with a single page has nothing to switch between, so it skips the sidebar
+		// (and Q/E do nothing).
+		let (back, forward) = (open.clone(), open.clone());
+		let back_tabs = tabs.clone();
+		let (back_flag, forward_flag) = (focus_first_row.clone(), focus_first_row.clone());
 		h_flex()
 			.size_full()
 			.items_start()
-			.when(show_sidebar, |row| row.child(sidebar))
+			.when(show_sidebar, |row| {
+				row.child(sidebar)
+					.on_action(move |_: &PreviousPage, window, cx| {
+						open_page(&back, &back_tabs, selected, false, &back_flag, window, cx)
+					})
+					.on_action(move |_: &NextPage, window, cx| {
+						open_page(&forward, &tabs, selected, true, &forward_flag, window, cx)
+					})
+			})
 			// The page scrolls when it is taller than the window, with the player's scrollbar
 			// laid over its right edge.
 			.child(
@@ -502,6 +564,63 @@ impl RenderOnce for Settings {
 					)),
 			)
 	}
+}
+
+/// Q/E: open the page before or after `selected`, wrapping round the ends.
+fn open_page(
+	open: &Entity<OpenPage>,
+	tabs: &[FocusHandle],
+	selected: usize,
+	forward: bool,
+	focus_first_row: &Cell<bool>,
+	window: &mut Window,
+	cx: &mut App,
+) {
+	if let Some(next) = step_page(selected, tabs.len(), forward) {
+		show_page(open, &tabs[next], next, focus_first_row, window, cx);
+	}
+}
+
+/// Open page `index` from the keyboard and put the keyboard on its first row, so W/S and the
+/// other keys act on that page straight away. Until the page is drawn its rows don't exist,
+/// so the focus goes to the page's sidebar tab first and `focus_first_row` asks the first row
+/// that can take focus to claim it while it is drawn (see [`render_item`]).
+fn show_page(
+	open: &Entity<OpenPage>,
+	tab: &FocusHandle,
+	index: usize,
+	focus_first_row: &Cell<bool>,
+	window: &mut Window,
+	cx: &mut App,
+) {
+	open.update(cx, |open, _| open.0 = index);
+	window.focus(tab);
+	focus_first_row.set(true);
+	window.refresh();
+}
+
+/// The flag [`show_page`] sets to hand the keyboard to the open page's first row. GPUI only
+/// allows this lookup while the window is being drawn, so key handlers are given the flag
+/// rather than looking it up themselves.
+fn focus_first_row_flag(window: &mut Window, cx: &mut App) -> Rc<Cell<bool>> {
+	window
+		.use_keyed_state(FOCUS_FIRST_ROW, cx, |_, _| Rc::new(Cell::new(false)))
+		.read(cx)
+		.clone()
+}
+
+/// The page after `current` (before it if `!forward`) out of `count`, wrapping round the
+/// ends. `None` when there are no pages.
+fn step_page(current: usize, count: usize, forward: bool) -> Option<usize> {
+	if count == 0 {
+		return None;
+	}
+	let current = current.min(count - 1);
+	Some(if forward {
+		(current + 1) % count
+	} else {
+		(current + count - 1) % count
+	})
 }
 
 /// A group: heading, description and the box of rows.
@@ -578,19 +697,13 @@ fn render_item(
 			.read(cx)
 			.clone()
 	});
-	let focused = focus.as_ref().is_some_and(|f| f.is_focused(window));
-	// Scroll the row into view once, when focus arrives (not on every redraw, which would fight
-	// the mouse wheel).
-	let was_focused = window
-		.use_keyed_state(("setting-row-was-focused", key), cx, |_, _| {
-			Rc::new(Cell::new(false))
-		})
-		.read(cx)
-		.clone();
-	let anchor = ScrollAnchor::for_handle(scroll.clone());
-	if was_focused.replace(focused) != focused && focused {
-		anchor.scroll_to(window, cx);
+	// A page was just opened from the keyboard: the first row that can take focus gets it.
+	if let Some(handle) = &focus
+		&& focus_first_row_flag(window, cx).replace(false)
+	{
+		window.focus(handle);
 	}
+	let focused = focus.as_ref().is_some_and(|f| f.is_focused(window));
 	// A flex column, not a plain (block) `div`: inside a block, the row's content was laid
 	// out at its one-line width, so long descriptions ran off the page instead of wrapping
 	// and the field on the right was pushed out of view.
@@ -600,9 +713,8 @@ fn render_item(
 		.when(item.disabled, |r| r.opacity(0.5))
 		.when(focused, |r| r.bg(theme.list_hover))
 		.when_some(focus, |r, handle| {
-			r.key_context(FIELD_CONTEXT)
-				.track_focus(&handle)
-				.anchor_scroll(Some(anchor))
+			let r = r.key_context(FIELD_CONTEXT).track_focus(&handle);
+			reveal_when_focused(r, ("setting-row", key), &handle, scroll, window, cx)
 		})
 		.when_some(on_activate, |r, handler| {
 			r.on_action(move |_: &Activate, window, cx| handler(window, cx))
@@ -613,7 +725,10 @@ fn render_item(
 				.on_action(move |_: &Decrease, _, cx| decrease(false, cx))
 		});
 	match item.kind {
-		ItemKind::Custom(render) => row.p_3().child(render(window, cx)).into_any_element(),
+		ItemKind::Custom(render) => row
+			.p_3()
+			.child(render(scroll, window, cx))
+			.into_any_element(),
 		ItemKind::Row { title, field } => row
 			.child(
 				h_flex()
@@ -821,6 +936,24 @@ mod tests {
 	fn steps_stop_at_the_limits() {
 		assert_eq!(step_value(2000.0, BUFFER, true), 2000.0);
 		assert_eq!(step_value(50.0, BUFFER, false), 50.0);
+	}
+
+	#[test]
+	fn pages_step_forward_and_back() {
+		assert_eq!(step_page(0, 4, true), Some(1));
+		assert_eq!(step_page(2, 4, false), Some(1));
+	}
+
+	#[test]
+	fn pages_wrap_round_the_ends() {
+		assert_eq!(step_page(3, 4, true), Some(0));
+		assert_eq!(step_page(0, 4, false), Some(3));
+	}
+
+	#[test]
+	fn page_steps_need_pages() {
+		assert_eq!(step_page(0, 0, true), None);
+		assert_eq!(step_page(0, 1, true), Some(0));
 	}
 
 	#[test]

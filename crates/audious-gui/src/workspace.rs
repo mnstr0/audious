@@ -43,7 +43,7 @@ use crate::now_playing::{NowPlayingPanel, PanelShape, signal_path_tooltip};
 use crate::palette::{Mode, Palette, PaletteEvent};
 use crate::playlist_view::PlaylistView;
 use crate::settings_dialog;
-use crate::state::{AppState, SEEK_STEPS, Transport, seek_step, seek_wheel_step};
+use crate::state::{AppState, SEEK_STEPS, Transport, neighbour_tab, seek_step, seek_wheel_step};
 use crate::visualizer::VisualizerPanel;
 use audious_library::settings::Repeat;
 
@@ -508,11 +508,10 @@ impl Workspace {
 					.gap_1()
 					.px_2()
 					.child(
-						transport_button("prev", IconName::SkipBack, "Previous (Ctrl+←)").on_click(
-							cx.listener(|this, _, _, cx| {
+						transport_button("prev", IconName::SkipBack, "Previous (Shift+A)")
+							.on_click(cx.listener(|this, _, _, cx| {
 								update_state(&this.state, cx, |s| s.previous())
-							}),
-						),
+							})),
 					)
 					.child(
 						transport_button("play", play_icon, "Play / Pause (Space)").on_click(
@@ -522,14 +521,14 @@ impl Workspace {
 						),
 					)
 					.child(
-						transport_button("stop", IconName::Square, "Stop (Ctrl+.)").on_click(
+						transport_button("stop", IconName::Square, "Stop (Shift+Space)").on_click(
 							cx.listener(|this, _, _, cx| {
 								update_state(&this.state, cx, |s| s.stop())
 							}),
 						),
 					)
 					.child(
-						transport_button("next", IconName::SkipForward, "Next (Ctrl+→)").on_click(
+						transport_button("next", IconName::SkipForward, "Next (Shift+D)").on_click(
 							cx.listener(|this, _, _, cx| {
 								update_state(&this.state, cx, |s| s.next())
 							}),
@@ -592,10 +591,10 @@ impl Workspace {
 							.ghost()
 							.small()
 							.tooltip(if volume_locked {
-								"Mute (M). Volume fixed at 100% for bit-perfect playback: \
+								"Mute (V). Volume fixed at 100% for bit-perfect playback: \
 								 your amplifier sets the volume"
 							} else {
-								"Mute (M)"
+								"Mute (V)"
 							})
 							.on_click(cx.listener(|this, _, window, cx| {
 								this.toggle_mute(&ToggleMute, window, cx)
@@ -646,9 +645,9 @@ impl Workspace {
 			.ghost()
 			.small()
 			.tooltip(if on {
-				"Shuffle: on (S)"
+				"Shuffle: on (Shift+R)"
 			} else {
-				"Shuffle: off (S)"
+				"Shuffle: off (Shift+R)"
 			})
 			.on_click(cx.listener(|this, _, _, cx| {
 				update_state(&this.state, cx, |s| s.set_shuffle(!s.settings.shuffle))
@@ -859,7 +858,7 @@ impl Workspace {
 					})
 					.ghost()
 					.xsmall()
-					.tooltip("Toggle now playing (Ctrl+Alt+B)")
+					.tooltip("Toggle now playing (Ctrl+Shift+B)")
 					.on_click(cx.listener(|this, _, window, cx| {
 						this.toggle_now_playing(&ToggleNowPlaying, window, cx)
 					})),
@@ -1283,7 +1282,7 @@ impl Workspace {
 		}
 	}
 
-	/// Shift+Tab: move keyboard focus from the playlist to the library, or back again.
+	/// Tab: move keyboard focus from the playlist to the library, or back again.
 	/// Does nothing while a popup (palette, dialog) has the keyboard, so it can't steal focus
 	/// from it, and stays on the playlist while the library is hidden.
 	fn switch_panel_focus(
@@ -1305,6 +1304,43 @@ impl Workspace {
 			}
 		}
 		cx.notify();
+	}
+
+	/// Whether the keyboard is on the playlist, the library or the workspace itself, rather
+	/// than in a popup (palette, dialog, menu) that panel shortcuts must not take it from.
+	fn panels_have_keyboard(&self, window: &Window, cx: &App) -> bool {
+		self.focus.is_focused(window)
+			|| self.playlist.focus_handle(cx).contains_focused(window, cx)
+			|| self.library.focus_handle(cx).contains_focused(window, cx)
+	}
+
+	/// Alt+A / Alt+←: move keyboard focus to the library, which sits on the left. Does nothing
+	/// while the library is hidden or a popup has the keyboard.
+	fn focus_library(&mut self, _: &FocusLibrary, window: &mut Window, cx: &mut Context<Self>) {
+		if self.panels_have_keyboard(window, cx) && self.library_visible(cx) {
+			self.library
+				.update(cx, |library, cx| library.take_focus(window, cx));
+			cx.notify();
+		}
+	}
+
+	/// Alt+D / Alt+→: move keyboard focus to the playlist. Does nothing while a popup has the
+	/// keyboard.
+	fn focus_playlist(&mut self, _: &FocusPlaylist, window: &mut Window, cx: &mut Context<Self>) {
+		if self.panels_have_keyboard(window, cx) {
+			window.focus(&self.playlist.focus_handle(cx));
+			cx.notify();
+		}
+	}
+
+	/// F10 / Alt+F: open the menu bar's first menu, or close the open one. Does nothing while
+	/// another popup has the keyboard.
+	fn open_menu_bar(&mut self, _: &OpenMenuBar, window: &mut Window, cx: &mut Context<Self>) {
+		let menu_open = self.menu_bar.read(cx).is_open();
+		if menu_open || self.panels_have_keyboard(window, cx) {
+			self.menu_bar
+				.update(cx, |bar, cx| bar.toggle_from_keyboard(window, cx));
+		}
 	}
 
 	fn toggle_now_playing(&mut self, _: &ToggleNowPlaying, _: &mut Window, cx: &mut Context<Self>) {
@@ -1378,6 +1414,16 @@ impl Workspace {
 				s.position.saturating_sub(SEEK_JUMP)
 			};
 			s.seek(to);
+		});
+	}
+
+	/// Shift+Q / Shift+E: move the current tab one place left or right (not past either end).
+	fn move_tab(&mut self, right: bool, cx: &mut Context<Self>) {
+		update_state(&self.state, cx, |s| {
+			let active = s.session.active;
+			if let Some(to) = neighbour_tab(active, s.session.playlists.len(), right) {
+				s.move_playlist(active, to);
+			}
 		});
 	}
 
@@ -1491,6 +1537,8 @@ impl Render for Workspace {
 				}
 			}))
 			.on_action(cx.listener(|this, _: &NextPlaylist, _, cx| this.switch_playlist(1, cx)))
+			.on_action(cx.listener(|this, _: &MovePlaylistLeft, _, cx| this.move_tab(false, cx)))
+			.on_action(cx.listener(|this, _: &MovePlaylistRight, _, cx| this.move_tab(true, cx)))
 			.on_action(
 				cx.listener(|this, _: &PreviousPlaylist, _, cx| this.switch_playlist(-1, cx)),
 			)
@@ -1500,6 +1548,9 @@ impl Render for Workspace {
 			// Panels, palette, app
 			.on_action(cx.listener(Self::toggle_library))
 			.on_action(cx.listener(Self::switch_panel_focus))
+			.on_action(cx.listener(Self::focus_library))
+			.on_action(cx.listener(Self::focus_playlist))
+			.on_action(cx.listener(Self::open_menu_bar))
 			.on_action(cx.listener(Self::toggle_now_playing))
 			.on_action(cx.listener(Self::toggle_now_playing_position))
 			.on_action(cx.listener(Self::toggle_seek_bar_position))

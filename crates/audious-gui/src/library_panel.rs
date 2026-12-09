@@ -31,8 +31,8 @@ use gpui::{
 };
 
 use crate::actions::{
-	AppendSelected, CollapseSelected, ExpandSelected, LIBRARY_CONTEXT, PlaySelected, SelectDown,
-	SelectUp, ShowFocus,
+	AppendSelected, CollapseAll, CollapseSelected, ExpandAll, ExpandSelected, LIBRARY_CONTEXT,
+	PlaySelected, SelectDown, SelectUp, ShowAlbums, ShowArtists, ShowFocus, ShowTracks, SortMenu,
 };
 use crate::format;
 use crate::script_fonts::{ScriptFonts, text_cell};
@@ -107,6 +107,8 @@ pub struct LibraryPanel {
 	state: Entity<AppState>,
 	level: ViewLevel,
 	sort: SortOrder,
+	/// Set by Alt+O to open the sort button's menu the next time the panel is drawn.
+	open_sort_menu: Rc<Cell<bool>>,
 	filter: Entity<InputState>,
 	/// The panel's own keyboard focus, taken when a row is clicked, so ↑/↓, Enter and
 	/// Ctrl+Enter work on the library.
@@ -339,6 +341,7 @@ impl LibraryPanel {
 			state,
 			level: ViewLevel::default(),
 			sort: SortOrder::default(),
+			open_sort_menu: Rc::new(Cell::new(false)),
 			filter,
 			focus: cx.focus_handle(),
 			focus_flash: 0,
@@ -507,6 +510,7 @@ impl LibraryPanel {
 					)
 				})
 			})
+			.open_request(self.open_sort_menu.clone())
 	}
 
 	/// A rounded "N artists" / "N albums" / "N tracks" button that switches to `level`.
@@ -1155,7 +1159,7 @@ fn level_button_style(active: bool, cx: &App) -> ButtonCustomVariant {
 	}
 }
 
-/// Lets the workspace move keyboard focus to the library (Shift+Tab).
+/// Lets the workspace move keyboard focus to the library (Tab).
 impl LibraryPanel {
 	/// Give the panel the keyboard. If no row is highlighted yet, highlight the first one so it
 	/// is obvious where ↑/↓ and Enter will act.
@@ -1259,6 +1263,32 @@ impl Render for LibraryPanel {
 			.on_action(cx.listener(|this, _: &SelectUp, _, cx| this.move_selection(-1, cx)))
 			.on_action(cx.listener(|this, _: &ExpandSelected, _, cx| this.expand_selected(cx)))
 			.on_action(cx.listener(|this, _: &CollapseSelected, _, cx| this.collapse_selected(cx)))
+			// Ctrl+→ / Ctrl+←: the ⋯ menu's Expand All and Collapse All. The flat track list
+			// has nothing to open or close.
+			.on_action(cx.listener(|this, _: &ExpandAll, _, cx| {
+				if this.level != ViewLevel::Tracks {
+					this.expand_all(cx);
+				}
+			}))
+			.on_action(cx.listener(|this, _: &CollapseAll, _, cx| {
+				if this.level != ViewLevel::Tracks {
+					this.collapse_all(cx);
+				}
+			}))
+			// Alt+1/2/3: the "N artists / albums / tracks" buttons.
+			.on_action(
+				cx.listener(|this, _: &ShowArtists, _, cx| this.set_level(ViewLevel::Artists, cx)),
+			)
+			.on_action(
+				cx.listener(|this, _: &ShowAlbums, _, cx| this.set_level(ViewLevel::Albums, cx)),
+			)
+			.on_action(
+				cx.listener(|this, _: &ShowTracks, _, cx| this.set_level(ViewLevel::Tracks, cx)),
+			)
+			.on_action(cx.listener(|this, _: &SortMenu, _, cx| {
+				this.open_sort_menu.set(true);
+				cx.notify();
+			}))
 			.on_action(cx.listener(|this, _: &SelectDown, _, cx| this.move_selection(1, cx)))
 			.on_action(cx.listener(|this, _: &PlaySelected, _, cx| {
 				if let Some(index) = this.selected {
@@ -1403,7 +1433,7 @@ mod tests {
 
 	#[test]
 	fn letters_used_as_shortcuts_elsewhere_still_type() {
-		for letter in ["m", "s", "r"] {
+		for letter in ["w", "a", "s", "d", "q", "e", "f", "r", "v", "x", "c"] {
 			assert_eq!(
 				type_ahead(&key(letter, Some(letter))),
 				TypeAhead::Insert(letter)

@@ -6,6 +6,9 @@
 //!   closes it.
 //! - While a menu is open, moving the mouse over another title switches to that menu. Before
 //!   any menu has been clicked open, hovering does nothing.
+//! - From the keyboard, F10 or Alt+F opens the first menu (the workspace handles those keys
+//!   and calls [`MenuBar::toggle_from_keyboard`]). While a menu is open, A/D or ←/→ switch
+//!   to the menu on the left or right, and the menu's own keys (W/S, F, Enter, Esc) work.
 //!
 //! An entry runs an existing action (the same ones the keyboard and command palette use).
 //! Entries for features that don't exist yet are greyed out and run the do-nothing
@@ -16,8 +19,8 @@ use crate::ui::h_flex;
 use crate::ui::menu::PopupMenu;
 use gpui::{
 	AnyElement, App, Context, Corner, DismissEvent, Entity, FocusHandle, Focusable,
-	InteractiveElement, IntoElement, MouseButton, ParentElement, Render,
-	StatefulInteractiveElement, Styled, Subscription, Window, anchored, deferred, div,
+	InteractiveElement, IntoElement, KeyBinding, MouseButton, ParentElement, Render,
+	StatefulInteractiveElement, Styled, Subscription, Window, actions, anchored, deferred, div,
 	prelude::FluentBuilder, px,
 };
 
@@ -26,6 +29,24 @@ use crate::layout::LayoutClass;
 use crate::state::AppState;
 use crate::workspace::current_layout;
 use audious_library::settings::Repeat;
+
+actions!(audious_menu_bar, [PreviousMenu, NextMenu]);
+
+/// The key context of the menu bar. An open menu sits inside it, so these keys reach the bar
+/// while the menu has the keyboard.
+const MENU_BAR_CONTEXT: &str = "AudiousMenuBar";
+
+/// Binds A/D and ←/→ to switch to the neighbouring menu while one is open. Call once at
+/// startup.
+pub fn init(cx: &mut App) {
+	let context = Some(MENU_BAR_CONTEXT);
+	cx.bind_keys([
+		KeyBinding::new("a", PreviousMenu, context),
+		KeyBinding::new("left", PreviousMenu, context),
+		KeyBinding::new("d", NextMenu, context),
+		KeyBinding::new("right", NextMenu, context),
+	]);
+}
 
 /// The six menus, in the order they appear.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -47,6 +68,19 @@ impl MenuKind {
 		MenuKind::Help,
 		MenuKind::About,
 	];
+
+	/// The menu to the right of this one (or to the left, if `!forward`), wrapping round from
+	/// the last menu to the first and back.
+	fn neighbour(self, forward: bool) -> MenuKind {
+		let count = Self::ALL.len();
+		let index = Self::ALL.iter().position(|&kind| kind == self).unwrap_or(0);
+		let next = if forward {
+			(index + 1) % count
+		} else {
+			(index + count - 1) % count
+		};
+		Self::ALL[next]
+	}
 
 	fn label(self) -> &'static str {
 		match self {
@@ -89,25 +123,54 @@ impl MenuBar {
 		self.open.as_ref().map(|open| open.kind)
 	}
 
+	/// Whether a menu is open.
+	pub fn is_open(&self) -> bool {
+		self.open.is_some()
+	}
+
+	/// F10 / Alt+F: open the first menu with its first entry highlighted, or close the open
+	/// menu.
+	pub fn toggle_from_keyboard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+		if self.is_open() {
+			self.close(window, cx);
+		} else {
+			self.show(MenuKind::File, true, window, cx);
+		}
+	}
+
+	/// A/D or ←/→ while a menu is open: open the menu beside it instead.
+	fn step_menu(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+		if let Some(kind) = self.open_kind() {
+			self.show(kind.neighbour(forward), true, window, cx);
+		}
+	}
+
 	/// A menu title was clicked: open that menu, or close it if it was already open.
 	fn toggle(&mut self, kind: MenuKind, window: &mut Window, cx: &mut Context<Self>) {
 		if self.open_kind() == Some(kind) {
 			self.close(window, cx);
 		} else {
-			self.show(kind, window, cx);
+			self.show(kind, false, window, cx);
 		}
 	}
 
 	/// The mouse moved onto a menu title. Only switches menus if one is already open.
 	fn hover(&mut self, kind: MenuKind, window: &mut Window, cx: &mut Context<Self>) {
 		if self.open.is_some() && self.open_kind() != Some(kind) {
-			self.show(kind, window, cx);
+			self.show(kind, false, window, cx);
 		}
 	}
 
 	/// Opens `kind`, replacing any open menu. The entries are built fresh each time, so check
-	/// marks (Shuffle, panels, ...) always show the current state.
-	fn show(&mut self, kind: MenuKind, window: &mut Window, cx: &mut Context<Self>) {
+	/// marks (Shuffle, panels, ...) always show the current state. `from_keyboard` highlights
+	/// the first entry, so W/S and F act on the menu straight away.
+	fn show(
+		&mut self,
+		kind: MenuKind,
+		from_keyboard: bool,
+		window: &mut Window,
+		cx: &mut Context<Self>,
+	) {
 		let state = self.state.clone();
 		let target = self.action_target.clone();
 		let popup = PopupMenu::build(window, cx, move |menu, window, cx| {
@@ -125,6 +188,9 @@ impl MenuBar {
 				}
 			},
 		);
+		if from_keyboard {
+			popup.update(cx, |menu, _| menu.select_first());
+		}
 		popup.focus_handle(cx).focus(window);
 		self.open = Some(OpenMenu {
 			kind,
@@ -187,6 +253,13 @@ impl MenuBar {
 impl Render for MenuBar {
 	fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
 		h_flex()
+			.key_context(MENU_BAR_CONTEXT)
+			.on_action(
+				cx.listener(|this, _: &PreviousMenu, window, cx| this.step_menu(false, window, cx)),
+			)
+			.on_action(
+				cx.listener(|this, _: &NextMenu, window, cx| this.step_menu(true, window, cx)),
+			)
 			.gap_0p5()
 			.children(MenuKind::ALL.map(|kind| self.render_menu(kind, cx)))
 	}
@@ -236,12 +309,22 @@ fn playlist_menu(menu: PopupMenu) -> PopupMenu {
 		.menu("Next Playlist", Box::new(NextPlaylist))
 		.menu("Previous Playlist", Box::new(PreviousPlaylist))
 		.menu("Find Playlist…", Box::new(FindPlaylist))
+		.menu("Move Playlist Left", Box::new(MovePlaylistLeft))
+		.menu("Move Playlist Right", Box::new(MovePlaylistRight))
 		.separator()
 		.menu("Scroll to Playing Track", Box::new(ScrollToPlaying))
 		.menu("Find Track…", Box::new(FindTrack))
 		.menu("Remove Selected Tracks", Box::new(RemoveSelected))
-		.separator();
-	let menu = placeholder(menu, "Sort By…");
+		.menu(
+			"Move Selected Tracks to Previous Playlist",
+			Box::new(MoveToPreviousPlaylist),
+		)
+		.menu(
+			"Move Selected Tracks to Next Playlist",
+			Box::new(MoveToNextPlaylist),
+		)
+		.separator()
+		.menu("Sort…", Box::new(SortMenu));
 	let menu = placeholder(menu, "Remove Duplicates");
 	menu.separator()
 		.menu("Rescan Library", Box::new(RescanLibrary))
@@ -332,5 +415,22 @@ fn repeat_label(repeat: Repeat) -> &'static str {
 		Repeat::Off => "Repeat: Off",
 		Repeat::All => "Repeat: Playlist",
 		Repeat::One => "Repeat: Track",
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	#[test]
+	fn neighbouring_menus_are_the_ones_beside_it() {
+		assert_eq!(MenuKind::File.neighbour(true), MenuKind::Playlist);
+		assert_eq!(MenuKind::Output.neighbour(false), MenuKind::Playlist);
+	}
+
+	#[test]
+	fn neighbouring_menus_wrap_round_the_ends() {
+		assert_eq!(MenuKind::About.neighbour(true), MenuKind::File);
+		assert_eq!(MenuKind::File.neighbour(false), MenuKind::About);
 	}
 }

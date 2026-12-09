@@ -12,10 +12,13 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use crate::theme::BUILT_IN_THEMES;
-use crate::ui::{ActiveTheme, Scrollbar, WindowExt, h_flex, v_flex};
+use crate::ui::button::{keyed_focus, pressable};
+use crate::ui::overlay::{FocusNext, FocusPrevious};
+use crate::ui::reveal::reveal_when_focused;
+use crate::ui::{ActiveTheme, Scrollbar, WindowExt, h_flex, scrolled_by, v_flex};
 use gpui::{
-	App, FontWeight, InteractiveElement, IntoElement, ParentElement, ScrollHandle,
-	StatefulInteractiveElement, Styled, Window, div, px,
+	App, Div, FocusHandle, FontWeight, InteractiveElement, IntoElement, ParentElement,
+	ScrollHandle, Stateful, StatefulInteractiveElement, Styled, Window, div, point, px,
 };
 
 /// Width of the popup, in pixels.
@@ -41,7 +44,7 @@ const ZED_URL: &str = "https://github.com/zed-industries/zed";
 const ZED_TITLE: &str = "Zed (code editor)";
 const ZED_TEXT: &str = "Audious is built with GPUI, the GPU-powered UI toolkit made for Zed, so \
 	the whole window is drawn on your graphics card. It also takes Zed's look and feel: side \
-	panels that dock, a command palette (Ctrl+Shift+P) and quick search.";
+	panels that dock, a command palette (F1) and quick search.";
 
 const THEMES_HEADING: &str = "Built-in themes";
 const THEMES_TEXT: &str = "These colour themes come with Audious, converted from their \
@@ -133,18 +136,21 @@ const NOTICES: &[Notice] = &[
 
 /// Opens the About popup, centred over `window`. Esc or a click outside closes it.
 pub fn open(window: &mut Window, cx: &mut App) {
-	window.open_dialog(cx, |dialog, _, cx| {
+	window.open_dialog(cx, |dialog, window, cx| {
+		let scroll = dialog.body_scroll();
 		dialog
 			.title("About Audious")
 			.w(px(ABOUT_WIDTH))
 			.max_w(px(ABOUT_WIDTH))
-			.child(body(cx))
+			.child(body(&scroll, window, cx))
 	});
 }
 
 /// Everything inside the popup, top to bottom. Also used for the About page in Settings.
-pub fn body(cx: &App) -> impl IntoElement + use<> {
-	let theme = cx.theme();
+/// The links are pressable from the keyboard as well as with the mouse; `scroll` is the area
+/// the body scrolls in, so a link the keyboard moves to is scrolled into view.
+pub fn body(scroll: &ScrollHandle, window: &mut Window, cx: &mut App) -> impl IntoElement + use<> {
+	let muted = cx.theme().muted_foreground;
 	v_flex()
 		.gap_4()
 		.child(vibecoded_banner(cx))
@@ -166,7 +172,7 @@ pub fn body(cx: &App) -> impl IntoElement + use<> {
 					div()
 						.text_sm()
 						.font_weight(FontWeight::SEMIBOLD)
-						.text_color(theme.muted_foreground)
+						.text_color(muted)
 						.child(BUILT_ON_HEADING),
 				)
 				.child(project_section(
@@ -174,13 +180,15 @@ pub fn body(cx: &App) -> impl IntoElement + use<> {
 					AUDACIOUS_TITLE,
 					AUDACIOUS_TEXT,
 					AUDACIOUS_URL,
+					scroll,
+					window,
 					cx,
 				))
 				.child(project_section(
-					"zed-link", ZED_TITLE, ZED_TEXT, ZED_URL, cx,
+					"zed-link", ZED_TITLE, ZED_TEXT, ZED_URL, scroll, window, cx,
 				)),
 		)
-		.child(themes_section(cx))
+		.child(themes_section(scroll, window, cx))
 		.child(
 			v_flex()
 				.gap_1()
@@ -189,22 +197,28 @@ pub fn body(cx: &App) -> impl IntoElement + use<> {
 					LICENCES_TITLE,
 					LICENCES_TEXT,
 					LICENCES_URL,
+					scroll,
+					window,
 					cx,
 				))
-				.child(show_licences_link("show-all-licences", cx)),
+				.child(show_licences_link("show-all-licences", scroll, window, cx)),
 		)
 		.child(
 			v_flex()
 				.gap_0p5()
 				.child(div().text_sm().child(CRATES_TEXT))
-				.child(link("crates-link", CRATES_URL, cx)),
+				.child(link("crates-link", CRATES_URL, scroll, window, cx)),
 		)
 }
 
 /// The built-in themes, each with its copyright line, licence and project link, then a link
 /// that opens their full licence texts.
-fn themes_section(cx: &App) -> impl IntoElement + use<> {
-	let theme = cx.theme();
+fn themes_section(
+	scroll: &ScrollHandle,
+	window: &mut Window,
+	cx: &mut App,
+) -> impl IntoElement + use<> {
+	let theme = cx.theme().clone();
 	// One line per theme: its name (a link to its project), then its copyright.
 	let mut list = v_flex().gap_1();
 	for family in BUILT_IN_THEMES {
@@ -212,17 +226,24 @@ fn themes_section(cx: &App) -> impl IntoElement + use<> {
 			h_flex()
 				.gap_2()
 				.text_sm()
-				.child(
-					div()
+				.child({
+					let name = div()
 						.id(family.name)
 						.font_weight(FontWeight::MEDIUM)
 						.text_color(theme.primary)
 						.underline()
 						.cursor_pointer()
 						.hover(|style| style.opacity(0.8))
-						.on_click(move |_, _, cx| cx.open_url(family.url))
-						.child(family.name),
-				)
+						.child(family.name);
+					keyboard_link(
+						name,
+						family.name,
+						move |_, cx| cx.open_url(family.url),
+						scroll,
+						window,
+						cx,
+					)
+				})
 				.child(format!("{}, MIT", family.copyright)),
 		);
 	}
@@ -237,20 +258,30 @@ fn themes_section(cx: &App) -> impl IntoElement + use<> {
 		)
 		.child(div().text_sm().child(THEMES_TEXT))
 		.child(list)
-		.child(show_licences_link("show-theme-licences", cx))
+		.child(show_licences_link(
+			"show-theme-licences",
+			scroll,
+			window,
+			cx,
+		))
 }
 
-/// The "Show licence texts" link; clicking it opens the licence texts popup.
-fn show_licences_link(id: &'static str, cx: &App) -> impl IntoElement + use<> {
-	div()
+/// The "Show licence texts" link; pressing it opens the licence texts popup.
+fn show_licences_link(
+	id: &'static str,
+	scroll: &ScrollHandle,
+	window: &mut Window,
+	cx: &mut App,
+) -> impl IntoElement + use<> {
+	let element = div()
 		.id(id)
 		.text_sm()
 		.text_color(cx.theme().primary)
 		.underline()
 		.cursor_pointer()
 		.hover(|style| style.opacity(0.8))
-		.on_click(|_, window, cx| open_licence_texts(window, cx))
-		.child(SHOW_LICENCES_LABEL)
+		.child(SHOW_LICENCES_LABEL);
+	keyboard_link(element, id, open_licence_texts, scroll, window, cx)
 }
 
 /// Opens a popup with the full licence text of every built-in theme and of everything else
@@ -261,12 +292,14 @@ fn open_licence_texts(window: &mut Window, cx: &mut App) {
 	// last as long as the popup. The closure below gets its own handles to them (`move`).
 	let scroll = ScrollHandle::new();
 	let dragging = Rc::new(Cell::new(false));
+	// The text area takes the keyboard (it is the popup's only stop), so W/S can scroll it.
+	let focus = cx.focus_handle().tab_stop(true);
 	window.open_dialog(cx, move |dialog, _, cx| {
 		dialog
 			.title("Licences")
 			.w(px(LICENCE_TEXTS_WIDTH))
 			.max_w(px(LICENCE_TEXTS_WIDTH))
-			.child(licence_texts(&scroll, &dragging, cx))
+			.child(licence_texts(&scroll, &dragging, &focus, cx))
 	});
 }
 
@@ -276,14 +309,22 @@ fn open_licence_texts(window: &mut Window, cx: &mut App) {
 fn licence_texts(
 	scroll: &ScrollHandle,
 	dragging: &Rc<Cell<bool>>,
+	focus: &FocusHandle,
 	cx: &App,
 ) -> impl IntoElement + use<> {
 	let theme = cx.theme();
+	// W/S and the arrow keys (which move between controls in other popups) scroll the text.
+	let (up, down) = (scroll.clone(), scroll.clone());
 	let mut texts = v_flex()
 		.id("theme-licence-texts")
 		.size_full()
 		.overflow_y_scroll()
 		.track_scroll(scroll)
+		.track_focus(focus)
+		.on_action(move |_: &FocusPrevious, window, _| {
+			scroll_text(&up, -LICENCE_SCROLL_STEP, window)
+		})
+		.on_action(move |_: &FocusNext, window, _| scroll_text(&down, LICENCE_SCROLL_STEP, window))
 		.gap_4()
 		// Room for the scrollbar, so it never covers the text.
 		.pr(px(SCROLLBAR_ROOM));
@@ -325,6 +366,18 @@ fn licence_texts(
 		))
 }
 
+/// How far one press of W or S scrolls the licence texts, in pixels (a few lines).
+const LICENCE_SCROLL_STEP: f32 = 80.0;
+
+/// Scroll the licence texts `distance` pixels further down (negative: up), within its range.
+fn scroll_text(scroll: &ScrollHandle, distance: f32, window: &mut Window) {
+	let offset = scroll.offset();
+	let max = f32::from(scroll.max_offset().height);
+	let y = scrolled_by(offset.y.into(), distance, max);
+	scroll.set_offset(point(offset.x, px(y)));
+	window.refresh();
+}
+
 /// The tinted box at the top that says the app is vibecoded. It uses the theme's warning
 /// colour so it stands out in any theme.
 fn vibecoded_banner(cx: &App) -> impl IntoElement + use<> {
@@ -351,26 +404,56 @@ fn project_section(
 	title: &'static str,
 	text: &'static str,
 	url: &'static str,
-	cx: &App,
+	scroll: &ScrollHandle,
+	window: &mut Window,
+	cx: &mut App,
 ) -> impl IntoElement + use<> {
 	v_flex()
 		.gap_0p5()
 		.child(div().font_weight(FontWeight::MEDIUM).child(title))
 		.child(div().text_sm().child(text))
-		.child(link(id, url, cx))
+		.child(link(id, url, scroll, window, cx))
 }
 
-/// The address as underlined text; clicking it opens it in the default web browser.
-fn link(id: &'static str, url: &'static str, cx: &App) -> impl IntoElement + use<> {
-	div()
+/// The address as underlined text; pressing it opens it in the default web browser.
+fn link(
+	id: &'static str,
+	url: &'static str,
+	scroll: &ScrollHandle,
+	window: &mut Window,
+	cx: &mut App,
+) -> impl IntoElement + use<> {
+	let element = div()
 		.id(id)
 		.text_sm()
 		.text_color(cx.theme().primary)
 		.underline()
 		.cursor_pointer()
 		.hover(|style| style.opacity(0.8))
-		.on_click(move |_, _, cx| cx.open_url(url))
-		.child(url)
+		.child(url);
+	keyboard_link(
+		element,
+		id,
+		move |_, cx| cx.open_url(url),
+		scroll,
+		window,
+		cx,
+	)
+}
+
+/// Makes `element` a link the keyboard can reach as well as the mouse (see [`pressable`]),
+/// scrolled into view in `scroll` when it receives focus. `key` names it among the links.
+fn keyboard_link(
+	element: Stateful<Div>,
+	key: &'static str,
+	on_press: impl Fn(&mut Window, &mut App) + 'static,
+	scroll: &ScrollHandle,
+	window: &mut Window,
+	cx: &mut App,
+) -> Stateful<Div> {
+	let focus = keyed_focus(key, window, cx);
+	let element = pressable(element, &focus, on_press, window, cx);
+	reveal_when_focused(element, key, &focus, scroll, window, cx)
 }
 
 #[cfg(test)]

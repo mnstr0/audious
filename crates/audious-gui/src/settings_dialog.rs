@@ -1,25 +1,27 @@
-//! The Settings popup (File → Settings…, Ctrl+,), modelled on Audacious's Preferences window.
+//! The Settings popup (File → Settings…, Ctrl+Shift+S), modelled on Audacious's Preferences window.
 //!
 //! The popup is centred on the window and has the window's shape (aspect ratio). Changes apply
 //! straight away, like in Audacious; they are saved with the rest of the settings on exit.
 //!
 //! Some rows are greyed-out placeholders for features that don't exist yet.
 
+use std::cell::Cell;
 use std::path::PathBuf;
 use std::rc::Rc;
 
 use crate::state_update::update_state;
 use crate::ui::IconName;
 use crate::ui::WindowExt;
-use crate::ui::button::Button;
+use crate::ui::button::{Button, pressable};
 use crate::ui::setting::{
 	NumberFieldOptions, SettingField, SettingGroup, SettingItem, SettingPage, Settings,
 };
 use crate::ui::{ActiveTheme, Icon, h_flex, v_flex};
 use gpui::{
-	AnyElement, AnyWindowHandle, App, AppContext, Context, Entity, InteractiveElement, IntoElement,
-	ParentElement, PathPromptOptions, SharedString, StatefulInteractiveElement, Styled, WeakEntity,
-	Window, div, prelude::FluentBuilder, px,
+	AnyElement, AnyWindowHandle, App, AppContext, Context, Div, Entity, FocusHandle,
+	InteractiveElement, IntoElement, ParentElement, PathPromptOptions, ScrollHandle, SharedString,
+	Stateful, StatefulInteractiveElement, Styled, WeakEntity, Window, div, prelude::FluentBuilder,
+	px,
 };
 
 use crate::about_dialog;
@@ -71,6 +73,30 @@ struct Ctx {
 	workspace: WeakEntity<Workspace>,
 	window: AnyWindowHandle,
 	choices: Rc<Choices>,
+	theme_keys: Rc<ThemeKeyboard>,
+}
+
+/// What the theme list needs to follow the keyboard. Made once when the popup opens, so it
+/// is there on every redraw whichever page is open.
+struct ThemeKeyboard {
+	/// One keyboard focus per theme, in list order.
+	focus: Vec<FocusHandle>,
+	/// The list's scroll position, so it can scroll a focused theme into view.
+	scroll: ScrollHandle,
+	/// The theme the keyboard was on at the last redraw, if any.
+	previewing: Cell<Option<usize>>,
+}
+
+impl ThemeKeyboard {
+	fn new(themes: usize, cx: &mut App) -> Self {
+		Self {
+			focus: (0..themes)
+				.map(|_| cx.focus_handle().tab_stop(true))
+				.collect(),
+			scroll: ScrollHandle::new(),
+			previewing: Cell::new(None),
+		}
+	}
 }
 
 /// Popup size `(width, height)` for a window of the given size: the same fraction of each
@@ -104,11 +130,13 @@ pub fn open(
 	cx.spawn_in(window, async move |_, cx| {
 		let choices = Rc::new(load.await);
 		let _ = cx.update(|window, cx| {
+			let theme_keys = Rc::new(ThemeKeyboard::new(choices.themes.len(), cx));
 			let ctx = Ctx {
 				state,
 				workspace,
 				window: window.window_handle(),
 				choices,
+				theme_keys,
 			};
 			show(ctx, page, window, cx);
 		});
@@ -122,7 +150,8 @@ fn show(ctx: Ctx, page: Option<&'static str>, window: &mut Window, cx: &mut App)
 	let (width, height) = dialog_size(f32::from(bounds.width), f32::from(bounds.height));
 	let content_height = (height - DIALOG_CHROME_HEIGHT).max(120.0);
 
-	window.open_dialog(cx, move |dialog, _, _| {
+	window.open_dialog(cx, move |dialog, window, cx| {
+		follow_theme_focus(&ctx, window, cx);
 		let on_close = ctx.clone();
 		dialog
 			.title("Settings")
@@ -171,8 +200,8 @@ fn appearance_page(ctx: &Ctx) -> SettingPage {
 			SettingGroup::new()
 				.title("Theme")
 				.description(
-					"Zed themes installed on this computer. Hover over a theme to preview it, \
-					 click to use it.",
+					"Zed themes installed on this computer. Hover over a theme or move to it with \
+					 W/S or the arrow keys to preview it; click it or press F to use it.",
 				)
 				.item(theme_item(ctx)),
 		)
@@ -193,59 +222,123 @@ const THEME_LIST_HEIGHT: f32 = 260.0;
 /// (A dropdown can't do this: its menu doesn't say which entry the mouse is over.)
 fn theme_item(ctx: &Ctx) -> SettingItem {
 	let ctx = ctx.clone();
-	SettingItem::render(move |_, cx| theme_list(&ctx, cx))
+	SettingItem::render(move |window, cx| theme_list(&ctx, window, cx))
 }
 
-fn theme_list(ctx: &Ctx, cx: &App) -> AnyElement {
-	let theme = cx.theme().clone();
+/// The keyboard moving through the theme list works like the mouse pointing at it: the theme
+/// it lands on is previewed (and scrolled into view), and leaving the list (W/S past its
+/// ends, Tab, Q/E to another page) shows the picked theme again. Called on every redraw of
+/// the popup. The theme changes after the redraw, so no frame is drawn half in each theme.
+fn follow_theme_focus(ctx: &Ctx, window: &Window, cx: &mut App) {
+	let keys = &ctx.theme_keys;
+	let focused = keys.focus.iter().position(|f| f.is_focused(window));
+	if keys.previewing.replace(focused) == focused {
+		return;
+	}
+	let ctx = ctx.clone();
+	match focused {
+		Some(index) => {
+			// Scrolls the least needed to show the whole row.
+			keys.scroll.scroll_to_item(index);
+			cx.defer(move |cx| preview_theme(&ctx, index, cx));
+		}
+		None => cx.defer(move |cx| restore_theme(&ctx, cx)),
+	}
+}
+
+/// The list of themes. Each is a pressable row: a click, or F, Space or Enter once W/S or Tab
+/// reach it, applies it.
+fn theme_list(ctx: &Ctx, window: &mut Window, cx: &mut App) -> AnyElement {
+	let border = cx.theme().border;
 	let current = ctx.state.read(cx).theme_name.clone();
 	let leave = ctx.clone();
-	v_flex()
-		.id("theme-list")
+	let rows: Vec<_> = ctx
+		.choices
+		.themes
+		.iter()
+		.enumerate()
+		.map(|(i, choice)| {
+			let picked = choice.name == current;
+			theme_row(ctx, i, choice, picked, window, cx)
+		})
+		.collect();
+	// The border and padding are on a frame round the scrolling list, not on the list itself.
+	// The list scrolls a focused row to its own edge, so any padding or border there would
+	// cover the edge of the row's focus ring.
+	div()
 		.w_full()
 		.h(px(THEME_LIST_HEIGHT))
-		.overflow_y_scroll()
 		.p_1()
-		.gap_0p5()
 		.rounded_md()
 		.border_1()
-		.border_color(theme.border)
-		// The mouse left the list without clicking: undo the preview.
-		.on_hover(move |hovered, _, cx| {
-			if !*hovered {
-				restore_theme(&leave, cx);
-			}
-		})
-		.children(ctx.choices.themes.iter().enumerate().map(|(i, t)| {
-			let picked = t.name == current;
-			let (hover, click) = (ctx.clone(), ctx.clone());
-			let name = t.name.clone();
-			h_flex()
-				.id(("theme-row", i))
-				.w_full()
-				.gap_2()
-				.px_2()
-				.py_1()
-				.rounded_sm()
-				.text_sm()
-				.cursor_pointer()
-				.when(picked, |d| d.bg(theme.list_active))
-				.when(!picked, |d| d.hover(|d| d.bg(theme.list_hover)))
-				.child(div().flex_1().min_w_0().truncate().child(t.name.clone()))
-				.child(
-					div()
-						.text_xs()
-						.text_color(theme.muted_foreground)
-						.child(if t.dark { "dark" } else { "light" }),
-				)
+		.border_color(border)
+		.child(
+			v_flex()
+				.id("theme-list")
+				.size_full()
+				.overflow_y_scroll()
+				.track_scroll(&ctx.theme_keys.scroll)
+				.gap_0p5()
+				// The mouse left the list without clicking: undo the preview.
 				.on_hover(move |hovered, _, cx| {
-					if *hovered {
-						preview_theme(&hover, i, cx);
+					if !*hovered {
+						restore_theme(&leave, cx);
 					}
 				})
-				.on_click(move |_, _, cx| apply_theme(&click, &name, cx))
-		}))
+				.children(rows),
+		)
 		.into_any_element()
+}
+
+/// One theme in [`theme_list`]: its name and whether it is dark or light, highlighted when
+/// it is the `picked` one. Pointing at it previews the theme; pressing it applies it.
+fn theme_row(
+	ctx: &Ctx,
+	index: usize,
+	choice: &ColorTheme,
+	picked: bool,
+	window: &Window,
+	cx: &App,
+) -> Stateful<Div> {
+	let theme = cx.theme().clone();
+	let (hover, click) = (ctx.clone(), ctx.clone());
+	let name = choice.name.clone();
+	let row = h_flex()
+		.id(("theme-row", index))
+		.w_full()
+		.gap_2()
+		.px_2()
+		.py_1()
+		.rounded_sm()
+		.text_sm()
+		.cursor_pointer()
+		.when(picked, |d| d.bg(theme.list_active))
+		.when(!picked, |d| d.hover(|d| d.bg(theme.list_hover)))
+		.child(
+			div()
+				.flex_1()
+				.min_w_0()
+				.truncate()
+				.child(choice.name.clone()),
+		)
+		.child(
+			div()
+				.text_xs()
+				.text_color(theme.muted_foreground)
+				.child(if choice.dark { "dark" } else { "light" }),
+		)
+		.on_hover(move |hovered, _, cx| {
+			if *hovered {
+				preview_theme(&hover, index, cx);
+			}
+		});
+	pressable(
+		row,
+		&ctx.theme_keys.focus[index],
+		move |_, cx| apply_theme(&click, &name, cx),
+		window,
+		cx,
+	)
 }
 
 /// Shows theme number `index` across the app without saving it (a preview).
@@ -634,6 +727,7 @@ fn confirm_fixed_volume(ctx: Ctx, card: String, window: &mut Window, cx: &mut Ap
 						.gap_2()
 						.child(
 							Button::new("fixed-volume-cancel")
+								.focusable()
 								.label("Cancel")
 								.outline()
 								.small()
@@ -643,6 +737,7 @@ fn confirm_fixed_volume(ctx: Ctx, card: String, window: &mut Window, cx: &mut Ap
 						)
 						.child(
 							Button::new("fixed-volume-confirm")
+								.focusable()
 								.label("Fix at 100%")
 								.outline()
 								.small()
@@ -665,6 +760,7 @@ fn show_output_mode_item() -> SettingItem {
 		"Where is the switch?",
 		SettingField::render(|_, _| {
 			Button::new("show-output-mode")
+				.focusable()
 				.label("Show Me")
 				.outline()
 				.small()
@@ -770,6 +866,7 @@ fn library_page(ctx: &Ctx) -> SettingPage {
 					SettingField::render(move |_, _| {
 						let state = add.clone();
 						Button::new("add-music-folder")
+							.focusable()
 							.icon(IconName::Plus)
 							.label("Add Music Folder…")
 							.outline()
@@ -786,6 +883,7 @@ fn library_page(ctx: &Ctx) -> SettingPage {
 					SettingField::render(move |_, _| {
 						let state = rescan.clone();
 						Button::new("rescan-library")
+							.focusable()
 							.label("Rescan")
 							.outline()
 							.small()
@@ -816,12 +914,14 @@ fn replaygain_scan_field(state: &Entity<AppState>, cx: &App) -> gpui::Div {
 	let button = if running {
 		let state = state.clone();
 		Button::new("replaygain-scan")
+			.focusable()
 			.label("Cancel")
 			.on_click(move |_, _, cx| bridge::cancel_replaygain_scan(&state, cx))
 	} else {
 		let state = state.clone();
 		let waiting = !can_start_replaygain_scan(s);
 		Button::new("replaygain-scan")
+			.focusable()
 			.label("Scan ReplayGain")
 			.disabled(waiting)
 			.when(waiting, |b| {
@@ -881,6 +981,7 @@ fn music_folder_list(state: &Entity<AppState>, cx: &App) -> gpui::Div {
 				)
 				.child(
 					Button::new(("remove-music-folder", index))
+						.focusable()
 						.icon(IconName::Close)
 						.ghost()
 						.xsmall()
@@ -1017,7 +1118,7 @@ fn cover_cache_mb(value: f64) -> u32 {
 /// The last page: the same text as the About popup, so it can be read without leaving Settings.
 fn about_page() -> SettingPage {
 	SettingPage::new("About")
-		.group(SettingGroup::new().item(SettingItem::render(|_, cx| about_dialog::body(cx))))
+		.group(SettingGroup::new().item(SettingItem::render_in_page(about_dialog::body)))
 }
 
 #[cfg(test)]

@@ -10,24 +10,25 @@ use crate::state_update::update_state;
 use crate::ui::IconName;
 use crate::ui::button::{Button, ButtonCustomVariant};
 use crate::ui::marquee::marquee;
+use crate::ui::menu::{PopupMenu, PopupMenuItem, open_menu};
 use crate::ui::text_input::{Input, InputEvent, InputState};
 use crate::ui::{
 	ActiveTheme, DRAG_THRESHOLD, MAX_EDGE_SCROLL_STEP, Scrollbar, Tab, TabBar, TabHover, TabMove,
 	Theme, edge_scroll_speed, focus_line, h_flex, scrolled_by, v_flex,
 };
 use gpui::{
-	App, AppContext, Bounds, ClickEvent, Context, DispatchPhase, Entity, FocusHandle, Focusable,
-	FontWeight, Hsla, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent,
-	MouseUpEvent, ParentElement, Pixels, Point, Render, ScrollStrategy, SharedString,
-	StatefulInteractiveElement, Styled, Subscription, Task, UniformListScrollHandle, Window,
-	anchored, black, canvas, deferred, div, point, prelude::FluentBuilder, px, relative,
-	uniform_list,
+	App, AppContext, Bounds, ClickEvent, Context, Corner, DismissEvent, DispatchPhase, Entity,
+	FocusHandle, Focusable, FontWeight, Hsla, InteractiveElement, IntoElement, MouseButton,
+	MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, Render,
+	ScrollStrategy, SharedString, StatefulInteractiveElement, Styled, Subscription, Task,
+	UniformListScrollHandle, Window, anchored, black, canvas, deferred, div, point,
+	prelude::FluentBuilder, px, relative, uniform_list,
 };
 
 use crate::actions::*;
 use crate::format;
 use crate::script_fonts::{ScriptFonts, text_cell};
-use crate::state::{AppState, Transport, index_after_move};
+use crate::state::{AppState, Transport, index_after_move, neighbour_tab};
 use crate::workspace::glow;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -90,6 +91,9 @@ pub struct PlaylistView {
 	/// The playlist's order before the first header click, so a third click on the same
 	/// header can put it back. `None` while the playlist isn't sorted.
 	unsorted: Option<Vec<PathBuf>>,
+	/// The sort menu opened from the keyboard (Alt+O), shown under the column headers, and
+	/// the listener that drops it when it closes.
+	sort_menu: Option<(Entity<PopupMenu>, Subscription)>,
 	/// What the view last drew from the app state; used to skip redraws when only the
 	/// playback position changed.
 	drawn: DrawnState,
@@ -277,6 +281,36 @@ fn row_text(s: &AppState, path: &std::path::Path) -> RowText {
 /// A disc or track number for its column: `3`, or empty when the file has no such tag.
 fn tag_number(n: Option<u32>) -> SharedString {
 	n.map(|n| n.to_string()).unwrap_or_default().into()
+}
+
+/// The columns in the sort menu, in the order the headers show them (left to right).
+const SORT_MENU_COLUMNS: [Column; 7] = [
+	Column::Disc,
+	Column::Track,
+	Column::Number,
+	Column::Title,
+	Column::Artist,
+	Column::Album,
+	Column::Length,
+];
+
+/// A column's entry in the sort menu, with an arrow if the playlist is sorted by it. Picking
+/// the entry does what clicking the column's header does.
+fn sort_menu_label(column: Column, sort: Option<(Column, bool)>) -> String {
+	let name = match column {
+		Column::Number => "Row number",
+		Column::Title => "Title",
+		Column::Artist => "Artist",
+		Column::Album => "Album",
+		Column::Disc => "Disc",
+		Column::Track => "Track",
+		Column::Length => "Length",
+	};
+	match sort {
+		Some((c, true)) if c == column => format!("{name} ↑"),
+		Some((c, false)) if c == column => format!("{name} ↓"),
+		_ => name.to_string(),
+	}
 }
 
 /// The sort after clicking `column`'s header. A new column starts ascending, a second click
@@ -467,6 +501,7 @@ impl PlaylistView {
 			cursor: None,
 			sort: None,
 			unsorted: None,
+			sort_menu: None,
 			press: None,
 			block_click: false,
 			keyboard_nav: false,
@@ -999,6 +1034,72 @@ impl PlaylistView {
 		self.clear_selection();
 	}
 
+	/// Alt+O: open a menu of the columns under the headers. Picking one sorts like clicking its
+	/// header (again for the other direction); "Original order" undoes the sort.
+	fn open_sort_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+		if self.sort_menu.is_some() || self.len(cx) == 0 {
+			return;
+		}
+		let view = cx.entity().downgrade();
+		let sort = self.sort;
+		let menu = open_menu(true, window, cx, move |menu, _, _| {
+			let menu = SORT_MENU_COLUMNS.into_iter().fold(menu, |menu, column| {
+				let view = view.clone();
+				menu.item(
+					PopupMenuItem::new(sort_menu_label(column, sort))
+						.checked(sort.is_some_and(|(c, _)| c == column))
+						.on_click(move |_, cx| {
+							view.update(cx, |this, cx| this.sort_by(column, cx)).ok();
+						}),
+				)
+			});
+			match sort {
+				Some((column, _)) => {
+					menu.separator()
+						.item(PopupMenuItem::new("Original order").on_click(move |_, cx| {
+							view.update(cx, |this, cx| this.restore_unsorted(column, cx))
+								.ok();
+						}))
+				}
+				None => menu,
+			}
+		});
+		let closed = cx.subscribe(&menu, |this, _, _: &DismissEvent, cx| {
+			this.sort_menu = None;
+			cx.notify();
+		});
+		self.sort_menu = Some((menu, closed));
+		cx.notify();
+	}
+
+	/// Put the playlist back in the order it had before sorting by `column`.
+	fn restore_unsorted(&mut self, column: Column, cx: &mut Context<Self>) {
+		// Sorting cycles ascending, descending, unsorted; from descending, one more step
+		// is the original order.
+		if self.sort == Some((column, true)) {
+			self.sort = Some((column, false));
+		}
+		self.sort_by(column, cx);
+	}
+
+	/// Alt+Q / Alt+E: move the selected tracks to the end of the playlist on the left or right
+	/// (nothing at either end). The view stays on this playlist.
+	fn move_tracks_to_neighbour(&mut self, right: bool, cx: &mut Context<Self>) {
+		if self.selection.is_empty() {
+			return;
+		}
+		let s = self.state.read(cx);
+		let from = s.session.active;
+		let Some(to) = neighbour_tab(from, s.session.playlists.len(), right) else {
+			return;
+		};
+		let rows: Vec<usize> = self.selection.iter().copied().collect();
+		update_state(&self.state, cx, |s| {
+			s.transfer_rows(from, &rows, to, None, false);
+		});
+		self.clear_selection();
+	}
+
 	/// Drop the sort arrow and the remembered unsorted order.
 	fn forget_sort(&mut self) {
 		self.sort = None;
@@ -1333,6 +1434,17 @@ impl PlaylistView {
 					.w(px(64.))
 					.justify_end(),
 			)
+			// The keyboard's sort menu hangs from the headers' bottom-left corner.
+			.when_some(self.sort_menu.as_ref(), |row, (menu, _)| {
+				row.relative().child(
+					div().absolute().top(relative(1.)).left_0().child(deferred(
+						anchored()
+							.anchor(Corner::TopLeft)
+							.snap_to_window_with_margin(px(8.))
+							.child(div().occlude().mt_1().ml_3().child(menu.clone())),
+					)),
+				)
+			})
 	}
 
 	/// While tracks are dragged, a see-through copy of the grabbed track that follows the
@@ -1740,6 +1852,15 @@ impl Render for PlaylistView {
 			)
 			.on_action(
 				cx.listener(|this, _: &MoveSelectionDown, _, cx| this.move_selection(false, cx)),
+			)
+			.on_action(cx.listener(|this, _: &MoveToPreviousPlaylist, _, cx| {
+				this.move_tracks_to_neighbour(false, cx)
+			}))
+			.on_action(cx.listener(|this, _: &MoveToNextPlaylist, _, cx| {
+				this.move_tracks_to_neighbour(true, cx)
+			}))
+			.on_action(
+				cx.listener(|this, _: &SortMenu, window, cx| this.open_sort_menu(window, cx)),
 			)
 			.when(has_playlists, |d| d.child(self.render_tabs(cx)))
 			.when(count > 0, |d| d.child(self.render_header(cx)))

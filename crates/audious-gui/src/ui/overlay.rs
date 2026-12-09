@@ -55,13 +55,23 @@ const NOTIFICATION_MARGIN: f32 = 16.0;
 /// Width of a notification.
 const NOTIFICATION_WIDTH: f32 = 340.0;
 
-/// Binds Esc to close the open dialog, and Tab / Shift+Tab to move between its controls. Call
-/// once at startup.
+/// Like [`DIALOG_CONTEXT`], but off while a text box in the dialog has the keyboard, so letter
+/// keys still type there.
+const DIALOG_NOT_TYPING: &str = "AudiousDialog && !AudiousInput";
+
+/// Binds Esc to close the open dialog, and Tab / Shift+Tab, W/S and ↑/↓ to move between its
+/// controls. W/S and the arrows also work before any control has focus (a dialog opened with
+/// the mouse), so they are a way into the dialog, and they don't reach the playlist behind
+/// it. Call once at startup.
 pub fn init(cx: &mut App) {
 	cx.bind_keys([
 		KeyBinding::new("escape", CloseDialog, Some(DIALOG_CONTEXT)),
 		KeyBinding::new("tab", FocusNext, Some(DIALOG_CONTEXT)),
 		KeyBinding::new("shift-tab", FocusPrevious, Some(DIALOG_CONTEXT)),
+		KeyBinding::new("w", FocusPrevious, Some(DIALOG_NOT_TYPING)),
+		KeyBinding::new("up", FocusPrevious, Some(DIALOG_NOT_TYPING)),
+		KeyBinding::new("s", FocusNext, Some(DIALOG_NOT_TYPING)),
+		KeyBinding::new("down", FocusNext, Some(DIALOG_NOT_TYPING)),
 	]);
 }
 
@@ -382,10 +392,13 @@ fn kind_color(kind: NotificationKind, theme: &Theme) -> gpui::Hsla {
 impl Render for Overlay {
 	fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
 		let theme = cx.theme().clone();
-		let dialog = self
-			.dialog
-			.clone()
-			.map(|build| build(Dialog::new(), window, cx));
+		let dialog = self.dialog.clone().map(|build| {
+			let dialog = Dialog {
+				body_scroll: self.body_scroll.clone(),
+				..Dialog::new()
+			};
+			build(dialog, window, cx)
+		});
 		self.on_close = dialog.as_ref().and_then(|d| d.on_close.clone());
 		let spotlight = self
 			.spotlight

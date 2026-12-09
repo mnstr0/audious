@@ -8,14 +8,78 @@
 //! .tooltip("Play / Pause (Space)")
 //! .on_click(cx.listener(|this, _, _, cx| this.toggle_pause(cx)))
 //! ```
+//!
+//! Buttons in popups should also call [`Button::focusable`], so Tab and W/S stop on them and
+//! F, Space or Enter presses them. Buttons in the main window stay out of the keyboard's way:
+//! there the keys drive the playlist and library, and each toolbar button has a shortcut.
+
+use std::rc::Rc;
 
 use gpui::{
-	App, ClickEvent, ElementId, Hsla, InteractiveElement, Interactivity, IntoElement,
-	ParentElement, Pixels, RenderOnce, SharedString, Stateful, StatefulInteractiveElement, Styled,
-	Window, div, prelude::FluentBuilder, px, relative, transparent_black,
+	App, ClickEvent, Div, ElementId, FocusHandle, Hsla, InteractiveElement, Interactivity,
+	IntoElement, KeyBinding, NoAction, ParentElement, Pixels, RenderOnce, SharedString, Stateful,
+	StatefulInteractiveElement, Styled, Window, actions, div, prelude::FluentBuilder, px, relative,
+	transparent_black,
 };
 
 use super::{ActiveTheme, Icon, IconName, Theme, Tooltip};
+
+actions!(audious_button, [Press]);
+
+/// The key context of a button that has keyboard focus.
+const BUTTON_CONTEXT: &str = "AudiousButton";
+
+/// Binds the keys for a focused button. GPUI itself presses a focused button when Space or
+/// Enter is released; binding them to `NoAction` here stops the key going on to a shortcut
+/// first (Space would otherwise also play or pause). F is bound to [`Press`]. Call once at
+/// startup.
+pub fn init(cx: &mut App) {
+	let context = Some(BUTTON_CONTEXT);
+	cx.bind_keys([
+		KeyBinding::new("space", NoAction, context),
+		KeyBinding::new("enter", NoAction, context),
+		KeyBinding::new("f", Press, context),
+	]);
+}
+
+/// A keyboard focus for [`pressable`], kept between redraws under `key` (which must be
+/// unique among its siblings). Tab and W/S stop on it.
+pub fn keyed_focus(key: impl Into<ElementId>, window: &mut Window, cx: &mut App) -> FocusHandle {
+	window
+		.use_keyed_state((key.into(), "focus"), cx, |_, cx| {
+			cx.focus_handle().tab_stop(true)
+		})
+		.read(cx)
+		.clone()
+}
+
+/// Makes a clickable element that isn't a [`Button`] (a link, an entry in a list) work like
+/// a [`Button::focusable`] one: Tab and W/S stop on it (`focus` must be a tab stop, e.g. from
+/// [`keyed_focus`]), a ring in the accent colour shows it has focus, and a click or F, Space
+/// or Enter runs `on_press`. Use it instead of the element's own `on_click`.
+pub fn pressable(
+	element: Stateful<Div>,
+	focus: &FocusHandle,
+	on_press: impl Fn(&mut Window, &mut App) + 'static,
+	window: &Window,
+	cx: &App,
+) -> Stateful<Div> {
+	let ring = if focus.is_focused(window) {
+		cx.theme().primary
+	} else {
+		transparent_black()
+	};
+	let on_press = Rc::new(on_press);
+	let click = on_press.clone();
+	element
+		.key_context(BUTTON_CONTEXT)
+		.track_focus(focus)
+		// Always a border, see-through until focused, so focus doesn't change the size.
+		.border_1()
+		.border_color(ring)
+		.on_click(move |_, window, cx| click(window, cx))
+		.on_action(move |_: &Press, window, cx| on_press(window, cx))
+}
 
 /// How big a button is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -162,8 +226,9 @@ impl ButtonCustomVariant {
 	}
 }
 
-/// What runs when a button is clicked.
-type ClickHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
+/// What runs when a button is clicked. Shared (`Rc`) because both a click and the F key
+/// call it.
+type ClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
 /// A clickable button with an icon and/or a label.
 #[derive(IntoElement)]
@@ -183,6 +248,8 @@ pub struct Button {
 	radius: Pixels,
 	selected: bool,
 	disabled: bool,
+	/// Whether the button can take keyboard focus (see [`Button::focusable`]).
+	focusable: bool,
 	on_click: Option<ClickHandler>,
 }
 
@@ -203,6 +270,7 @@ impl Button {
 			radius: px(6.),
 			selected: false,
 			disabled: false,
+			focusable: false,
 			on_click: None,
 		}
 	}
@@ -285,7 +353,14 @@ impl Button {
 		mut self,
 		handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 	) -> Self {
-		self.on_click = Some(Box::new(handler));
+		self.on_click = Some(Rc::new(handler));
+		self
+	}
+
+	/// Let the keyboard reach the button: Tab and W/S stop on it (a ring shows it has focus),
+	/// and F, Space or Enter press it. For buttons in popups. A disabled button is skipped.
+	pub fn focusable(mut self) -> Self {
+		self.focusable = true;
 		self
 	}
 }
@@ -299,11 +374,23 @@ impl InteractiveElement for Button {
 }
 
 impl RenderOnce for Button {
-	fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+	fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
 		let colors = self.variant.colors(cx.theme());
+		let ring = cx.theme().primary;
 		let size = self.size;
 		let icon_only = self.label.is_none();
 		let interactive = !self.disabled;
+		// The keyboard focus, kept between redraws under the button's id.
+		let focus = (self.focusable && interactive).then(|| {
+			window
+				.use_keyed_state((self.id.clone(), "focus"), cx, |_, cx| {
+					cx.focus_handle().tab_stop(true)
+				})
+				.read(cx)
+				.clone()
+		});
+		let focused = focus.as_ref().is_some_and(|f| f.is_focused(window));
+		let press = self.on_click.clone().filter(|_| interactive);
 
 		self.base
 			.flex()
@@ -327,7 +414,14 @@ impl RenderOnce for Button {
 				Size::Small | Size::Medium => b.text_sm(),
 			})
 			.text_color(colors.fg)
-			.when_some(colors.border, |b, border| b.border_1().border_color(border))
+			// A focusable button always has a border (see-through unless it has one anyway), so
+			// colouring it to show keyboard focus doesn't change the button's size.
+			.map(|b| match (focused, colors.border) {
+				(true, _) => b.border_1().border_color(ring),
+				(false, Some(border)) => b.border_1().border_color(border),
+				(false, None) if focus.is_some() => b.border_1().border_color(transparent_black()),
+				(false, None) => b,
+			})
 			.when(self.disabled, |b| b.opacity(0.5))
 			.map(|b| {
 				if self.selected {
@@ -339,6 +433,14 @@ impl RenderOnce for Button {
 						.hover(|s| s.bg(colors.hover_bg).text_color(colors.hover_fg))
 						.active(|s| s.bg(colors.pressed_bg))
 				}
+			})
+			.when_some(focus, |b, handle| {
+				b.key_context(BUTTON_CONTEXT).track_focus(&handle)
+			})
+			.when_some(press, |b, handler| {
+				b.on_action(move |_: &Press, window, cx| {
+					handler(&ClickEvent::default(), window, cx)
+				})
 			})
 			.when_some(self.on_click.filter(|_| interactive), |b, handler| {
 				b.on_click(move |event, window, cx| handler(event, window, cx))

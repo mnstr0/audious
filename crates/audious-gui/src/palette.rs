@@ -1,4 +1,4 @@
-//! The command palette (Ctrl+Shift+P), track finder (Ctrl+P) and rename prompt: one Zed-style
+//! The command palette (F1), track finder (Ctrl+F) and rename prompt: one Zed-style
 //! overlay with a text box and a filtered list.
 
 use crate::state_update::update_state;
@@ -474,10 +474,9 @@ impl Render for Palette {
 		let fonts = ScriptFonts::current(cx);
 		let list = v_flex()
 			.id("palette-items")
-			.max_h(px(420.))
+			.max_h(px(420. - 8.))
 			.overflow_y_scroll()
 			.track_scroll(&self.scroll)
-			.py_1()
 			.children(self.items.iter().enumerate().map(|(i, item)| {
 				let selected = i == self.selected;
 				h_flex()
@@ -568,7 +567,11 @@ impl Render for Palette {
 					.border_color(theme.border)
 					.child(Input::new(&self.input).appearance(false)),
 			)
-			.when(!self.items.is_empty(), |d| d.child(list))
+			// The padding sits outside the scrolling list, so a row the arrow keys scroll to
+			// keeps a little room from the edge instead of sitting flush against it.
+			.when(!self.items.is_empty(), |d| {
+				d.child(div().py_1().child(list))
+			})
 			.when_some(empty_hint, |d, hint| {
 				d.child(
 					div()

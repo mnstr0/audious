@@ -96,6 +96,7 @@ fn body(
 ) -> impl IntoElement + use<> {
 	// Mono makes extra stereo pointless, so its rows are switched off while mono is on.
 	let mono = state.read(cx).settings.mono;
+	let extra_stereo = state.read(cx).settings.extra_stereo;
 	Settings::new("audious-effects").page(
 		SettingPage::new("Playback effects").hide_heading().group(
 			SettingGroup::new()
@@ -148,7 +149,10 @@ fn body(
 					)
 					.disabled(mono),
 				)
-				.item(extra_stereo_intensity_item(state, intensity).disabled(mono))
+				.item(
+					// Off too while the effect itself is off, so Left/Right can't change it either.
+					extra_stereo_intensity_item(state, intensity).disabled(mono || !extra_stereo),
+				)
 				.item(switch_item(
 					state,
 					"Mono",

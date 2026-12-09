@@ -14,6 +14,7 @@ pub mod marquee;
 pub mod menu;
 pub mod notification;
 pub mod overlay;
+pub mod reveal;
 mod scrollbar;
 pub mod setting;
 pub mod slider;
@@ -31,6 +32,7 @@ mod window_frame;
 pub fn init(cx: &mut gpui::App) {
 	overlay::init(cx);
 	menu::init(cx);
+	button::init(cx);
 	setting::init(cx);
 	text_input::init(cx);
 }

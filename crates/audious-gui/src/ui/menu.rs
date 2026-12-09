@@ -4,8 +4,8 @@
 //! commands the keyboard shortcuts run, e.g. `OpenFiles`) or calls a function. It closes itself
 //! (sending a `DismissEvent`) when an entry is picked, on Esc, or on a click outside it.
 //!
-//! Keyboard: Up/Down move the highlight (skipping separators and greyed-out entries), Enter
-//! picks, Esc closes.
+//! Keyboard: W/S or Up/Down move the highlight (skipping separators and greyed-out entries),
+//! Enter, Space or F picks, Esc closes.
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -13,8 +13,8 @@ use std::rc::Rc;
 use gpui::{
 	Action, App, AppContext, Context, Corner, DismissEvent, ElementId, Entity, EventEmitter,
 	FocusHandle, Focusable, InteractiveElement, IntoElement, KeyBinding, Keystroke, ParentElement,
-	Render, RenderOnce, SharedString, StatefulInteractiveElement, Styled, Subscription, Window,
-	actions, anchored, deferred, div, prelude::FluentBuilder, px, relative,
+	Render, RenderOnce, ScrollHandle, SharedString, StatefulInteractiveElement, Styled,
+	Subscription, Window, actions, anchored, deferred, div, prelude::FluentBuilder, px, relative,
 };
 
 use super::button::Button;
@@ -30,15 +30,22 @@ const MENU_CONTEXT: &str = "AudiousMenu";
 /// Height of one entry, in pixels.
 const ENTRY_HEIGHT: f32 = 26.0;
 
+/// Space between the menu's border and its entries, in pixels.
+const MENU_PADDING: f32 = 4.0;
+
 /// Binds the menu keys. Call once at startup.
 pub fn init(cx: &mut App) {
 	let context = Some(MENU_CONTEXT);
 	cx.bind_keys([
+		KeyBinding::new("w", SelectPrevious, context),
 		KeyBinding::new("up", SelectPrevious, context),
+		KeyBinding::new("s", SelectNext, context),
 		KeyBinding::new("down", SelectNext, context),
 		KeyBinding::new("tab", SelectNext, context),
 		KeyBinding::new("shift-tab", SelectPrevious, context),
 		KeyBinding::new("enter", Confirm, context),
+		KeyBinding::new("space", Confirm, context),
+		KeyBinding::new("f", Confirm, context),
 		KeyBinding::new("escape", Dismiss, context),
 	]);
 }
@@ -119,6 +126,8 @@ pub struct PopupMenu {
 	action_context: Option<FocusHandle>,
 	/// The tallest the menu may get before it scrolls, if limited.
 	max_height: Option<gpui::Pixels>,
+	/// Scrolls a tall menu so the highlighted entry stays in view.
+	scroll: ScrollHandle,
 	/// Gets keyboard focus back when the menu closes by Esc or by picking an entry.
 	return_focus: Option<FocusHandle>,
 }
@@ -148,6 +157,7 @@ impl PopupMenu {
 				focus: cx.focus_handle(),
 				action_context: None,
 				max_height: None,
+				scroll: ScrollHandle::new(),
 				return_focus: None,
 			};
 			build(menu, window, cx)
@@ -233,13 +243,23 @@ impl PopupMenu {
 	fn move_selection(&mut self, forward: bool, cx: &mut Context<Self>) {
 		let selectable: Vec<bool> = self.entries.iter().map(Entry::selectable).collect();
 		self.selected = next_selectable(&selectable, self.selected, forward);
+		self.scroll_to_selected();
 		cx.notify();
 	}
 
-	/// Highlight the first entry, so the arrow keys and Enter act on it straight away.
-	fn select_first(&mut self) {
+	/// Highlight the first entry, so the arrow keys and Enter act on it straight away. Used
+	/// when a menu is opened from the keyboard.
+	pub fn select_first(&mut self) {
 		let selectable: Vec<bool> = self.entries.iter().map(Entry::selectable).collect();
 		self.selected = next_selectable(&selectable, None, true);
+		self.scroll_to_selected();
+	}
+
+	/// Scroll the least that shows the highlighted entry (each entry is one row of the menu).
+	fn scroll_to_selected(&self) {
+		if let Some(index) = self.selected {
+			self.scroll.scroll_to_item(index);
+		}
 	}
 
 	/// Run entry `index` and close the menu. `by_mouse` says whether it was clicked (as opposed
@@ -463,7 +483,7 @@ impl Render for PopupMenu {
 				cx.defer_in(window, |_, _, cx| cx.emit(DismissEvent));
 			}))
 			.min_w(px(200.))
-			.p_1()
+			.p(px(MENU_PADDING))
 			.bg(theme.popover)
 			.text_color(theme.popover_foreground)
 			.text_sm()
@@ -471,10 +491,19 @@ impl Render for PopupMenu {
 			.border_color(theme.border)
 			.rounded_md()
 			.shadow_lg()
-			.when_some(self.max_height, |menu, height| {
-				menu.max_h(height).overflow_y_scroll()
-			})
-			.children(rows)
+			// The entries scroll inside the padding and border, not under them, so an entry
+			// scrolled to the edge isn't cut off.
+			.child(
+				v_flex()
+					.id("popup-menu-entries")
+					.track_scroll(&self.scroll)
+					.when_some(self.max_height, |entries, height| {
+						entries
+							.max_h(height - px(2. * (MENU_PADDING + 1.)))
+							.overflow_y_scroll()
+					})
+					.children(rows),
+			)
 	}
 }
 
@@ -524,6 +553,28 @@ impl Button {
 	}
 }
 
+/// Builds a popup menu and gives it keyboard focus; when it closes by Esc or a pick, the focus
+/// goes back to whatever had it before. `from_keyboard` highlights the first entry straight
+/// away (opened with the mouse, Tab does that). The caller shows the menu where it belongs and
+/// drops it on its [`DismissEvent`].
+pub fn open_menu(
+	from_keyboard: bool,
+	window: &mut Window,
+	cx: &mut App,
+	build: impl FnOnce(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu,
+) -> Entity<PopupMenu> {
+	let previous = window.focused(cx);
+	let menu = PopupMenu::build(window, cx, build);
+	menu.update(cx, |menu, _| {
+		menu.return_focus = previous;
+		if from_keyboard {
+			menu.select_first();
+		}
+	});
+	window.focus(&menu.focus_handle(cx));
+	menu
+}
+
 /// Opens a drop-down's menu and gives it keyboard focus. When it closes, the focus goes back
 /// to whatever had it before.
 fn open_dropdown(
@@ -533,15 +584,9 @@ fn open_dropdown(
 	window: &mut Window,
 	cx: &mut App,
 ) {
-	let previous = window.focused(cx);
 	let build = build.clone();
-	let menu = PopupMenu::build(window, cx, move |menu, window, cx| build(menu, window, cx));
-	menu.update(cx, |menu, _| {
-		menu.return_focus = previous;
-		// Opened with a key: start on the first entry. Opened with the mouse: Tab does that.
-		if from_keyboard {
-			menu.select_first();
-		}
+	let menu = open_menu(from_keyboard, window, cx, move |menu, window, cx| {
+		build(menu, window, cx)
 	});
 	let closer = state.clone();
 	let dismiss = cx.subscribe(&menu, move |_, _: &DismissEvent, cx| {
@@ -551,7 +596,6 @@ fn open_dropdown(
 			cx.notify();
 		});
 	});
-	window.focus(&menu.focus_handle(cx));
 	state.update(cx, |s, cx| {
 		s.menu = Some(menu);
 		s._dismiss = Some(dismiss);

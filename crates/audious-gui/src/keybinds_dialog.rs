@@ -1,21 +1,23 @@
-//! The Keyboard Shortcuts popup (Help → View Keybinds…): every app-wide shortcut and what it
-//! does, laid out in three columns so it fits without scrolling.
+//! The Keyboard Shortcuts popup (Help → View Keybinds…): every shortcut and what it does,
+//! laid out in three columns.
 //!
-//! The list lives in [`COLUMNS`] below. When you add or change a shortcut in
+//! The list lives in the groups below. When you add or change a shortcut in
 //! `actions::bind_keys`, update it here too; the `every_binding_is_listed` test checks they
-//! still match.
+//! still match. The "Menus and popups" group describes the keys bound in `ui/` (dialogs,
+//! settings rows, menus); the test leaves it out.
 
 use crate::ui::menu::shortcut_text;
 use crate::ui::{ActiveTheme, WindowExt, h_flex, v_flex};
 use gpui::{App, FontWeight, IntoElement, Keystroke, ParentElement, Styled, Window, div, px};
 
 /// Width of the popup, in pixels. Wide enough for three columns side by side.
-const KEYBINDS_WIDTH: f32 = 900.0;
+const KEYBINDS_WIDTH: f32 = 980.0;
 
-/// One shortcut: the keys in GPUI's notation (as written in `actions::bind_keys`, e.g.
-/// `"ctrl-shift-p"`), and what pressing them does.
+/// One shortcut: the keys that do it, in GPUI's notation (as written in
+/// `actions::bind_keys`, e.g. `"ctrl-shift-p"`), and what pressing them does. Most actions
+/// have a WASD key and its arrow-key twin.
 struct Keybind {
-	keys: &'static str,
+	keys: &'static [&'static str],
 	description: &'static str,
 }
 
@@ -26,87 +28,127 @@ struct Group {
 }
 
 /// Short way to write a [`Keybind`] in the tables below.
-const fn kb(keys: &'static str, description: &'static str) -> Keybind {
+const fn kb(keys: &'static [&'static str], description: &'static str) -> Keybind {
 	Keybind { keys, description }
 }
 
 const PLAYBACK: Group = Group {
 	title: "Playback",
 	keybinds: &[
-		kb("space", "Play / pause"),
-		kb("ctrl-.", "Stop"),
-		kb("ctrl-right", "Next track"),
-		kb("ctrl-left", "Previous track"),
-		kb("right", "Seek forward"),
-		kb("left", "Seek backward"),
-		kb("ctrl-up", "Volume up"),
-		kb("ctrl-down", "Volume down"),
-		kb("m", "Mute / unmute"),
-		kb("s", "Shuffle on / off"),
-		kb("r", "Repeat: off, playlist, track"),
-	],
-};
-
-const APP: Group = Group {
-	title: "App",
-	keybinds: &[
-		kb("ctrl-o", "Open files"),
-		kb("ctrl-,", "Settings"),
-		kb("ctrl-shift-e", "Effects"),
-		kb("ctrl-shift-q", "Equalizer"),
-		kb("ctrl-shift-o", "Choose output device"),
-		kb("ctrl-shift-x", "Exclusive output on / off"),
-		kb("ctrl-q", "Quit"),
-	],
-};
-
-const TRACKS: Group = Group {
-	title: "Tracks",
-	keybinds: &[
-		kb("enter", "Play the selected track"),
-		kb("ctrl-enter", "Library: add to playlist"),
-		kb("right", "Library: open artist / album"),
-		kb("left", "Library: close, or go up a level"),
-		kb("delete", "Remove selected tracks"),
-		kb("ctrl-a", "Select all"),
-		kb("up", "Select the track above"),
-		kb("down", "Select the track below"),
-		kb("alt-up", "Move selection up"),
-		kb("alt-down", "Move selection down"),
-		kb("ctrl-p", "Find a track"),
-		kb("ctrl-j", "Scroll to the playing track"),
+		kb(&["space"], "Play / pause"),
+		kb(&["shift-space"], "Stop"),
+		kb(&["a", "left"], "Seek backward"),
+		kb(&["d", "right"], "Seek forward"),
+		kb(&["shift-a", "shift-left"], "Previous track"),
+		kb(&["shift-d", "shift-right"], "Next track"),
+		kb(&["shift-w", "shift-up"], "Volume up"),
+		kb(&["shift-s", "shift-down"], "Volume down"),
+		kb(&["v"], "Mute / unmute"),
+		kb(&["r"], "Repeat: off, playlist, track"),
+		kb(&["shift-r"], "Shuffle on / off"),
 	],
 };
 
 const PLAYLISTS: Group = Group {
 	title: "Playlists",
 	keybinds: &[
-		kb("ctrl-t", "New playlist"),
-		kb("ctrl-w", "Close playlist"),
-		kb("ctrl-shift-t", "Reopen closed playlist"),
-		kb("f2", "Rename playlist"),
-		kb("ctrl-pagedown", "Next playlist"),
-		kb("ctrl-pageup", "Previous playlist"),
-		kb("ctrl-e", "Find a playlist by name"),
+		kb(&["q", "ctrl-pageup"], "Previous playlist"),
+		kb(&["e", "ctrl-pagedown"], "Next playlist"),
+		kb(&["shift-q", "ctrl-shift-pageup"], "Move playlist left"),
+		kb(&["shift-e", "ctrl-shift-pagedown"], "Move playlist right"),
+		kb(&["ctrl-t"], "New playlist"),
+		kb(&["ctrl-w"], "Close playlist"),
+		kb(&["ctrl-shift-t"], "Reopen closed playlist"),
+		kb(&["f2"], "Rename playlist"),
+		kb(&["ctrl-e"], "Find a playlist by name"),
+	],
+};
+
+const TRACKS: Group = Group {
+	title: "Tracks",
+	keybinds: &[
+		kb(&["w", "up"], "Select the track above"),
+		kb(&["s", "down"], "Select the track below"),
+		kb(&["alt-w", "alt-up"], "Move selection up"),
+		kb(&["alt-s", "alt-down"], "Move selection down"),
+		kb(&["alt-q"], "Move to previous playlist"),
+		kb(&["alt-e"], "Move to next playlist"),
+		kb(&["f", "enter"], "Play the selected track"),
+		kb(&["x", "delete"], "Remove selected tracks"),
+		kb(&["ctrl-a"], "Select all"),
+		kb(&["c"], "Scroll to the playing track"),
+		kb(&["ctrl-f"], "Find a track"),
+	],
+};
+
+const LIBRARY: Group = Group {
+	title: "Library (typing a letter searches)",
+	keybinds: &[
+		kb(&["right"], "Open artist / album"),
+		kb(&["left"], "Close, or go up a level"),
+		kb(&["ctrl-right"], "Open all"),
+		kb(&["ctrl-left"], "Close all"),
+		kb(&["alt-e", "ctrl-enter"], "Add to playlist"),
+		kb(&["alt-1"], "Show artists"),
+		kb(&["alt-2"], "Show albums"),
+		kb(&["alt-3"], "Show tracks"),
 	],
 };
 
 const VIEW: Group = Group {
-	title: "View",
+	title: "Focus and view",
 	keybinds: &[
-		kb("ctrl-b", "Show / hide library"),
-		kb("shift-tab", "Focus playlist / library"),
-		kb("tab", "Show which panel has focus"),
-		kb("ctrl-alt-b", "Show / hide now playing"),
-		kb("ctrl-alt-v", "Show / hide visualizer"),
-		kb("f11", "Full screen"),
-		kb("ctrl-shift-p", "Command palette"),
-		kb("ctrl-k ctrl-t", "Select theme"),
+		kb(&["alt-a", "alt-left"], "Focus the library"),
+		kb(&["alt-d", "alt-right"], "Focus the playlist"),
+		kb(&["tab"], "Focus playlist / library"),
+		kb(&["shift-tab"], "Show which panel has focus"),
+		kb(&["alt-o"], "Sort menu (playlist columns / library order)"),
+		kb(&["f10", "alt-f"], "Open the menus"),
+		kb(&["f1"], "Command palette"),
+		kb(&["shift-f1"], "Keyboard shortcuts"),
+		kb(&["ctrl-b"], "Show / hide library"),
+		kb(&["ctrl-shift-b"], "Show / hide now playing"),
+		kb(&["ctrl-shift-v"], "Show / hide visualizer"),
+		kb(&["f11"], "Full screen"),
+	],
+};
+
+const APP: Group = Group {
+	title: "Popups",
+	keybinds: &[
+		kb(&["ctrl-o"], "Open files"),
+		kb(&["ctrl-shift-s"], "Settings"),
+		kb(&["ctrl-shift-e"], "Effects"),
+		kb(&["ctrl-shift-q"], "Equalizer"),
+		kb(&["ctrl-shift-g"], "ReplayGain"),
+		kb(&["ctrl-shift-d"], "Choose output device"),
+		kb(&["ctrl-shift-x"], "Exclusive output on / off"),
+		kb(&["ctrl-q"], "Quit"),
+	],
+};
+
+/// Keys inside menus and popups, bound in `ui/overlay.rs`, `ui/setting.rs`, `ui/menu.rs`
+/// and `menu_bar.rs`.
+const POPUPS: Group = Group {
+	title: "Menus and popups",
+	keybinds: &[
+		kb(&["w", "up"], "Previous setting / entry"),
+		kb(&["s", "down"], "Next setting / entry"),
+		kb(&["a", "left"], "Decrease / menu to the left"),
+		kb(&["d", "right"], "Increase / menu to the right"),
+		kb(&["q"], "Previous settings page"),
+		kb(&["e"], "Next settings page"),
+		kb(&["f", "space"], "Switch on / off, pick"),
+		kb(&["escape"], "Close"),
 	],
 };
 
 /// The three columns of the popup, left to right, each a stack of groups.
-const COLUMNS: [&[Group]; 3] = [&[PLAYBACK, APP], &[TRACKS], &[PLAYLISTS, VIEW]];
+const COLUMNS: [&[Group]; 3] = [
+	&[PLAYBACK, PLAYLISTS],
+	&[TRACKS, LIBRARY],
+	&[VIEW, APP, POPUPS],
+];
 
 /// Opens the Keyboard Shortcuts popup, centred over `window`. Esc or a click outside closes it.
 pub fn open(window: &mut Window, cx: &mut App) {
@@ -150,25 +192,35 @@ fn group_section(group: &Group, cx: &App) -> impl IntoElement {
 		.children(group.keybinds.iter().map(|keybind| row(keybind, cx)))
 }
 
-/// What the shortcut does on the left, its keys in a small box on the right.
+/// What the shortcut does on the left, each of its keys in a small box on the right.
 fn row(keybind: &Keybind, cx: &App) -> impl IntoElement {
-	let theme = cx.theme();
 	h_flex()
 		.justify_between()
 		.gap_3()
 		.text_sm()
 		.child(div().child(keybind.description))
 		.child(
-			div()
+			h_flex()
 				.flex_none()
-				.px_1p5()
-				.rounded_sm()
-				.border_1()
-				.border_color(theme.border)
-				.bg(theme.muted)
-				.text_xs()
-				.child(key_label(keybind.keys)),
+				.gap_1()
+				.children(keybind.keys.iter().map(|keys| key_box(keys, cx))),
 		)
+}
+
+/// One shortcut's keys in a small box, e.g. "Shift+A".
+fn key_box(keys: &str, cx: &App) -> impl IntoElement {
+	let theme = cx.theme();
+	// Never squeezed onto two lines ("Alt" over "+W") when the description is long.
+	div()
+		.flex_none()
+		.whitespace_nowrap()
+		.px_1p5()
+		.rounded_sm()
+		.border_1()
+		.border_color(theme.border)
+		.bg(theme.muted)
+		.text_xs()
+		.child(key_label(keys))
 }
 
 /// Turns GPUI key notation into the text the menus show, e.g. `"ctrl-k ctrl-t"` becomes
@@ -186,14 +238,19 @@ fn key_label(keys: &str) -> String {
 mod tests {
 	use super::*;
 
-	/// Every key string listed in the popup, in order.
+	/// Every app-wide key string listed in the popup, in order (the menus-and-popups group's
+	/// keys come from `ui/`, not `actions::bind_keys`, so they are left out).
 	fn listed_keys() -> Vec<&'static str> {
-		COLUMNS
-			.iter()
-			.flat_map(|groups| groups.iter())
+		all_groups()
+			.filter(|group| group.title != POPUPS.title)
 			.flat_map(|group| group.keybinds.iter())
-			.map(|keybind| keybind.keys)
+			.flat_map(|keybind| keybind.keys.iter().copied())
 			.collect()
+	}
+
+	/// Every group in the popup, the menus-and-popups one included.
+	fn all_groups() -> impl Iterator<Item = &'static Group> {
+		COLUMNS.iter().flat_map(|groups| groups.iter())
 	}
 
 	/// The key strings in `actions::bind_keys`, read straight from its source code so the test
@@ -214,6 +271,85 @@ mod tests {
 			.collect()
 	}
 
+	/// Global shortcuts KDE Plasma sets up out of the box (from its default
+	/// `kglobalshortcutsrc` and the shortcut files Plasma and KDE apps such as KRunner,
+	/// Spectacle, Yakuake and KTorrent install). Every Meta and Ctrl+Alt combination is ruled
+	/// out separately in the test, so none of those are listed here.
+	const KDE_DEFAULTS: &[&str] = &[
+		"alt-tab",
+		"alt-shift-tab",
+		"alt-`",
+		"alt-~",
+		"alt-space",
+		"alt-f1",
+		"alt-f2",
+		"alt-f3",
+		"alt-f4",
+		"ctrl-f1",
+		"ctrl-f2",
+		"ctrl-f3",
+		"ctrl-f4",
+		"ctrl-f7",
+		"ctrl-f9",
+		"ctrl-f10",
+		"ctrl-f12",
+		"ctrl-escape",
+		"f12",
+		"print",
+		"shift-print",
+		"alt-shift-p",
+		"alt-shift-t",
+	];
+
+	/// The key strings of every `KeyBinding::new("...")` in `source`.
+	fn keys_in(source: &'static str) -> impl Iterator<Item = &'static str> {
+		source
+			.split("KeyBinding::new(\"")
+			.skip(1)
+			.filter_map(|rest| rest.split('"').next())
+	}
+
+	/// Every keystroke the app binds anywhere: the app-wide keys and those of the widgets.
+	fn every_bound_keystroke() -> Vec<Keystroke> {
+		let sources = [
+			include_str!("actions.rs"),
+			include_str!("menu_bar.rs"),
+			include_str!("ui/overlay.rs"),
+			include_str!("ui/button.rs"),
+			include_str!("ui/menu.rs"),
+			include_str!("ui/setting.rs"),
+			include_str!("ui/text_input.rs"),
+		];
+		sources
+			.into_iter()
+			.flat_map(keys_in)
+			.flat_map(str::split_whitespace)
+			.map(|key| Keystroke::parse(key).expect("valid key in a binding"))
+			.collect()
+	}
+
+	#[test]
+	fn no_binding_clashes_with_kde() {
+		let kde: Vec<Keystroke> = KDE_DEFAULTS
+			.iter()
+			.map(|key| Keystroke::parse(key).expect("valid KDE key"))
+			.collect();
+		let bound = every_bound_keystroke();
+		assert!(bound.len() > 50, "found too few bindings: {}", bound.len());
+		for key in bound {
+			let m = &key.modifiers;
+			assert!(!m.platform, "{key:?} uses Meta, which KDE keeps for itself");
+			assert!(
+				!(m.control && m.alt),
+				"{key:?} uses Ctrl+Alt, where KDE and its apps put global shortcuts"
+			);
+			let clash = kde
+				.iter()
+				.any(|k| k.modifiers == key.modifiers && k.key == key.key);
+			assert!(!clash, "{key:?} is a KDE Plasma default shortcut");
+		}
+	}
+
 	#[test]
 	fn every_binding_is_listed() {
 		let mut listed = listed_keys();
@@ -225,7 +361,10 @@ mod tests {
 
 	#[test]
 	fn every_key_string_is_valid() {
-		for keys in listed_keys() {
+		let every_key = all_groups()
+			.flat_map(|group| group.keybinds.iter())
+			.flat_map(|keybind| keybind.keys.iter());
+		for keys in every_key {
 			for key in keys.split_whitespace() {
 				assert!(Keystroke::parse(key).is_ok(), "can't read key {key:?}");
 			}

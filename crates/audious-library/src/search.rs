@@ -1,4 +1,4 @@
-//! Fuzzy search over the library (the Ctrl+P track finder).
+//! Fuzzy search over the library (the Ctrl+F track finder).
 
 use nucleo_matcher::pattern::{CaseMatching, Normalization, Pattern};
 use nucleo_matcher::{Config, Matcher, Utf32Str};
