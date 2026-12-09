@@ -161,15 +161,21 @@ pub enum VisualizerPreset {
 	/// An ASCII-art lava lamp in the theme's accent colour, filling the whole band. The blobs
 	/// drift faster and swell when the music gets louder.
 	LavaLamp,
+	/// Lava Lamp coloured from the playing track's album art, like Dynamic Blur Scope: the band
+	/// takes the cover's most common colour and the wax glows from its accent colours, hotter
+	/// where the wax is thick, near the bottom and when the music is loud. Tracks without art
+	/// use the normal Lava Lamp colours.
+	DynamicLavaLamp,
 }
 
 impl VisualizerPreset {
 	/// Every preset, in the order they are listed in the picker.
-	pub const ALL: [VisualizerPreset; 4] = [
+	pub const ALL: [VisualizerPreset; 5] = [
 		VisualizerPreset::BlurScope,
 		VisualizerPreset::DynamicBlurScope,
 		VisualizerPreset::AlbumArt,
 		VisualizerPreset::LavaLamp,
+		VisualizerPreset::DynamicLavaLamp,
 	];
 
 	/// The name shown in the picker.
@@ -179,6 +185,7 @@ impl VisualizerPreset {
 			VisualizerPreset::DynamicBlurScope => "Dynamic Blur Scope",
 			VisualizerPreset::AlbumArt => "Album Art",
 			VisualizerPreset::LavaLamp => "Lava Lamp",
+			VisualizerPreset::DynamicLavaLamp => "Dynamic Lava Lamp",
 		}
 	}
 }
@@ -535,5 +542,14 @@ mod tests {
 		let loaded: VisualizerPreset = serde_json::from_str(&saved).unwrap();
 		assert_eq!(loaded, VisualizerPreset::LavaLamp);
 		assert!(VisualizerPreset::ALL.contains(&VisualizerPreset::LavaLamp));
+	}
+
+	#[test]
+	fn dynamic_lava_lamp_preset_is_saved_as_dynamic_lava_lamp() {
+		let saved = serde_json::to_string(&VisualizerPreset::DynamicLavaLamp).unwrap();
+		assert_eq!(saved, r#""dynamic-lava-lamp""#);
+		let loaded: VisualizerPreset = serde_json::from_str(&saved).unwrap();
+		assert_eq!(loaded, VisualizerPreset::DynamicLavaLamp);
+		assert!(VisualizerPreset::ALL.contains(&VisualizerPreset::DynamicLavaLamp));
 	}
 }

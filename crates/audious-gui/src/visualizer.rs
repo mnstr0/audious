@@ -20,6 +20,11 @@
 //! - **Lava Lamp**: an ASCII-art lava lamp in the theme's accent colour, with the band as its
 //!   glass (see [`crate::lava_lamp`]). Louder music makes the wax move faster and swell, and
 //!   beats push the blobs about.
+//! - **Dynamic Lava Lamp**: Lava Lamp in colours taken from the playing track's cover, like
+//!   Dynamic Blur Scope. The band takes the cover's most common colour, and the wax is shaded by
+//!   *hot zones* (see [`crate::lava_lamp`]): it runs from a cool colour through the cover's
+//!   accent to a glowing core where it is hottest. Tracks without a cover use the normal Lava
+//!   Lamp colours.
 
 use std::collections::VecDeque;
 use std::f32::consts::TAU;
@@ -35,7 +40,7 @@ use gpui::{
 };
 
 use crate::cover::{COLOUR_GRID, ColourGrid};
-use crate::lava_lamp::{LampStyle, LavaLamp, paint_lamp};
+use crate::lava_lamp::{LampStyle, LavaLamp, WaxColours, dimmed, paint_lamp};
 use crate::now_playing::NowPlayingPanel;
 use crate::state::{AppState, Transport};
 
@@ -113,6 +118,27 @@ fn theme_scope_colours(cx: &App) -> ScopeColours {
 	ScopeColours {
 		wave: cx.theme().primary,
 		trail: None,
+		background: None,
+	}
+}
+
+/// The colours a Lava Lamp is drawn in.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct LampColours {
+	/// The wax.
+	wax: WaxColours,
+	/// Whether the background is dark, so the hottest wax glows lighter rather than darker.
+	dark: bool,
+	/// Painted over the band's theme background; `None` leaves the theme background showing.
+	background: Option<Hsla>,
+}
+
+/// The normal Lava Lamp colours, from the theme.
+fn theme_lava_colours(cx: &App) -> LampColours {
+	let theme = cx.theme();
+	LampColours {
+		wax: WaxColours::Accent(theme.primary),
+		dark: theme.dark,
 		background: None,
 	}
 }
@@ -315,22 +341,48 @@ impl VisualizerPanel {
 		self.now_playing.read(cx).cover_grid(path)
 	}
 
-	/// For Dynamic Blur Scope: the colours of the playing track's cover. While stopped, the last
-	/// cover's colours are kept so the picture fades out in them; a track without a cover (or
-	/// nothing played yet) gets the theme's colours.
-	fn dynamic_scope_colours(&mut self, cx: &Context<Self>) -> ScopeColours {
+	/// For the dynamic presets: the cover whose colours to draw in. While stopped, the last
+	/// cover is kept so the picture stays in its colours; a track without a cover (or nothing
+	/// played yet) gives `None`.
+	fn dynamic_cover(&mut self, cx: &Context<Self>) -> Option<&Arc<ColourGrid>> {
 		match self.current_art(cx) {
 			Some(grid) => self.shown = Some(grid),
 			None if self.state.read(cx).transport != Transport::Stopped => self.shown = None,
-			None => {} // stopped: the state has forgotten the track, but the picture is fading
+			None => {} // stopped: the state has forgotten the track, but the picture remains
 		}
-		match &self.shown {
+		self.shown.as_ref()
+	}
+
+	/// For Dynamic Blur Scope: the colours of the playing track's cover (see
+	/// [`Self::dynamic_cover`]), or the theme's.
+	fn dynamic_scope_colours(&mut self, cx: &Context<Self>) -> ScopeColours {
+		match self.dynamic_cover(cx) {
 			Some(grid) => ScopeColours {
 				wave: grid.scope_wave,
 				trail: grid.scope_trail,
 				background: Some(grid.scope_background),
 			},
 			None => theme_scope_colours(cx),
+		}
+	}
+
+	/// For Dynamic Lava Lamp: the playing track's cover colours (see [`Self::dynamic_cover`]),
+	/// or the theme's. The wax's hot zones run from the cover's third colour (or a dimmed
+	/// accent, if it has none) through the accent the Dynamic Blur Scope's waveform uses, on the
+	/// cover's most common colour.
+	fn dynamic_lava_colours(&mut self, cx: &Context<Self>) -> LampColours {
+		match self.dynamic_cover(cx) {
+			Some(grid) => {
+				let background = grid.scope_background;
+				let warm = grid.scope_wave;
+				let cool = grid.scope_trail.unwrap_or_else(|| dimmed(warm, background));
+				LampColours {
+					wax: WaxColours::HotZones { cool, warm },
+					dark: background.l < 0.5,
+					background: Some(background),
+				}
+			}
+			None => theme_lava_colours(cx),
 		}
 	}
 
@@ -449,22 +501,31 @@ impl VisualizerPanel {
 		true
 	}
 
-	fn render_lava_lamp(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+	fn render_lava_lamp(
+		&mut self,
+		colours: LampColours,
+		window: &mut Window,
+		cx: &mut Context<Self>,
+	) -> AnyElement {
 		if self.heat_lava(cx) {
 			self.request_next_frame(window, cx);
 		}
 		let lamp = self.lava;
-		let theme = cx.theme();
 		let style = LampStyle {
-			wax: theme.primary,
-			dark: theme.dark,
+			colours: colours.wax,
+			dark: colours.dark,
 			// The font name is a `SharedString` (a cheaply shared string), so this copies a
 			// pointer, not the text. The canvas needs its own because it paints after `render`.
-			font_family: theme.mono_font_family.clone(),
+			font_family: cx.theme().mono_font_family.clone(),
 		};
 		canvas(
 			|_, _, _| {},
-			move |bounds, _, window, cx| paint_lamp(bounds, lamp, style, window, cx),
+			move |bounds, _, window, cx| {
+				if let Some(background) = colours.background {
+					window.paint_quad(fill(bounds, background));
+				}
+				paint_lamp(bounds, lamp, style, window, cx)
+			},
 		)
 		.size_full()
 		.into_any_element()
@@ -488,24 +549,35 @@ impl Render for VisualizerPanel {
 			VisualizerPreset::AlbumArt => self.render_album_art(window, cx),
 			VisualizerPreset::LavaLamp => {
 				self.shown = None;
-				self.render_lava_lamp(window, cx)
+				let colours = theme_lava_colours(cx);
+				self.render_lava_lamp(colours, window, cx)
+			}
+			VisualizerPreset::DynamicLavaLamp => {
+				let colours = self.dynamic_lava_colours(cx);
+				self.render_lava_lamp(colours, window, cx)
 			}
 		};
 		// Album Art paints its own background (from the cover); black shows when there's none.
-		// Dynamic Blur Scope paints the cover's colour over the theme's.
+		// The dynamic presets paint the cover's colour over the theme's.
 		let background = match preset {
 			VisualizerPreset::BlurScope
 			| VisualizerPreset::DynamicBlurScope
-			| VisualizerPreset::LavaLamp => cx.theme().sidebar,
+			| VisualizerPreset::LavaLamp
+			| VisualizerPreset::DynamicLavaLamp => cx.theme().sidebar,
 			VisualizerPreset::AlbumArt => black(),
 		};
 		div().size_full().bg(background).child(content)
 	}
 }
 
-/// Whether `settings` put the Lava Lamp on screen: the band is shown and Lava Lamp is picked.
+/// Whether `settings` put a Lava Lamp on screen: the band is shown and Lava Lamp or Dynamic
+/// Lava Lamp is picked.
 fn lava_is_showing(settings: &Settings) -> bool {
-	settings.visualizer && settings.visualizer_preset == VisualizerPreset::LavaLamp
+	settings.visualizer
+		&& matches!(
+			settings.visualizer_preset,
+			VisualizerPreset::LavaLamp | VisualizerPreset::DynamicLavaLamp
+		)
 }
 
 /// What counts as "the album" for reshuffling the Lava Lamp: the album name, or for a track

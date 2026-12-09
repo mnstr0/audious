@@ -14,7 +14,15 @@
 //! Beats (a sudden jump in loudness) set off a *burst* somewhere in the lamp that shoves nearby
 //! blobs outward; they spring back and settle.
 //!
-//! The movement and lettering ideas are inspired by meltform (github.com/BDesBrisay/meltform),
+//! **Dynamic Lava Lamp** colours the wax from the album cover and shades it by *hot cores*
+//! instead of thickness alone. Each character cell's hotness (0 to 1) comes from how thick the
+//! wax is there, so every blob runs evenly from a cool rim to a glowing middle. Loud music warms
+//! the whole lamp, and each beat makes all of it flash a little hotter for a moment. The
+//! hotness then picks a colour along a ramp from the cover: a cool colour, through its accent,
+//! to a glowing core. Nothing in it depends on where a cell is, so a blob is never split into a
+//! hot side and a cool side.
+//!
+//! The movement, lettering and hot-zone ideas are inspired by meltform (github.com/BDesBrisay/meltform),
 //! an ASCII lava lamp for the browser. Only the ideas are borrowed; this code is our own.
 //!
 //! The simulation here is plain maths with no GPU or window code, so it can be unit-tested.
@@ -63,6 +71,24 @@ const FAINTEST: f32 = 0.3;
 /// How far the brightest cores move from the accent colour towards white (dark themes) or
 /// black (light themes), so they look hot.
 const CORE_SHIFT: f32 = 0.35;
+
+/// Hot cores (Dynamic Lava Lamp, see [`LavaLamp::hotness`]): every cell's hotness starts here...
+const HOT_BASE: f32 = 0.05;
+/// ...gains up to this much where the wax is thickest...
+const HOT_THICKNESS: f32 = 0.75;
+/// ...up to this much when the music is at full heat...
+const HOT_MUSIC: f32 = 0.15;
+/// ...and up to this much for a moment after a full-strength beat...
+const FLARE: f32 = 0.25;
+/// ...which fades to about a third in this long (seconds).
+const FLARE_FADE: f32 = 0.5;
+/// How far a hot-zone colour moves from the accent towards white (dark backgrounds) or black
+/// (light backgrounds) at full hotness. Bigger than [`CORE_SHIFT`], since the cover's
+/// background can be any shade and the hottest wax should glow against it.
+const HOT_CORE_SHIFT: f32 = 0.55;
+/// Without a separate cool colour on the cover, the coolest wax is the accent moved this share
+/// of the way towards the background, so it looks dim rather than a different colour.
+const COOL_DIMMING: f32 = 0.4;
 
 /// The soft glow behind each blob: its opacity (a share of the accent colour's), its size and
 /// its blur (both as multiples of the blob's radius).
@@ -275,8 +301,15 @@ impl LavaLamp {
 	}
 
 	/// The picture as rows of characters, top row first, for a grid `columns` × `rows` whose
-	/// cells are `cell_width` × `cell_height` pixels.
-	pub fn rows(&self, columns: usize, rows: usize, cell_width: f32, cell_height: f32) -> Vec<Row> {
+	/// cells are `cell_width` × `cell_height` pixels, each cell's brightness set by `shading`.
+	pub fn rows(
+		&self,
+		columns: usize,
+		rows: usize,
+		cell_width: f32,
+		cell_height: f32,
+		shading: Shading,
+	) -> Vec<Row> {
 		let height = rows as f32 * cell_height;
 		if columns == 0 || rows == 0 || height <= 0.0 {
 			return Vec::new();
@@ -295,13 +328,54 @@ impl LavaLamp {
 						let grain = random(column, row) * 2.0 - 1.0;
 						let glow = glow(&blobs, warped_x, warped_y) + GRAIN * grain;
 						let shimmer = shimmer(column, row, self.clock) + GRAIN_SHIMMER * grain;
-						cell(glow, shimmer)
+						let (glyph, shade) = cell(glow, shimmer);
+						match shading {
+							Shading::Thickness => (glyph, shade),
+							Shading::HotZones if glyph != ' ' => {
+								(glyph, hot_shade(self.hotness(strength(glow))))
+							}
+							Shading::HotZones => (glyph, 0),
+						}
 					})
 					.unzip();
 				Row { text, shades }
 			})
 			.collect()
 	}
+}
+
+impl LavaLamp {
+	/// How hot a cell is, from 0 (cool) to 1 (glowing), where the wax has `strength` (0 to 1,
+	/// see [`strength`]). Adds up thickness, the music's heat and any beat's flash.
+	fn hotness(&self, strength: f32) -> f32 {
+		let hot = HOT_BASE + HOT_THICKNESS * strength + HOT_MUSIC * self.heat + self.flare();
+		hot.clamp(0.0, 1.0)
+	}
+
+	/// How much hotter the live bursts make the whole lamp: most just after a beat, fading over
+	/// time. The same everywhere, so it brightens every blob evenly.
+	fn flare(&self) -> f32 {
+		self.bursts
+			.iter()
+			.filter(|burst| burst.force > 0.0 && self.clock - burst.at < BURST_LIFE)
+			.map(|burst| FLARE * burst.force * (-(self.clock - burst.at) / FLARE_FADE).exp())
+			.sum()
+	}
+}
+
+/// How brightly the characters are coloured.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Shading {
+	/// Thicker wax is brighter (the normal Lava Lamp).
+	Thickness,
+	/// Hotter wax is brighter: much like thickness, but in a ramp of colours that loud music
+	/// and beats warm up (Dynamic Lava Lamp, see [`LavaLamp::hotness`]).
+	HotZones,
+}
+
+/// The brightness level (0 to [`SHADES`] − 1) for `hotness` (0 to 1).
+fn hot_shade(hotness: f32) -> u8 {
+	(hotness.clamp(0.0, 1.0) * f32::from(SHADES - 1)).round() as u8
 }
 
 /// Move `value` a share of the way towards `target`: more the longer `seconds` was, getting
@@ -448,13 +522,18 @@ fn shimmer(column: usize, row: usize, clock: f32) -> f32 {
 	SHIMMER * (column as f32 * 1.7 + row as f32 * 2.4 + clock * SHIMMER_SPEED).sin()
 }
 
+/// How thick the wax is for `glow`: 0 at the edge ([`THRESHOLD`]) up to 1 at full strength.
+fn strength(glow: f32) -> f32 {
+	((glow - THRESHOLD) / FULL_STRENGTH).clamp(0.0, 1.0)
+}
+
 /// The character and brightness (0 to [`SHADES`] − 1) for a cell with `glow`, moved `shimmer`
 /// steps along the ramp. A space where the glow is below [`THRESHOLD`].
 fn cell(glow: f32, shimmer: f32) -> (char, u8) {
 	if glow < THRESHOLD {
 		return (' ', 0);
 	}
-	let strength = ((glow - THRESHOLD) / FULL_STRENGTH).clamp(0.0, 1.0);
+	let strength = strength(glow);
 	let last = GLYPHS.len() - 1;
 	let step = (strength * GLYPHS.len() as f32 + shimmer).floor();
 	let glyph = GLYPHS[(step.max(0.0) as usize).min(last)];
@@ -472,6 +551,44 @@ fn shade_colour(wax: Hsla, dark: bool, shade: u8) -> Hsla {
 		a: wax.a * (FAINTEST + (1.0 - FAINTEST) * strength),
 		..wax
 	}
+}
+
+/// The colour for brightness `shade` in the hot-zone ramp: from a faint `cool` colour (level 0),
+/// through `warm` (the middle), to a solid core that is `warm` made lighter (dark background) or
+/// darker (light background). The colours are mixed as red, green and blue, so going between
+/// two hues passes through the colours a real gradient would rather than round the colour wheel.
+fn hot_colour(cool: Hsla, warm: Hsla, dark: bool, shade: u8) -> Hsla {
+	let level = f32::from(shade.min(SHADES - 1)) / f32::from(SHADES - 1);
+	let lightest = if dark { 1.0 } else { 0.0 };
+	let core = Hsla {
+		l: warm.l + (lightest - warm.l) * HOT_CORE_SHIFT,
+		..warm
+	};
+	let colour = if level < 0.5 {
+		mix(cool, warm, level * 2.0)
+	} else {
+		mix(warm, core, level * 2.0 - 1.0)
+	};
+	colour.opacity(FAINTEST + (1.0 - FAINTEST) * level)
+}
+
+/// The colour `share` (0 to 1) of the way from `from` to `to`, mixed as red, green and blue.
+fn mix(from: Hsla, to: Hsla, share: f32) -> Hsla {
+	let (a, b) = (from.to_rgb(), to.to_rgb());
+	let between = |x: f32, y: f32| x + (y - x) * share;
+	gpui::Rgba {
+		r: between(a.r, b.r),
+		g: between(a.g, b.g),
+		b: between(a.b, b.b),
+		a: between(a.a, b.a),
+	}
+	.into()
+}
+
+/// The coolest hot-zone colour when the cover has no separate one: `warm` moved
+/// [`COOL_DIMMING`] of the way towards `background`.
+pub fn dimmed(warm: Hsla, background: Hsla) -> Hsla {
+	mix(warm, background, COOL_DIMMING)
 }
 
 /// The loudness of `samples`: the root of their mean square (0 for silence, about 0.7 for a
@@ -498,11 +615,47 @@ fn shade_runs(row: &Row) -> Vec<(usize, u8)> {
 	runs
 }
 
-/// How the lamp is drawn: in the theme's accent colour and monospace font.
+/// The colours the wax is drawn in.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum WaxColours {
+	/// One accent colour (Lava Lamp, from the theme), brighter where the wax is thicker.
+	Accent(Hsla),
+	/// A ramp from `cool` through `warm` to a glowing core, picked by hotness (Dynamic Lava
+	/// Lamp, from the cover; see [`LavaLamp::hotness`]).
+	HotZones { cool: Hsla, warm: Hsla },
+}
+
+impl WaxColours {
+	/// The colour of the soft glows behind the blobs and the pool.
+	fn glow(self) -> Hsla {
+		match self {
+			WaxColours::Accent(wax) => wax,
+			WaxColours::HotZones { warm, .. } => warm,
+		}
+	}
+
+	/// How these colours shade the characters.
+	fn shading(self) -> Shading {
+		match self {
+			WaxColours::Accent(_) => Shading::Thickness,
+			WaxColours::HotZones { .. } => Shading::HotZones,
+		}
+	}
+
+	/// The colour for brightness `shade`, on a dark background if `dark`.
+	fn shade(self, dark: bool, shade: u8) -> Hsla {
+		match self {
+			WaxColours::Accent(wax) => shade_colour(wax, dark, shade),
+			WaxColours::HotZones { cool, warm } => hot_colour(cool, warm, dark, shade),
+		}
+	}
+}
+
+/// How the lamp is drawn: its colours and the theme's monospace font.
 pub struct LampStyle {
-	/// The accent colour the wax is drawn in.
-	pub wax: Hsla,
-	/// Whether the theme is dark (the hottest wax then gets lighter rather than darker).
+	/// The colours the wax is drawn in.
+	pub colours: WaxColours,
+	/// Whether the background is dark (the hottest wax then gets lighter rather than darker).
 	pub dark: bool,
 	/// The font the characters are drawn in.
 	pub font_family: SharedString,
@@ -543,15 +696,17 @@ pub fn paint_lamp(
 	window.with_content_mask(Some(ContentMask { bounds }), |window| {
 		// Inside a layer GPUI draws shadows before text, and the layer itself goes before the
 		// text painted after it, so the glows end up behind the characters.
-		window.paint_layer(grid, |window| paint_glows(grid, &lamp, style.wax, window));
-		let rows = lamp.rows(columns, rows, cell_width, LINE_HEIGHT);
+		let glow = style.colours.glow();
+		window.paint_layer(grid, |window| paint_glows(grid, &lamp, glow, window));
+		let shading = style.colours.shading();
+		let rows = lamp.rows(columns, rows, cell_width, LINE_HEIGHT, shading);
 		for (index, row) in rows.iter().enumerate() {
 			let runs: Vec<TextRun> = shade_runs(row)
 				.into_iter()
 				.map(|(len, shade)| TextRun {
 					len,
 					font: font.clone(),
-					color: shade_colour(style.wax, style.dark, shade),
+					color: style.colours.shade(style.dark, shade),
 					background_color: None,
 					underline: None,
 					strikethrough: None,
@@ -685,19 +840,27 @@ mod tests {
 
 	#[test]
 	fn rows_have_the_requested_size() {
-		let rows = LavaLamp::default().rows(80, 12, 6.0, 10.0);
+		let rows = LavaLamp::default().rows(80, 12, 6.0, 10.0, Shading::Thickness);
 		assert_eq!(rows.len(), 12);
 		for row in &rows {
 			assert_eq!(row.text.chars().count(), 80);
 			assert_eq!(row.shades.len(), 80);
 		}
-		assert!(LavaLamp::default().rows(0, 12, 6.0, 10.0).is_empty());
-		assert!(LavaLamp::default().rows(80, 0, 6.0, 10.0).is_empty());
+		assert!(
+			LavaLamp::default()
+				.rows(0, 12, 6.0, 10.0, Shading::Thickness)
+				.is_empty()
+		);
+		assert!(
+			LavaLamp::default()
+				.rows(80, 0, 6.0, 10.0, Shading::Thickness)
+				.is_empty()
+		);
 	}
 
 	#[test]
 	fn bottom_row_is_the_pool() {
-		let rows = LavaLamp::default().rows(80, 12, 6.0, 10.0);
+		let rows = LavaLamp::default().rows(80, 12, 6.0, 10.0, Shading::Thickness);
 		let bottom = rows.last().expect("there are rows");
 		assert!(
 			bottom.text.chars().all(|ch| ch != ' '),
@@ -912,5 +1075,130 @@ mod tests {
 			"light theme: core darker"
 		);
 		assert_eq!(core.h, wax.h, "same hue as the theme");
+	}
+
+	#[test]
+	fn thicker_wax_is_hotter() {
+		let lamp = LavaLamp::default();
+		assert!(lamp.hotness(1.0) > lamp.hotness(0.0));
+	}
+
+	#[test]
+	fn a_lone_blob_is_the_same_colour_on_both_sides() {
+		// The bug this guards against: heat spread across the lamp (not centred on each blob)
+		// made one side of a blob a different colour from the other.
+		let lamp = LavaLamp {
+			heat: 0.5,
+			..lamp_with_burst(0.05)
+		};
+		let blob = Blob {
+			x: 2.0,
+			y: 0.6,
+			radius_x: 0.25,
+			radius_y: 0.3,
+		};
+		let shade_at = |x: f32, y: f32| hot_shade(lamp.hotness(strength(glow(&[blob], x, y))));
+		for step in 1..12 {
+			let offset = step as f32 * 0.03;
+			assert_eq!(shade_at(2.0 - offset, 0.6), shade_at(2.0 + offset, 0.6));
+		}
+		assert!(
+			shade_at(2.0, 0.6) > shade_at(2.3, 0.6),
+			"a hot middle and a cool rim"
+		);
+	}
+
+	#[test]
+	fn loud_music_makes_the_wax_hotter() {
+		let cold = LavaLamp::default();
+		let hot = LavaLamp {
+			heat: 1.0,
+			..LavaLamp::default()
+		};
+		assert!(hot.hotness(0.3) > cold.hotness(0.3));
+	}
+
+	#[test]
+	fn a_beat_flashes_the_lamp_hotter_and_fades() {
+		let calm = LavaLamp {
+			clock: 0.05,
+			..LavaLamp::default()
+		};
+		assert!(lamp_with_burst(0.05).hotness(0.3) > calm.hotness(0.3) + 0.15);
+		assert!(lamp_with_burst(2.0).flare() < 0.01, "faded");
+		assert_eq!(lamp_with_burst(BURST_LIFE + 0.1).flare(), 0.0);
+	}
+
+	#[test]
+	fn hotness_stays_between_zero_and_one() {
+		let lamp = LavaLamp {
+			heat: 1.0,
+			..lamp_with_burst(0.0)
+		};
+		for strength in [0.0, 0.5, 1.0] {
+			let hot = lamp.hotness(strength);
+			assert!((0.0..=1.0).contains(&hot), "{hot}");
+		}
+	}
+
+	#[test]
+	fn hot_zones_change_the_colours_not_the_characters() {
+		let lamp = LavaLamp {
+			time: 3.0,
+			heat: 0.5,
+			..LavaLamp::default()
+		};
+		let thickness = lamp.rows(80, 12, 6.0, 10.0, Shading::Thickness);
+		let hot = lamp.rows(80, 12, 6.0, 10.0, Shading::HotZones);
+		for (a, b) in thickness.iter().zip(&hot) {
+			assert_eq!(a.text, b.text);
+		}
+		assert_ne!(thickness, hot);
+	}
+
+	#[test]
+	fn the_hot_zone_ramp_runs_cool_to_warm_to_a_glowing_core() {
+		let cool = Hsla {
+			h: 0.7,
+			s: 0.8,
+			l: 0.4,
+			a: 1.0,
+		};
+		let warm = Hsla {
+			h: 0.05,
+			s: 0.9,
+			l: 0.5,
+			a: 1.0,
+		};
+		let coolest = hot_colour(cool, warm, true, 0);
+		assert!((coolest.h - cool.h).abs() < 0.01, "starts at the cool hue");
+		assert!(coolest.a < 0.5, "coolest wax is faint");
+		let hottest = hot_colour(cool, warm, true, SHADES - 1);
+		assert!((hottest.h - warm.h).abs() < 0.01, "ends at the warm hue");
+		assert!(hottest.l > warm.l, "dark background: core lighter");
+		assert_eq!(hottest.a, 1.0);
+		assert!(
+			hot_colour(cool, warm, false, SHADES - 1).l < warm.l,
+			"light: darker"
+		);
+	}
+
+	#[test]
+	fn hot_shades_cover_the_whole_range() {
+		assert_eq!(hot_shade(0.0), 0);
+		assert_eq!(hot_shade(1.0), SHADES - 1);
+		assert_eq!(hot_shade(5.0), SHADES - 1);
+	}
+
+	#[test]
+	fn dimmed_moves_towards_the_background() {
+		let warm = Hsla {
+			h: 0.0,
+			s: 1.0,
+			l: 0.5,
+			a: 1.0,
+		};
+		let dimmed = dimmed(warm, gpui::black());
+		assert!(dimmed.l < warm.l && dimmed.l > 0.0);
 	}
 }
