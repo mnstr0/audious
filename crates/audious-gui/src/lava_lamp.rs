@@ -117,12 +117,31 @@ const THICK_SIZE: f32 = 1.6;
 const THICK_SLOWDOWN: f32 = 1.4;
 /// How much each blob's width and height breathe in and out (a share of its size).
 const BREATHE: f32 = 0.1;
+/// Each blob's sideways roaming is a wide, slow sway plus a narrower, quicker one on top; these
+/// are their shares of the full width. They must add up to 1, so together they reach from one
+/// side of the lamp to the other.
+const WANDER_WIDE: f32 = 0.6;
+const WANDER_NARROW: f32 = 0.4;
+/// How many of the blob's own trips (see [`SLOWEST_TRIP`]) each sideways sway takes. Their ratio
+/// isn't a simple fraction, so the two sways never fall into step and the path doesn't repeat.
+const WANDER_SLOW: f32 = 3.4;
+const WANDER_QUICK: f32 = 1.66;
+/// The closest a blob's middle gets to a side of the lamp, in band heights: about a blob's
+/// radius, so a blob at the side just brushes the glass.
+const EDGE_GAP: f32 = 0.15;
+/// How close two blobs can get before they nudge each other apart sideways: this many times
+/// their two widths added together...
+const PERSONAL_SPACE: f32 = 1.5;
+/// ...and how hard they nudge. At 1, two blobs on the same level seem three times further apart
+/// than they would be, so they slip past each other quickly instead of staying merged. 0 turns
+/// the nudging off.
+const SPREAD: f32 = 1.0;
 /// How far each blob's height travels: from just inside the pool to near the top.
 const LOWEST: f32 = -0.05;
 const HIGHEST: f32 = 0.85;
 /// The pool of wax at the bottom of the lamp: its glow at the very bottom, and how quickly it
 /// weakens going up (the height, as a share of the band, over which it drops to about a third).
-const POOL_GLOW: f32 = 1.5;
+const POOL_GLOW: f32 = 2.1;
 const POOL_DEPTH: f32 = 0.08;
 /// The heat-haze bend: how far the picture is pushed sideways and up or down at most (in band
 /// heights).
@@ -131,8 +150,8 @@ const WARP_Y: f32 = 0.05;
 
 /// The slowest and quickest a blob takes to rise and sink back, in lamp seconds (see
 /// [`LavaLamp::advance`]: a hot lamp's clock runs faster than real time).
-const SLOWEST_TRIP: f32 = 26.0;
-const QUICKEST_TRIP: f32 = 14.0;
+const SLOWEST_TRIP: f32 = 52.0;
+const QUICKEST_TRIP: f32 = 28.0;
 /// How much faster the lamp runs when the music is at full heat: 1 + this.
 const HEAT_SPEEDUP: f32 = 2.0;
 /// How much bigger the blobs grow at full heat: 1 + this.
@@ -265,10 +284,10 @@ struct Blob {
 }
 
 impl LavaLamp {
-	/// Pick the number of blobs and their sizes from `seed` (see [`art_seed`] and
-	/// [`album_seed`]). The same seed always gives the same blobs, so setting the seed it already
-	/// has changes nothing. The blobs carry on moving from where the lamp's clock is, so a new
-	/// seed only changes their sizes and lanes.
+	/// Pick the number of blobs, their sizes and where they are across the lamp from `seed` (see
+	/// [`art_seed`] and [`album_seed`]). The same seed always gives the same blobs, so setting the
+	/// seed it already has changes nothing. A new seed (a new album) shuffles the blobs to new
+	/// places across the lamp; their heights carry on from where the lamp's clock is.
 	pub fn set_seed(&mut self, seed: u32) {
 		self.seed = seed;
 	}
@@ -338,9 +357,12 @@ impl LavaLamp {
 	fn blobs(&self, aspect: f32) -> Vec<Blob> {
 		let count = blob_count(self.seed);
 		let sunk = smoothstep(self.rest);
-		(0..count)
-			.map(|i| {
-				let mut blob = blob_home(i, count, aspect, self.time, self.heat, self.seed);
+		let homes: Vec<Blob> = (0..count)
+			.map(|i| blob_home(i, aspect, self.time, self.heat, self.seed))
+			.collect();
+		spread_out(&homes, aspect)
+			.into_iter()
+			.map(|mut blob| {
 				let (dx, dy) = self.push(blob.x, blob.y, aspect);
 				blob.x += dx;
 				blob.y += dy;
@@ -507,13 +529,13 @@ fn blob_count(seed: u32) -> usize {
 	MIN_BLOBS + extra.min(choices - 1)
 }
 
-/// Where blob number `i` of `count` would be at lamp time `time` and `heat`, in a band `aspect`
-/// wide, before any bursts push it.
+/// Where blob number `i` would be at lamp time `time` and `heat`, in a band `aspect` wide,
+/// before any bursts push it.
 ///
-/// Each blob has its own lane (an equal share of the width), trip time and starting point,
-/// picked by [`random`] from its number, and a size picked from its number and `seed` (see
-/// [`blob_size`]).
-fn blob_home(i: usize, count: usize, aspect: f32, time: f32, heat: f32, seed: u32) -> Blob {
+/// Each blob roams the whole width. Its trip time and starting height are picked by [`random`]
+/// from its number; its place across the lamp and its size come from its number and `seed`
+/// (see [`blob_size`]), so they change with the album.
+fn blob_home(i: usize, aspect: f32, time: f32, heat: f32, seed: u32) -> Blob {
 	let mut trip = QUICKEST_TRIP + (SLOWEST_TRIP - QUICKEST_TRIP) * random(i, 0);
 	if is_thick(i, seed) {
 		trip *= THICK_SLOWDOWN;
@@ -523,10 +545,18 @@ fn blob_home(i: usize, count: usize, aspect: f32, time: f32, heat: f32, seed: u3
 	// the way warm wax lingers before it turns round.
 	let rise = 0.5 - 0.5 * (TAU * phase).cos();
 	let y = LOWEST + (HIGHEST - LOWEST) * rise;
-	// Drift a little side to side within its lane, on its own slower rhythm.
-	let lane = aspect / count as f32;
-	let sway = 0.3 * lane * (TAU * (time / (trip * 1.7) + random(i, 2))).sin();
-	let x = (i as f32 + 0.5) * lane + sway;
+	// Roam across the whole width: there are no lanes, so any blob can go anywhere. Two slow
+	// waves whose rhythms never line up add together, so the path meanders instead of swinging
+	// like a pendulum. A wave slows as it turns round, so a blob eases to a stop near the glass
+	// before drifting back.
+	// Where each blob is along these waves comes from `seed`, so a new album shuffles the blobs
+	// to new places across the lamp.
+	let slow = (TAU * (time / (trip * WANDER_SLOW) + seeded(seed, i, 3))).sin();
+	let quick = (TAU * (time / (trip * WANDER_QUICK) + seeded(seed, i, 4))).sin();
+	// `across` goes from 0 (left side) to 1 (right side), since the two shares add up to 1.
+	let across = 0.5 + 0.5 * (WANDER_WIDE * slow + WANDER_NARROW * quick);
+	let gap = edge_gap(aspect);
+	let x = gap + (aspect - 2.0 * gap) * across;
 	// Width and height breathe on different rhythms, so the blob squashes and stretches.
 	let breathe_x = 1.0 + BREATHE * (TAU * (time / (trip * 0.45) + random(i, 3))).sin();
 	let breathe_y = 1.0 + BREATHE * (TAU * (time / (trip * 0.38) + random(i, 7))).cos();
@@ -537,6 +567,51 @@ fn blob_home(i: usize, count: usize, aspect: f32, time: f32, heat: f32, seed: u3
 		radius_x: radius * breathe_x,
 		radius_y: radius * BLOB_TALLNESS * breathe_y,
 	}
+}
+
+/// The closest a blob's middle gets to a side in a band `aspect` wide: [`EDGE_GAP`], except in a
+/// very narrow band, where the gaps mustn't swallow the whole width.
+fn edge_gap(aspect: f32) -> f32 {
+	EDGE_GAP.min(aspect / 4.0)
+}
+
+/// The blobs `homes`, each nudged sideways away from any others close by at about the same
+/// height, so they don't clump together for long (see [`PERSONAL_SPACE`] and [`SPREAD`]).
+///
+/// Blobs at different heights aren't nudged, so a rising and a sinking blob still slide past
+/// each other. The nudge grows with how far apart the two blobs are side to side, so it's zero
+/// when one is right above the other: it never flips direction suddenly and makes a blob jump.
+/// Every nudge is worked out from the un-nudged `homes`, so the order of the blobs doesn't
+/// matter.
+fn spread_out(homes: &[Blob], aspect: f32) -> Vec<Blob> {
+	let gap = edge_gap(aspect);
+	homes
+		.iter()
+		.map(|blob| {
+			let nudge: f32 = homes
+				.iter()
+				.map(|other| {
+					let (dx, dy) = (blob.x - other.x, blob.y - other.y);
+					let reach = PERSONAL_SPACE * (blob.radius_x + other.radius_x);
+					// 0 when they're on top of each other, 1 at the edge of their space. (The
+					// blob itself is at distance 0 but has `dx` 0, so it adds nothing.)
+					let closeness = (dx * dx + dy * dy).sqrt() / reach;
+					if closeness < 1.0 {
+						// Fades smoothly to nothing at the edge of their space, so there's no
+						// jolt as a blob comes into reach.
+						let fade = (1.0 - closeness * closeness).powi(2);
+						SPREAD * dx * fade
+					} else {
+						0.0
+					}
+				})
+				.sum();
+			Blob {
+				x: (blob.x + nudge).clamp(gap, aspect - gap),
+				..*blob
+			}
+		})
+		.collect()
 }
 
 /// Whether blob number `i` is one of the thick blobs with `seed` (see [`THICK_SHARE`]).
@@ -977,6 +1052,19 @@ mod tests {
 	}
 
 	#[test]
+	fn pool_alone_fills_the_bottom_row() {
+		// Blobs can bunch up on one side now, so the pool mustn't rely on them to fill the gaps.
+		// Worst case for a 12-row lamp: the middle of the bottom row, bent up as far as the warp
+		// goes, with the grain pulling the glow down as far as it can.
+		let worst_y = 0.5 / 12.0 + WARP_Y;
+		let worst_glow = glow(&[], 3.0, worst_y) - GRAIN;
+		assert!(
+			worst_glow >= THRESHOLD,
+			"pool glow {worst_glow} leaves holes"
+		);
+	}
+
+	#[test]
 	fn warp_bends_only_a_little() {
 		for step in 0..500 {
 			let (x, y, time) = (step as f32 * 0.03, step as f32 * 0.002, step as f32 * 0.7);
@@ -1081,13 +1169,96 @@ mod tests {
 		for step in 0..200 {
 			let time = step as f32 * 0.7;
 			for i in 0..8 {
-				let blob = blob_home(i, 8, 7.0, time, 1.0, 42);
+				let blob = blob_home(i, 7.0, time, 1.0, 42);
 				assert!((0.0..=7.0).contains(&blob.x), "x {} at {time}", blob.x);
 				// A hair of slack for rounding at the very top and bottom of a trip.
 				let range = LOWEST - 1e-5..=HIGHEST + 1e-5;
 				assert!(range.contains(&blob.y), "y {} at {time}", blob.y);
 			}
 		}
+	}
+
+	#[test]
+	fn every_blob_roams_the_whole_width() {
+		// No lanes: whatever its number, each blob visits both the left and the right quarter.
+		for i in 0..MAX_BLOBS {
+			let xs: Vec<f32> = (0..4000)
+				.map(|step| blob_home(i, 4.0, step as f32 * 0.1, 0.0, 42).x)
+				.collect();
+			let leftmost = xs.iter().copied().fold(f32::MAX, f32::min);
+			let rightmost = xs.iter().copied().fold(f32::MIN, f32::max);
+			assert!(
+				leftmost < 1.0,
+				"blob {i} never reached the left: {leftmost}"
+			);
+			assert!(
+				rightmost > 3.0,
+				"blob {i} never reached the right: {rightmost}"
+			);
+		}
+	}
+
+	#[test]
+	fn a_new_album_moves_the_blobs_across_the_lamp() {
+		// Same moment, same blob, two different album seeds: it should be somewhere else.
+		for i in 0..MAX_BLOBS {
+			let first = blob_home(i, 4.0, 10.0, 0.0, 1).x;
+			let second = blob_home(i, 4.0, 10.0, 0.0, 2).x;
+			assert!((first - second).abs() > 0.01, "blob {i} stayed at {first}");
+		}
+		// ...and the same album always puts it in the same place.
+		assert_eq!(
+			blob_home(0, 4.0, 10.0, 0.0, 1),
+			blob_home(0, 4.0, 10.0, 0.0, 1)
+		);
+	}
+
+	fn blob_at(x: f32, y: f32) -> Blob {
+		Blob {
+			x,
+			y,
+			radius_x: 0.2,
+			radius_y: 0.2,
+		}
+	}
+
+	#[test]
+	fn close_blobs_at_the_same_height_are_nudged_apart() {
+		let spread = spread_out(&[blob_at(2.0, 0.5), blob_at(2.2, 0.5)], 4.0);
+		assert!(spread[0].x < 2.0 && spread[1].x > 2.2, "{spread:?}");
+		// Only sideways: their heights and sizes stay the same.
+		assert_eq!((spread[0].y, spread[1].y), (0.5, 0.5));
+		assert_eq!(spread[0].radius_x, 0.2);
+	}
+
+	#[test]
+	fn far_apart_or_stacked_blobs_are_left_alone() {
+		let far = [blob_at(1.0, 0.5), blob_at(3.0, 0.5)];
+		assert_eq!(spread_out(&far, 4.0), far);
+		let stacked = [blob_at(2.0, 0.2), blob_at(2.0, 0.8)];
+		assert_eq!(spread_out(&stacked, 4.0), stacked);
+	}
+
+	#[test]
+	fn passing_blobs_move_smoothly_and_stay_inside() {
+		// Slide one blob right past another in small steps: no step may make it jump.
+		let mut last: Option<f32> = None;
+		for step in 0..=400 {
+			let x = 1.0 + step as f32 * 0.005;
+			let spread = spread_out(&[blob_at(x, 0.5), blob_at(2.0, 0.5)], 4.0);
+			let moved = spread[0].x;
+			assert!((0.0..=4.0).contains(&moved));
+			if let Some(last) = last {
+				assert!(
+					(moved - last).abs() < 0.05,
+					"jumped from {last} to {moved} at {x}"
+				);
+			}
+			last = Some(moved);
+		}
+		// Squashed against a side, a nudge can't push a blob out of the lamp.
+		let edge = spread_out(&[blob_at(0.15, 0.5), blob_at(0.25, 0.5)], 4.0);
+		assert!(edge[0].x >= edge_gap(4.0), "{edge:?}");
 	}
 
 	#[test]
