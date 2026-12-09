@@ -25,6 +25,10 @@ It also includes work from:
 - **[Lucide](https://lucide.dev)**: most of the icons.
 - **[Symphonia](https://github.com/pdeljanov/Symphonia)**: audio decoding, with a small gapless-playback patch kept in [`vendor/`](vendor/README.md).
 
+And takes inspiration from:
+
+- **[meltform](https://github.com/BDesBrisay/meltform)** by BDesBrisay, an ASCII-art lava lamp for the browser. The Lava Lamp visualizer's movement (oval blobs that breathe and melt together, a heat-haze ripple) and its lettering (a bold character ramp from `.` to `@` with shimmering edges) are inspired by it. Only the ideas are borrowed; no code was copied.
+
 Thank you to everyone who builds and maintains them. Audious also stands on many other open source crates, listed under [Tech stack](#tech-stack). For who holds the copyright on each and under what licence, see [Licence](#licence).
 
 ## Features

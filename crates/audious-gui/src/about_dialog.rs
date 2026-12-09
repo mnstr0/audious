@@ -1,5 +1,6 @@
-//! The About popup (About → About Audious…): what the app is, that it's vibecoded, and the two
-//! projects it's built on (Audacious and Zed), the built-in colour themes with their licences,
+//! The About popup (About → About Audious…): what the app is, that it's vibecoded, the two
+//! projects it's built on (Audacious and Zed), the project that inspired a visualizer
+//! (meltform), the built-in colour themes with their licences,
 //! plus the licence notices for code taken from other projects. "Show licence texts" opens the
 //! full licence text of every theme and of everything in [`NOTICES`].
 //!
@@ -45,6 +46,17 @@ const ZED_TITLE: &str = "Zed (code editor)";
 const ZED_TEXT: &str = "Audious is built with GPUI, the GPU-powered UI toolkit made for Zed, so \
 	the whole window is drawn on your graphics card. It also takes Zed's look and feel: side \
 	panels that dock, a command palette (F1) and quick search.";
+
+const INSPIRED_HEADING: &str = "Inspired by";
+
+const MELTFORM_URL: &str = "https://github.com/BDesBrisay/meltform";
+const MELTFORM_TITLE: &str = "meltform by BDesBrisay (ASCII lava lamp)";
+/// meltform has no licence and none of its code is used, so it is credited here rather than in
+/// [`NOTICES`], which holds the licences of code Audious includes.
+const MELTFORM_TEXT: &str = "The Lava Lamp visualizer's movement and lettering are inspired by \
+	meltform, an ASCII-art lava lamp for the browser: oval blobs that breathe and melt \
+	together, a heat-haze ripple, and a bold character ramp with shimmering edges. Only the \
+	ideas are borrowed; no code was copied.";
 
 const THEMES_HEADING: &str = "Built-in themes";
 const THEMES_TEXT: &str = "These colour themes come with Audious, converted from their \
@@ -186,6 +198,26 @@ pub fn body(scroll: &ScrollHandle, window: &mut Window, cx: &mut App) -> impl In
 				))
 				.child(project_section(
 					"zed-link", ZED_TITLE, ZED_TEXT, ZED_URL, scroll, window, cx,
+				)),
+		)
+		.child(
+			v_flex()
+				.gap_3()
+				.child(
+					div()
+						.text_sm()
+						.font_weight(FontWeight::SEMIBOLD)
+						.text_color(muted)
+						.child(INSPIRED_HEADING),
+				)
+				.child(project_section(
+					"meltform-link",
+					MELTFORM_TITLE,
+					MELTFORM_TEXT,
+					MELTFORM_URL,
+					scroll,
+					window,
+					cx,
 				)),
 		)
 		.child(themes_section(scroll, window, cx))
@@ -493,6 +525,13 @@ mod tests {
 			"https://github.com/audacious-media-player/audacious"
 		);
 		assert_eq!(ZED_URL, "https://github.com/zed-industries/zed");
+	}
+
+	#[test]
+	fn credits_meltform_for_the_lava_lamp() {
+		assert_eq!(MELTFORM_URL, "https://github.com/BDesBrisay/meltform");
+		assert!(MELTFORM_TITLE.contains("meltform") && MELTFORM_TITLE.contains("BDesBrisay"));
+		assert!(MELTFORM_TEXT.contains("Lava Lamp"));
 	}
 
 	#[test]
