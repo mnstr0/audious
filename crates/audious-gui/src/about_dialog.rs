@@ -53,10 +53,11 @@ const MELTFORM_URL: &str = "https://github.com/BDesBrisay/meltform";
 const MELTFORM_TITLE: &str = "meltform by BDesBrisay (ASCII lava lamp)";
 /// meltform has no licence and none of its code is used, so it is credited here rather than in
 /// [`NOTICES`], which holds the licences of code Audious includes.
-const MELTFORM_TEXT: &str = "The Lava Lamp visualizer's movement and lettering are inspired by \
-	meltform, an ASCII-art lava lamp for the browser: oval blobs that breathe and melt \
-	together, a heat-haze ripple, and a bold character ramp with shimmering edges. Only the \
-	ideas are borrowed; no code was copied.";
+const MELTFORM_TEXT: &str = "The Lava Lamp visualizer's movement and lettering, and the \
+	Dynamic Lava Lamp's colouring, are inspired by meltform, an ASCII-art lava lamp for the \
+	browser: oval blobs that breathe and melt together, a heat-haze ripple, a bold character \
+	ramp with shimmering edges, and wax shaded along a colour ramp from a cool rim to a \
+	glowing core. Only the ideas are borrowed; no code was copied.";
 
 const THEMES_HEADING: &str = "Built-in themes";
 const THEMES_TEXT: &str = "These colour themes come with Audious, converted from their \
@@ -532,6 +533,7 @@ mod tests {
 		assert_eq!(MELTFORM_URL, "https://github.com/BDesBrisay/meltform");
 		assert!(MELTFORM_TITLE.contains("meltform") && MELTFORM_TITLE.contains("BDesBrisay"));
 		assert!(MELTFORM_TEXT.contains("Lava Lamp"));
+		assert!(MELTFORM_TEXT.contains("Dynamic Lava Lamp"));
 	}
 
 	#[test]

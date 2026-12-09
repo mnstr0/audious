@@ -22,7 +22,7 @@
 //! to a glowing core. Nothing in it depends on where a cell is, so a blob is never split into a
 //! hot side and a cool side.
 //!
-//! The movement, lettering and hot-zone ideas are inspired by meltform (github.com/BDesBrisay/meltform),
+//! The movement, lettering and colour-ramp ideas are inspired by meltform (github.com/BDesBrisay/meltform),
 //! an ASCII lava lamp for the browser. Only the ideas are borrowed; this code is our own.
 //!
 //! The simulation here is plain maths with no GPU or window code, so it can be unit-tested.
