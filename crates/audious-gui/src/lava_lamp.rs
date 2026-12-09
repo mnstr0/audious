@@ -12,7 +12,9 @@
 //!
 //! The music drives it two ways. Loudness *heats* the lamp: the wax moves faster and swells.
 //! Beats (a sudden jump in loudness) set off a *burst* somewhere in the lamp that shoves nearby
-//! blobs outward; they spring back and settle.
+//! blobs outward; they spring back and settle. Both are measured against how loud the music
+//! usually is lately, not a fixed scale, so ReplayGain, Background Music and the other effects
+//! that turn a whole song up or down don't make the lamp run hotter or colder.
 //!
 //! **Dynamic Lava Lamp** colours the wax from the album cover and shades it by *hot cores*
 //! instead of thickness alone. Each character cell's hotness (0 to 1) comes from how thick the
@@ -138,9 +140,23 @@ const HEAT_SWELL: f32 = 0.25;
 /// How quickly the heat follows the music's loudness (seconds to get about two thirds of the
 /// way), so the lamp warms and cools smoothly instead of jumping on every drum hit.
 const HEAT_TIME: f32 = 0.6;
-/// Loudness (RMS of the samples, 0 to 1) is multiplied by this to give the heat it aims for.
-/// Typical music sits around 0.1–0.3, which then gives a heat of about 0.3–0.9.
-const HEAT_GAIN: f32 = 3.0;
+/// The heat the lamp aims for when the music is as loud as it usually is lately (see
+/// [`LavaLamp::typical`]). Twice as loud as usual is about full heat; half as loud, about 0.3.
+///
+/// Heat is measured against the music's own usual loudness rather than a fixed scale, because
+/// the samples the lamp sees have already been through ReplayGain, the equalizer, Background
+/// Music and crossfades. Those can make the same song 10 dB quieter or louder, and the lamp
+/// should look the same either way. (The volume knob, soft clipping and the anti-click fades
+/// come after the visualizer's copy, so they never reach the lamp.)
+const HEAT_AT_TYPICAL: f32 = 0.6;
+/// How quickly the usual loudness follows the music (seconds to get about two thirds of the
+/// way): it rises fairly quickly, so a loud track doesn't stay at full heat for long...
+const TYPICAL_RISE: f32 = 3.0;
+/// ...and falls slowly, so a quiet passage in a loud song still cools the lamp.
+const TYPICAL_FALL: f32 = 12.0;
+/// The usual loudness never counts as quieter than this (about −40 dB), so faint hiss between
+/// tracks doesn't look loud by comparison and heat the lamp.
+const MIN_TYPICAL: f32 = 0.01;
 /// A frame longer than this (e.g. after the window was hidden) only moves the lamp on this much,
 /// so the blobs don't leap.
 const MAX_STEP: Duration = Duration::from_millis(100);
@@ -152,8 +168,9 @@ const LEVEL_TIME: f32 = 0.04;
 const AVERAGE_TIME: f32 = 1.0;
 /// A beat is when the loudness right now is this many times the average...
 const BEAT_RATIO: f32 = 1.5;
-/// ...the average is at least this loud (so near-silence doesn't count)...
-const MIN_AVERAGE: f32 = 0.02;
+/// ...the average is at least this share of the usual loudness (so the quiet tail of a fade-out
+/// doesn't count, however loud the effects made the music)...
+const MIN_AVERAGE_SHARE: f32 = 0.25;
 /// ...and at least this long has passed since the last beat (seconds).
 const BEAT_GAP: f32 = 0.3;
 /// How many bursts are remembered at once; a new beat replaces the oldest.
@@ -195,6 +212,10 @@ pub struct LavaLamp {
 	level: f32,
 	/// For beats: the average loudness lately (see [`AVERAGE_TIME`]).
 	average: f32,
+	/// How loud the music usually is lately (see [`TYPICAL_RISE`] and [`TYPICAL_FALL`]). Heat
+	/// and beats are measured against it, so effects that turn the whole song up or down don't
+	/// change the lamp. 0 until music is heard.
+	typical: f32,
 	/// For beats: the `clock` time of the last beat.
 	last_beat: f32,
 	/// How many beats there have been; picks where each burst goes off.
@@ -241,10 +262,12 @@ impl LavaLamp {
 		let loudness = rms(samples);
 		self.level = follow(self.level, loudness, seconds, LEVEL_TIME);
 		self.average = follow(self.average, loudness, seconds, AVERAGE_TIME);
-		if is_beat(self.level, self.average) && self.clock - self.last_beat >= BEAT_GAP {
+		self.typical = follow_typical(self.typical, loudness, seconds);
+		let typical = self.typical.max(MIN_TYPICAL);
+		if is_beat(self.level, self.average, typical) && self.clock - self.last_beat >= BEAT_GAP {
 			self.burst(beat_force(self.level, self.average));
 		}
-		let target = (loudness * HEAT_GAIN).min(1.0);
+		let target = (loudness / typical * HEAT_AT_TYPICAL).min(1.0);
 		self.heat = follow(self.heat, target, seconds, HEAT_TIME);
 		self.time += seconds * (1.0 + HEAT_SPEEDUP * self.heat);
 	}
@@ -387,9 +410,25 @@ fn follow(value: f32, target: f32, seconds: f32, time: f32) -> f32 {
 	value + (target - value) * share
 }
 
-/// Whether loudness `level` is a beat compared with the `average` loudness lately.
-fn is_beat(level: f32, average: f32) -> bool {
-	average >= MIN_AVERAGE && level > average * BEAT_RATIO
+/// Move the usual loudness `typical` towards `loudness`: quickly up, slowly down (see
+/// [`TYPICAL_RISE`]). When nothing has been heard yet (or only faint hiss), it jumps straight
+/// to the first real music, so the lamp doesn't start at full heat for its first few seconds.
+fn follow_typical(typical: f32, loudness: f32, seconds: f32) -> f32 {
+	if typical < MIN_TYPICAL {
+		return loudness;
+	}
+	let time = if loudness > typical {
+		TYPICAL_RISE
+	} else {
+		TYPICAL_FALL
+	};
+	follow(typical, loudness, seconds, time)
+}
+
+/// Whether loudness `level` is a beat compared with the `average` loudness lately, when the
+/// music is usually `typical` loud.
+fn is_beat(level: f32, average: f32, typical: f32) -> bool {
+	average >= typical * MIN_AVERAGE_SHARE && level > average * BEAT_RATIO
 }
 
 /// How hard a beat hits (0.4 to 1): harder the more it jumps above the average.
@@ -1000,7 +1039,9 @@ mod tests {
 		let mut loud = LavaLamp::default();
 		let silence = [0.0; 512];
 		let music = [0.3; 512];
-		for _ in 0..60 {
+		// Two seconds: steady music is the lamp's usual loudness, which heats it to
+		// `HEAT_AT_TYPICAL`, and the heat takes a moment to get there.
+		for _ in 0..120 {
 			quiet.advance(Duration::from_millis(16), &silence);
 			loud.advance(Duration::from_millis(16), &music);
 		}
@@ -1054,6 +1095,59 @@ mod tests {
 		assert!(newest.force > 0.0);
 		assert!((0.1..=0.9).contains(&newest.x));
 		assert!((0.25..=0.75).contains(&newest.y));
+	}
+
+	/// Play `seconds` of pretend music into `lamp`, in 16 ms frames: a steady `base` loudness
+	/// with a drum hit `hit` loud for 3 frames in every 30 (about two beats a second). All of it
+	/// is multiplied by `gain`, like ReplayGain, Background Music or a pre-amp would.
+	fn play_drums(lamp: &mut LavaLamp, seconds: f32, base: f32, hit: f32, gain: f32) {
+		let frames = (seconds / 0.016) as usize;
+		for frame in 0..frames {
+			let level = if frame % 30 < 3 { hit } else { base };
+			lamp.advance(Duration::from_millis(16), &[level * gain; 512]);
+		}
+	}
+
+	#[test]
+	fn heat_and_beats_dont_depend_on_how_loud_the_effects_make_the_music() {
+		// The same song turned down 12 dB, left alone, and turned up 6 dB.
+		let lamps = [0.25, 1.0, 2.0].map(|gain| {
+			let mut lamp = LavaLamp::default();
+			play_drums(&mut lamp, 20.0, 0.1, 0.25, gain);
+			lamp
+		});
+		for lamp in &lamps[1..] {
+			assert!(
+				(lamp.heat - lamps[0].heat).abs() < 0.1,
+				"heats {} and {}",
+				lamps[0].heat,
+				lamp.heat
+			);
+			assert_eq!(lamp.beats, lamps[0].beats);
+		}
+		assert!(lamps[0].beats > 20, "{} beats in 20 s", lamps[0].beats);
+	}
+
+	#[test]
+	fn a_quiet_passage_cools_the_lamp_and_a_loud_one_warms_it() {
+		let mut lamp = LavaLamp::default();
+		play_drums(&mut lamp, 15.0, 0.2, 0.2, 1.0);
+		let normal = lamp.heat;
+		play_drums(&mut lamp, 2.0, 0.05, 0.05, 1.0);
+		assert!(lamp.heat < normal * 0.5, "quiet {} vs {normal}", lamp.heat);
+		play_drums(&mut lamp, 15.0, 0.2, 0.2, 1.0);
+		play_drums(&mut lamp, 1.0, 0.4, 0.4, 1.0);
+		assert!(lamp.heat > normal + 0.2, "loud {} vs {normal}", lamp.heat);
+	}
+
+	#[test]
+	fn faint_noise_after_the_music_makes_no_beats() {
+		let mut lamp = LavaLamp::default();
+		play_drums(&mut lamp, 10.0, 0.2, 0.4, 1.0);
+		let before = lamp.beats;
+		// A fade-out's hiss, still with little ticks in it.
+		play_drums(&mut lamp, 5.0, 0.004, 0.012, 1.0);
+		assert_eq!(lamp.beats, before);
 	}
 
 	#[test]
