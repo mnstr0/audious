@@ -47,6 +47,9 @@ struct Choices {
 	devices: Vec<(String, String)>,
 	/// Sound cards for exclusive mode as `(id, name)`.
 	cards: Vec<(String, String)>,
+	/// Sound cards with a volume control of their own, as `(id, control name)`, e.g.
+	/// `("Kanto", "PCM")`. Fixed volume doesn't apply to these (see `fixed_volume_item`).
+	cards_with_own_volume: Vec<(String, String)>,
 }
 
 impl Choices {
@@ -59,7 +62,30 @@ impl Choices {
 			themes: theme::installed_themes(),
 			devices,
 			cards: crate::palette::sound_cards(),
+			cards_with_own_volume: cards_with_own_volume(),
 		}
+	}
+}
+
+/// Sound cards that have a volume control of their own, as `(id, control name)`.
+fn cards_with_own_volume() -> Vec<(String, String)> {
+	#[cfg(target_os = "linux")]
+	{
+		audious_core::exclusive::cards()
+			.map(|cards| {
+				cards
+					.into_iter()
+					.filter_map(|card| {
+						let control = card.volume_control()?;
+						Some((card.id, control))
+					})
+					.collect()
+			})
+			.unwrap_or_default()
+	}
+	#[cfg(not(target_os = "linux"))]
+	{
+		Vec::new()
 	}
 }
 
@@ -163,18 +189,18 @@ fn show(ctx: Ctx, page: Option<&'static str>, window: &mut Window, cx: &mut App)
 				div()
 					.w_full()
 					.h(px(content_height))
-					.child(build_settings(&ctx, page)),
+					.child(build_settings(&ctx, page, cx)),
 			)
 	});
 }
 
 /// All the settings pages, opened on `page` (or the first page for `None`).
-fn build_settings(ctx: &Ctx, page: Option<&'static str>) -> Settings {
+fn build_settings(ctx: &Ctx, page: Option<&'static str>, cx: &App) -> Settings {
 	let settings = Settings::new("audious-settings")
 		.sidebar_width(px(180.))
 		.page(library_page(ctx))
 		.page(appearance_page(ctx))
-		.page(audio_page(ctx))
+		.page(audio_page(ctx, cx))
 		.page(playlist_page(ctx))
 		.page(song_info_page())
 		.page(advanced_page(ctx))
@@ -400,7 +426,7 @@ fn dock_item(ctx: &Ctx, title: &'static str, side: DockSide) -> SettingItem {
 
 // ----- Audio -----
 
-fn audio_page(ctx: &Ctx) -> SettingPage {
+fn audio_page(ctx: &Ctx, cx: &App) -> SettingPage {
 	SettingPage::new(AUDIO_PAGE)
 		.group(
 			SettingGroup::new()
@@ -420,7 +446,7 @@ fn audio_page(ctx: &Ctx) -> SettingPage {
 				)
 				.item(show_output_mode_item())
 				.item(exclusive_card_item(ctx))
-				.item(fixed_volume_item(ctx)),
+				.item(fixed_volume_item(ctx, cx)),
 		)
 		.group(
 			SettingGroup::new()
@@ -650,14 +676,20 @@ fn exclusive_card_item(ctx: &Ctx) -> SettingItem {
 /// "Fixed volume" for the sound card chosen above, remembered per card (see
 /// `Settings::fixed_volume_cards`). Turning it on asks first, since the card then plays at full
 /// level in exclusive mode.
-fn fixed_volume_item(ctx: &Ctx) -> SettingItem {
+///
+/// Greyed out for a card with a volume control of its own: there the slider moves that control
+/// and playback is bit-perfect anyway, so fixing the volume would change nothing.
+fn fixed_volume_item(ctx: &Ctx, cx: &App) -> SettingItem {
+	let own_control = selected_card_volume_control(ctx, cx);
+	let card_has_own_volume = own_control.is_some();
 	let (read, write) = (ctx.clone(), ctx.clone());
-	SettingItem::new(
+	let item = SettingItem::new(
 		"Fixed volume",
 		SettingField::switch(
 			move |cx| {
-				selected_card_name(&read, cx)
-					.is_some_and(|card| read.state.read(cx).settings.is_volume_fixed(&card))
+				!card_has_own_volume
+					&& selected_card_name(&read, cx)
+						.is_some_and(|card| read.state.read(cx).settings.is_volume_fixed(&card))
 			},
 			move |on, cx| {
 				let Some(card) = selected_card_name(&write, cx) else {
@@ -671,13 +703,31 @@ fn fixed_volume_item(ctx: &Ctx) -> SettingItem {
 			},
 		),
 	)
-	.description(
-		"For the sound card above, when it has no volume control of its own (like most DACs \
-		 that feed an amplifier): in exclusive mode the volume slider is fixed at 100%, so \
-		 playback stays bit-perfect and your amplifier sets the volume. Mute still works. \
-		 Remembered for each sound card. Cards with their own volume control aren't affected: \
-		 there the slider moves that control and playback is bit-perfect anyway.",
-	)
+	.disabled(card_has_own_volume);
+	match own_control {
+		Some(control) => item.description(format!(
+			"Not needed for this sound card: it has its own volume control ('{control}'). In \
+			 exclusive mode the volume slider moves that control, so the samples reach the card \
+			 untouched and playback stays bit-perfect at any volume."
+		)),
+		None => item.description(
+			"For the sound card above, when it has no volume control of its own (like most \
+			 DACs that feed an amplifier): in exclusive mode the volume slider is fixed at 100%, \
+			 so playback stays bit-perfect and your amplifier sets the volume. Mute still works. \
+			 Remembered for each sound card.",
+		),
+	}
+}
+
+/// The name of the own volume control (e.g. `PCM`) of the sound card chosen for exclusive
+/// mode, or `None` if it has none (or no card is chosen).
+fn selected_card_volume_control(ctx: &Ctx, cx: &App) -> Option<String> {
+	let id = ctx.state.read(cx).settings.exclusive_card.as_deref()?;
+	ctx.choices
+		.cards_with_own_volume
+		.iter()
+		.find(|(card_id, _)| card_id == id)
+		.map(|(_, control)| control.clone())
 }
 
 /// The full name of the sound card chosen for exclusive mode, if any.

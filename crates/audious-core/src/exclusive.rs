@@ -27,6 +27,13 @@ impl Card {
 	pub fn hw_device_id(&self) -> String {
 		format!("alsa:hw:CARD={},DEV=0", self.index)
 	}
+
+	/// The name of the card's own volume control (e.g. `PCM`) that the volume slider moves in
+	/// exclusive mode, or `None` if it has none and the volume is turned down in software.
+	/// Opens the card's mixer, so call it off the UI thread.
+	pub fn volume_control(&self) -> Option<String> {
+		crate::hw_volume::control_name(self.index)
+	}
 }
 
 impl fmt::Display for Card {
