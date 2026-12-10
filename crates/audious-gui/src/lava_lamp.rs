@@ -163,8 +163,8 @@ const WARP_Y: f32 = 0.05;
 
 /// The slowest and quickest a blob takes to rise and sink back, in lamp seconds (see
 /// [`LavaLamp::advance`]: a hot lamp's clock runs faster than real time).
-const SLOWEST_TRIP: f32 = 52.0;
-const QUICKEST_TRIP: f32 = 28.0;
+const SLOWEST_TRIP: f32 = 120.0;
+const QUICKEST_TRIP: f32 = 60.0;
 /// How much faster the lamp runs at full heat: 1 + this.
 const HEAT_SPEEDUP: f32 = 0.8;
 /// How much bigger the blobs grow at full heat: 1 + this.
@@ -483,14 +483,14 @@ fn is_thick(i: usize, seed: u32) -> bool {
 }
 
 /// How big blob number `i` is with `seed`, compared with a middling blob, before breathing and
-/// heat. Normal blobs are 0.75 to 1.25; thick blobs are [`THICK_SIZE`] times 0.9 to 1.1, so
-/// even the smallest thick blob is bigger than the biggest normal one.
+/// heat. Normal blobs are 0.55 to 1.15; thick blobs are [`THICK_SIZE`] times 0.9 to 1.1, so
+/// sizes vary a lot, yet even the smallest thick blob is bigger than the biggest normal one.
 fn blob_size(i: usize, seed: u32) -> f32 {
 	let pick = seeded(seed, i, 2);
 	if is_thick(i, seed) {
 		THICK_SIZE * (0.9 + 0.2 * pick)
 	} else {
-		0.75 + 0.5 * pick
+		0.55 + 0.6 * pick
 	}
 }
 
