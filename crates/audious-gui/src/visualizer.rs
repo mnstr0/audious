@@ -472,7 +472,7 @@ impl VisualizerPanel {
 		}
 	}
 
-	/// For Lava Lamp: move the wax on while music plays, heated by how loud it is. Paused, the
+	/// For Lava Lamp: move the wax on while music plays, at a steady heat. Paused, the
 	/// wax freezes where it is. Stopped, the lamp cools and the blobs sink to rest in the pool,
 	/// then it stops animating until the music starts again. Returns whether to keep animating.
 	fn heat_lava(&mut self, cx: &Context<Self>) -> bool {
@@ -491,11 +491,7 @@ impl VisualizerPanel {
 			}
 			return cooling;
 		}
-		let mut samples = vec![0.0; SAMPLES];
-		if let Some(scope) = state.scope() {
-			scope.snapshot(&mut samples);
-		}
-		self.lava.advance(elapsed, &samples);
+		self.lava.advance(elapsed);
 		true
 	}
 

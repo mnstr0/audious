@@ -10,14 +10,13 @@
 //! whole picture is bent by slow overlapping waves (like looking through hot glass), and a
 //! gentle ripple moves each character a step up or down the ramp so the edges shimmer.
 //!
-//! The music drives it through loudness, which *heats* the lamp: the wax moves faster and
-//! swells. Heat is measured against how loud the music usually is lately, not a fixed scale,
-//! so ReplayGain, Background Music and the other effects that turn a whole song up or down
-//! don't make the lamp run hotter or colder.
+//! Playing music *heats* the lamp to a steady warmth, so the wax moves faster and swells a
+//! little; stopping lets it cool. The lamp doesn't listen to the music itself: loud and quiet
+//! passages, and the beat, leave it alone.
 //!
 //! **Dynamic Lava Lamp** colours the wax from the album cover and shades it by *hot cores*
 //! instead of thickness alone. Each character cell's hotness (0 to 1) comes from how thick the
-//! wax is there, so every blob runs evenly from a cool rim to a glowing middle. Loud music warms
+//! wax is there, so every blob runs evenly from a cool rim to a glowing middle. Playing warms
 //! the whole lamp. The hotness then picks a colour along a ramp from the cover: a cool colour,
 //! through its accent, to a glowing core. Nothing in it depends on where a cell is, so a blob
 //! is never split into a hot side and a cool side.
@@ -146,30 +145,15 @@ const WARP_Y: f32 = 0.05;
 /// [`LavaLamp::advance`]: a hot lamp's clock runs faster than real time).
 const SLOWEST_TRIP: f32 = 52.0;
 const QUICKEST_TRIP: f32 = 28.0;
-/// How much faster the lamp runs when the music is at full heat: 1 + this.
+/// How much faster the lamp runs at full heat: 1 + this.
 const HEAT_SPEEDUP: f32 = 2.0;
 /// How much bigger the blobs grow at full heat: 1 + this.
 const HEAT_SWELL: f32 = 0.25;
-/// How quickly the heat follows the music's loudness (seconds to get about two thirds of the
-/// way), so the lamp warms and cools smoothly instead of jumping on every drum hit.
+/// How quickly the lamp warms up when the music starts (seconds to get about two thirds of the
+/// way to [`PLAYING_HEAT`]).
 const HEAT_TIME: f32 = 0.6;
-/// The heat the lamp aims for when the music is as loud as it usually is lately (see
-/// [`LavaLamp::typical`]). Twice as loud as usual is about full heat; half as loud, about 0.3.
-///
-/// Heat is measured against the music's own usual loudness rather than a fixed scale, because
-/// the samples the lamp sees have already been through ReplayGain, the equalizer, Background
-/// Music and crossfades. Those can make the same song 10 dB quieter or louder, and the lamp
-/// should look the same either way. (The volume knob, soft clipping and the anti-click fades
-/// come after the visualizer's copy, so they never reach the lamp.)
-const HEAT_AT_TYPICAL: f32 = 0.6;
-/// How quickly the usual loudness follows the music (seconds to get about two thirds of the
-/// way): it rises fairly quickly, so a loud track doesn't stay at full heat for long...
-const TYPICAL_RISE: f32 = 3.0;
-/// ...and falls slowly, so a quiet passage in a loud song still cools the lamp.
-const TYPICAL_FALL: f32 = 12.0;
-/// The usual loudness never counts as quieter than this (about −40 dB), so faint hiss between
-/// tracks doesn't look loud by comparison and heat the lamp.
-const MIN_TYPICAL: f32 = 0.01;
+/// How hot the lamp is while music plays, whatever the music sounds like (0 to 1).
+const PLAYING_HEAT: f32 = 0.6;
 /// A frame longer than this (e.g. after the window was hidden) only moves the lamp on this much,
 /// so the blobs don't leap.
 const MAX_STEP: Duration = Duration::from_millis(100);
@@ -199,12 +183,8 @@ pub struct LavaLamp {
 	time: f32,
 	/// Real seconds of playing since it was switched on. It times the shimmer.
 	clock: f32,
-	/// How hot the lamp is, from 0 (silence) to 1 (loud).
+	/// How hot the lamp is, from 0 (cold) to 1. It warms to [`PLAYING_HEAT`] while music plays.
 	heat: f32,
-	/// How loud the music usually is lately (see [`TYPICAL_RISE`] and [`TYPICAL_FALL`]). Heat
-	/// is measured against it, so effects that turn the whole song up or down don't change the
-	/// lamp. 0 until music is heard.
-	typical: f32,
 	/// How far the blobs have sunk to rest in the pool after a stop, from 0 (floating as usual) to 1
 	/// (resting at the bottom).
 	rest: f32,
@@ -265,17 +245,13 @@ impl LavaLamp {
 		self.rest < 1.0 || self.heat > 0.0
 	}
 
-	/// Move the lamp on by `elapsed` real time, while the music's newest samples are `samples`.
-	pub fn advance(&mut self, elapsed: Duration, samples: &[f32]) {
+	/// Move the lamp on by `elapsed` real time while music plays.
+	pub fn advance(&mut self, elapsed: Duration) {
 		let seconds = elapsed.min(MAX_STEP).as_secs_f32();
 		self.clock += seconds;
 		// Any blobs resting after a stop float back up.
 		self.rest = (self.rest - seconds / RISE_SECONDS).max(0.0);
-		let loudness = rms(samples);
-		self.typical = follow_typical(self.typical, loudness, seconds, MIN_TYPICAL);
-		let typical = self.typical.max(MIN_TYPICAL);
-		let target = (loudness / typical * HEAT_AT_TYPICAL).min(1.0);
-		self.heat = follow(self.heat, target, seconds, HEAT_TIME);
+		self.heat = follow(self.heat, PLAYING_HEAT, seconds, HEAT_TIME);
 		self.time += seconds * (1.0 + HEAT_SPEEDUP * self.heat);
 	}
 
@@ -343,7 +319,7 @@ impl LavaLamp {
 
 impl LavaLamp {
 	/// How hot a cell is, from 0 (cool) to 1 (glowing), where the wax has `strength` (0 to 1,
-	/// see [`strength`]). Adds up thickness and the music's heat.
+	/// see [`strength`]). Adds up thickness and the lamp's heat.
 	fn hotness(&self, strength: f32) -> f32 {
 		let hot = HOT_BASE + HOT_THICKNESS * strength + HOT_MUSIC * self.heat;
 		let chill = REST_CHILL * smoothstep(self.rest);
@@ -356,7 +332,7 @@ impl LavaLamp {
 pub enum Shading {
 	/// Thicker wax is brighter (the normal Lava Lamp).
 	Thickness,
-	/// Hotter wax is brighter: much like thickness, but in a ramp of colours that loud music
+	/// Hotter wax is brighter: much like thickness, but in a ramp of colours that playing
 	/// warms up (Dynamic Lava Lamp, see [`LavaLamp::hotness`]).
 	HotZones,
 }
@@ -379,22 +355,6 @@ fn smoothstep(share: f32) -> f32 {
 fn follow(value: f32, target: f32, seconds: f32, time: f32) -> f32 {
 	let share = 1.0 - (-seconds / time).exp();
 	value + (target - value) * share
-}
-
-/// Move the usual loudness `typical` towards `loudness`: quickly up, slowly down (see
-/// [`TYPICAL_RISE`]). When nothing has been heard yet (or only faint hiss below `floor`), it
-/// jumps straight to the first real music, so the lamp doesn't start at full heat for its first
-/// few seconds.
-fn follow_typical(typical: f32, loudness: f32, seconds: f32, floor: f32) -> f32 {
-	if typical < floor {
-		return loudness;
-	}
-	let time = if loudness > typical {
-		TYPICAL_RISE
-	} else {
-		TYPICAL_FALL
-	};
-	follow(typical, loudness, seconds, time)
 }
 
 /// How many blobs the lamp has with `seed`: [`MIN_BLOBS`] to [`MAX_BLOBS`], all equally likely.
@@ -647,16 +607,6 @@ fn mix(from: Hsla, to: Hsla, share: f32) -> Hsla {
 /// [`COOL_DIMMING`] of the way towards `background`.
 pub fn dimmed(warm: Hsla, background: Hsla) -> Hsla {
 	mix(warm, background, COOL_DIMMING)
-}
-
-/// The loudness of `samples`: the root of their mean square (0 for silence, about 0.7 for a
-/// full-scale sine wave).
-fn rms(samples: &[f32]) -> f32 {
-	if samples.is_empty() {
-		return 0.0;
-	}
-	let sum: f32 = samples.iter().map(|s| s * s).sum();
-	(sum / samples.len() as f32).sqrt()
 }
 
 /// The colours the wax is drawn in.
@@ -1126,34 +1076,43 @@ mod tests {
 	}
 
 	#[test]
-	fn loud_music_heats_and_speeds_up_the_lamp() {
-		let mut quiet = LavaLamp::default();
-		let mut loud = LavaLamp::default();
-		let silence = [0.0; 512];
-		let music = [0.3; 512];
-		// Two seconds: steady music is the lamp's usual loudness, which heats it to
-		// `HEAT_AT_TYPICAL`, and the heat takes a moment to get there.
-		for _ in 0..120 {
-			quiet.advance(Duration::from_millis(16), &silence);
-			loud.advance(Duration::from_millis(16), &music);
+	fn playing_warms_the_lamp_to_a_steady_heat() {
+		let mut lamp = LavaLamp::default();
+		// Three seconds: the heat takes a moment to get there, then holds.
+		for _ in 0..180 {
+			lamp.advance(Duration::from_millis(16));
 		}
-		assert_eq!(quiet.heat, 0.0);
-		assert!(loud.heat > 0.5, "heat {}", loud.heat);
-		assert!(loud.time > quiet.time);
+		assert!(
+			(lamp.heat - PLAYING_HEAT).abs() < 0.01,
+			"heat {}",
+			lamp.heat
+		);
+		for _ in 0..600 {
+			lamp.advance(Duration::from_millis(16));
+		}
+		assert!(
+			(lamp.heat - PLAYING_HEAT).abs() < 1e-3,
+			"heat {}",
+			lamp.heat
+		);
+		// A warm lamp's clock runs faster than real time.
+		assert!(lamp.time > lamp.clock);
 	}
 
 	#[test]
 	fn long_frames_dont_make_the_blobs_leap() {
 		let mut lamp = LavaLamp::default();
-		lamp.advance(Duration::from_secs(10), &[]);
-		assert!((lamp.time - MAX_STEP.as_secs_f32()).abs() < 1e-6);
+		lamp.advance(Duration::from_secs(10));
+		let step = MAX_STEP.as_secs_f32();
+		assert!((lamp.clock - step).abs() < 1e-6);
+		assert!(lamp.time <= step * (1.0 + HEAT_SPEEDUP));
 	}
 
 	#[test]
 	fn stopping_cools_the_lamp_and_sinks_every_blob_to_the_pool() {
 		let mut lamp = LavaLamp::default();
 		for _ in 0..120 {
-			lamp.advance(Duration::from_millis(16), &[0.3; 512]);
+			lamp.advance(Duration::from_millis(16));
 		}
 		assert!(lamp.heat > 0.5);
 		let mut frames = 0;
@@ -1175,7 +1134,7 @@ mod tests {
 		let mut lamp = LavaLamp::resting();
 		let resting: Vec<f32> = lamp.blobs(4.0).iter().map(|blob| blob.y).collect();
 		for _ in 0..200 {
-			lamp.advance(Duration::from_millis(16), &[0.3; 512]);
+			lamp.advance(Duration::from_millis(16));
 		}
 		assert_eq!(lamp.rest, 0.0);
 		let afloat = lamp.blobs(4.0);
@@ -1192,54 +1151,6 @@ mod tests {
 		let afloat = LavaLamp::default();
 		let resting = LavaLamp::resting();
 		assert!(resting.hotness(0.5) < afloat.hotness(0.5));
-	}
-
-	/// Play `seconds` of pretend music into `lamp`, in 16 ms frames: a steady `base` loudness
-	/// with a drum hit `hit` loud for 3 frames in every 30 (about two hits a second). All of it
-	/// is multiplied by `gain`, like ReplayGain, Background Music or a pre-amp would.
-	fn play_drums(lamp: &mut LavaLamp, seconds: f32, base: f32, hit: f32, gain: f32) {
-		let frames = (seconds / 0.016) as usize;
-		for frame in 0..frames {
-			let level = if frame % 30 < 3 { hit } else { base };
-			lamp.advance(Duration::from_millis(16), &[level * gain; 512]);
-		}
-	}
-
-	#[test]
-	fn heat_doesnt_depend_on_how_loud_the_effects_make_the_music() {
-		// The same song turned down 12 dB, left alone, and turned up 6 dB.
-		let lamps = [0.25, 1.0, 2.0].map(|gain| {
-			let mut lamp = LavaLamp::default();
-			play_drums(&mut lamp, 20.0, 0.1, 0.25, gain);
-			lamp
-		});
-		for lamp in &lamps[1..] {
-			assert!(
-				(lamp.heat - lamps[0].heat).abs() < 0.1,
-				"heats {} and {}",
-				lamps[0].heat,
-				lamp.heat
-			);
-		}
-	}
-
-	#[test]
-	fn a_quiet_passage_cools_the_lamp_and_a_loud_one_warms_it() {
-		let mut lamp = LavaLamp::default();
-		play_drums(&mut lamp, 15.0, 0.2, 0.2, 1.0);
-		let normal = lamp.heat;
-		play_drums(&mut lamp, 2.0, 0.05, 0.05, 1.0);
-		assert!(lamp.heat < normal * 0.5, "quiet {} vs {normal}", lamp.heat);
-		play_drums(&mut lamp, 15.0, 0.2, 0.2, 1.0);
-		play_drums(&mut lamp, 1.0, 0.4, 0.4, 1.0);
-		assert!(lamp.heat > normal + 0.2, "loud {} vs {normal}", lamp.heat);
-	}
-
-	#[test]
-	fn rms_of_silence_and_full_scale() {
-		assert_eq!(rms(&[]), 0.0);
-		assert_eq!(rms(&[0.0; 4]), 0.0);
-		assert!((rms(&[1.0, -1.0]) - 1.0).abs() < 1e-6);
 	}
 
 	#[test]
@@ -1295,7 +1206,7 @@ mod tests {
 	}
 
 	#[test]
-	fn loud_music_makes_the_wax_hotter() {
+	fn a_hot_lamp_has_hotter_wax() {
 		let cold = LavaLamp::default();
 		let hot = LavaLamp {
 			heat: 1.0,
