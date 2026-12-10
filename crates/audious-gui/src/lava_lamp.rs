@@ -29,7 +29,7 @@
 //! [`paint_lamp`] then draws soft GPU glows behind the blobs and the characters on top.
 
 use std::f32::consts::TAU;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use gpui::{
 	Bounds, BoxShadow, ContentMask, Corners, Font, FontId, GlyphId, Hsla, Pixels, SharedString,
@@ -234,9 +234,9 @@ struct Blob {
 
 impl LavaLamp {
 	/// Pick the number of blobs, their sizes and where they are across the lamp from `seed` (see
-	/// [`art_seed`] and [`album_seed`]). The same seed always gives the same blobs, so setting the
-	/// seed it already has changes nothing. A new seed (a new album) shuffles the blobs to new
-	/// places across the lamp; their heights carry on from where the lamp's clock is.
+	/// [`fresh_seed`]). The same seed always gives the same blobs, so setting the seed it already
+	/// has changes nothing. A new seed (a new album) shuffles the blobs to new places across the
+	/// lamp; their heights carry on from where the lamp's clock is.
 	pub fn set_seed(&mut self, seed: u32) {
 		self.seed = seed;
 	}
@@ -507,26 +507,18 @@ fn blob_size(i: usize, seed: u32) -> f32 {
 	}
 }
 
-/// The lamp's seed for a cover boiled down to `colours` (see [`LavaLamp::set_seed`]). It is
-/// worked out from the colours alone, so the same cover always gives the same blobs: on every
-/// track of its album, in both Lava Lamps, and after a restart.
-pub fn art_seed(colours: &[Hsla]) -> u32 {
-	let bytes = colours
-		.iter()
-		.flat_map(|colour| [colour.h, colour.s, colour.l, colour.a])
-		.flat_map(|part| part.to_bits().to_le_bytes());
-	hash_bytes(bytes)
+/// A new seed for a freshly rolled lamp (see [`LavaLamp::set_seed`]), made from the clock's
+/// nanoseconds, so each album played gets a lamp of its own, even one played before.
+pub fn fresh_seed() -> u32 {
+	// `duration_since` only fails if the clock is set before 1970; any seed will do then.
+	let nanos = SystemTime::now()
+		.duration_since(UNIX_EPOCH)
+		.map_or(0, |since| since.as_nanos());
+	hash_bytes(nanos.to_le_bytes().into_iter())
 }
 
-/// The lamp's seed for a track without a cover, from its `album` name (or folder): the same
-/// album always gives the same blobs.
-pub fn album_seed(album: &str) -> u32 {
-	hash_bytes(album.bytes())
-}
-
-/// A repeatable 32-bit number for `bytes`: the FNV-1a hash, which mixes in one byte at a time.
-/// (The standard library's hashers are free to change between Rust versions, so a cover could
-/// get different blobs after an update; this one never changes.)
+/// A 32-bit number for `bytes`: the FNV-1a hash, which mixes in one byte at a time, so even
+/// nanosecond counts a few apart give very different seeds.
 fn hash_bytes(bytes: impl Iterator<Item = u8>) -> u32 {
 	bytes.fold(0x811C_9DC5, |hash, byte| {
 		(hash ^ u32::from(byte)).wrapping_mul(0x0100_0193)
@@ -984,31 +976,11 @@ mod tests {
 	}
 
 	#[test]
-	fn the_same_cover_always_gives_the_same_seed() {
-		let cover = [
-			gpui::hsla(0.1, 0.5, 0.4, 1.0),
-			gpui::hsla(0.6, 0.3, 0.2, 1.0),
-		];
-		let same_cover = cover;
-		assert_eq!(art_seed(&cover), art_seed(&same_cover));
-		let other_cover = [
-			gpui::hsla(0.1, 0.5, 0.4, 1.0),
-			gpui::hsla(0.6, 0.3, 0.25, 1.0),
-		];
-		assert_ne!(art_seed(&cover), art_seed(&other_cover));
-	}
-
-	#[test]
-	fn the_same_album_always_gives_the_same_seed() {
-		assert_eq!(album_seed("First Album"), album_seed("First Album"));
-		assert_ne!(album_seed("First Album"), album_seed("Second Album"));
-	}
-
-	#[test]
-	fn different_covers_give_lamps_of_every_size() {
-		// Many covers between them should use every blob count, not just one or two.
-		let counts: std::collections::HashSet<usize> = (0..50)
-			.map(|i| blob_count(art_seed(&[gpui::hsla(i as f32 / 50.0, 0.5, 0.5, 1.0)])))
+	fn nearby_clock_readings_give_lamps_of_every_size() {
+		// Fresh seeds come from nanosecond counts; counts only a little apart should still use
+		// every blob count between them, not just one or two.
+		let counts: std::collections::HashSet<usize> = (0..50u128)
+			.map(|nanos| blob_count(hash_bytes(nanos.to_le_bytes().into_iter())))
 			.collect();
 		assert_eq!(counts.len(), MAX_BLOBS - MIN_BLOBS + 1);
 	}
