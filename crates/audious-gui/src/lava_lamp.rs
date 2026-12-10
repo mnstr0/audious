@@ -11,7 +11,8 @@
 //! gentle ripple moves each character a step up or down the ramp so the edges shimmer.
 //!
 //! Playing music *heats* the lamp to a steady warmth, so the wax moves faster and swells a
-//! little; stopping lets it cool. The lamp doesn't listen to the music itself: loud and quiet
+//! little, a heat lamp glows up from below the glass and a cool shadow falls from the top;
+//! stopping lets it cool and both fade. The lamp doesn't listen to the music itself: loud and quiet
 //! passages, and the beat, leave it alone.
 //!
 //! **Dynamic Lava Lamp** colours the wax from the album cover and shades it by *hot cores*
@@ -93,6 +94,24 @@ const GLOW_BLUR: f32 = 0.8;
 /// The glow along the pool at the bottom: its opacity and how tall it is (a share of the band).
 const POOL_GLOW_OPACITY: f32 = 0.18;
 const POOL_GLOW_HEIGHT: f32 = 0.15;
+/// The heat lamp under the glass: a warm light shining up from below the bottom edge while the
+/// lamp is hot, fading as it cools. Its opacity at full playing heat (a share of the hottest
+/// core colour's), and how soft it is: GPUI's blur radius is the width of one step of the fade
+/// (a Gaussian's sigma), so the light fades out about twice this far up (a share of the band's
+/// height). The opacity is roughly halved at the bottom edge by the blur.
+const HEAT_GLOW_OPACITY: f32 = 0.9;
+const HEAT_GLOW_SOFTNESS: f32 = 0.25;
+/// The cool shadow at the top of the glass: a dark, cool colour drifting down from the top edge
+/// while the lamp is hot, so the top looks cool and shadowed against the glowing bottom. Its
+/// opacity at full playing heat and how soft it is (as for the heat glow).
+const COOL_SHADE_OPACITY: f32 = 0.9;
+const COOL_SHADE_SOFTNESS: f32 = 0.25;
+/// How dark the cool shadow is: its colour keeps only this share of the cool colour's
+/// lightness, so it darkens whatever it covers on any theme while keeping a cool tint.
+const SHADOW_LIGHTNESS: f32 = 0.25;
+/// How far (pixels) the heat glow's and cool shade's sources poke into the band; see
+/// [`edge_light_source`].
+const EDGE_LIGHT_OVERLAP: f32 = 2.0;
 
 /// Fewest and most blobs. Each seed (see [`LavaLamp::set_seed`]) picks a number from this
 /// range, all equally likely, whatever the band's shape.
@@ -319,6 +338,13 @@ impl LavaLamp {
 }
 
 impl LavaLamp {
+	/// How bright the heat lamp under the glass shines, from 0 (cold, off) to 1 (the steady
+	/// heat of playing music). It follows the lamp's heat, so it fades in when the music starts
+	/// and fades out after a stop.
+	fn heat_glow(&self) -> f32 {
+		(self.heat / PLAYING_HEAT).clamp(0.0, 1.0)
+	}
+
 	/// How hot a cell is, from 0 (cool) to 1 (glowing), where the wax has `strength` (0 to 1,
 	/// see [`strength`]). Adds up thickness and the lamp's heat.
 	fn hotness(&self, strength: f32) -> f32 {
@@ -629,6 +655,21 @@ impl WaxColours {
 		}
 	}
 
+	/// The colour of the cool shadow at the top of the glass: the cool end of the colours (the
+	/// hot-zone ramp's `cool`, or the single accent) made much darker, so it is a shadow with a
+	/// cool tint rather than another glow. Fully opaque, since the shadow sets its own strength.
+	fn shadow(self) -> Hsla {
+		let cool = match self {
+			WaxColours::Accent(wax) => wax,
+			WaxColours::HotZones { cool, .. } => cool,
+		};
+		Hsla {
+			l: cool.l * SHADOW_LIGHTNESS,
+			a: 1.0,
+			..cool
+		}
+	}
+
 	/// How these colours shade the characters.
 	fn shading(self) -> Shading {
 		match self {
@@ -714,6 +755,26 @@ pub fn paint_lamp(bounds: Bounds<Pixels>, lamp: LavaLamp, style: LampStyle, wind
 				}
 			}
 		});
+		// A later layer is drawn over the earlier ones, so the heat glow and the cool shade land
+		// on top of the wax. The glow takes the hottest core colour, the shade a dark, cool
+		// shadow colour. Both follow the lamp's heat, so they fade in and out together.
+		let warmth = lamp.heat_glow();
+		let hottest = colours[usize::from(SHADES - 1)];
+		let shadow = style.colours.shadow();
+		window.paint_layer(grid, |window| {
+			let glow = EdgeLight {
+				colour: hottest,
+				opacity: HEAT_GLOW_OPACITY * warmth,
+				softness: HEAT_GLOW_SOFTNESS,
+			};
+			paint_edge_light(grid, Edge::Bottom, glow, window);
+			let shade = EdgeLight {
+				colour: shadow,
+				opacity: COOL_SHADE_OPACITY * warmth,
+				softness: COOL_SHADE_SOFTNESS,
+			};
+			paint_edge_light(grid, Edge::Top, shade, window);
+		});
 	});
 }
 
@@ -770,6 +831,62 @@ impl ShapedGlyphs {
 	fn get(&self, ch: char) -> Option<(FontId, GlyphId)> {
 		let index = GLYPHS.iter().position(|&glyph| glyph == ch)?;
 		self.glyphs[index]
+	}
+}
+
+/// Which edge of the glass an [`EdgeLight`] shines in from.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Edge {
+	Top,
+	Bottom,
+}
+
+/// A soft light shining in from one edge of the glass: the heat glow at the bottom, the cool
+/// shade at the top.
+struct EdgeLight {
+	/// Its colour.
+	colour: Hsla,
+	/// How strongly it is drawn (a share of the colour's opacity); 0 draws nothing.
+	opacity: f32,
+	/// How soft it is: GPUI's blur radius, as a share of the band's height (see
+	/// [`HEAT_GLOW_SOFTNESS`]).
+	softness: f32,
+}
+
+/// Paint `light` over `grid`, shining in from `edge`: a strip just outside that edge, blurred
+/// so its light spreads into the glass and fades away from the edge. It is drawn on top of the
+/// characters, since a tall band can be filled with wax that would hide it.
+fn paint_edge_light(grid: Bounds<Pixels>, edge: Edge, light: EdgeLight, window: &mut Window) {
+	let band = f32::from(grid.size.height);
+	if light.opacity <= 0.0 || band <= 0.0 {
+		return;
+	}
+	let softness = band * light.softness;
+	// The fade dies out about three softnesses from an edge, so a source this tall lights the
+	// edge as brightly as a source reaching much further out would.
+	let source = edge_light_source(grid, edge, 3.0 * softness);
+	let shadow = BoxShadow {
+		color: light.colour.opacity(light.colour.a * light.opacity),
+		offset: point(px(0.0), px(0.0)),
+		blur_radius: px(softness),
+		spread_radius: px(0.0),
+	};
+	window.paint_shadows(source, Corners::all(px(0.0)), &[shadow]);
+}
+
+/// The light source for an [`EdgeLight`] on `edge` of `grid`: a strip `reach` tall just outside
+/// that edge. It pokes [`EDGE_LIGHT_OVERLAP`] into the grid, because GPUI throws away any shadow
+/// whose box (not counting its blur) lies wholly outside the visible area, which hid the glow.
+fn edge_light_source(grid: Bounds<Pixels>, edge: Edge, reach: f32) -> Bounds<Pixels> {
+	match edge {
+		Edge::Bottom => Bounds::from_corners(
+			point(grid.origin.x, grid.bottom() - px(EDGE_LIGHT_OVERLAP)),
+			point(grid.right(), grid.bottom() + px(reach)),
+		),
+		Edge::Top => Bounds::from_corners(
+			point(grid.origin.x, grid.top() - px(reach)),
+			point(grid.right(), grid.top() + px(EDGE_LIGHT_OVERLAP)),
+		),
 	}
 }
 
@@ -1131,6 +1248,40 @@ mod tests {
 	}
 
 	#[test]
+	fn heat_lamp_glows_while_playing_and_fades_after_a_stop() {
+		let mut lamp = LavaLamp::resting();
+		assert_eq!(lamp.heat_glow(), 0.0, "off before any music");
+		for _ in 0..300 {
+			lamp.advance(Duration::from_millis(16));
+		}
+		assert!(lamp.heat_glow() > 0.99, "full glow {}", lamp.heat_glow());
+		// Half a second after a stop it is dimmer but still on: a fade, not a snap.
+		for _ in 0..30 {
+			lamp.cool(Duration::from_millis(16));
+		}
+		let fading = lamp.heat_glow();
+		assert!(fading > 0.1 && fading < 0.9, "fading glow {fading}");
+		while lamp.cool(Duration::from_millis(16)) {}
+		assert_eq!(lamp.heat_glow(), 0.0, "off once cold");
+	}
+
+	#[test]
+	fn edge_light_sources_overlap_the_band() {
+		// GPUI skips a shadow whose box doesn't overlap the visible area, so a source wholly
+		// outside the band was never drawn.
+		let grid = Bounds::new(point(px(0.0), px(0.0)), size(px(800.0), px(140.0)));
+		let source = edge_light_source(grid, Edge::Bottom, 84.0);
+		assert!(!source.intersect(&grid).is_empty());
+		assert!(
+			source.bottom() > grid.bottom(),
+			"the light comes from below"
+		);
+		let source = edge_light_source(grid, Edge::Top, 84.0);
+		assert!(!source.intersect(&grid).is_empty());
+		assert!(source.top() < grid.top(), "the shade comes from above");
+	}
+
+	#[test]
 	fn music_floats_resting_blobs_back_up() {
 		let mut lamp = LavaLamp::resting();
 		let resting: Vec<f32> = lamp.blobs(4.0).iter().map(|blob| blob.y).collect();
@@ -1173,6 +1324,24 @@ mod tests {
 			"light theme: core darker"
 		);
 		assert_eq!(core.h, wax.h, "same hue as the theme");
+	}
+
+	#[test]
+	fn top_shadow_is_darker_than_the_wax() {
+		// The bug this guards against: the cover's cool colour can be lighter than the
+		// background, so using it as it was made the top glow instead of looking shadowed.
+		let cool = Hsla {
+			h: 0.6,
+			s: 0.7,
+			l: 0.6,
+			a: 0.7,
+		};
+		let warm = Hsla { h: 0.05, ..cool };
+		let shadow = WaxColours::HotZones { cool, warm }.shadow();
+		assert!(shadow.l < cool.l * 0.5, "much darker than the cool colour");
+		assert_eq!(shadow.h, cool.h, "keeps the cool tint");
+		assert_eq!(shadow.a, 1.0);
+		assert!(WaxColours::Accent(warm).shadow().l < warm.l * 0.5);
 	}
 
 	#[test]
