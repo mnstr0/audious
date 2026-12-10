@@ -42,9 +42,7 @@ use gpui::{
 };
 
 use crate::cover::{COLOUR_GRID, ColourGrid};
-use crate::lava_lamp::{
-	LampStyle, LavaLamp, WaxColours, album_seed, art_seed, dimmed, paint_lamp, window_len,
-};
+use crate::lava_lamp::{LampStyle, LavaLamp, WaxColours, album_seed, art_seed, dimmed, paint_lamp};
 use crate::now_playing::NowPlayingPanel;
 use crate::state::{AppState, Transport};
 
@@ -491,13 +489,11 @@ impl VisualizerPanel {
 			}
 			return cooling;
 		}
-		let scope = state.scope();
-		let rate = scope.as_ref().and_then(|scope| scope.sample_rate());
-		let mut samples = vec![0.0; window_len(rate)];
-		if let Some(scope) = scope {
+		let mut samples = vec![0.0; SAMPLES];
+		if let Some(scope) = state.scope() {
 			scope.snapshot(&mut samples);
 		}
-		self.lava.advance(elapsed, &samples, rate);
+		self.lava.advance(elapsed, &samples);
 		true
 	}
 

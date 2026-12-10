@@ -127,15 +127,6 @@ impl Scope {
 		self.copy_ending_at(end, out);
 	}
 
-	/// About how many samples a second the sound card is playing, worked out from how many
-	/// arrive in each block and how often blocks come. `None` until a few blocks have arrived
-	/// (and again after [`Scope::clear`]). It's an estimate, good to within a few per cent.
-	pub fn sample_rate(&self) -> Option<f32> {
-		let interval = self.block_interval_ns.load(Ordering::Relaxed);
-		let len = self.block_len.load(Ordering::Relaxed);
-		rate_from_blocks(len, interval)
-	}
-
 	/// Copy the samples just before position `end` into `out`, oldest first, padding with
 	/// silence past [`SCOPE_LEN`].
 	fn copy_ending_at(&self, end: usize, out: &mut [f32]) {
@@ -172,27 +163,9 @@ fn smoothed_end(write: usize, block_len: usize, elapsed_ns: u64, interval_ns: u6
 	write.wrapping_sub(block_len).wrapping_add(played)
 }
 
-/// Samples a second, when blocks of `block_len` samples arrive every `interval_ns`. `None`
-/// if either isn't known yet (0).
-fn rate_from_blocks(block_len: usize, interval_ns: u64) -> Option<f32> {
-	if block_len == 0 || interval_ns == 0 {
-		return None;
-	}
-	Some(block_len as f32 * 1e9 / interval_ns as f32)
-}
-
 #[cfg(test)]
 mod tests {
 	use super::*;
-
-	#[test]
-	fn sample_rate_comes_from_block_size_and_timing() {
-		// 960 samples every 20 ms is 48 kHz.
-		assert_eq!(rate_from_blocks(960, 20_000_000), Some(48_000.0));
-		assert_eq!(rate_from_blocks(0, 20_000_000), None);
-		assert_eq!(rate_from_blocks(960, 0), None);
-		assert_eq!(Scope::new().sample_rate(), None);
-	}
 
 	#[test]
 	fn new_scope_is_silent() {

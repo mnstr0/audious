@@ -10,20 +10,17 @@
 //! whole picture is bent by slow overlapping waves (like looking through hot glass), and a
 //! gentle ripple moves each character a step up or down the ramp so the edges shimmer.
 //!
-//! The music drives it two ways. Loudness *heats* the lamp: the wax moves faster and swells.
-//! Beats (a sudden jump in the bass, where the kick drum is) make every blob throb and set off
-//! a *burst* somewhere in the lamp that shoves nearby blobs outward; both jump on the beat and
-//! ease back before the next one. Both are measured against how loud the music
-//! usually is lately, not a fixed scale, so ReplayGain, Background Music and the other effects
-//! that turn a whole song up or down don't make the lamp run hotter or colder.
+//! The music drives it through loudness, which *heats* the lamp: the wax moves faster and
+//! swells. Heat is measured against how loud the music usually is lately, not a fixed scale,
+//! so ReplayGain, Background Music and the other effects that turn a whole song up or down
+//! don't make the lamp run hotter or colder.
 //!
 //! **Dynamic Lava Lamp** colours the wax from the album cover and shades it by *hot cores*
 //! instead of thickness alone. Each character cell's hotness (0 to 1) comes from how thick the
 //! wax is there, so every blob runs evenly from a cool rim to a glowing middle. Loud music warms
-//! the whole lamp, and each beat makes all of it flash a little hotter for a moment. The
-//! hotness then picks a colour along a ramp from the cover: a cool colour, through its accent,
-//! to a glowing core. Nothing in it depends on where a cell is, so a blob is never split into a
-//! hot side and a cool side.
+//! the whole lamp. The hotness then picks a colour along a ramp from the cover: a cool colour,
+//! through its accent, to a glowing core. Nothing in it depends on where a cell is, so a blob
+//! is never split into a hot side and a cool side.
 //!
 //! The movement, lettering and colour-ramp ideas are inspired by meltform (github.com/BDesBrisay/meltform),
 //! an ASCII lava lamp for the browser. Only the ideas are borrowed; this code is our own.
@@ -33,8 +30,6 @@
 
 use std::f32::consts::TAU;
 use std::time::Duration;
-
-use audious_core::scope::SCOPE_LEN;
 
 use gpui::{
 	Bounds, BoxShadow, ContentMask, Corners, Font, FontId, GlyphId, Hsla, Pixels, SharedString,
@@ -80,12 +75,8 @@ const CORE_SHIFT: f32 = 0.35;
 const HOT_BASE: f32 = 0.05;
 /// ...gains up to this much where the wax is thickest...
 const HOT_THICKNESS: f32 = 0.75;
-/// ...up to this much when the music is at full heat...
+/// ...and up to this much when the music is at full heat.
 const HOT_MUSIC: f32 = 0.15;
-/// ...and up to this much for a moment after a full-strength beat...
-const FLARE: f32 = 0.25;
-/// ...which fades to about a third in this long (seconds).
-const FLARE_FADE: f32 = 0.5;
 /// How far a hot-zone colour moves from the accent towards white (dark backgrounds) or black
 /// (light backgrounds) at full hotness. Bigger than [`CORE_SHIFT`], since the cover's
 /// background can be any shade and the hottest wax should glow against it.
@@ -183,54 +174,6 @@ const MIN_TYPICAL: f32 = 0.01;
 /// so the blobs don't leap.
 const MAX_STEP: Duration = Duration::from_millis(100);
 
-/// Beats follow the kick drum and bass, the part of the music people tap along to, rather than
-/// the overall loudness, which a held vocal note, a cymbal or a hi-hat can jump just as much.
-/// So the samples are first filtered down to the sound below about this pitch (Hz)...
-const BASS_CUTOFF: f32 = 150.0;
-/// ...measured over the newest this-many seconds of sound each frame: long enough to hold a
-/// few whole waves of a low bass note, so the measurement doesn't wobble with where the wave
-/// happens to be, and short enough that a kick shows up straight away (see [`window_len`])...
-const WINDOW_SECONDS: f32 = 0.05;
-/// ...(assuming this sample rate when the sound card's isn't known yet)...
-const FALLBACK_RATE: f32 = 48_000.0;
-/// ...and compared with the bass averaged over this long.
-const AVERAGE_TIME: f32 = 1.0;
-/// The usual bass loudness never counts as quieter than this (about −50 dB): lower than
-/// [`MIN_TYPICAL`], because the bass alone is quieter than the whole mix.
-const MIN_BASS_TYPICAL: f32 = 0.003;
-/// A beat is when the loudness right now is this many times the average...
-const BEAT_RATIO: f32 = 1.5;
-/// ...the average is at least this share of the usual bass loudness (so the quiet tail of a fade-out
-/// doesn't count, however loud the effects made the music)...
-const MIN_AVERAGE_SHARE: f32 = 0.25;
-/// ...and at least this long has passed since the last beat (seconds).
-const BEAT_GAP: f32 = 0.3;
-/// How many bursts are remembered at once; a new beat replaces the oldest.
-const MAX_BURSTS: usize = 6;
-/// A burst stops pushing this long after its beat (seconds). By then its pulse has died away.
-const BURST_LIFE: f32 = 2.5;
-/// How far a full-strength burst pushes a blob right next to it (band heights) at the peak of
-/// its pulse, and how far away a blob can be and still feel it.
-const PUSH: f32 = 0.35;
-const PUSH_REACH: f32 = 1.2;
-/// The shape of each beat's pulse (see [`pulse`]): how quickly it kicks in (seconds), so the
-/// wax jumps on the beat itself...
-const PULSE_ATTACK: f32 = 0.03;
-/// ...and how quickly it fades (seconds to shrink to about a third): mostly gone before the
-/// next beat at most tempos, so one beat's pulse doesn't blur into the next.
-const PULSE_FADE: f32 = 0.25;
-/// Every blob swells by up to this share on a full-strength beat in loud music, wherever its
-/// burst went off, so each beat can be seen all over the lamp and not only near its burst.
-const THROB: f32 = 0.075;
-/// The throb grows with how loud the music is (see [`throb_share`]): none at this loudness
-/// (decibels below full scale) or quieter...
-const THROB_SILENT_DB: f32 = -40.0;
-/// ...and all of [`THROB`] at this loudness or louder (about a loud modern recording).
-const THROB_FULL_DB: f32 = -12.0;
-/// How quickly the loudness the throb follows catches up with the music (seconds to get about
-/// two thirds of the way): quick enough to follow a quiet verse into a loud chorus.
-const LOUDNESS_TIME: f32 = 0.3;
-
 /// After a stop: how long the blobs take to sink into the pool (seconds), and how long they take
 /// to float back up when the music starts again.
 const SINK_SECONDS: f32 = 3.0;
@@ -246,51 +189,25 @@ const REST_HEIGHT: f32 = 0.3;
 /// How much cooler resting wax is than wax afloat (taken off its hotness at full rest).
 const REST_CHILL: f32 = 0.3;
 
-/// One beat's burst: where it went off (`x` as a share of the band's width, `y` up from the
-/// bottom as a share of its height), when, and how hard (0 means an empty slot).
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
-struct Burst {
-	x: f32,
-	y: f32,
-	at: f32,
-	force: f32,
-}
-
-/// The lamp's state. It is a few dozen numbers, so it is `Copy` (copied automatically like a
+/// The lamp's state. It is a handful of numbers, so it is `Copy` (copied automatically like a
 /// number), which lets the painter get its own copy. `Default` gives a cold lamp at the start of
-/// its cycle (every number 0, no bursts).
+/// its cycle (every number 0).
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct LavaLamp {
 	/// Lamp seconds since it was switched on. It runs faster than real time when hot, and moves
 	/// the blobs and the heat haze.
 	time: f32,
-	/// Real seconds of playing since it was switched on. It times the shimmer and the bursts.
+	/// Real seconds of playing since it was switched on. It times the shimmer.
 	clock: f32,
 	/// How hot the lamp is, from 0 (silence) to 1 (loud).
 	heat: f32,
-	/// How loud the whole music is right now, as RMS (see [`LOUDNESS_TIME`]). Unlike the heat it
-	/// isn't measured against the song's usual loudness, so quiet music throbs more gently.
-	loudness: f32,
-	/// For beats: how loud the bass is right now (see [`bass_loudness`]).
-	level: f32,
-	/// For beats: how loud the bass has been on average lately (see [`AVERAGE_TIME`]).
-	average: f32,
-	/// For beats: how loud the bass usually is lately, like [`LavaLamp::typical`] for the whole
-	/// music. 0 until music is heard.
-	bass_typical: f32,
 	/// How loud the music usually is lately (see [`TYPICAL_RISE`] and [`TYPICAL_FALL`]). Heat
-	/// and beats are measured against it, so effects that turn the whole song up or down don't
-	/// change the lamp. 0 until music is heard.
+	/// is measured against it, so effects that turn the whole song up or down don't change the
+	/// lamp. 0 until music is heard.
 	typical: f32,
 	/// How far the blobs have sunk to rest in the pool after a stop, from 0 (floating as usual) to 1
 	/// (resting at the bottom).
 	rest: f32,
-	/// For beats: the `clock` time of the last beat.
-	last_beat: f32,
-	/// How many beats there have been; picks where each burst goes off.
-	beats: usize,
-	/// The latest bursts (see [`MAX_BURSTS`]).
-	bursts: [Burst; MAX_BURSTS],
 	/// Picks how many blobs there are, how big each is and which are thick (see
 	/// [`LavaLamp::set_seed`]). The same seed always gives the same lamp.
 	seed: u32,
@@ -337,11 +254,8 @@ impl LavaLamp {
 	/// cold and every blob has landed, so it needn't be redrawn until the music starts again).
 	pub fn cool(&mut self, elapsed: Duration) -> bool {
 		let seconds = elapsed.min(MAX_STEP).as_secs_f32();
-		// The clock keeps running so the shimmer and any bouncing bursts carry on while it sinks.
+		// The clock keeps running so the shimmer carries on while it sinks.
 		self.clock += seconds;
-		self.level = 0.0;
-		self.loudness = follow(self.loudness, 0.0, seconds, LOUDNESS_TIME);
-		self.average = follow(self.average, 0.0, seconds, AVERAGE_TIME);
 		self.heat = follow(self.heat, 0.0, seconds, COOL_TIME);
 		if self.heat < COLD {
 			self.heat = 0.0;
@@ -351,106 +265,36 @@ impl LavaLamp {
 		self.rest < 1.0 || self.heat > 0.0
 	}
 
-	/// Move the lamp on by `elapsed` real time, while the music's newest samples are `samples`
-	/// (ideally [`window_len`] of them), played at `rate` samples a second if that's known.
-	pub fn advance(&mut self, elapsed: Duration, samples: &[f32], rate: Option<f32>) {
+	/// Move the lamp on by `elapsed` real time, while the music's newest samples are `samples`.
+	pub fn advance(&mut self, elapsed: Duration, samples: &[f32]) {
 		let seconds = elapsed.min(MAX_STEP).as_secs_f32();
 		self.clock += seconds;
 		// Any blobs resting after a stop float back up.
 		self.rest = (self.rest - seconds / RISE_SECONDS).max(0.0);
 		let loudness = rms(samples);
-		self.loudness = follow(self.loudness, loudness, seconds, LOUDNESS_TIME);
 		self.typical = follow_typical(self.typical, loudness, seconds, MIN_TYPICAL);
 		let typical = self.typical.max(MIN_TYPICAL);
-		// The window of samples already smooths the bass enough, so it's used as it is: any
-		// more smoothing would make the pulse land after the kick instead of on it.
-		self.level = bass_loudness(samples, rate.unwrap_or(FALLBACK_RATE));
-		self.average = follow(self.average, self.level, seconds, AVERAGE_TIME);
-		self.bass_typical =
-			follow_typical(self.bass_typical, self.level, seconds, MIN_BASS_TYPICAL);
-		let bass_typical = self.bass_typical.max(MIN_BASS_TYPICAL);
-		if is_beat(self.level, self.average, bass_typical)
-			&& self.clock - self.last_beat >= BEAT_GAP
-		{
-			self.burst(beat_force(self.level, self.average));
-		}
 		let target = (loudness / typical * HEAT_AT_TYPICAL).min(1.0);
 		self.heat = follow(self.heat, target, seconds, HEAT_TIME);
 		self.time += seconds * (1.0 + HEAT_SPEEDUP * self.heat);
 	}
 
-	/// Set off a burst of `force` (0 to 1) for a beat, at a different spot each time.
-	fn burst(&mut self, force: f32) {
-		let slot = self.beats % MAX_BURSTS;
-		// Keep the number small, so `random` stays precise however long the music plays.
-		let seed = self.beats % 1000;
-		self.bursts[slot] = Burst {
-			x: 0.1 + 0.8 * random(seed, 5),
-			y: 0.25 + 0.5 * random(seed, 6),
-			at: self.clock,
-			force,
-		};
-		self.beats += 1;
-		self.last_beat = self.clock;
-	}
-
-	/// The blobs at this moment, for a band `aspect` times as wide as it is tall, each moved by
-	/// any bursts still bouncing, and sunk towards the pool as far as the lamp is resting.
+	/// The blobs at this moment, for a band `aspect` times as wide as it is tall, sunk towards
+	/// the pool as far as the lamp is resting.
 	fn blobs(&self, aspect: f32) -> Vec<Blob> {
 		let count = blob_count(self.seed);
 		let sunk = smoothstep(self.rest);
-		let throb = 1.0 + THROB * throb_share(self.loudness) * self.beat_pulse();
 		let homes: Vec<Blob> = (0..count)
 			.map(|i| blob_home(i, aspect, self.time, self.heat, self.seed))
-			.map(|blob| Blob {
-				radius_x: blob.radius_x * throb,
-				radius_y: blob.radius_y * throb,
-				..blob
-			})
 			.collect();
 		spread_out(&homes, aspect)
 			.into_iter()
 			.map(|mut blob| {
-				let (dx, dy) = self.push(blob.x, blob.y, aspect);
-				blob.x += dx;
-				blob.y += dy;
 				let resting_y = REST_HEIGHT * blob.radius_y;
 				blob.y += (resting_y - blob.y) * sunk;
 				blob
 			})
 			.collect()
-	}
-
-	/// How far the live bursts move a blob whose middle would be at `(x, y)`: away from each
-	/// burst, more the closer it is, jumping out on the beat and easing back (see [`pulse`]).
-	fn push(&self, x: f32, y: f32, aspect: f32) -> (f32, f32) {
-		self.bursts
-			.iter()
-			.filter(|burst| burst.force > 0.0 && self.clock - burst.at < BURST_LIFE)
-			.fold((0.0, 0.0), |(total_x, total_y), burst| {
-				let (dx, dy) = (x - burst.x * aspect, y - burst.y);
-				let distance = dx.hypot(dy);
-				// Right on top of the burst there's no "away" direction, so no push.
-				if distance >= PUSH_REACH || distance < 1e-4 {
-					return (total_x, total_y);
-				}
-				let nearness = 1.0 - distance / PUSH_REACH;
-				let amount = burst.force * PUSH * nearness * pulse(self.clock - burst.at);
-				(
-					total_x + dx / distance * amount,
-					total_y + dy / distance * amount,
-				)
-			})
-	}
-
-	/// How strongly the live bursts are pulsing right now, added up (0 when there are none, about
-	/// 1 at the peak of one full-strength beat; see [`pulse`]). The same everywhere in the lamp.
-	fn beat_pulse(&self) -> f32 {
-		self.bursts
-			.iter()
-			.filter(|burst| burst.force > 0.0 && self.clock - burst.at < BURST_LIFE)
-			.map(|burst| burst.force * pulse(self.clock - burst.at))
-			.sum()
 	}
 
 	/// The picture as rows of characters, top row first, for a grid `columns` × `rows` whose
@@ -499,21 +343,11 @@ impl LavaLamp {
 
 impl LavaLamp {
 	/// How hot a cell is, from 0 (cool) to 1 (glowing), where the wax has `strength` (0 to 1,
-	/// see [`strength`]). Adds up thickness, the music's heat and any beat's flash.
+	/// see [`strength`]). Adds up thickness and the music's heat.
 	fn hotness(&self, strength: f32) -> f32 {
-		let hot = HOT_BASE + HOT_THICKNESS * strength + HOT_MUSIC * self.heat + self.flare();
+		let hot = HOT_BASE + HOT_THICKNESS * strength + HOT_MUSIC * self.heat;
 		let chill = REST_CHILL * smoothstep(self.rest);
 		(hot - chill).clamp(0.0, 1.0)
-	}
-
-	/// How much hotter the live bursts make the whole lamp: most just after a beat, fading over
-	/// time. The same everywhere, so it brightens every blob evenly.
-	fn flare(&self) -> f32 {
-		self.bursts
-			.iter()
-			.filter(|burst| burst.force > 0.0 && self.clock - burst.at < BURST_LIFE)
-			.map(|burst| FLARE * burst.force * (-(self.clock - burst.at) / FLARE_FADE).exp())
-			.sum()
 	}
 }
 
@@ -523,7 +357,7 @@ pub enum Shading {
 	/// Thicker wax is brighter (the normal Lava Lamp).
 	Thickness,
 	/// Hotter wax is brighter: much like thickness, but in a ramp of colours that loud music
-	/// and beats warm up (Dynamic Lava Lamp, see [`LavaLamp::hotness`]).
+	/// warms up (Dynamic Lava Lamp, see [`LavaLamp::hotness`]).
 	HotZones,
 }
 
@@ -563,73 +397,6 @@ fn follow_typical(typical: f32, loudness: f32, seconds: f32, floor: f32) -> f32 
 	follow(typical, loudness, seconds, time)
 }
 
-/// Whether bass loudness `level` is a beat compared with the `average` bass loudness lately,
-/// when the bass is usually `typical` loud.
-fn is_beat(level: f32, average: f32, typical: f32) -> bool {
-	average >= typical * MIN_AVERAGE_SHARE && level > average * BEAT_RATIO
-}
-
-/// How hard a beat hits (0.4 to 1): harder the more it jumps above the average.
-fn beat_force(level: f32, average: f32) -> f32 {
-	(level / average - 1.0).clamp(0.4, 1.0)
-}
-
-/// How strong a beat's pulse is `age` seconds after the beat: it jumps from 0 to a peak of 1
-/// about 60 ms later (see [`PULSE_ATTACK`]), then eases back down to 0 without overshooting
-/// (see [`PULSE_FADE`]), so the wax moves on the beat and is still before the next one.
-fn pulse(age: f32) -> f32 {
-	if age <= 0.0 {
-		return 0.0;
-	}
-	let shape = |age: f32| (1.0 - (-age / PULSE_ATTACK).exp()) * (-age / PULSE_FADE).exp();
-	// Where `shape` peaks (found by setting its slope to zero), so dividing by it makes the
-	// peak exactly 1.
-	let peak_age = PULSE_ATTACK * (1.0 + PULSE_FADE / PULSE_ATTACK).ln();
-	shape(age) / shape(peak_age)
-}
-
-/// How much of the full [`THROB`] music `loudness` (RMS) loud gets: 0 at [`THROB_SILENT_DB`]
-/// or quieter, rising evenly in decibels (the way ears judge loudness) to 1 at
-/// [`THROB_FULL_DB`] or louder.
-fn throb_share(loudness: f32) -> f32 {
-	if loudness <= 0.0 {
-		return 0.0;
-	}
-	let decibels = 20.0 * loudness.log10();
-	((decibels - THROB_SILENT_DB) / (THROB_FULL_DB - THROB_SILENT_DB)).clamp(0.0, 1.0)
-}
-
-/// How many samples [`LavaLamp::advance`] wants each frame at `rate` samples a second (see
-/// [`WINDOW_SECONDS`]): never more than the scope remembers, nor fewer than a few hundred.
-pub fn window_len(rate: Option<f32>) -> usize {
-	let wanted = (rate.unwrap_or(FALLBACK_RATE) * WINDOW_SECONDS) as usize;
-	wanted.clamp(512, SCOPE_LEN)
-}
-
-/// How loud the bass in `samples` is (played at `rate` samples a second): the RMS of the
-/// sound below about [`BASS_CUTOFF`].
-///
-/// The filter is two simple low-pass steps in a row: each moves a running value a small
-/// share of the way towards every sample, which follows slow (low) waves and smooths away
-/// fast (high) ones. Two in a row cut high sounds twice as hard, so a loud hi-hat counts for
-/// next to nothing. Both start at the first sample, so they don't have to "warm up".
-fn bass_loudness(samples: &[f32], rate: f32) -> f32 {
-	let Some(&first) = samples.first() else {
-		return 0.0;
-	};
-	let share = 1.0 - (-TAU * BASS_CUTOFF / rate.max(1.0)).exp();
-	let (mut once, mut twice) = (first, first);
-	let bass: Vec<f32> = samples
-		.iter()
-		.map(|&sample| {
-			once += (sample - once) * share;
-			twice += (once - twice) * share;
-			twice
-		})
-		.collect();
-	rms(&bass)
-}
-
 /// How many blobs the lamp has with `seed`: [`MIN_BLOBS`] to [`MAX_BLOBS`], all equally likely.
 fn blob_count(seed: u32) -> usize {
 	let choices = MAX_BLOBS - MIN_BLOBS + 1;
@@ -638,8 +405,7 @@ fn blob_count(seed: u32) -> usize {
 	MIN_BLOBS + extra.min(choices - 1)
 }
 
-/// Where blob number `i` would be at lamp time `time` and `heat`, in a band `aspect` wide,
-/// before any bursts push it.
+/// Where blob number `i` would be at lamp time `time` and `heat`, in a band `aspect` wide.
 ///
 /// Each blob roams the whole width. Its trip time and starting height are picked by [`random`]
 /// from its number; its place across the lamp and its size come from its number and `seed`
@@ -1107,21 +873,6 @@ fn paint_glows(grid: Bounds<Pixels>, lamp: &LavaLamp, wax: Hsla, window: &mut Wi
 mod tests {
 	use super::*;
 
-	/// A lamp with its clock at `clock` and one full-strength burst in the middle at time 0.
-	fn lamp_with_burst(clock: f32) -> LavaLamp {
-		let mut lamp = LavaLamp {
-			clock,
-			..LavaLamp::default()
-		};
-		lamp.bursts[0] = Burst {
-			x: 0.5,
-			y: 0.5,
-			at: 0.0,
-			force: 1.0,
-		};
-		lamp
-	}
-
 	#[test]
 	fn cells_go_from_empty_to_solid() {
 		assert_eq!(cell(0.0, 0.0), (' ', 0));
@@ -1411,8 +1162,8 @@ mod tests {
 		// Two seconds: steady music is the lamp's usual loudness, which heats it to
 		// `HEAT_AT_TYPICAL`, and the heat takes a moment to get there.
 		for _ in 0..120 {
-			quiet.advance(Duration::from_millis(16), &silence, None);
-			loud.advance(Duration::from_millis(16), &music, None);
+			quiet.advance(Duration::from_millis(16), &silence);
+			loud.advance(Duration::from_millis(16), &music);
 		}
 		assert_eq!(quiet.heat, 0.0);
 		assert!(loud.heat > 0.5, "heat {}", loud.heat);
@@ -1422,7 +1173,7 @@ mod tests {
 	#[test]
 	fn long_frames_dont_make_the_blobs_leap() {
 		let mut lamp = LavaLamp::default();
-		lamp.advance(Duration::from_secs(10), &[], None);
+		lamp.advance(Duration::from_secs(10), &[]);
 		assert!((lamp.time - MAX_STEP.as_secs_f32()).abs() < 1e-6);
 	}
 
@@ -1430,7 +1181,7 @@ mod tests {
 	fn stopping_cools_the_lamp_and_sinks_every_blob_to_the_pool() {
 		let mut lamp = LavaLamp::default();
 		for _ in 0..120 {
-			lamp.advance(Duration::from_millis(16), &[0.3; 512], None);
+			lamp.advance(Duration::from_millis(16), &[0.3; 512]);
 		}
 		assert!(lamp.heat > 0.5);
 		let mut frames = 0;
@@ -1452,7 +1203,7 @@ mod tests {
 		let mut lamp = LavaLamp::resting();
 		let resting: Vec<f32> = lamp.blobs(4.0).iter().map(|blob| blob.y).collect();
 		for _ in 0..200 {
-			lamp.advance(Duration::from_millis(16), &[0.3; 512], None);
+			lamp.advance(Duration::from_millis(16), &[0.3; 512]);
 		}
 		assert_eq!(lamp.rest, 0.0);
 		let afloat = lamp.blobs(4.0);
@@ -1471,59 +1222,19 @@ mod tests {
 		assert!(resting.hotness(0.5) < afloat.hotness(0.5));
 	}
 
-	#[test]
-	fn silence_has_no_beats() {
-		let mut lamp = LavaLamp::default();
-		for _ in 0..300 {
-			lamp.advance(Duration::from_millis(16), &[0.0; 512], None);
-		}
-		assert_eq!(lamp.beats, 0);
-	}
-
-	#[test]
-	fn steady_music_stops_making_beats_once_settled() {
-		let mut lamp = LavaLamp::default();
-		let music = [0.2; 512];
-		for _ in 0..300 {
-			lamp.advance(Duration::from_millis(16), &music, None);
-		}
-		let settled = lamp.beats;
-		for _ in 0..300 {
-			lamp.advance(Duration::from_millis(16), &music, None);
-		}
-		assert_eq!(lamp.beats, settled);
-	}
-
-	#[test]
-	fn a_loud_hit_after_quiet_music_is_a_beat() {
-		let mut lamp = LavaLamp::default();
-		for _ in 0..300 {
-			lamp.advance(Duration::from_millis(16), &[0.05; 512], None);
-		}
-		let before = lamp.beats;
-		for _ in 0..5 {
-			lamp.advance(Duration::from_millis(16), &[0.5; 512], None);
-		}
-		assert_eq!(lamp.beats, before + 1, "one beat, not one per frame");
-		let newest = lamp.bursts[before % MAX_BURSTS];
-		assert!(newest.force > 0.0);
-		assert!((0.1..=0.9).contains(&newest.x));
-		assert!((0.25..=0.75).contains(&newest.y));
-	}
-
 	/// Play `seconds` of pretend music into `lamp`, in 16 ms frames: a steady `base` loudness
-	/// with a drum hit `hit` loud for 3 frames in every 30 (about two beats a second). All of it
+	/// with a drum hit `hit` loud for 3 frames in every 30 (about two hits a second). All of it
 	/// is multiplied by `gain`, like ReplayGain, Background Music or a pre-amp would.
 	fn play_drums(lamp: &mut LavaLamp, seconds: f32, base: f32, hit: f32, gain: f32) {
 		let frames = (seconds / 0.016) as usize;
 		for frame in 0..frames {
 			let level = if frame % 30 < 3 { hit } else { base };
-			lamp.advance(Duration::from_millis(16), &[level * gain; 512], None);
+			lamp.advance(Duration::from_millis(16), &[level * gain; 512]);
 		}
 	}
 
 	#[test]
-	fn heat_and_beats_dont_depend_on_how_loud_the_effects_make_the_music() {
+	fn heat_doesnt_depend_on_how_loud_the_effects_make_the_music() {
 		// The same song turned down 12 dB, left alone, and turned up 6 dB.
 		let lamps = [0.25, 1.0, 2.0].map(|gain| {
 			let mut lamp = LavaLamp::default();
@@ -1537,9 +1248,7 @@ mod tests {
 				lamps[0].heat,
 				lamp.heat
 			);
-			assert_eq!(lamp.beats, lamps[0].beats);
 		}
-		assert!(lamps[0].beats > 20, "{} beats in 20 s", lamps[0].beats);
 	}
 
 	#[test]
@@ -1552,220 +1261,6 @@ mod tests {
 		play_drums(&mut lamp, 15.0, 0.2, 0.2, 1.0);
 		play_drums(&mut lamp, 1.0, 0.4, 0.4, 1.0);
 		assert!(lamp.heat > normal + 0.2, "loud {} vs {normal}", lamp.heat);
-	}
-
-	#[test]
-	fn faint_noise_after_the_music_makes_no_beats() {
-		let mut lamp = LavaLamp::default();
-		play_drums(&mut lamp, 10.0, 0.2, 0.4, 1.0);
-		let before = lamp.beats;
-		// A fade-out's hiss, still with little ticks in it.
-		play_drums(&mut lamp, 5.0, 0.004, 0.012, 1.0);
-		assert_eq!(lamp.beats, before);
-	}
-
-	/// The sample rate the pretend music in these tests is played at.
-	const TEST_RATE: f32 = 48_000.0;
-
-	/// Play `seconds` of pretend music into `lamp` in 16 ms frames, the way the visualizer
-	/// does: each frame hands over the newest [`window_len`] samples of `signal`, which gives
-	/// the sound at a time in seconds. Returns the times of the beats it made.
-	fn play_signal(lamp: &mut LavaLamp, seconds: f32, signal: impl Fn(f32) -> f32) -> Vec<f32> {
-		let frame = 0.016;
-		let window = window_len(Some(TEST_RATE));
-		let mut beats = Vec::new();
-		let mut now = 0.0;
-		while now < seconds {
-			now += frame;
-			let samples: Vec<f32> = (0..window)
-				.map(|i| signal(now - (window - i) as f32 / TEST_RATE))
-				.collect();
-			let before = lamp.beats;
-			lamp.advance(Duration::from_secs_f32(frame), &samples, Some(TEST_RATE));
-			if lamp.beats > before {
-				beats.push(now);
-			}
-		}
-		beats
-	}
-
-	/// A kick drum: a 60 Hz thump `loudness` loud for the first 80 ms of every half second
-	/// (120 beats a minute), at time `t` in seconds.
-	fn kick(t: f32, loudness: f32) -> f32 {
-		if t.rem_euclid(0.5) < 0.08 {
-			loudness * (TAU * 60.0 * t).sin()
-		} else {
-			0.0
-		}
-	}
-
-	#[test]
-	fn a_kick_under_a_loud_steady_sound_makes_a_beat_on_every_hit() {
-		// A loud, steady 2 kHz tone (like a held vocal or synth) drowns out the kick in the
-		// overall loudness, but the kick is what you tap along to.
-		let mut lamp = LavaLamp::default();
-		let beats = play_signal(&mut lamp, 10.0, |t| {
-			0.5 * (TAU * 2000.0 * t).sin() + kick(t, 0.3)
-		});
-		// Ignore the first two seconds while the lamp learns how loud the music is.
-		let settled: Vec<f32> = beats.into_iter().filter(|&t| t > 2.0).collect();
-		assert!(
-			(15..=17).contains(&settled.len()),
-			"{} beats in 8 s of 120 bpm: {settled:?}",
-			settled.len()
-		);
-		for t in settled {
-			let into_hit = t.rem_euclid(0.5);
-			assert!(into_hit < 0.1, "beat {into_hit} s after its kick");
-		}
-	}
-
-	#[test]
-	fn hi_hats_over_a_steady_bassline_make_no_beats() {
-		// Short, loud 6 kHz ticks between the beats, over a bass note that never stops.
-		let mut lamp = LavaLamp::default();
-		let beats = play_signal(&mut lamp, 10.0, |t| {
-			let hat = if (t + 0.25).rem_euclid(0.5) < 0.04 {
-				0.6 * (TAU * 6000.0 * t).sin()
-			} else {
-				0.0
-			};
-			0.3 * (TAU * 55.0 * t).sin() + hat
-		});
-		let settled: Vec<f32> = beats.into_iter().filter(|&t| t > 2.0).collect();
-		assert!(settled.is_empty(), "beats at {settled:?}");
-	}
-
-	#[test]
-	fn a_burst_pushes_a_nearby_blob_away_and_lets_it_settle() {
-		let aspect = 4.0;
-		let right_of_burst = 0.5 * aspect + 0.3;
-		let (dx, dy) = lamp_with_burst(0.25).push(right_of_burst, 0.5, aspect);
-		assert!(dx > 0.05, "pushed right, by {dx}");
-		assert!(dy.abs() < 1e-6, "not up or down");
-		let after = lamp_with_burst(BURST_LIFE + 0.1).push(right_of_burst, 0.5, aspect);
-		assert_eq!(after, (0.0, 0.0), "the burst has worn off");
-		let far = lamp_with_burst(0.25).push(0.5 * aspect + PUSH_REACH + 0.1, 0.5, aspect);
-		assert_eq!(far, (0.0, 0.0), "too far away to feel it");
-	}
-
-	#[test]
-	fn pulse_jumps_on_the_beat_and_eases_back_without_bouncing() {
-		assert_eq!(pulse(0.0), 0.0);
-		assert!(
-			pulse(0.06) > 0.95,
-			"peaks just after the beat: {}",
-			pulse(0.06)
-		);
-		assert!(pulse(0.5) < 0.2, "mostly gone by the next beat at 120 bpm");
-		assert!(pulse(BURST_LIFE) < 0.01, "settled by the end");
-		let mut age = 0.0;
-		while age < BURST_LIFE {
-			assert!(
-				(0.0..=1.0001).contains(&pulse(age)),
-				"{} at {age}",
-				pulse(age)
-			);
-			age += 0.005;
-		}
-	}
-
-	#[test]
-	fn a_beat_swells_every_blob_even_far_from_its_burst() {
-		let aspect = 8.0;
-		let calm = LavaLamp {
-			clock: 0.06,
-			loudness: 0.3,
-			..LavaLamp::default()
-		};
-		let calm_blobs = calm.blobs(aspect);
-		let beat_blobs = LavaLamp {
-			loudness: 0.3,
-			..lamp_with_burst(0.06)
-		}
-		.blobs(aspect);
-		for (before, after) in calm_blobs.iter().zip(&beat_blobs) {
-			assert!(
-				after.radius_x > before.radius_x * 1.05,
-				"{before:?} vs {after:?}"
-			);
-		}
-	}
-
-	/// How much a full-strength beat swells the first blob, as a share, in music `loudness` loud.
-	fn swell_at(loudness: f32) -> f32 {
-		let calm = LavaLamp {
-			clock: 0.06,
-			loudness,
-			..LavaLamp::default()
-		};
-		let beat = LavaLamp {
-			loudness,
-			..lamp_with_burst(0.06)
-		};
-		beat.blobs(4.0)[0].radius_x / calm.blobs(4.0)[0].radius_x - 1.0
-	}
-
-	#[test]
-	fn quiet_music_throbs_more_gently_than_loud_music() {
-		let loud = swell_at(0.3);
-		let medium = swell_at(0.05);
-		let faint = swell_at(0.005);
-		assert!(loud > 0.07 && loud <= THROB + 1e-4, "loud {loud}");
-		assert!(
-			medium > 0.02 && medium < loud * 0.75,
-			"medium {medium} vs loud {loud}"
-		);
-		assert!(faint < 1e-4, "faint {faint}");
-	}
-
-	#[test]
-	fn throb_share_rises_evenly_in_decibels() {
-		assert_eq!(throb_share(0.0), 0.0);
-		assert_eq!(throb_share(0.001), 0.0, "-60 dB");
-		assert_eq!(throb_share(1.0), 1.0, "full scale");
-		// Halfway in decibels between -40 and -12 is -26 dB.
-		let halfway = 10f32.powf(-26.0 / 20.0);
-		assert!((throb_share(halfway) - 0.5).abs() < 1e-3);
-	}
-
-	#[test]
-	fn the_throb_follows_the_music_getting_quieter() {
-		let mut lamp = LavaLamp::default();
-		for _ in 0..120 {
-			lamp.advance(Duration::from_millis(16), &[0.3; 512], None);
-		}
-		let loud = throb_share(lamp.loudness);
-		for _ in 0..120 {
-			lamp.advance(Duration::from_millis(16), &[0.02; 512], None);
-		}
-		assert!(
-			throb_share(lamp.loudness) < loud * 0.6,
-			"{} vs {loud}",
-			lamp.loudness
-		);
-	}
-
-	#[test]
-	fn bass_loudness_keeps_low_notes_and_drops_high_ones() {
-		let tone = |hz: f32| -> Vec<f32> {
-			(0..2400)
-				.map(|i| (TAU * hz * i as f32 / TEST_RATE).sin())
-				.collect()
-		};
-		let low = bass_loudness(&tone(55.0), TEST_RATE);
-		let high = bass_loudness(&tone(6000.0), TEST_RATE);
-		assert!(low > 0.6, "55 Hz kept: {low}");
-		assert!(high < 0.01, "6 kHz dropped: {high}");
-		assert_eq!(bass_loudness(&[], TEST_RATE), 0.0);
-	}
-
-	#[test]
-	fn the_window_is_about_fifty_milliseconds_within_what_the_scope_holds() {
-		assert_eq!(window_len(Some(48_000.0)), 2400);
-		assert_eq!(window_len(None), 2400);
-		assert_eq!(window_len(Some(192_000.0)), SCOPE_LEN);
-		assert_eq!(window_len(Some(8_000.0)), 512);
 	}
 
 	#[test]
@@ -1808,7 +1303,7 @@ mod tests {
 		// made one side of a blob a different colour from the other.
 		let lamp = LavaLamp {
 			heat: 0.5,
-			..lamp_with_burst(0.05)
+			..LavaLamp::default()
 		};
 		let blob = Blob {
 			x: 2.0,
@@ -1838,21 +1333,10 @@ mod tests {
 	}
 
 	#[test]
-	fn a_beat_flashes_the_lamp_hotter_and_fades() {
-		let calm = LavaLamp {
-			clock: 0.05,
-			..LavaLamp::default()
-		};
-		assert!(lamp_with_burst(0.05).hotness(0.3) > calm.hotness(0.3) + 0.15);
-		assert!(lamp_with_burst(2.0).flare() < 0.01, "faded");
-		assert_eq!(lamp_with_burst(BURST_LIFE + 0.1).flare(), 0.0);
-	}
-
-	#[test]
 	fn hotness_stays_between_zero_and_one() {
 		let lamp = LavaLamp {
 			heat: 1.0,
-			..lamp_with_burst(0.0)
+			..LavaLamp::default()
 		};
 		for strength in [0.0, 0.5, 1.0] {
 			let hot = lamp.hotness(strength);
