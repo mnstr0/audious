@@ -364,15 +364,15 @@ impl VisualizerPanel {
 	}
 
 	/// For Dynamic Lava Lamp: the playing track's cover colours (see [`Self::dynamic_cover`]),
-	/// or the theme's. The wax's hot zones run from the cover's third colour (or a dimmed
-	/// accent, if it has none) through the accent the Dynamic Blur Scope's waveform uses, on the
-	/// cover's most common colour.
+	/// or the theme's. The wax's hot zones run from the cover's rim colour (or a dimmed wax
+	/// colour, if it has none) through its wax colour, on the lamp background picked from the
+	/// cover (see `cover::lamp_colours`).
 	fn dynamic_lava_colours(&mut self, cx: &Context<Self>) -> LampColours {
 		match self.dynamic_cover(cx) {
 			Some(grid) => {
-				let background = grid.scope_background;
-				let warm = grid.scope_wave;
-				let cool = grid.scope_trail.unwrap_or_else(|| dimmed(warm, background));
+				let background = grid.lamp_background;
+				let warm = grid.lamp_wax;
+				let cool = grid.lamp_rim.unwrap_or_else(|| dimmed(warm, background));
 				LampColours {
 					wax: WaxColours::HotZones { cool, warm },
 					dark: background.l < 0.5,

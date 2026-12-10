@@ -113,6 +113,15 @@ pub struct ColourGrid {
 	/// hue is clearly different from both the waveform's and the background's. `None` if the
 	/// cover has no such colour.
 	pub scope_trail: Option<Hsla>,
+	/// For Dynamic Lava Lamp: the lamp's background, the cover's most common colour (the
+	/// darker of the two most common, if they are nearly tied). See [`lamp_colours`].
+	pub lamp_background: Hsla,
+	/// For Dynamic Lava Lamp: the wax colour, the cover's strongest colour family, preferring
+	/// anything over browns and skin tones.
+	pub lamp_wax: Hsla,
+	/// For Dynamic Lava Lamp: the colour of the wax's cool rims, a second colour family clearly
+	/// different from the wax's. `None` if the cover has no such colour.
+	pub lamp_rim: Option<Hsla>,
 }
 
 /// The cover's [`ColourGrid`], averaged from its smallest copy (`copies` largest first, as
@@ -166,10 +175,14 @@ fn colour_grid(bgra: &[u8], width: usize, height: usize, n: usize) -> Option<Col
 		.collect();
 	let (scope_wave, scope_background) = scope_colours(&pixels);
 	let scope_trail = scope_trail(&pixels, scope_background, scope_wave);
+	let (lamp_background, lamp_wax, lamp_rim) = lamp_colours(&pixels, scope_wave);
 	Some(ColourGrid {
 		scope_wave,
 		scope_background,
 		scope_trail,
+		lamp_background,
+		lamp_wax,
+		lamp_rim,
 		background: complementary(average_colour(&total)),
 		colours,
 	})
@@ -194,6 +207,176 @@ const TRAIL_HUE_APART: f32 = 1.0 / 6.0;
 /// The trail colour covers at least this share of the cover (1%), so a few stray pixels (or
 /// JPEG noise) don't decide it.
 const TRAIL_MIN_SHARE: f32 = 0.01;
+
+/// Dynamic Lava Lamp: when the second most common colour covers at least this share as much of
+/// the cover as the most common one, the two count as tied and the darker is the background.
+const LAMP_TIE: f32 = 0.9;
+/// Dynamic Lava Lamp: pixels less colourful than this (see [`colourfulness`]) are greys, left
+/// out of the colour families.
+const LAMP_FLOOR: f32 = 0.1;
+/// Dynamic Lava Lamp: a background less colourful than this has no hue for the wax to clash with.
+const LAMP_GREY: f32 = 0.05;
+/// Browns (skin, wood, hair) are hues from red to orange, up to this point on the colour wheel
+/// (50°)...
+const BROWN_HUE: f32 = 50.0 / 360.0;
+/// ...that are less colourful than this, so a bright red or orange isn't one.
+const BROWN_MAX: f32 = 0.5;
+/// Dynamic Lava Lamp: the wax's and rim's lightness differ from the background's by at least
+/// this much, so they show up on it.
+const LAMP_CONTRAST: f32 = 0.35;
+/// How many colour families the colour wheel is split into (each 30° wide).
+const HUE_FAMILIES: usize = 12;
+
+/// A family of pixels with similar hue (see [`hue_families`]): how many pixels, and their colour
+/// sums, each pixel counted as much as it is colourful, so vivid pixels decide the colour.
+#[derive(Debug, Clone, Copy, Default)]
+struct HueFamily {
+	pixels: usize,
+	/// The total colourfulness of its pixels.
+	weight: f32,
+	/// Red, green and blue sums, each pixel's times its colourfulness.
+	rgb: [f32; 3],
+}
+
+impl HueFamily {
+	fn add(&mut self, rgb: gpui::Rgba, weight: f32) {
+		self.pixels += 1;
+		self.weight += weight;
+		self.rgb[0] += rgb.r * weight;
+		self.rgb[1] += rgb.g * weight;
+		self.rgb[2] += rgb.b * weight;
+	}
+
+	/// The family's average colour. Only called on families with pixels in them.
+	fn colour(&self) -> Hsla {
+		gpui::Rgba {
+			r: self.rgb[0] / self.weight,
+			g: self.rgb[1] / self.weight,
+			b: self.rgb[2] / self.weight,
+			a: 1.0,
+		}
+		.into()
+	}
+}
+
+/// The Dynamic Lava Lamp colours for a cover's pixel `colours`, as `(background, wax, rim)`.
+///
+/// The background is the cover's most common colour, or the darker of the two most common if
+/// they are nearly tied ([`LAMP_TIE`]), so a cover that is half white and half dark doesn't
+/// give a white lamp by a whisker. The wax is the strongest colour family ([`hue_families`]),
+/// skipping browns unless the cover has nothing else, since browns are usually skin, wood or
+/// hair rather than the cover's colours. The rim is the strongest family at least
+/// [`TRAIL_HUE_APART`] from the wax (and the background, if that has a hue) and covering at
+/// least [`TRAIL_MIN_SHARE`] of the cover, again preferring anything to brown. Unlike the
+/// scope's colours they keep their own saturation (a dusty purple stays dusty); only their
+/// lightness is moved to show up on the background ([`lamp_visible`]). A cover with no colours
+/// at all falls back to the scope's `scope_wave`, and no rim.
+fn lamp_colours(colours: &[Hsla], scope_wave: Hsla) -> (Hsla, Hsla, Option<Hsla>) {
+	let background = lamp_background(&colour_groups(colours));
+	let (families, browns) = hue_families(colours, background);
+	let background_has_hue = colourfulness(background) >= LAMP_GREY;
+	let apart_from_background =
+		|colour: Hsla, apart: f32| !background_has_hue || hue_gap(colour, background) >= apart;
+
+	let wax_ok = |family: &HueFamily| apart_from_background(family.colour(), SAME_HUE);
+	let Some(wax) = strongest(&families, wax_ok).or_else(|| strongest(&browns, wax_ok)) else {
+		return (background, lamp_visible(background, scope_wave), None);
+	};
+
+	let min_pixels = colours.len() as f32 * TRAIL_MIN_SHARE;
+	let rim_ok = |family: &HueFamily| {
+		let colour = family.colour();
+		family.pixels as f32 >= min_pixels
+			&& hue_gap(colour, wax) >= TRAIL_HUE_APART
+			&& apart_from_background(colour, TRAIL_HUE_APART)
+	};
+	let rim = strongest(&families, rim_ok).or_else(|| strongest(&browns, rim_ok));
+	(
+		background,
+		lamp_visible(background, wax),
+		rim.map(|rim| lamp_visible(background, rim)),
+	)
+}
+
+/// The lamp's background from a cover's colour `groups` (most common first): the most common
+/// colour, unless the second covers nearly as much ([`LAMP_TIE`]) and is darker.
+fn lamp_background(groups: &[ColourGroup]) -> Hsla {
+	match groups {
+		[first, second, ..]
+			if second.cells as f32 >= first.cells as f32 * LAMP_TIE
+				&& second.colour.l < first.colour.l =>
+		{
+			second.colour
+		}
+		[first, ..] => first.colour,
+		[] => gpui::black(),
+	}
+}
+
+/// Sort a cover's pixel `colours` into [`HUE_FAMILIES`] families by hue, as
+/// `(families, browns)`: browns ([`is_brown`]) go in a separate set, so they can be used only
+/// when nothing else will do. Greys (less colourful than [`LAMP_FLOOR`]) and pixels in the same
+/// colour group as `background` are left out.
+fn hue_families(
+	colours: &[Hsla],
+	background: Hsla,
+) -> ([HueFamily; HUE_FAMILIES], [HueFamily; HUE_FAMILIES]) {
+	let background_group = group_index(background.into());
+	let mut families = [HueFamily::default(); HUE_FAMILIES];
+	let mut browns = [HueFamily::default(); HUE_FAMILIES];
+	for &colour in colours {
+		let weight = colourfulness(colour);
+		let rgb = gpui::Rgba::from(colour);
+		if weight < LAMP_FLOOR || group_index(rgb) == background_group {
+			continue;
+		}
+		let family = ((colour.h * HUE_FAMILIES as f32) as usize).min(HUE_FAMILIES - 1);
+		let set = if is_brown(colour) {
+			&mut browns
+		} else {
+			&mut families
+		};
+		set[family].add(rgb, weight);
+	}
+	(families, browns)
+}
+
+/// Whether `colour` is a brown: a red-to-orange hue that isn't very colourful.
+fn is_brown(colour: Hsla) -> bool {
+	colour.h < BROWN_HUE && colourfulness(colour) < BROWN_MAX
+}
+
+/// The colour of the family with the most colour overall among those with pixels that `keep`
+/// accepts, or `None` if there is none.
+fn strongest(families: &[HueFamily], keep: impl Fn(&HueFamily) -> bool) -> Option<Hsla> {
+	families
+		.iter()
+		.filter(|family| family.pixels > 0 && keep(family))
+		.max_by(|a, b| a.weight.total_cmp(&b.weight))
+		.map(HueFamily::colour)
+}
+
+/// How far apart two hues are, the short way round the colour wheel (0 to 0.5).
+fn hue_gap(a: Hsla, b: Hsla) -> f32 {
+	let apart = (a.h - b.h).abs();
+	apart.min(1.0 - apart)
+}
+
+/// `colour` with its lightness moved at least [`LAMP_CONTRAST`] away from `background`'s
+/// (lighter on a dark background, darker on a light one). Hue and saturation are kept.
+fn lamp_visible(background: Hsla, colour: Hsla) -> Hsla {
+	// `max` then `min` rather than `clamp`, as in [`stand_out_from`].
+	let l = if background.l < 0.5 {
+		colour.l.max(background.l + LAMP_CONTRAST).min(1.0)
+	} else {
+		colour.l.min(background.l - LAMP_CONTRAST).max(0.0)
+	};
+	Hsla {
+		l,
+		a: 1.0,
+		..colour
+	}
+}
 
 /// A group of similar colours in a cover: how many grid cells fell into it, and their average.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -265,8 +448,7 @@ fn colour_groups(colours: &[Hsla]) -> Vec<ColourGroup> {
 	let mut sums = [[0.0f32; 4]; 64];
 	for &colour in colours {
 		let rgb = gpui::Rgba::from(colour);
-		let band = |value: f32| ((value * 4.0) as usize).min(3);
-		let sum = &mut sums[band(rgb.r) * 16 + band(rgb.g) * 4 + band(rgb.b)];
+		let sum = &mut sums[group_index(rgb)];
 		sum[0] += rgb.r;
 		sum[1] += rgb.g;
 		sum[2] += rgb.b;
@@ -290,6 +472,12 @@ fn colour_groups(colours: &[Hsla]) -> Vec<ColourGroup> {
 	// their order, so the result never varies.
 	groups.sort_by_key(|group| std::cmp::Reverse(group.cells));
 	groups
+}
+
+/// Which of [`colour_groups`]' 64 groups `rgb` falls in.
+fn group_index(rgb: gpui::Rgba) -> usize {
+	let band = |value: f32| ((value * 4.0) as usize).min(3);
+	band(rgb.r) * 16 + band(rgb.g) * 4 + band(rgb.b)
 }
 
 /// How strong a colour looks (0 for greys, black and white; 1 for a pure hue). Saturation alone
@@ -573,6 +761,91 @@ mod tests {
 	fn all_scope_colours(colours: &[Hsla]) -> (Hsla, Hsla, Option<Hsla>) {
 		let (wave, background) = scope_colours(colours);
 		(wave, background, scope_trail(colours, background, wave))
+	}
+
+	/// The lamp's `(background, wax, rim)` for a cover's pixel `colours`.
+	fn all_lamp_colours(colours: &[Hsla]) -> (Hsla, Hsla, Option<Hsla>) {
+		let (wave, _) = scope_colours(colours);
+		lamp_colours(colours, wave)
+	}
+
+	#[test]
+	fn a_near_tie_gives_the_lamp_the_darker_background() {
+		let white = rgb(0.98, 0.98, 0.98);
+		let navy = rgb(0.04, 0.09, 0.13);
+		let purple = rgb(0.45, 0.25, 0.4);
+		let (background, _, _) = all_lamp_colours(&cover(&[(white, 50), (navy, 48), (purple, 10)]));
+		assert!(background.l < 0.2, "navy, got {background:?}");
+	}
+
+	#[test]
+	fn a_clear_winner_stays_the_lamp_background_even_if_lighter() {
+		let white = rgb(0.98, 0.98, 0.98);
+		let navy = rgb(0.04, 0.09, 0.13);
+		let purple = rgb(0.45, 0.25, 0.4);
+		let (background, _, _) = all_lamp_colours(&cover(&[(white, 80), (navy, 20), (purple, 10)]));
+		assert!(background.l > 0.9, "white, got {background:?}");
+	}
+
+	#[test]
+	fn the_lamp_skips_browns_for_purple_wax_and_green_rims() {
+		// Like Demon Days: a navy border, lots of skin and brown, some purple, a little green.
+		let navy = rgb(0.04, 0.09, 0.13);
+		let brown = rgb(0.45, 0.3, 0.15);
+		let purple = rgb(0.45, 0.25, 0.4);
+		let green = rgb(0.45, 0.55, 0.3);
+		let (background, wax, rim) = all_lamp_colours(&cover(&[
+			(navy, 100),
+			(brown, 40),
+			(purple, 20),
+			(green, 10),
+		]));
+		assert!(background.l < 0.2, "navy, got {background:?}");
+		assert!(hue_near(wax, purple), "purple, got {wax:?}");
+		let rim = rim.expect("a rim colour");
+		assert!(hue_near(rim, green), "green, got {rim:?}");
+	}
+
+	#[test]
+	fn a_cover_with_only_brown_gets_brown_wax() {
+		let white = rgb(0.98, 0.98, 0.98);
+		let brown = rgb(0.45, 0.3, 0.15);
+		let (_, wax, rim) = all_lamp_colours(&cover(&[(white, 60), (brown, 40)]));
+		assert!(hue_near(wax, brown), "brown, got {wax:?}");
+		assert_eq!(rim, None);
+	}
+
+	#[test]
+	fn a_bright_red_is_not_a_brown() {
+		assert!(!is_brown(rgb(0.86, 0.12, 0.12)));
+		assert!(is_brown(rgb(0.45, 0.3, 0.15)));
+	}
+
+	#[test]
+	fn lamp_wax_keeps_its_saturation_and_shows_on_the_background() {
+		let navy = rgb(0.04, 0.09, 0.13);
+		let purple = rgb(0.45, 0.25, 0.4);
+		let (background, wax, _) = all_lamp_colours(&cover(&[(navy, 100), (purple, 20)]));
+		assert!(
+			(wax.s - purple.s).abs() < 0.01,
+			"keeps the purple's saturation, got {wax:?}"
+		);
+		assert!(
+			wax.l - background.l >= LAMP_CONTRAST - 1e-4,
+			"stands out from the background, got {wax:?}"
+		);
+	}
+
+	#[test]
+	fn a_grey_cover_falls_back_to_the_scope_wave_for_the_lamp() {
+		let white = rgb(0.98, 0.98, 0.98);
+		let grey = rgb(0.5, 0.5, 0.5);
+		let colours = cover(&[(white, 60), (grey, 40)]);
+		let (wave, _) = scope_colours(&colours);
+		let (background, wax, rim) = lamp_colours(&colours, wave);
+		assert!(hue_near(wax, wave), "the scope's wave, got {wax:?}");
+		assert!(background.l - wax.l >= LAMP_CONTRAST - 1e-4);
+		assert_eq!(rim, None);
 	}
 
 	#[test]
