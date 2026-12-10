@@ -428,13 +428,9 @@ impl Render for NowPlayingPanel {
 				d.child(text_cell(div().text_color(theme.foreground), a, &fonts))
 			})
 			.when_some(album, |d, a| {
-				let text = match year {
-					Some(y) => format!("{a} ({y})"),
-					None => a,
-				};
 				d.child(text_cell(
 					div().text_sm().text_color(theme.muted_foreground),
-					text,
+					a,
 					&fonts,
 				))
 			});
@@ -489,6 +485,9 @@ impl Render for NowPlayingPanel {
 			.when_some(genre, |d, g| d.child(label_value("Genre", g, false, cx)))
 			.when_some(info.duration, |d, length| {
 				d.child(label_value("Length", format::time(length), true, cx))
+			})
+			.when_some(year, |d, y| {
+				d.child(label_value("Year", y.to_string(), true, cx))
 			})
 			.when_some(size, |d, bytes| {
 				d.child(label_value("Size", format::file_size(bytes), true, cx))
