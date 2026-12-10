@@ -159,11 +159,12 @@ pub enum VisualizerPreset {
 	#[serde(alias = "oscilloscope")]
 	AlbumArt,
 	/// An ASCII-art lava lamp in the theme's accent colour, filling the whole band. The blobs
-	/// drift faster and swell when the music gets louder.
+	/// drift a little faster and swell while music plays, whatever its loudness, and sink into
+	/// the pool when it stops.
 	LavaLamp,
 	/// Lava Lamp coloured from the playing track's album art, like Dynamic Blur Scope: the band
 	/// takes the cover's most common colour and the wax glows from its accent colours, hotter
-	/// where the wax is thick, near the bottom and when the music is loud. Tracks without art
+	/// where the wax is thick and a little hotter while music plays. Tracks without art
 	/// use the normal Lava Lamp colours.
 	DynamicLavaLamp,
 }

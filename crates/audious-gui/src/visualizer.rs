@@ -18,7 +18,8 @@
 //!   background) to a small grid of colours. Each frame those colours are drawn as soft, blurred
 //!   GPU circles at turned positions, which looks like a blurred cover spinning.
 //! - **Lava Lamp**: an ASCII-art lava lamp in the theme's accent colour, with the band as its
-//!   glass (see [`crate::lava_lamp`]). Louder music makes the wax move faster and swell. How
+//!   glass (see [`crate::lava_lamp`]). Playing warms the lamp to a steady heat, so the wax moves
+//!   a little faster and swells; how loud the music is makes no difference. How
 //!   many blobs there are and how big is rolled at random each time a new album starts, and
 //!   stays the same while that album plays, in both Lava Lamps. Coming back to an album later
 //!   rolls a new lamp.

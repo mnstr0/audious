@@ -74,7 +74,8 @@ const CORE_SHIFT: f32 = 0.35;
 const HOT_BASE: f32 = 0.05;
 /// ...gains up to this much where the wax is thickest...
 const HOT_THICKNESS: f32 = 0.75;
-/// ...and up to this much when the music is at full heat.
+/// ...and up to this much at full heat (playing music only warms the lamp to [`PLAYING_HEAT`],
+/// so it gains that share of this).
 const HOT_MUSIC: f32 = 0.15;
 /// How far a hot-zone colour moves from the accent towards white (dark backgrounds) or black
 /// (light backgrounds) at full hotness. Bigger than [`CORE_SHIFT`], since the cover's
@@ -146,7 +147,7 @@ const WARP_Y: f32 = 0.05;
 const SLOWEST_TRIP: f32 = 52.0;
 const QUICKEST_TRIP: f32 = 28.0;
 /// How much faster the lamp runs at full heat: 1 + this.
-const HEAT_SPEEDUP: f32 = 2.0;
+const HEAT_SPEEDUP: f32 = 0.8;
 /// How much bigger the blobs grow at full heat: 1 + this.
 const HEAT_SWELL: f32 = 0.25;
 /// How quickly the lamp warms up when the music starts (seconds to get about two thirds of the
