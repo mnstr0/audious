@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::actions::ScrollToPlaying;
 use crate::ui::IconName;
 use crate::ui::tooltip::Tooltip;
 use crate::ui::{ActiveTheme, h_flex, v_flex};
@@ -405,11 +406,24 @@ impl Render for NowPlayingPanel {
 		let fonts = ScriptFonts::current(cx);
 		let details = v_flex()
 			.gap_0p5()
-			.child(text_cell(
-				div().text_lg().font_weight(FontWeight::SEMIBOLD),
-				title,
-				&fonts,
-			))
+			// Clicking the title scrolls the playlist to the playing track, like the title in
+			// the toolbar. The row around it keeps it only as wide as its text, so the empty
+			// space beside it doesn't react.
+			.child(
+				h_flex().child(
+					text_cell(
+						div().text_lg().font_weight(FontWeight::SEMIBOLD),
+						title,
+						&fonts,
+					)
+					.id("now-playing-title")
+					.min_w_0()
+					.cursor_pointer()
+					.on_click(|_, window, cx| {
+						window.dispatch_action(Box::new(ScrollToPlaying), cx)
+					}),
+				),
+			)
 			.when_some(artist, |d, a| {
 				d.child(text_cell(div().text_color(theme.foreground), a, &fonts))
 			})
