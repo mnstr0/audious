@@ -21,6 +21,7 @@ mod playlist_view;
 mod script_fonts;
 mod settings_dialog;
 mod sound_server;
+mod spectrum;
 mod state;
 mod state_update;
 mod system_font;

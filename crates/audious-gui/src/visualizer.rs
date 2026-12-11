@@ -28,10 +28,15 @@
 //!   *hot zones* (see [`crate::lava_lamp`]): it runs from a cool colour through the cover's
 //!   accent to a glowing core where it is hottest. A track without a cover gets exactly the
 //!   normal Lava Lamp: the theme's colours and the same blobs.
+//! - **Spectrum**: a classic spectrum analyser on black, with green-to-red bars and caps that
+//!   float at each bar's peak for a moment before falling. It turns itself up for quiet music,
+//!   fits more bars into a wider band, and smooths spikes into hills (see [`crate::spectrum`]).
 
+use std::cell::Cell;
 use std::collections::VecDeque;
 use std::f32::consts::TAU;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -45,6 +50,7 @@ use gpui::{
 use crate::cover::{COLOUR_GRID, ColourGrid};
 use crate::lava_lamp::{LampStyle, LavaLamp, WaxColours, dimmed, fresh_seed, paint_lamp};
 use crate::now_playing::NowPlayingPanel;
+use crate::spectrum::{Spectrum, bar_count, measure, paint_spectrum, window_len};
 use crate::state::{AppState, Transport};
 
 /// Samples per waveform (the same as Audacious).
@@ -183,6 +189,17 @@ pub struct VisualizerPanel {
 	/// For both Lava Lamps: the album (see [`album_key`]) the blobs were last rolled for. `None`
 	/// until the first track plays.
 	lava_album: Option<String>,
+	/// For Spectrum: the bars and their caps.
+	spectrum: Spectrum,
+	/// For Spectrum: when the bars were last moved on; `None` while paused or at rest, so they
+	/// don't jump when playback resumes.
+	last_spectrum: Option<Instant>,
+	/// For Spectrum: how wide the band was when last painted, in pixels, which decides how many
+	/// bars fit. Only the painter learns the width, after `render`, so it writes it here for
+	/// the next frame. `Rc` (a shared pointer) lets the panel and the painter hold the same
+	/// value, and `Cell` lets either change it without needing `&mut`; both are for use on one
+	/// thread, which is all the UI uses.
+	band_width: Rc<Cell<f32>>,
 	/// When the last frame was drawn, to space the next one out when limited to 60 FPS.
 	last_frame: Instant,
 	/// The pending timer that draws the next frame while limited to 60 FPS. Replacing it
@@ -221,6 +238,9 @@ impl VisualizerPanel {
 			lava: LavaLamp::resting(),
 			last_lava: None,
 			lava_album: None,
+			spectrum: Spectrum::default(),
+			last_spectrum: None,
+			band_width: Rc::new(Cell::new(0.0)),
 			last_frame: Instant::now(),
 			next_frame: None,
 		}
@@ -525,6 +545,64 @@ impl VisualizerPanel {
 		.size_full()
 		.into_any_element()
 	}
+
+	/// For Spectrum: move the bars on towards the newest audio while music plays. Paused, they
+	/// freeze where they are. Stopped, they and their caps sink to the bottom, then animation
+	/// stops until the music starts again. Returns whether to keep animating.
+	fn update_spectrum(&mut self, cx: &Context<Self>) -> bool {
+		self.spectrum
+			.set_bar_count(bar_count(self.band_width.get()));
+		let state = self.state.read(cx);
+		if state.transport == Transport::Paused {
+			self.last_spectrum = None;
+			return false;
+		}
+		let now = Instant::now();
+		let elapsed = self.last_spectrum.map_or(Duration::ZERO, |last| now - last);
+		self.last_spectrum = Some(now);
+		let playing = state.transport == Transport::Playing;
+		let band_db = match (playing, state.scope()) {
+			(true, Some(scope)) => {
+				// The scope holds audio at the sound card's rate; 48 kHz is a fair guess for
+				// the moment before the engine has told us.
+				let rate = state
+					.now
+					.as_ref()
+					.map_or(48_000, |now| now.output.sample_rate);
+				let mut samples = vec![0.0; window_len(rate)];
+				scope.snapshot_smoothed(&mut samples);
+				measure(&samples, rate, self.spectrum.bar_count())
+			}
+			// Stopped (or no audio device): no bands at all, so the bars sink.
+			_ => Vec::new(),
+		};
+		self.spectrum.update(&band_db, elapsed);
+		if !playing && self.spectrum.is_resting() {
+			self.last_spectrum = None;
+			return false;
+		}
+		true
+	}
+
+	fn render_spectrum(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+		if self.update_spectrum(cx) {
+			self.request_next_frame(window, cx);
+		}
+		// `Spectrum` is `Copy`, so the canvas (which paints after `render` returns) gets its
+		// own copy of the bars.
+		let spectrum = self.spectrum;
+		// Another handle to the same width (copying the pointer, not making a second width).
+		let band_width = Rc::clone(&self.band_width);
+		canvas(
+			|_, _, _| {},
+			move |bounds, _, window, _| {
+				band_width.set(f32::from(bounds.size.width));
+				paint_spectrum(bounds, spectrum, window)
+			},
+		)
+		.size_full()
+		.into_any_element()
+	}
 }
 
 impl Render for VisualizerPanel {
@@ -551,15 +629,20 @@ impl Render for VisualizerPanel {
 				let colours = self.dynamic_lava_colours(cx);
 				self.render_lava_lamp(colours, window, cx)
 			}
+			VisualizerPreset::Spectrum => {
+				self.shown = None;
+				self.render_spectrum(window, cx)
+			}
 		};
 		// Album Art paints its own background (from the cover); black shows when there's none.
-		// The dynamic presets paint the cover's colour over the theme's.
+		// The dynamic presets paint the cover's colour over the theme's. Spectrum is always on
+		// black.
 		let background = match preset {
 			VisualizerPreset::BlurScope
 			| VisualizerPreset::DynamicBlurScope
 			| VisualizerPreset::LavaLamp
 			| VisualizerPreset::DynamicLavaLamp => cx.theme().sidebar,
-			VisualizerPreset::AlbumArt => black(),
+			VisualizerPreset::AlbumArt | VisualizerPreset::Spectrum => black(),
 		};
 		div().size_full().bg(background).child(content)
 	}

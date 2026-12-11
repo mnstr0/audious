@@ -225,5 +225,8 @@ licence terms apply. They are listed for credit:
 - Extra Stereo (`extra_stereo.rs`), after the Extra Stereo plugin.
 - Blur Scope visualizer (`visualizer.rs`), after the Blur Scope plugin. Audacious's Blur Scope
   is under the GPL; none of its code is used.
+- Spectrum visualizer (`spectrum.rs`): its smoothing, gravity fall, autosens, bar count and
+  Monstercat smoothing follow [CAVA](https://github.com/karlstav/cava) by Karl Stavestrand.
+  CAVA is under the MIT licence; none of its code is used.
 - Zed's multi-pane layout and command palette. Audious doesn't read anything from a Zed
   installation, and its themes use Audious's own format.

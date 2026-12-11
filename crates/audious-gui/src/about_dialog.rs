@@ -1,6 +1,6 @@
 //! The About popup (About → About Audious…): what the app is, that it's vibecoded, the two
-//! projects it's built on (Audacious and Zed), the project that inspired a visualizer
-//! (meltform), the built-in colour themes with their licences,
+//! projects it's built on (Audacious and Zed), the projects that inspired visualizers
+//! (meltform and CAVA), the built-in colour themes with their licences,
 //! plus the licence notices for code taken from other projects. "Show licence texts" opens the
 //! full licence text of every theme and of everything in [`NOTICES`].
 //!
@@ -58,6 +58,17 @@ const MELTFORM_TEXT: &str = "The Lava Lamp visualizer's movement and lettering, 
 	browser: oval blobs that breathe and melt together, a heat-haze ripple, a bold character \
 	ramp with shimmering edges, and wax shaded along a colour ramp from a cool rim to a \
 	glowing core. Only the ideas are borrowed; no code was copied.";
+
+const CAVA_URL: &str = "https://github.com/karlstav/cava";
+const CAVA_TITLE: &str = "CAVA by Karl Stavestrand (karlstav) (audio visualizer)";
+/// CAVA is under the MIT licence, but none of its code is used (Audious's version is written
+/// from scratch), so it is credited here rather than in [`NOTICES`], which holds the licences of
+/// code Audious includes.
+const CAVA_TEXT: &str = "The Spectrum visualizer's smooth bar movement and its finishing \
+	touches follow CAVA, the Console-based Audio Visualizer for ALSA: bars that glide towards \
+	each reading and fall with gravity, autosens (the picture turns itself up for quiet music \
+	and down for loud), more bars in a wider band, and Monstercat smoothing that turns spikes \
+	into hills. Only the ideas are borrowed; no code was copied.";
 
 const THEMES_HEADING: &str = "Built-in themes";
 const THEMES_TEXT: &str = "These colour themes come with Audious, converted from their \
@@ -216,6 +227,15 @@ pub fn body(scroll: &ScrollHandle, window: &mut Window, cx: &mut App) -> impl In
 					MELTFORM_TITLE,
 					MELTFORM_TEXT,
 					MELTFORM_URL,
+					scroll,
+					window,
+					cx,
+				))
+				.child(project_section(
+					"cava-link",
+					CAVA_TITLE,
+					CAVA_TEXT,
+					CAVA_URL,
 					scroll,
 					window,
 					cx,
@@ -534,6 +554,14 @@ mod tests {
 		assert!(MELTFORM_TITLE.contains("meltform") && MELTFORM_TITLE.contains("BDesBrisay"));
 		assert!(MELTFORM_TEXT.contains("Lava Lamp"));
 		assert!(MELTFORM_TEXT.contains("Dynamic Lava Lamp"));
+	}
+
+	#[test]
+	fn credits_cava_for_the_spectrum() {
+		assert_eq!(CAVA_URL, "https://github.com/karlstav/cava");
+		assert!(CAVA_TITLE.contains("CAVA") && CAVA_TITLE.contains("Karl Stavestrand"));
+		assert!(CAVA_TEXT.contains("Spectrum"));
+		assert!(CAVA_TEXT.contains("no code was copied"));
 	}
 
 	#[test]

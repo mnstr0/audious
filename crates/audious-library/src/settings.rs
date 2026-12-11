@@ -167,16 +167,21 @@ pub enum VisualizerPreset {
 	/// where the wax is thick and a little hotter while music plays. Tracks without art
 	/// use the normal Lava Lamp colours.
 	DynamicLavaLamp,
+	/// A classic spectrum analyser on black: one bar per frequency band, bass on the left,
+	/// coloured green to yellow to red up the band, each with a small cap that floats at its
+	/// recent peak for a moment before falling.
+	Spectrum,
 }
 
 impl VisualizerPreset {
 	/// Every preset, in the order they are listed in the picker.
-	pub const ALL: [VisualizerPreset; 5] = [
+	pub const ALL: [VisualizerPreset; 6] = [
 		VisualizerPreset::BlurScope,
 		VisualizerPreset::DynamicBlurScope,
 		VisualizerPreset::AlbumArt,
 		VisualizerPreset::LavaLamp,
 		VisualizerPreset::DynamicLavaLamp,
+		VisualizerPreset::Spectrum,
 	];
 
 	/// The name shown in the picker.
@@ -187,6 +192,7 @@ impl VisualizerPreset {
 			VisualizerPreset::AlbumArt => "Album Art",
 			VisualizerPreset::LavaLamp => "Lava Lamp",
 			VisualizerPreset::DynamicLavaLamp => "Dynamic Lava Lamp",
+			VisualizerPreset::Spectrum => "Spectrum",
 		}
 	}
 }
@@ -552,5 +558,14 @@ mod tests {
 		let loaded: VisualizerPreset = serde_json::from_str(&saved).unwrap();
 		assert_eq!(loaded, VisualizerPreset::DynamicLavaLamp);
 		assert!(VisualizerPreset::ALL.contains(&VisualizerPreset::DynamicLavaLamp));
+	}
+
+	#[test]
+	fn spectrum_preset_is_saved_as_spectrum() {
+		let saved = serde_json::to_string(&VisualizerPreset::Spectrum).unwrap();
+		assert_eq!(saved, r#""spectrum""#);
+		let loaded: VisualizerPreset = serde_json::from_str(&saved).unwrap();
+		assert_eq!(loaded, VisualizerPreset::Spectrum);
+		assert!(VisualizerPreset::ALL.contains(&VisualizerPreset::Spectrum));
 	}
 }
