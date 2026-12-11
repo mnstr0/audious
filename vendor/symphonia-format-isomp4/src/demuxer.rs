@@ -6,6 +6,8 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 use symphonia_core::codecs::CodecParameters;
+// audios patch (gapless): to know an AAC track's packet length, see `TrackState::block_frames`.
+use symphonia_core::codecs::audio::well_known::CODEC_ID_AAC;
 use symphonia_core::support_format;
 
 use symphonia_core::errors::{
@@ -50,6 +52,12 @@ pub struct TrackState {
     /// the track has no usable edit list. When set, packet timestamps are shifted back by it
     /// so the first real frame is at 0, and packets are marked with the frames to trim.
     delay: Option<u64>,
+    /// audios patch (gapless): how many frames one packet always decodes to, if the codec has a
+    /// fixed packet length (1024 for AAC). Some encoders (ffmpeg 6.1, for one) also mark the end
+    /// padding by giving the last packet a shorter length in the sample table, though it still
+    /// decodes to a full packet; trims are worked out from at least this length so that padding
+    /// is cut too.
+    block_frames: Option<u64>,
 }
 
 /// audios patch (gapless): the encoder delay and the number of real frames, read from a track's
@@ -156,6 +164,12 @@ impl TrackState {
             }
         }
 
+        // audios patch (gapless): AAC packets always decode to 1024 frames.
+        let block_frames = match &track.codec_params {
+            Some(CodecParameters::Audio(audio)) if audio.codec == CODEC_ID_AAC => Some(1024),
+            _ => None,
+        };
+
         let state = Self {
             track_num,
             track_id: trak.tkhd.id,
@@ -163,6 +177,7 @@ impl TrackState {
             next_sample: 0,
             next_sample_pos: 0,
             delay,
+            block_frames,
         };
 
         (state, track)
@@ -745,19 +760,26 @@ impl FormatReader for IsoMp4Reader<'_> {
         // audios patch (gapless): with an edit list, shift the timestamp so the first real frame
         // is at 0 and mark the frames to trim: those before 0 (encoder delay) and those past the
         // end of the real audio (padding). Decoders trim them when gapless playback is enabled.
-        if let Some(delay) = self.track_states[next_sample_info.track_num].delay {
+        let state = &self.track_states[next_sample_info.track_num];
+        if let Some(delay) = state.delay {
             let track = &self.tracks[next_sample_info.track_num];
             let pts = Timestamp::from(next_sample_info.ts.get() - delay as i64);
             let end_pts = track
                 .num_frames
                 .map(Duration::from)
                 .and_then(|dur| dur.timestamp_from(Timestamp::ZERO));
+            // A packet listed as shorter than the codec's fixed packet length still decodes to a
+            // full packet; work the trims out from what the decoder will produce.
+            let block_dur = match state.block_frames {
+                Some(frames) => next_sample_info.dur.max(Duration::from(frames)),
+                None => next_sample_info.dur,
+            };
 
             return Ok(Some(
                 PacketBuilder::new()
                     .track_id(next_sample_info.track_id)
                     .pts(pts)
-                    .trimmed_dur(next_sample_info.dur, end_pts)
+                    .trimmed_dur(block_dur, end_pts)
                     .data(data)
                     .build(),
             ));

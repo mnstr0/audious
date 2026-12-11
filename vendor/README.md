@@ -30,7 +30,12 @@ the upstream problem is fixed.
     and real length; packet timestamps are shifted so the first real frame is at 0 and marked
     with the frames to trim (`PacketBuilder::trimmed_dur`, as symphonia's MP3 reader does);
     seeking adds the delay back before looking up the sample tables. Files without an edit
-    list, or with a complicated one, behave exactly as before.
+    list, or with a complicated one, behave exactly as before. Some encoders (ffmpeg 6.1,
+    for one) also list the last packet as shorter than 1024 frames, though it still decodes
+    to a full packet, so trims for AAC tracks are worked out from at least 1024 frames
+    (`TrackState::block_frames`); otherwise the end padding wasn't cut. Tested by
+    `aac_in_mp4_with_a_short_last_packet_decodes_to_the_exact_length` in
+    `crates/audious-core/tests/decode.rs`, with a small ffmpeg 6.1 file in `tests/fixtures/`.
   - `symphonia-codec-aac`: `src/aac/mod.rs` trims each decoded packet by its `trim_start` and
     `trim_end` when gapless decoding is on, the same two lines the MP3 decoder has.
 - **Not covered:** files with only an iTunes `iTunSMPB` tag and no edit list (older iTunes

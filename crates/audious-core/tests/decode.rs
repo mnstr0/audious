@@ -120,6 +120,30 @@ fn aac_in_mp4_decodes_to_the_exact_length() {
 	);
 }
 
+/// Some encoders (ffmpeg 6.1, for one) also mark the end padding by giving the last packet a
+/// shorter length in the sample table (546 frames here), though an AAC packet always decodes
+/// to 1024 frames. The padding must still be trimmed from the end of that last packet.
+///
+/// Uses a small committed file made with ffmpeg 6.1 (0.5 s of the same sweep as
+/// `scripts/gen-test-audio.sh`), so it runs everywhere and doesn't depend on the local ffmpeg.
+#[test]
+fn aac_in_mp4_with_a_short_last_packet_decodes_to_the_exact_length() {
+	let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+		.join("tests/fixtures/aac_short_last_packet.m4a");
+	let mut dec = Decoder::open(&path).expect("open");
+	let rate = dec.info().spec.sample_rate;
+	let ch = dec.info().spec.channels as usize;
+	let mut samples = Vec::new();
+	while let Some(chunk) = dec.next_chunk().expect("decode") {
+		samples.extend_from_slice(chunk.samples);
+	}
+	assert_eq!(
+		samples.len() / ch,
+		(0.5 * rate as f64) as usize,
+		"decoded length"
+	);
+}
+
 /// Seeking in a trimmed AAC file lands on the same audio as decoding straight through: the
 /// encoder delay is accounted for in the seek too.
 #[test]
