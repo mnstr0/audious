@@ -1,9 +1,9 @@
 # Audious
 
-A local hi-res music player for Linux, written in Rust. It offers bit-perfect output, an exclusive mode for direct DAC access, a library scanner, playlist management and a Wayland-native desktop GUI that is fully navigable from the keyboard: one hand on `W A S D` reaches playback, the library, the menus and the settings.
+A local hi-res music player for Linux, written in Rust. It offers bit-perfect output, an exclusive mode for direct DAC access, a library scanner, playlist management, a range of GPU-drawn music visualizers and a Wayland-native desktop GUI that is fully navigable from the keyboard: one hand on `W A S D` reaches playback, the library, the menus and the settings.
 
 <p align="center">
-	<img src="assets/screenshots/audious-gui.png" alt="The audious desktop player: a waveform visualiser across the top, the library tree on the left, playlist tabs in the centre and the now-playing panel with album art and bit-perfect output details on the right" width="100%">
+	<img src="assets/screenshots/audious-gui.png" alt="The Audious desktop player: one of its visualizers across the top, the library tree on the left, playlist tabs in the centre and the now-playing panel with album art and bit-perfect output details on the right" width="100%">
 </p>
 
 ## Project status
@@ -56,6 +56,7 @@ Thank you to everyone who builds and maintains them. Audious also stands on many
 
 - GPUI window, Wayland-native, with client-side decorations
 - Library tree (artist, album, tracks) and a now-playing panel with album art
+- A wide range of music visualizers, all drawn on the GPU: scopes, spectrum analysers, ASCII art and more, many of them able to take their colours from the playing track's album art
 - Playlist tabs with drag-to-reorder, find and search
 - Theming: built-in Catppuccin, Dracula, Nightfox, Tokyo Night, One Dark (the default) and One Light themes, plus your own theme files in `~/.config/audious/themes/` (format: [`crates/audious-gui/assets/themes/README.md`](crates/audious-gui/assets/themes/README.md))
 - Fully keyboard-navigable: every arrow key has a `W A S D` twin, the menus and popups (Settings, Effects, Equalizer) work from the keyboard, and no shortcut clashes with KDE Plasma's own ([Keyboard shortcuts](#keyboard-shortcuts-gui))
@@ -85,7 +86,7 @@ The GUI draws on the GPU through Vulkan, so you also need a Vulkan driver for yo
 ### Build
 
 ```bash
-git clone <this repository>
+git clone https://github.com/mnstr0/audious.git
 cd audious
 cargo build --release
 ```

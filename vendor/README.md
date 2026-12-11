@@ -78,7 +78,8 @@ when it becomes necessary.
      - add `proc-macro-error2 = { path = "vendor/proc-macro-error2" }` under
        `[patch.crates-io]` in the root `Cargo.toml`;
      - move this entry up into a normal section of this file (Why / Change / Licence /
-       Remove when), and add the crate to the `vendor/` list in `CLAUDE.md` and `AGENTS.md`.
+       Remove when), and add the crate to `THIRD-PARTY-NOTICES.md` and to the `vendor/`
+       crates named in the README's Licence table.
      - Licence: MIT or Apache-2.0 (`LICENSE-MIT`, `LICENSE-APACHE` in the crate).
   3. As a stopgap, pin the last Rust version that still builds by putting a
      `rust-toolchain.toml` in the repository root (`[toolchain]` with
