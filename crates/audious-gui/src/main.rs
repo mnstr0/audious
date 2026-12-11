@@ -13,6 +13,7 @@ mod keybinds_dialog;
 mod lava_lamp;
 mod layout;
 mod library_panel;
+mod lines;
 mod menu_bar;
 mod mpris;
 mod now_playing;

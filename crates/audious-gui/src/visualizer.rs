@@ -37,6 +37,13 @@
 //!   lamp's background behind, and bars that glow hottest (the lamp's core) at the bottom of
 //!   the band, the wax colour halfway up, and cool at the top. Tracks without a cover use the
 //!   Theme Spectrum colours.
+//! - **Lines**: three ribbons of thin, glowing lines hanging in 3D space over a dark gradient
+//!   in the month's colour, seen through a perspective camera (see [`crate::lines`]). The idea comes from the
+//!   PS3's menu wave; the drawing is our own.
+//! - **Theme Lines**: Lines in the theme's band colour (behind) and accent colour (the lines).
+//! - **Dynamic Lines**: Lines in colours from the playing track's cover, picked like Dynamic Blur
+//!   Scope's (a background, a line colour made to stand out against it, and a third colour for
+//!   the ribbons' sheen and glow). Tracks without a cover use the Theme Lines colours.
 
 use std::cell::Cell;
 use std::collections::VecDeque;
@@ -55,6 +62,9 @@ use gpui::{
 
 use crate::cover::{COLOUR_GRID, ColourGrid};
 use crate::lava_lamp::{LampStyle, LavaLamp, WaxColours, dimmed, fresh_seed, paint_lamp};
+use crate::lines::{
+	LOUDNESS_SAMPLES, LinesColours, LinesScene, current_month, level, loudness, paint_lines,
+};
 use crate::now_playing::NowPlayingPanel;
 use crate::spectrum::{Spectrum, SpectrumColours, bar_count, measure, paint_spectrum, window_len};
 use crate::state::{AppState, Transport};
@@ -167,6 +177,15 @@ fn theme_spectrum_colours(cx: &App) -> SpectrumColours {
 	}
 }
 
+/// The Theme Lines colours: the theme's band colour behind, its accent colour for the lines.
+fn theme_lines_colours(cx: &App) -> LinesColours {
+	let theme = cx.theme();
+	LinesColours::Theme {
+		band: theme.sidebar,
+		accent: theme.primary,
+	}
+}
+
 /// Draws the chosen visualizer. Redraws itself every frame while music plays.
 pub struct VisualizerPanel {
 	state: Entity<AppState>,
@@ -215,6 +234,11 @@ pub struct VisualizerPanel {
 	/// value, and `Cell` lets either change it without needing `&mut`; both are for use on one
 	/// thread, which is all the UI uses.
 	band_width: Rc<Cell<f32>>,
+	/// For Lines: where the ribbons are in their movement.
+	lines: LinesScene,
+	/// For Lines: when the scene was last moved on; `None` while paused or still, so it doesn't
+	/// jump when playback resumes.
+	last_lines: Option<Instant>,
 	/// When the last frame was drawn, to space the next one out when limited to 60 FPS.
 	last_frame: Instant,
 	/// The pending timer that draws the next frame while limited to 60 FPS. Replacing it
@@ -256,6 +280,8 @@ impl VisualizerPanel {
 			spectrum: Spectrum::default(),
 			last_spectrum: None,
 			band_width: Rc::new(Cell::new(0.0)),
+			lines: LinesScene::default(),
+			last_lines: None,
 			last_frame: Instant::now(),
 			next_frame: None,
 		}
@@ -422,6 +448,20 @@ impl VisualizerPanel {
 	/// [`Self::dynamic_lava_colours`]), so the bars get the same hot zones as the wax. Without
 	/// a cover the lamp falls back to the theme's single accent, and the spectrum to the Theme
 	/// Spectrum colours.
+	/// For Dynamic Lines: the playing track's cover colours (see [`Self::dynamic_cover`]), or
+	/// the Theme Lines colours. Uses the colours picked for Dynamic Blur Scope, because they
+	/// were chosen for thin lines that must stand out against their background.
+	fn dynamic_lines_colours(&mut self, cx: &Context<Self>) -> LinesColours {
+		match self.dynamic_cover(cx) {
+			Some(grid) => LinesColours::Dynamic {
+				background: grid.scope_background,
+				line: grid.scope_wave,
+				sheen: grid.scope_trail,
+			},
+			None => theme_lines_colours(cx),
+		}
+	}
+
 	fn dynamic_spectrum_colours(&mut self, cx: &Context<Self>) -> SpectrumColours {
 		let lamp = self.dynamic_lava_colours(cx);
 		match (lamp.wax, lamp.background) {
@@ -640,6 +680,46 @@ impl VisualizerPanel {
 		.size_full()
 		.into_any_element()
 	}
+
+	/// For Lines: move the ribbons on by the time since the last frame, swelling with how loud
+	/// the newest audio is (see [`LinesScene::advance`]). Returns whether to keep animating.
+	fn update_lines(&mut self, cx: &Context<Self>) -> bool {
+		let now = Instant::now();
+		let elapsed = self.last_lines.map_or(Duration::ZERO, |last| now - last);
+		let state = self.state.read(cx);
+		let music = match (state.transport, state.scope()) {
+			(Transport::Playing, Some(scope)) => {
+				let mut samples = vec![0.0; LOUDNESS_SAMPLES];
+				scope.snapshot_smoothed(&mut samples);
+				level(loudness(&samples))
+			}
+			// Paused, stopped or no audio device: no music to follow.
+			_ => 0.0,
+		};
+		let moving = self.lines.advance(elapsed, state.transport, music);
+		self.last_lines = moving.then_some(now);
+		moving
+	}
+
+	fn render_lines(
+		&mut self,
+		colours: LinesColours,
+		window: &mut Window,
+		cx: &mut Context<Self>,
+	) -> AnyElement {
+		if self.update_lines(cx) {
+			self.request_next_frame(window, cx);
+		}
+		// `LinesScene` is `Copy`, so the canvas (which paints after `render` returns) gets its
+		// own copy of the scene.
+		let scene = self.lines;
+		canvas(
+			|_, _, _| {},
+			move |bounds, _, window, _| paint_lines(bounds, scene, colours, window),
+		)
+		.size_full()
+		.into_any_element()
+	}
 }
 
 impl Render for VisualizerPanel {
@@ -679,6 +759,22 @@ impl Render for VisualizerPanel {
 				let colours = self.dynamic_spectrum_colours(cx);
 				self.render_spectrum(colours, window, cx)
 			}
+			VisualizerPreset::Lines => {
+				self.shown = None;
+				let colours = LinesColours::Classic {
+					month: current_month(),
+				};
+				self.render_lines(colours, window, cx)
+			}
+			VisualizerPreset::ThemeLines => {
+				self.shown = None;
+				let colours = theme_lines_colours(cx);
+				self.render_lines(colours, window, cx)
+			}
+			VisualizerPreset::DynamicLines => {
+				let colours = self.dynamic_lines_colours(cx);
+				self.render_lines(colours, window, cx)
+			}
 		};
 		// Album Art paints its own background (from the cover); black shows when there's none.
 		// The dynamic presets paint the cover's colour over the theme's. Spectrum is always on
@@ -689,8 +785,12 @@ impl Render for VisualizerPanel {
 			| VisualizerPreset::LavaLamp
 			| VisualizerPreset::DynamicLavaLamp
 			| VisualizerPreset::ThemeSpectrum
-			| VisualizerPreset::DynamicSpectrum => cx.theme().sidebar,
-			VisualizerPreset::AlbumArt | VisualizerPreset::Spectrum => black(),
+			| VisualizerPreset::DynamicSpectrum
+			| VisualizerPreset::ThemeLines
+			| VisualizerPreset::DynamicLines => cx.theme().sidebar,
+			VisualizerPreset::AlbumArt | VisualizerPreset::Spectrum | VisualizerPreset::Lines => {
+				black()
+			}
 		};
 		div().size_full().bg(background).child(content)
 	}

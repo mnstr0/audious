@@ -625,7 +625,7 @@ pub fn hot_zone_colour(cool: Hsla, warm: Hsla, dark: bool, hotness: f32) -> Hsla
 }
 
 /// The colour `share` (0 to 1) of the way from `from` to `to`, mixed as red, green and blue.
-fn mix(from: Hsla, to: Hsla, share: f32) -> Hsla {
+pub fn mix(from: Hsla, to: Hsla, share: f32) -> Hsla {
 	let (a, b) = (from.to_rgb(), to.to_rgb());
 	let between = |x: f32, y: f32| x + (y - x) * share;
 	gpui::Rgba {

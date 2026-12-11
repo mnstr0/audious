@@ -197,11 +197,23 @@ pub enum VisualizerPreset {
 	/// the bottom of the band and cooling towards the top. Tracks without art use the Theme
 	/// Spectrum colours.
 	DynamicSpectrum,
+	/// Three glowing ribbons of thin lines hanging in 3D space, seen through a perspective
+	/// camera over a dark gradient, in their own colours, which change with the month.
+	/// Inspired by the PS3's menu wave, drawn from scratch.
+	Lines,
+	/// Lines in two colours from the theme: its band colour for the gradient and its accent
+	/// colour for the ribbons.
+	ThemeLines,
+	/// Lines coloured from the playing track's album art, like Dynamic Blur Scope: the band
+	/// takes the cover's most common colour, the lines its boldest colour, and the ribbons'
+	/// sheen and glow a third colour from the cover where it has one. Tracks without art use
+	/// the Theme Lines colours.
+	DynamicLines,
 }
 
 impl VisualizerPreset {
 	/// Every preset, in the order they are listed in the picker.
-	pub const ALL: [VisualizerPreset; 8] = [
+	pub const ALL: [VisualizerPreset; 11] = [
 		VisualizerPreset::BlurScope,
 		VisualizerPreset::DynamicBlurScope,
 		VisualizerPreset::AlbumArt,
@@ -210,6 +222,9 @@ impl VisualizerPreset {
 		VisualizerPreset::Spectrum,
 		VisualizerPreset::ThemeSpectrum,
 		VisualizerPreset::DynamicSpectrum,
+		VisualizerPreset::Lines,
+		VisualizerPreset::ThemeLines,
+		VisualizerPreset::DynamicLines,
 	];
 
 	/// The name shown in the picker.
@@ -223,6 +238,9 @@ impl VisualizerPreset {
 			VisualizerPreset::Spectrum => "Spectrum",
 			VisualizerPreset::ThemeSpectrum => "Theme Spectrum",
 			VisualizerPreset::DynamicSpectrum => "Dynamic Spectrum",
+			VisualizerPreset::Lines => "Lines",
+			VisualizerPreset::ThemeLines => "Theme Lines",
+			VisualizerPreset::DynamicLines => "Dynamic Lines",
 		}
 	}
 }
@@ -630,6 +648,22 @@ mod tests {
 		assert_eq!(Settings::load(&path), Settings::default());
 		assert!(path.with_extension("json.bad").exists());
 		assert!(!path.exists());
+	}
+
+	#[test]
+	fn lines_presets_are_saved_under_their_names() {
+		let cases = [
+			(VisualizerPreset::Lines, r#""lines""#),
+			(VisualizerPreset::ThemeLines, r#""theme-lines""#),
+			(VisualizerPreset::DynamicLines, r#""dynamic-lines""#),
+		];
+		for (preset, name) in cases {
+			let saved = serde_json::to_string(&preset).unwrap();
+			assert_eq!(saved, name);
+			let loaded: VisualizerPreset = serde_json::from_str(&saved).unwrap();
+			assert_eq!(loaded, preset);
+			assert!(VisualizerPreset::ALL.contains(&preset));
+		}
 	}
 
 	#[test]
