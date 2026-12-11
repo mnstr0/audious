@@ -1,0 +1,103 @@
+name: Bug report
+description: Something doesn't work, crashes, or sounds wrong.
+labels:
+  - bug
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for taking the time to report a bug! The more of this you can fill in, the faster it can be fixed.
+
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: Describe the problem. What did you expect to happen instead?
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: How can the problem be made to happen again?
+      placeholder: |
+        1. Open a FLAC file
+        2. Switch to exclusive mode
+        3. Press pause
+    validations:
+      required: false
+
+  - type: dropdown
+    id: player
+    attributes:
+      label: Which player?
+      options:
+        - Desktop player (audious-gui)
+        - Terminal player (audious)
+        - Both
+    validations:
+      required: true
+
+  - type: dropdown
+    id: output
+    attributes:
+      label: Audio output mode
+      description: Shown in the status bar at the bottom of the window.
+      options:
+        - Shared (through PipeWire)
+        - Exclusive (direct to the sound card)
+        - Not sure / not about audio
+    validations:
+      required: true
+
+  - type: input
+    id: format
+    attributes:
+      label: File format
+      description: If the problem is with certain files. The Now Playing panel shows the format, or run `audious info <file>`.
+      placeholder: e.g. FLAC, 24-bit, 96 kHz
+    validations:
+      required: false
+
+  - type: input
+    id: version
+    attributes:
+      label: Audious version
+      description: From About → About Audious, or the commit if you built from source (`git rev-parse --short HEAD`).
+      placeholder: e.g. 0.1.0, or commit 74e9f32
+    validations:
+      required: true
+
+  - type: textarea
+    id: system
+    attributes:
+      label: System
+      description: Your distribution, desktop, graphics card and sound card or DAC.
+      placeholder: |
+        Distribution: Arch Linux
+        Desktop: KDE Plasma 6 (Wayland)
+        Graphics card: AMD Radeon RX 7800 XT
+        Sound card / DAC: Topping E30
+    validations:
+      required: true
+
+  - type: textarea
+    id: log
+    attributes:
+      label: Log output
+      description: |
+        Start the player from a terminal with extra logging, make the problem happen, then paste what it printed:
+        `RUST_LOG=info audious-gui` (installed) or `RUST_LOG=info cargo run --release --bin audious-gui` (from source).
+        The log can contain file paths with your username or music folders in them. Remove anything you'd rather keep private.
+      render: shell
+    validations:
+      required: false
+
+  - type: textarea
+    id: extra
+    attributes:
+      label: Anything else?
+      description: Screenshots, a short recording, or other details. You can drag images into this box.
+    validations:
+      required: false
