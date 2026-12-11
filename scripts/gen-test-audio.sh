@@ -6,8 +6,9 @@ DUR="${DUR:-5}"
 mkdir -p "$OUT"
 cd "$OUT"
 
-# Quiet stereo sweep (-12 dBFS) so accidental playback isn't loud.
-src() { echo "aevalsrc=0.25*sin(2*PI*(200+400*t)*t)|0.25*sin(2*PI*(300+300*t)*t):s=$1:d=$DUR"; }
+# Quiet stereo sweep (-12 dBFS) so accidental playback isn't loud. It fades in over 20 ms:
+# an abrupt start makes some AAC encoders (ffmpeg 6.1's) overshoot well past -12 dBFS.
+src() { echo "aevalsrc=0.25*sin(2*PI*(200+400*t)*t)|0.25*sin(2*PI*(300+300*t)*t):s=$1:d=$DUR,afade=t=in:d=0.02"; }
 ff() { ffmpeg -hide_banner -loglevel error -y -f lavfi -i "$(src "$1")" "${@:2}"; }
 
 # Lossless, hi-res
