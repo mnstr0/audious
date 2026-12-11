@@ -31,6 +31,12 @@
 //! - **Spectrum**: a classic spectrum analyser on black, with green-to-red bars and caps that
 //!   float at each bar's peak for a moment before falling. It turns itself up for quiet music,
 //!   fits more bars into a wider band, and smooths spikes into hills (see [`crate::spectrum`]).
+//! - **Theme Spectrum**: Spectrum in two colours from the theme: the accent colour for the bars
+//!   and caps, and the band colour (as Blur Scope and Lava Lamp use) for the background.
+//! - **Dynamic Spectrum**: Spectrum in the Dynamic Lava Lamp's cover colours and hot zones: the
+//!   lamp's background behind, and bars that glow hottest (the lamp's core) at the bottom of
+//!   the band, the wax colour halfway up, and cool at the top. Tracks without a cover use the
+//!   Theme Spectrum colours.
 
 use std::cell::Cell;
 use std::collections::VecDeque;
@@ -50,7 +56,7 @@ use gpui::{
 use crate::cover::{COLOUR_GRID, ColourGrid};
 use crate::lava_lamp::{LampStyle, LavaLamp, WaxColours, dimmed, fresh_seed, paint_lamp};
 use crate::now_playing::NowPlayingPanel;
-use crate::spectrum::{Spectrum, bar_count, measure, paint_spectrum, window_len};
+use crate::spectrum::{Spectrum, SpectrumColours, bar_count, measure, paint_spectrum, window_len};
 use crate::state::{AppState, Transport};
 
 /// Samples per waveform (the same as Audacious).
@@ -149,6 +155,15 @@ fn theme_lava_colours(cx: &App) -> LampColours {
 		wax: WaxColours::Accent(theme.primary),
 		dark: theme.dark,
 		background: None,
+	}
+}
+
+/// The Theme Spectrum colours: the theme's accent for the bars, its band colour behind them.
+fn theme_spectrum_colours(cx: &App) -> SpectrumColours {
+	let theme = cx.theme();
+	SpectrumColours::TwoColour {
+		bar: theme.primary,
+		background: theme.sidebar,
 	}
 }
 
@@ -403,6 +418,23 @@ impl VisualizerPanel {
 		}
 	}
 
+	/// For Dynamic Spectrum: the Dynamic Lava Lamp's colours for the playing track's cover (see
+	/// [`Self::dynamic_lava_colours`]), so the bars get the same hot zones as the wax. Without
+	/// a cover the lamp falls back to the theme's single accent, and the spectrum to the Theme
+	/// Spectrum colours.
+	fn dynamic_spectrum_colours(&mut self, cx: &Context<Self>) -> SpectrumColours {
+		let lamp = self.dynamic_lava_colours(cx);
+		match (lamp.wax, lamp.background) {
+			(WaxColours::HotZones { cool, warm }, Some(background)) => SpectrumColours::HotZones {
+				cool,
+				warm,
+				dark: lamp.dark,
+				background,
+			},
+			_ => theme_spectrum_colours(cx),
+		}
+	}
+
 	fn render_blur_scope(
 		&mut self,
 		colours: ScopeColours,
@@ -584,7 +616,12 @@ impl VisualizerPanel {
 		true
 	}
 
-	fn render_spectrum(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+	fn render_spectrum(
+		&mut self,
+		colours: SpectrumColours,
+		window: &mut Window,
+		cx: &mut Context<Self>,
+	) -> AnyElement {
 		if self.update_spectrum(cx) {
 			self.request_next_frame(window, cx);
 		}
@@ -597,7 +634,7 @@ impl VisualizerPanel {
 			|_, _, _| {},
 			move |bounds, _, window, _| {
 				band_width.set(f32::from(bounds.size.width));
-				paint_spectrum(bounds, spectrum, window)
+				paint_spectrum(bounds, spectrum, colours, window)
 			},
 		)
 		.size_full()
@@ -631,17 +668,28 @@ impl Render for VisualizerPanel {
 			}
 			VisualizerPreset::Spectrum => {
 				self.shown = None;
-				self.render_spectrum(window, cx)
+				self.render_spectrum(SpectrumColours::Classic, window, cx)
+			}
+			VisualizerPreset::ThemeSpectrum => {
+				self.shown = None;
+				let colours = theme_spectrum_colours(cx);
+				self.render_spectrum(colours, window, cx)
+			}
+			VisualizerPreset::DynamicSpectrum => {
+				let colours = self.dynamic_spectrum_colours(cx);
+				self.render_spectrum(colours, window, cx)
 			}
 		};
 		// Album Art paints its own background (from the cover); black shows when there's none.
 		// The dynamic presets paint the cover's colour over the theme's. Spectrum is always on
-		// black.
+		// black; Theme and Dynamic Spectrum paint their own background.
 		let background = match preset {
 			VisualizerPreset::BlurScope
 			| VisualizerPreset::DynamicBlurScope
 			| VisualizerPreset::LavaLamp
-			| VisualizerPreset::DynamicLavaLamp => cx.theme().sidebar,
+			| VisualizerPreset::DynamicLavaLamp
+			| VisualizerPreset::ThemeSpectrum
+			| VisualizerPreset::DynamicSpectrum => cx.theme().sidebar,
 			VisualizerPreset::AlbumArt | VisualizerPreset::Spectrum => black(),
 		};
 		div().size_full().bg(background).child(content)

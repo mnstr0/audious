@@ -598,23 +598,30 @@ fn shade_colour(wax: Hsla, dark: bool, shade: u8) -> Hsla {
 	}
 }
 
-/// The colour for brightness `shade` in the hot-zone ramp: from a faint `cool` colour (level 0),
-/// through `warm` (the middle), to a solid core that is `warm` made lighter (dark background) or
-/// darker (light background). The colours are mixed as red, green and blue, so going between
-/// two hues passes through the colours a real gradient would rather than round the colour wheel.
+/// The colour for brightness `shade` in the hot-zone ramp: [`hot_zone_colour`], fading from
+/// faint at level 0 to solid at the hottest.
 fn hot_colour(cool: Hsla, warm: Hsla, dark: bool, shade: u8) -> Hsla {
 	let level = f32::from(shade.min(SHADES - 1)) / f32::from(SHADES - 1);
+	hot_zone_colour(cool, warm, dark, level).opacity(FAINTEST + (1.0 - FAINTEST) * level)
+}
+
+/// The hot-zone colour at `hotness` (0 to 1), without any fading: from `cool` (0), through
+/// `warm` (0.5), to a core that is `warm` made lighter (dark background) or darker (light
+/// background) (1). The colours are mixed as red, green and blue, so going between two hues
+/// passes through the colours a real gradient would rather than round the colour wheel. Also
+/// colours the Dynamic Spectrum's bars.
+pub fn hot_zone_colour(cool: Hsla, warm: Hsla, dark: bool, hotness: f32) -> Hsla {
+	let hotness = hotness.clamp(0.0, 1.0);
 	let lightest = if dark { 1.0 } else { 0.0 };
 	let core = Hsla {
 		l: warm.l + (lightest - warm.l) * HOT_CORE_SHIFT,
 		..warm
 	};
-	let colour = if level < 0.5 {
-		mix(cool, warm, level * 2.0)
+	if hotness < 0.5 {
+		mix(cool, warm, hotness * 2.0)
 	} else {
-		mix(warm, core, level * 2.0 - 1.0)
-	};
-	colour.opacity(FAINTEST + (1.0 - FAINTEST) * level)
+		mix(warm, core, hotness * 2.0 - 1.0)
+	}
 }
 
 /// The colour `share` (0 to 1) of the way from `from` to `to`, mixed as red, green and blue.

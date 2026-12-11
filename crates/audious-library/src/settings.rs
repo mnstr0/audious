@@ -171,17 +171,27 @@ pub enum VisualizerPreset {
 	/// coloured green to yellow to red up the band, each with a small cap that floats at its
 	/// recent peak for a moment before falling.
 	Spectrum,
+	/// Spectrum in two colours from the theme: its accent colour for the bars and caps, and
+	/// its band colour for the background.
+	ThemeSpectrum,
+	/// Spectrum coloured from the playing track's album art, like Dynamic Lava Lamp: the
+	/// background takes the lamp's background, and the bars its hot zones, glowing hottest at
+	/// the bottom of the band and cooling towards the top. Tracks without art use the Theme
+	/// Spectrum colours.
+	DynamicSpectrum,
 }
 
 impl VisualizerPreset {
 	/// Every preset, in the order they are listed in the picker.
-	pub const ALL: [VisualizerPreset; 6] = [
+	pub const ALL: [VisualizerPreset; 8] = [
 		VisualizerPreset::BlurScope,
 		VisualizerPreset::DynamicBlurScope,
 		VisualizerPreset::AlbumArt,
 		VisualizerPreset::LavaLamp,
 		VisualizerPreset::DynamicLavaLamp,
 		VisualizerPreset::Spectrum,
+		VisualizerPreset::ThemeSpectrum,
+		VisualizerPreset::DynamicSpectrum,
 	];
 
 	/// The name shown in the picker.
@@ -193,6 +203,8 @@ impl VisualizerPreset {
 			VisualizerPreset::LavaLamp => "Lava Lamp",
 			VisualizerPreset::DynamicLavaLamp => "Dynamic Lava Lamp",
 			VisualizerPreset::Spectrum => "Spectrum",
+			VisualizerPreset::ThemeSpectrum => "Theme Spectrum",
+			VisualizerPreset::DynamicSpectrum => "Dynamic Spectrum",
 		}
 	}
 }
@@ -567,5 +579,23 @@ mod tests {
 		let loaded: VisualizerPreset = serde_json::from_str(&saved).unwrap();
 		assert_eq!(loaded, VisualizerPreset::Spectrum);
 		assert!(VisualizerPreset::ALL.contains(&VisualizerPreset::Spectrum));
+	}
+
+	#[test]
+	fn theme_spectrum_preset_is_saved_as_theme_spectrum() {
+		let saved = serde_json::to_string(&VisualizerPreset::ThemeSpectrum).unwrap();
+		assert_eq!(saved, r#""theme-spectrum""#);
+		let loaded: VisualizerPreset = serde_json::from_str(&saved).unwrap();
+		assert_eq!(loaded, VisualizerPreset::ThemeSpectrum);
+		assert!(VisualizerPreset::ALL.contains(&VisualizerPreset::ThemeSpectrum));
+	}
+
+	#[test]
+	fn dynamic_spectrum_preset_is_saved_as_dynamic_spectrum() {
+		let saved = serde_json::to_string(&VisualizerPreset::DynamicSpectrum).unwrap();
+		assert_eq!(saved, r#""dynamic-spectrum""#);
+		let loaded: VisualizerPreset = serde_json::from_str(&saved).unwrap();
+		assert_eq!(loaded, VisualizerPreset::DynamicSpectrum);
+		assert!(VisualizerPreset::ALL.contains(&VisualizerPreset::DynamicSpectrum));
 	}
 }

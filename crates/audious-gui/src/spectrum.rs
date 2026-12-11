@@ -4,6 +4,11 @@
 //! top of the band, so only loud bands reach red. Above each bar floats a small *cap* that marks
 //! its recent peak: it hangs in the air for a moment, then falls back down.
 //!
+//! Theme Spectrum is the same analyser in two plain colours from the theme instead, one for the
+//! bars and caps and one for the background. Dynamic Spectrum takes the Dynamic Lava Lamp's
+//! cover colours and its hot-zone ramp: bars glow hottest at the bottom of the band and cool
+//! towards the top (see [`SpectrumColours`]).
+//!
 //! The smooth movement and three finishing touches are borrowed, as ideas only, from CAVA by
 //! Karl Stavestrand (<https://github.com/karlstav/cava>, MIT licence). None of its code is used;
 //! everything here is written from scratch. The ideas:
@@ -24,8 +29,11 @@
 use std::f32::consts::TAU;
 use std::time::Duration;
 
+use crate::lava_lamp::hot_zone_colour;
+
 use gpui::{
-	Bounds, Pixels, Rgba, Window, black, fill, linear_color_stop, linear_gradient, point, px, size,
+	Bounds, Hsla, Pixels, Rgba, Window, black, fill, linear_color_stop, linear_gradient, point, px,
+	size,
 };
 
 /// The fewest and most bars (frequency bands) drawn, however narrow or wide the band is.
@@ -100,6 +108,47 @@ const RED: Rgba = Rgba {
 	b: 0.13,
 	a: 1.0,
 };
+
+/// Which colours a spectrum is painted in.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum SpectrumColours {
+	/// Black background, bars running green to yellow to red up the band.
+	Classic,
+	/// Two plain colours (from the theme): `bar` for every bar and cap, at any height, and
+	/// `background` behind.
+	TwoColour { bar: Hsla, background: Hsla },
+	/// The Dynamic Lava Lamp's hot-zone ramp (from the cover) on `background`: the bottom of
+	/// the band is the hot core, halfway up is `warm`, and the top is `cool`. `dark` says the
+	/// background is dark, so the core glows lighter rather than darker.
+	HotZones {
+		cool: Hsla,
+		warm: Hsla,
+		dark: bool,
+		background: Hsla,
+	},
+}
+
+impl SpectrumColours {
+	/// The colour painted behind the bars.
+	fn background(self) -> Rgba {
+		match self {
+			SpectrumColours::Classic => black().into(),
+			SpectrumColours::TwoColour { background, .. }
+			| SpectrumColours::HotZones { background, .. } => background.into(),
+		}
+	}
+
+	/// The colour of a bar or cap at `height` up the band (0 bottom, 1 top).
+	fn at(self, height: f32) -> Rgba {
+		match self {
+			SpectrumColours::Classic => colour_at(height),
+			SpectrumColours::TwoColour { bar, .. } => bar.into(),
+			SpectrumColours::HotZones {
+				cool, warm, dark, ..
+			} => hot_zone_colour(cool, warm, dark, 1.0 - height).into(),
+		}
+	}
+}
 
 /// The gap between neighbouring bars, in pixels. Fixed, so it stays the same however wide the
 /// band is.
@@ -451,9 +500,14 @@ fn mix(from: Rgba, to: Rgba, amount: f32) -> Rgba {
 	}
 }
 
-/// Paint `spectrum` into `bounds`: a black background, the bars and their caps.
-pub fn paint_spectrum(bounds: Bounds<Pixels>, spectrum: Spectrum, window: &mut Window) {
-	window.paint_quad(fill(bounds, black()));
+/// Paint `spectrum` into `bounds` in `colours`: the background, the bars and their caps.
+pub fn paint_spectrum(
+	bounds: Bounds<Pixels>,
+	spectrum: Spectrum,
+	colours: SpectrumColours,
+	window: &mut Window,
+) {
+	window.paint_quad(fill(bounds, colours.background()));
 	let width = f32::from(bounds.size.width);
 	let height = f32::from(bounds.size.height);
 	if width <= 0.0 || height <= 0.0 {
@@ -470,14 +524,14 @@ pub fn paint_spectrum(bounds: Bounds<Pixels>, spectrum: Spectrum, window: &mut W
 			continue;
 		}
 		let left = f32::from(bounds.origin.x) + left;
-		paint_bar(window, left, bar_width, bottom, usable, bar.level);
+		paint_bar(window, colours, left, bar_width, bottom, usable, bar.level);
 		if bar.cap > MIN_CAP {
 			let top = cap_top(bottom, usable, bar.cap);
 			let cap = Bounds::new(
 				point(px(left), px(top)),
 				size(px(bar_width), px(CAP_THICKNESS)),
 			);
-			window.paint_quad(fill(cap, colour_at(bar.cap)));
+			window.paint_quad(fill(cap, colours.at(bar.cap)));
 		}
 	}
 }
@@ -510,9 +564,18 @@ fn cap_top(bottom: f32, usable: f32, cap: f32) -> f32 {
 
 /// Paint one bar `level` high (0 to 1 of `usable` pixels), standing on `bottom`. The GPU draws
 /// a gradient between just two colours, so a bar reaching above halfway is two quads: green to
-/// yellow, then yellow to red. Each quad's top colour is the colour at its height, so the
-/// colours stay fixed to the band rather than stretching with the bar.
-fn paint_bar(window: &mut Window, left: f32, width: f32, bottom: f32, usable: f32, level: f32) {
+/// yellow, then yellow to red (or for hot zones, core to warm, then warm to cool). Each quad's top colour is the colour at its height, so
+/// the colours stay fixed to the band rather than stretching with the bar. (In theme colours
+/// both ends of each gradient are the same colour, so the bar is one flat colour.)
+fn paint_bar(
+	window: &mut Window,
+	colours: SpectrumColours,
+	left: f32,
+	width: f32,
+	bottom: f32,
+	usable: f32,
+	level: f32,
+) {
 	if level <= 0.0 {
 		return;
 	}
@@ -527,8 +590,8 @@ fn paint_bar(window: &mut Window, left: f32, width: f32, bottom: f32, usable: f3
 		// An angle of 0 runs the gradient upwards: the first colour at the bottom.
 		let gradient = linear_gradient(
 			0.0,
-			linear_color_stop(colour_at(from), 0.0),
-			linear_color_stop(colour_at(to), 1.0),
+			linear_color_stop(colours.at(from), 0.0),
+			linear_color_stop(colours.at(to), 1.0),
 		);
 		window.paint_quad(fill(quad, gradient));
 	}
@@ -870,6 +933,61 @@ mod tests {
 		assert_eq!(colour_at(0.5), YELLOW);
 		assert_eq!(colour_at(1.0), RED);
 		assert_eq!(colour_at(2.0), RED);
+	}
+
+	#[test]
+	fn theme_colours_paint_every_height_in_the_bar_colour() {
+		let bar = gpui::hsla(0.6, 0.8, 0.5, 1.0);
+		let background = gpui::hsla(0.0, 0.0, 0.1, 1.0);
+		let colours = SpectrumColours::TwoColour { bar, background };
+		for height in [0.0, 0.3, 0.5, 0.9, 1.0] {
+			assert_eq!(colours.at(height), Rgba::from(bar));
+		}
+		assert_eq!(colours.background(), Rgba::from(background));
+	}
+
+	/// Whether two colours are the same, give or take rounding.
+	fn nearly_equal(a: Rgba, b: Rgba) -> bool {
+		[(a.r, b.r), (a.g, b.g), (a.b, b.b), (a.a, b.a)]
+			.iter()
+			.all(|(x, y)| (x - y).abs() < 0.01)
+	}
+
+	#[test]
+	fn hot_zone_bars_are_hot_at_the_bottom_and_cool_at_the_top() {
+		let cool = gpui::hsla(0.6, 0.7, 0.4, 1.0);
+		let warm = gpui::hsla(0.05, 0.9, 0.5, 1.0);
+		let background = gpui::hsla(0.0, 0.0, 0.1, 1.0);
+		let colours = SpectrumColours::HotZones {
+			cool,
+			warm,
+			dark: true,
+			background,
+		};
+		assert!(nearly_equal(colours.at(1.0), cool.into()), "top is cool");
+		assert!(
+			nearly_equal(colours.at(0.5), warm.into()),
+			"halfway is warm"
+		);
+		let bottom = Hsla::from(colours.at(0.0));
+		assert!(
+			bottom.l > warm.l,
+			"bottom is the core, lighter on a dark background"
+		);
+		assert_eq!(
+			colours.at(0.0).a,
+			1.0,
+			"bars stay solid, unlike the faint cool wax"
+		);
+		assert_eq!(colours.background(), Rgba::from(background));
+	}
+
+	#[test]
+	fn classic_colours_are_green_to_red_on_black() {
+		let colours = SpectrumColours::Classic;
+		assert_eq!(colours.at(0.0), GREEN);
+		assert_eq!(colours.at(1.0), RED);
+		assert_eq!(colours.background(), Rgba::from(black()));
 	}
 
 	#[test]
