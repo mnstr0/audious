@@ -27,7 +27,7 @@ jobs:
     name: fmt, clippy, test
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       # The system libraries the app links against (opus, ALSA, xcb, xkbcommon), and
       # ffmpeg for scripts/gen-test-audio.sh.
@@ -46,7 +46,7 @@ jobs:
           rustc --version
 
       - name: Cache Cargo downloads and build files
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             ~/.cargo/registry/index
