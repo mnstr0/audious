@@ -77,7 +77,7 @@ Thank you to everyone who builds and maintains them. Audious also stands on many
 On Arch Linux:
 
 ```bash
-sudo pacman -S rustup pkgconf alsa-lib
+sudo pacman -S --needed rustup pkgconf alsa-lib opus libxkbcommon-x11
 rustup default stable
 ```
 
