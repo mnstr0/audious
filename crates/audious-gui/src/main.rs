@@ -5,6 +5,7 @@
 mod about_dialog;
 mod actions;
 mod bridge;
+mod canyon;
 mod cover;
 mod effects_dialog;
 mod equalizer_dialog;

@@ -44,6 +44,14 @@
 //! - **Dynamic Lines**: Lines in colours from the playing track's cover, picked like Dynamic Blur
 //!   Scope's (a background, a line colour made to stand out against it, and a third colour for
 //!   the ribbons' sheen and glow). Tracks without a cover use the Theme Lines colours.
+//! - **Canyon**: a slow flight down a winding canyon drawn as rows of glowing ridge lines, in
+//!   dusk colours, with a curtain of light ahead that rises with the music and leaves a glow on
+//!   the ridges it passes (see [`crate::canyon`]). The idea comes from the PS3's Canyon
+//!   visualizer; the drawing is our own.
+//! - **Theme Canyon**: Canyon in the theme's band colour (sky and shadows) and accent colour
+//!   (lines and light).
+//! - **Dynamic Canyon**: Canyon in colours from the playing track's cover, picked like Dynamic
+//!   Lines'. Tracks without a cover use the Theme Canyon colours.
 
 use std::cell::Cell;
 use std::collections::VecDeque;
@@ -60,6 +68,7 @@ use gpui::{
 	ParentElement, Pixels, Render, Styled, Task, Window, black, canvas, div, fill, point, px, size,
 };
 
+use crate::canyon::{CanyonColours, CanyonScene, paint_canyon};
 use crate::cover::{COLOUR_GRID, ColourGrid};
 use crate::lava_lamp::{LampStyle, LavaLamp, WaxColours, dimmed, fresh_seed, paint_lamp};
 use crate::lines::{
@@ -177,6 +186,16 @@ fn theme_spectrum_colours(cx: &App) -> SpectrumColours {
 	}
 }
 
+/// The Theme Canyon colours: the theme's band colour for the sky and shadows, its accent colour
+/// for the lines and the light.
+fn theme_canyon_colours(cx: &App) -> CanyonColours {
+	let theme = cx.theme();
+	CanyonColours::Theme {
+		band: theme.sidebar,
+		accent: theme.primary,
+	}
+}
+
 /// The Theme Lines colours: the theme's band colour behind, its accent colour for the lines.
 fn theme_lines_colours(cx: &App) -> LinesColours {
 	let theme = cx.theme();
@@ -239,6 +258,11 @@ pub struct VisualizerPanel {
 	/// For Lines: when the scene was last moved on; `None` while paused or still, so it doesn't
 	/// jump when playback resumes.
 	last_lines: Option<Instant>,
+	/// For Canyon: where the flight is.
+	canyon: CanyonScene,
+	/// For Canyon: when the flight was last moved on; `None` while paused or still, so it
+	/// doesn't jump when playback resumes.
+	last_canyon: Option<Instant>,
 	/// When the last frame was drawn, to space the next one out when limited to 60 FPS.
 	last_frame: Instant,
 	/// The pending timer that draws the next frame while limited to 60 FPS. Replacing it
@@ -282,6 +306,8 @@ impl VisualizerPanel {
 			band_width: Rc::new(Cell::new(0.0)),
 			lines: LinesScene::default(),
 			last_lines: None,
+			canyon: CanyonScene::default(),
+			last_canyon: None,
 			last_frame: Instant::now(),
 			next_frame: None,
 		}
@@ -459,6 +485,20 @@ impl VisualizerPanel {
 				sheen: grid.scope_trail,
 			},
 			None => theme_lines_colours(cx),
+		}
+	}
+
+	/// For Dynamic Canyon: the playing track's cover colours (see [`Self::dynamic_cover`]), or
+	/// the Theme Canyon colours. Uses the same cover colours as Dynamic Lines: a background, a
+	/// line colour picked to stand out against it, and a third colour for the haze and light.
+	fn dynamic_canyon_colours(&mut self, cx: &Context<Self>) -> CanyonColours {
+		match self.dynamic_cover(cx) {
+			Some(grid) => CanyonColours::Dynamic {
+				background: grid.scope_background,
+				line: grid.scope_wave,
+				light: grid.scope_trail,
+			},
+			None => theme_canyon_colours(cx),
 		}
 	}
 
@@ -686,6 +726,15 @@ impl VisualizerPanel {
 	fn update_lines(&mut self, cx: &Context<Self>) -> bool {
 		let now = Instant::now();
 		let elapsed = self.last_lines.map_or(Duration::ZERO, |last| now - last);
+		let (transport, music) = self.music_level(cx);
+		let moving = self.lines.advance(elapsed, transport, music);
+		self.last_lines = moving.then_some(now);
+		moving
+	}
+
+	/// For Lines and Canyon: whether music is playing, and how loud the newest audio is, as a
+	/// level from 0 to 1 (see [`level`]). Paused, stopped or without an audio device it is 0.
+	fn music_level(&self, cx: &Context<Self>) -> (Transport, f32) {
 		let state = self.state.read(cx);
 		let music = match (state.transport, state.scope()) {
 			(Transport::Playing, Some(scope)) => {
@@ -693,12 +742,41 @@ impl VisualizerPanel {
 				scope.snapshot_smoothed(&mut samples);
 				level(loudness(&samples))
 			}
-			// Paused, stopped or no audio device: no music to follow.
 			_ => 0.0,
 		};
-		let moving = self.lines.advance(elapsed, state.transport, music);
-		self.last_lines = moving.then_some(now);
+		(state.transport, music)
+	}
+
+	/// For Canyon: fly on by the time since the last frame, faster and with a higher curtain of
+	/// light the louder the newest audio is (see [`CanyonScene::advance`]). Returns whether to
+	/// keep animating.
+	fn update_canyon(&mut self, cx: &Context<Self>) -> bool {
+		let now = Instant::now();
+		let elapsed = self.last_canyon.map_or(Duration::ZERO, |last| now - last);
+		let (transport, music) = self.music_level(cx);
+		let moving = self.canyon.advance(elapsed, transport, music);
+		self.last_canyon = moving.then_some(now);
 		moving
+	}
+
+	fn render_canyon(
+		&mut self,
+		colours: CanyonColours,
+		window: &mut Window,
+		cx: &mut Context<Self>,
+	) -> AnyElement {
+		if self.update_canyon(cx) {
+			self.request_next_frame(window, cx);
+		}
+		// `CanyonScene` is `Copy`, so the canvas (which paints after `render` returns) gets its
+		// own copy of the scene.
+		let scene = self.canyon;
+		canvas(
+			|_, _, _| {},
+			move |bounds, _, window, _| paint_canyon(bounds, scene, colours, window),
+		)
+		.size_full()
+		.into_any_element()
 	}
 
 	fn render_lines(
@@ -775,6 +853,19 @@ impl Render for VisualizerPanel {
 				let colours = self.dynamic_lines_colours(cx);
 				self.render_lines(colours, window, cx)
 			}
+			VisualizerPreset::Canyon => {
+				self.shown = None;
+				self.render_canyon(CanyonColours::Classic, window, cx)
+			}
+			VisualizerPreset::ThemeCanyon => {
+				self.shown = None;
+				let colours = theme_canyon_colours(cx);
+				self.render_canyon(colours, window, cx)
+			}
+			VisualizerPreset::DynamicCanyon => {
+				let colours = self.dynamic_canyon_colours(cx);
+				self.render_canyon(colours, window, cx)
+			}
 		};
 		// Album Art paints its own background (from the cover); black shows when there's none.
 		// The dynamic presets paint the cover's colour over the theme's. Spectrum is always on
@@ -787,10 +878,13 @@ impl Render for VisualizerPanel {
 			| VisualizerPreset::ThemeSpectrum
 			| VisualizerPreset::DynamicSpectrum
 			| VisualizerPreset::ThemeLines
-			| VisualizerPreset::DynamicLines => cx.theme().sidebar,
-			VisualizerPreset::AlbumArt | VisualizerPreset::Spectrum | VisualizerPreset::Lines => {
-				black()
-			}
+			| VisualizerPreset::DynamicLines
+			| VisualizerPreset::ThemeCanyon
+			| VisualizerPreset::DynamicCanyon => cx.theme().sidebar,
+			VisualizerPreset::AlbumArt
+			| VisualizerPreset::Spectrum
+			| VisualizerPreset::Lines
+			| VisualizerPreset::Canyon => black(),
 		};
 		div().size_full().bg(background).child(content)
 	}

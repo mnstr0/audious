@@ -400,7 +400,7 @@ pub fn level(loudness: f32) -> f32 {
 /// `energy` moved towards `target` by `elapsed`: quickly when rising (see [`RISE`]), slowly
 /// when falling (see [`FALL`]). Each step closes the same share of the remaining gap however
 /// the frames are timed, so it behaves the same at 60 and 144 frames per second.
-fn followed(energy: f32, target: f32, elapsed: Duration) -> f32 {
+pub fn followed(energy: f32, target: f32, elapsed: Duration) -> f32 {
 	let time = if target > energy { RISE } else { FALL };
 	let share = 1.0 - (-elapsed.as_secs_f32() / time.as_secs_f32()).exp();
 	energy + (target - energy) * share
@@ -408,7 +408,7 @@ fn followed(energy: f32, target: f32, elapsed: Duration) -> f32 {
 
 /// `speed` moved one step towards 1 (`up`) or 0 (`!up`), at a rate that covers the whole way
 /// in `full`.
-fn eased(speed: f32, elapsed: Duration, full: Duration, up: bool) -> f32 {
+pub fn eased(speed: f32, elapsed: Duration, full: Duration, up: bool) -> f32 {
 	let step = elapsed.as_secs_f32() / full.as_secs_f32();
 	if up {
 		(speed + step).min(1.0)
@@ -848,7 +848,7 @@ fn wrapped(value: f32, limit: f32) -> f32 {
 /// A fixed "random" number from 0 to just under 1 for `seed`: the same seed always gives the
 /// same number. (A small integer hash: it mixes the seed's bits so that neighbouring seeds
 /// give unrelated numbers.)
-fn unit(seed: u32) -> f32 {
+pub fn unit(seed: u32) -> f32 {
 	let mut x = seed.wrapping_add(1).wrapping_mul(0x9E37_79B9);
 	x ^= x >> 16;
 	x = x.wrapping_mul(0x85EB_CA6B);

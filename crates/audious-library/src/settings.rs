@@ -209,11 +209,24 @@ pub enum VisualizerPreset {
 	/// sheen and glow a third colour from the cover where it has one. Tracks without art use
 	/// the Theme Lines colours.
 	DynamicLines,
+	/// A slow flight down a winding canyon of glowing ridge lines, seen through a perspective
+	/// camera, in its own dusk colours. A line of light crosses the ground ahead and leaves a
+	/// glow on the ridges it passes, brighter the louder the music. Inspired by the PS3's
+	/// Canyon visualizer, drawn from scratch.
+	Canyon,
+	/// Canyon in colours from the theme: its band colour for the sky and the shadows, its
+	/// accent colour for the lines and the light.
+	ThemeCanyon,
+	/// Canyon coloured from the playing track's album art: the sky and shadows take the
+	/// cover's most common colour, the lines its boldest colour, and the haze and sunlit
+	/// slopes a third colour from the cover where it has one. Tracks without art use the
+	/// Theme Canyon colours.
+	DynamicCanyon,
 }
 
 impl VisualizerPreset {
 	/// Every preset, in the order they are listed in the picker.
-	pub const ALL: [VisualizerPreset; 11] = [
+	pub const ALL: [VisualizerPreset; 14] = [
 		VisualizerPreset::BlurScope,
 		VisualizerPreset::DynamicBlurScope,
 		VisualizerPreset::AlbumArt,
@@ -225,6 +238,9 @@ impl VisualizerPreset {
 		VisualizerPreset::Lines,
 		VisualizerPreset::ThemeLines,
 		VisualizerPreset::DynamicLines,
+		VisualizerPreset::Canyon,
+		VisualizerPreset::ThemeCanyon,
+		VisualizerPreset::DynamicCanyon,
 	];
 
 	/// The name shown in the picker.
@@ -241,6 +257,9 @@ impl VisualizerPreset {
 			VisualizerPreset::Lines => "Lines",
 			VisualizerPreset::ThemeLines => "Theme Lines",
 			VisualizerPreset::DynamicLines => "Dynamic Lines",
+			VisualizerPreset::Canyon => "Canyon",
+			VisualizerPreset::ThemeCanyon => "Theme Canyon",
+			VisualizerPreset::DynamicCanyon => "Dynamic Canyon",
 		}
 	}
 }
@@ -656,6 +675,22 @@ mod tests {
 			(VisualizerPreset::Lines, r#""lines""#),
 			(VisualizerPreset::ThemeLines, r#""theme-lines""#),
 			(VisualizerPreset::DynamicLines, r#""dynamic-lines""#),
+		];
+		for (preset, name) in cases {
+			let saved = serde_json::to_string(&preset).unwrap();
+			assert_eq!(saved, name);
+			let loaded: VisualizerPreset = serde_json::from_str(&saved).unwrap();
+			assert_eq!(loaded, preset);
+			assert!(VisualizerPreset::ALL.contains(&preset));
+		}
+	}
+
+	#[test]
+	fn canyon_presets_are_saved_under_their_names() {
+		let cases = [
+			(VisualizerPreset::Canyon, r#""canyon""#),
+			(VisualizerPreset::ThemeCanyon, r#""theme-canyon""#),
+			(VisualizerPreset::DynamicCanyon, r#""dynamic-canyon""#),
 		];
 		for (preset, name) in cases {
 			let saved = serde_json::to_string(&preset).unwrap();
