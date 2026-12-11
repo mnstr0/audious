@@ -33,6 +33,9 @@ const VIBECODED_DETAIL: &str = "Every line of code was written by an AI (Claude 
 const SUMMARY: &str = "A music player for Linux that plays your local audio files, shows track \
 	info and album art, and works with KDE's media controls.";
 
+/// Audious's own copyright line, shown under its name. Must match `LICENSE-MIT`.
+const COPYRIGHT: &str = "Copyright (c) 2026 mnstr0";
+
 const BUILT_ON_HEADING: &str = "Built on two projects";
 
 const AUDACIOUS_URL: &str = "https://github.com/audacious-media-player/audacious";
@@ -187,6 +190,7 @@ pub fn body(scroll: &ScrollHandle, window: &mut Window, cx: &mut App) -> impl In
 						.font_weight(FontWeight::SEMIBOLD)
 						.child(format!("Audious {}", env!("CARGO_PKG_VERSION"))),
 				)
+				.child(div().text_sm().text_color(muted).child(COPYRIGHT))
 				.child(div().text_sm().child(SUMMARY)),
 		)
 		.child(
@@ -526,6 +530,15 @@ mod tests {
 			assert!(names.contains(&name), "{name} is not credited");
 		}
 		assert!(THEMES_TEXT.contains("MIT"));
+	}
+
+	#[test]
+	fn copyright_line_matches_the_mit_licence() {
+		let licence = include_str!("../../../LICENSE-MIT");
+		assert!(
+			licence.contains(COPYRIGHT),
+			"the About copyright line isn't in LICENSE-MIT"
+		);
 	}
 
 	#[test]
