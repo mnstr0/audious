@@ -655,7 +655,25 @@ impl AppState {
 		// something that happens when the user clicks.
 		let before = self.settings.clone();
 		f(&mut self.settings);
+		// Turning an effect on by hand ends bit-perfect mode: playback is no longer
+		// bit-perfect, so the menu's check mark would be wrong. The effects it remembered are
+		// dropped, and what the user just chose is kept.
+		if self.settings.bit_perfect_mode() && self.settings.has_sample_changing_effects() {
+			self.settings.bit_perfect_restore = None;
+		}
 		self.send_setting_changes(&before);
+	}
+
+	/// Switch bit-perfect mode on (every effect and ReplayGain off, remembering which were on)
+	/// or off (those effects back on), and tell the engine. Returns `true` if the mode is now
+	/// on.
+	pub fn toggle_bit_perfect(&mut self) -> bool {
+		if self.settings.bit_perfect_mode() {
+			self.update_settings(|settings| settings.leave_bit_perfect());
+		} else {
+			self.update_settings(|settings| settings.enter_bit_perfect());
+		}
+		self.settings.bit_perfect_mode()
 	}
 
 	/// Send the engine a command for each engine setting that differs from `before`.
@@ -1552,6 +1570,47 @@ mod tests {
 			3,
 			"setting the same value again sends nothing"
 		);
+	}
+
+	#[test]
+	fn bit_perfect_toggle_turns_effects_off_and_back_on() {
+		let settings = Settings {
+			replay_gain: ReplayGain::Track,
+			equalizer: true,
+			..Default::default()
+		};
+		let mut state = AppState::new(settings.clone(), Session::default(), "x".into());
+
+		assert!(state.toggle_bit_perfect(), "first press turns it on");
+		assert!(!state.settings.has_sample_changing_effects());
+		assert_eq!(
+			state.error_count, 2,
+			"one engine command per effect turned off"
+		);
+
+		assert!(!state.toggle_bit_perfect(), "second press turns it off");
+		assert_eq!(state.settings, settings);
+	}
+
+	#[test]
+	fn turning_an_effect_on_ends_bit_perfect_mode() {
+		let settings = Settings {
+			equalizer: true,
+			..Default::default()
+		};
+		let mut state = AppState::new(settings, Session::default(), "x".into());
+		state.toggle_bit_perfect();
+
+		state.update_settings(|settings| settings.mono = true);
+		assert!(!state.settings.bit_perfect_mode());
+		assert!(state.settings.mono, "the user's choice is kept");
+		assert!(!state.settings.equalizer, "the forgotten effect stays off");
+
+		// Changing something that isn't an effect leaves the mode on.
+		state.update_settings(|settings| settings.mono = false);
+		state.toggle_bit_perfect();
+		state.update_settings(|settings| settings.crossfade_seconds = 3);
+		assert!(state.settings.bit_perfect_mode());
 	}
 
 	#[test]

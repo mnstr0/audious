@@ -92,6 +92,8 @@ actions!(
 		SelectTheme,
 		ToggleExclusive,
 		ChooseExclusiveCard,
+		/// Turn every effect and ReplayGain off for bit-perfect playback, or back on.
+		ToggleBitPerfect,
 		/// Rebuild the audio engine from the current output settings (internal).
 		ApplyOutputSettings,
 		/// Open the Settings popup.
@@ -250,6 +252,10 @@ pub fn palette_commands() -> Vec<(&'static str, Box<dyn gpui::Action>)> {
 		("Find Playlist…", Box::new(FindPlaylist)),
 		("Open Files…", Box::new(OpenFiles)),
 		("Toggle Exclusive Output", Box::new(ToggleExclusive)),
+		(
+			"Toggle Bit-Perfect (Effects and ReplayGain Off)",
+			Box::new(ToggleBitPerfect),
+		),
 		(
 			"Choose Exclusive Output Device…",
 			Box::new(ChooseExclusiveCard),

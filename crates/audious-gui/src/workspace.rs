@@ -1220,6 +1220,23 @@ impl Workspace {
 		self.restart_engine(window, cx);
 	}
 
+	/// Switch bit-perfect mode on or off (see [`AppState::toggle_bit_perfect`]) and say what
+	/// happened in a notification.
+	fn toggle_bit_perfect(
+		&mut self,
+		_: &ToggleBitPerfect,
+		window: &mut Window,
+		cx: &mut Context<Self>,
+	) {
+		let on = update_state(&self.state, cx, |s| s.toggle_bit_perfect());
+		let note = if on {
+			Notification::success("Bit-perfect: effects and ReplayGain off")
+		} else {
+			Notification::info("Bit-perfect off: effects and ReplayGain restored")
+		};
+		window.push_notification(note, cx);
+	}
+
 	/// Replace the audio engine after an output setting changed, resuming where playback was.
 	pub(crate) fn restart_engine(&mut self, window: &mut Window, cx: &mut Context<Self>) {
 		let resume = self.state.read(cx).resume_target();
@@ -1582,6 +1599,7 @@ impl Render for Workspace {
 				this.open_palette(Mode::Theme, window, cx)
 			}))
 			.on_action(cx.listener(Self::toggle_exclusive))
+			.on_action(cx.listener(Self::toggle_bit_perfect))
 			.on_action(cx.listener(|this, _: &ChooseExclusiveCard, window, cx| {
 				this.open_palette(Mode::ExclusiveCard, window, cx)
 			}))

@@ -64,6 +64,9 @@ pub struct Settings {
 	pub background_music: bool,
 	/// Round off samples near full scale instead of cutting them off flat (soft clipping).
 	pub soft_clipping: bool,
+	/// While bit-perfect mode is on: the effects it turned off, to turn back on when it is
+	/// switched off again. `None` when bit-perfect mode is off.
+	pub bit_perfect_restore: Option<BitPerfectRestore>,
 	pub left_dock: Dock,
 	pub right_dock: Dock,
 	/// Whether the visualizer band under the toolbar is shown.
@@ -141,6 +144,21 @@ impl ReplayGain {
 		ReplayGain::Album,
 		ReplayGain::Automatic,
 	];
+}
+
+/// The effects bit-perfect mode switched off, remembered so switching it off again brings
+/// them back. Only the on/off state is kept: the effects' own settings (equalizer bands,
+/// crossfade length, ...) are never changed by bit-perfect mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BitPerfectRestore {
+	pub replay_gain: ReplayGain,
+	pub equalizer: bool,
+	pub extra_stereo: bool,
+	pub mono: bool,
+	pub background_music: bool,
+	pub soft_clipping: bool,
+	pub crossfade: bool,
 }
 
 /// A visualizer the band can draw, saved as e.g. `"blur-scope"`.
@@ -260,6 +278,7 @@ impl Default for Settings {
 			mono: false,
 			background_music: false,
 			soft_clipping: false,
+			bit_perfect_restore: None,
 			left_dock: Dock {
 				visible: true,
 				width: 260.0,
@@ -340,6 +359,65 @@ impl Settings {
 		if on {
 			self.fixed_volume_cards.push(card.to_string());
 		}
+	}
+
+	/// True while bit-perfect mode is on (see [`Settings::enter_bit_perfect`]).
+	pub fn bit_perfect_mode(&self) -> bool {
+		self.bit_perfect_restore.is_some()
+	}
+
+	/// True if ReplayGain or any effect that changes the samples is switched on, so playback
+	/// can't be bit-perfect. Skip silence isn't counted: it only trims the quiet ends and
+	/// leaves the samples that play untouched.
+	pub fn has_sample_changing_effects(&self) -> bool {
+		self.replay_gain != ReplayGain::Off
+			|| self.equalizer
+			|| self.extra_stereo
+			|| self.mono
+			|| self.background_music
+			|| self.soft_clipping
+			|| self.crossfade
+	}
+
+	/// Turn on bit-perfect mode: remember which effects are on, then switch them all off.
+	/// Does nothing if the mode is already on, so the remembered effects aren't lost.
+	pub fn enter_bit_perfect(&mut self) {
+		if self.bit_perfect_mode() {
+			return;
+		}
+		self.bit_perfect_restore = Some(BitPerfectRestore {
+			replay_gain: self.replay_gain,
+			equalizer: self.equalizer,
+			extra_stereo: self.extra_stereo,
+			mono: self.mono,
+			background_music: self.background_music,
+			soft_clipping: self.soft_clipping,
+			crossfade: self.crossfade,
+		});
+		self.replay_gain = ReplayGain::Off;
+		self.equalizer = false;
+		self.extra_stereo = false;
+		self.mono = false;
+		self.background_music = false;
+		self.soft_clipping = false;
+		self.crossfade = false;
+	}
+
+	/// Turn off bit-perfect mode and switch back on the effects it turned off. Does nothing if
+	/// the mode is off.
+	pub fn leave_bit_perfect(&mut self) {
+		// `take` moves the remembered value out and leaves `None` behind, which also marks
+		// the mode as off.
+		let Some(restore) = self.bit_perfect_restore.take() else {
+			return;
+		};
+		self.replay_gain = restore.replay_gain;
+		self.equalizer = restore.equalizer;
+		self.extra_stereo = restore.extra_stereo;
+		self.mono = restore.mono;
+		self.background_music = restore.background_music;
+		self.soft_clipping = restore.soft_clipping;
+		self.crossfade = restore.crossfade;
 	}
 
 	pub fn save(&self, path: &Path) -> Result<()> {
@@ -597,5 +675,66 @@ mod tests {
 		let loaded: VisualizerPreset = serde_json::from_str(&saved).unwrap();
 		assert_eq!(loaded, VisualizerPreset::DynamicSpectrum);
 		assert!(VisualizerPreset::ALL.contains(&VisualizerPreset::DynamicSpectrum));
+	}
+
+	/// Settings with ReplayGain and a few effects on, and some effect details changed.
+	fn settings_with_effects() -> Settings {
+		Settings {
+			replay_gain: ReplayGain::Album,
+			equalizer: true,
+			equalizer_gains_db: vec![3.0, 1.0],
+			mono: true,
+			crossfade: true,
+			crossfade_seconds: 9,
+			skip_silence: true,
+			..Default::default()
+		}
+	}
+
+	#[test]
+	fn bit_perfect_mode_turns_every_effect_off() {
+		let mut s = settings_with_effects();
+		assert!(s.has_sample_changing_effects());
+		s.enter_bit_perfect();
+		assert!(s.bit_perfect_mode());
+		assert!(!s.has_sample_changing_effects());
+		assert_eq!(s.replay_gain, ReplayGain::Off);
+		// The effects' details and skip silence are left alone.
+		assert_eq!(s.equalizer_gains_db, vec![3.0, 1.0]);
+		assert_eq!(s.crossfade_seconds, 9);
+		assert!(s.skip_silence);
+	}
+
+	#[test]
+	fn leaving_bit_perfect_mode_restores_the_effects() {
+		let before = settings_with_effects();
+		let mut s = before.clone();
+		s.enter_bit_perfect();
+		s.leave_bit_perfect();
+		assert!(!s.bit_perfect_mode());
+		assert_eq!(s, before);
+	}
+
+	#[test]
+	fn entering_bit_perfect_twice_keeps_the_remembered_effects() {
+		let before = settings_with_effects();
+		let mut s = before.clone();
+		s.enter_bit_perfect();
+		s.enter_bit_perfect();
+		s.leave_bit_perfect();
+		assert_eq!(s, before);
+	}
+
+	#[test]
+	fn bit_perfect_mode_survives_a_save_and_load() {
+		let dir = tempfile::tempdir().unwrap();
+		let path = dir.path().join("settings.json");
+		let mut s = settings_with_effects();
+		s.enter_bit_perfect();
+		s.save(&path).unwrap();
+		let mut loaded = Settings::load(&path);
+		assert!(loaded.bit_perfect_mode());
+		loaded.leave_bit_perfect();
+		assert_eq!(loaded, settings_with_effects());
 	}
 }

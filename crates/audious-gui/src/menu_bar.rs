@@ -332,6 +332,7 @@ fn playlist_menu(menu: PopupMenu) -> PopupMenu {
 
 fn output_menu(menu: PopupMenu, state: &Entity<AppState>, cx: &App) -> PopupMenu {
 	let exclusive_on = state.read(cx).exclusive.is_some();
+	let bit_perfect_on = state.read(cx).settings.bit_perfect_mode();
 	menu.menu("Volume Up", Box::new(VolumeUp))
 		.menu("Volume Down", Box::new(VolumeDown))
 		.menu("Mute", Box::new(ToggleMute))
@@ -342,6 +343,11 @@ fn output_menu(menu: PopupMenu, state: &Entity<AppState>, cx: &App) -> PopupMenu
 			Box::new(ToggleExclusive),
 		)
 		.menu("Choose Exclusive Device…", Box::new(ChooseExclusiveCard))
+		.menu_with_check(
+			"Bit-Perfect (Effects and ReplayGain Off)",
+			bit_perfect_on,
+			Box::new(ToggleBitPerfect),
+		)
 		.separator()
 		.menu("Equalizer…", Box::new(OpenEqualizer))
 		.menu("ReplayGain…", Box::new(OpenReplayGain))
