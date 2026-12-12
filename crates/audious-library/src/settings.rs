@@ -222,11 +222,21 @@ pub enum VisualizerPreset {
 	/// slopes a third colour from the cover where it has one. Tracks without art use the
 	/// Theme Canyon colours.
 	DynamicCanyon,
+	/// The Earth seen from orbit, turning slowly as the camera circles it, in natural colours.
+	/// It ignores the music, like the PS3's Earth visualizer that inspired it (drawn from
+	/// scratch; the continents come from Natural Earth's public-domain maps).
+	Earth,
+	/// Earth in colours from the theme: its band colour for space, its accent colour for the
+	/// land, and a mix of the two for the sea.
+	ThemeEarth,
+	/// Earth coloured from the playing track's album art, like Dynamic Lines. Tracks without
+	/// art use the Theme Earth colours.
+	DynamicEarth,
 }
 
 impl VisualizerPreset {
 	/// Every preset, in the order they are listed in the picker.
-	pub const ALL: [VisualizerPreset; 14] = [
+	pub const ALL: [VisualizerPreset; 17] = [
 		VisualizerPreset::BlurScope,
 		VisualizerPreset::DynamicBlurScope,
 		VisualizerPreset::AlbumArt,
@@ -241,6 +251,9 @@ impl VisualizerPreset {
 		VisualizerPreset::Canyon,
 		VisualizerPreset::ThemeCanyon,
 		VisualizerPreset::DynamicCanyon,
+		VisualizerPreset::Earth,
+		VisualizerPreset::ThemeEarth,
+		VisualizerPreset::DynamicEarth,
 	];
 
 	/// The name shown in the picker.
@@ -260,6 +273,9 @@ impl VisualizerPreset {
 			VisualizerPreset::Canyon => "Canyon",
 			VisualizerPreset::ThemeCanyon => "Theme Canyon",
 			VisualizerPreset::DynamicCanyon => "Dynamic Canyon",
+			VisualizerPreset::Earth => "Earth",
+			VisualizerPreset::ThemeEarth => "Theme Earth",
+			VisualizerPreset::DynamicEarth => "Dynamic Earth",
 		}
 	}
 }
@@ -691,6 +707,22 @@ mod tests {
 			(VisualizerPreset::Canyon, r#""canyon""#),
 			(VisualizerPreset::ThemeCanyon, r#""theme-canyon""#),
 			(VisualizerPreset::DynamicCanyon, r#""dynamic-canyon""#),
+		];
+		for (preset, name) in cases {
+			let saved = serde_json::to_string(&preset).unwrap();
+			assert_eq!(saved, name);
+			let loaded: VisualizerPreset = serde_json::from_str(&saved).unwrap();
+			assert_eq!(loaded, preset);
+			assert!(VisualizerPreset::ALL.contains(&preset));
+		}
+	}
+
+	#[test]
+	fn earth_presets_are_saved_under_their_names() {
+		let cases = [
+			(VisualizerPreset::Earth, r#""earth""#),
+			(VisualizerPreset::ThemeEarth, r#""theme-earth""#),
+			(VisualizerPreset::DynamicEarth, r#""dynamic-earth""#),
 		];
 		for (preset, name) in cases {
 			let saved = serde_json::to_string(&preset).unwrap();

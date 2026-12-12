@@ -7,6 +7,8 @@ mod actions;
 mod bridge;
 mod canyon;
 mod cover;
+mod earth;
+mod earth_land;
 mod effects_dialog;
 mod equalizer_dialog;
 mod format;

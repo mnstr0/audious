@@ -52,6 +52,12 @@
 //!   (lines and light).
 //! - **Dynamic Canyon**: Canyon in colours from the playing track's cover, picked like Dynamic
 //!   Lines'. Tracks without a cover use the Theme Canyon colours.
+//! - **Earth**: the planet seen from orbit, turning slowly as the camera circles it (see
+//!   [`crate::earth`]). It ignores the music, like the PS3's Earth visualizer that inspired
+//!   it; the drawing is our own and the continents come from Natural Earth's public-domain maps.
+//! - **Theme Earth**: Earth in the theme's band colour (space) and accent colour (land).
+//! - **Dynamic Earth**: Earth in colours from the playing track's cover, picked like Dynamic
+//!   Lines'. Tracks without a cover use the Theme Earth colours.
 
 use std::cell::Cell;
 use std::collections::VecDeque;
@@ -70,6 +76,7 @@ use gpui::{
 
 use crate::canyon::{CanyonColours, CanyonScene, paint_canyon};
 use crate::cover::{COLOUR_GRID, ColourGrid};
+use crate::earth::{EarthColours, EarthScene, paint_earth, sky_now};
 use crate::lava_lamp::{LampStyle, LavaLamp, WaxColours, dimmed, fresh_seed, paint_lamp};
 use crate::lines::{
 	LOUDNESS_SAMPLES, LinesColours, LinesScene, current_month, level, loudness, paint_lines,
@@ -196,6 +203,15 @@ fn theme_canyon_colours(cx: &App) -> CanyonColours {
 	}
 }
 
+/// The Theme Earth colours: the theme's band colour for space, its accent colour for the land.
+fn theme_earth_colours(cx: &App) -> EarthColours {
+	let theme = cx.theme();
+	EarthColours::Theme {
+		band: theme.sidebar,
+		accent: theme.primary,
+	}
+}
+
 /// The Theme Lines colours: the theme's band colour behind, its accent colour for the lines.
 fn theme_lines_colours(cx: &App) -> LinesColours {
 	let theme = cx.theme();
@@ -263,6 +279,11 @@ pub struct VisualizerPanel {
 	/// For Canyon: when the flight was last moved on; `None` while paused or still, so it
 	/// doesn't jump when playback resumes.
 	last_canyon: Option<Instant>,
+	/// For Earth: where the camera is in its orbit.
+	earth: EarthScene,
+	/// For Earth: when the orbit was last moved on; `None` while paused or still, so it
+	/// doesn't jump when playback resumes.
+	last_earth: Option<Instant>,
 	/// When the last frame was drawn, to space the next one out when limited to 60 FPS.
 	last_frame: Instant,
 	/// The pending timer that draws the next frame while limited to 60 FPS. Replacing it
@@ -308,6 +329,8 @@ impl VisualizerPanel {
 			last_lines: None,
 			canyon: CanyonScene::default(),
 			last_canyon: None,
+			earth: EarthScene::default(),
+			last_earth: None,
 			last_frame: Instant::now(),
 			next_frame: None,
 		}
@@ -499,6 +522,19 @@ impl VisualizerPanel {
 				light: grid.scope_trail,
 			},
 			None => theme_canyon_colours(cx),
+		}
+	}
+
+	/// For Dynamic Earth: the playing track's cover colours (see [`Self::dynamic_cover`]), or
+	/// the Theme Earth colours. Uses the same cover colours as Dynamic Lines.
+	fn dynamic_earth_colours(&mut self, cx: &Context<Self>) -> EarthColours {
+		match self.dynamic_cover(cx) {
+			Some(grid) => EarthColours::Dynamic {
+				background: grid.scope_background,
+				line: grid.scope_wave,
+				light: grid.scope_trail,
+			},
+			None => theme_earth_colours(cx),
 		}
 	}
 
@@ -759,6 +795,39 @@ impl VisualizerPanel {
 		moving
 	}
 
+	/// For Earth: move the camera round its orbit by the time since the last frame (see
+	/// [`EarthScene::advance`]). Returns whether to keep animating.
+	fn update_earth(&mut self, cx: &Context<Self>) -> bool {
+		let now = Instant::now();
+		let elapsed = self.last_earth.map_or(Duration::ZERO, |last| now - last);
+		let transport = self.state.read(cx).transport;
+		let moving = self.earth.advance(elapsed, transport);
+		self.last_earth = moving.then_some(now);
+		moving
+	}
+
+	fn render_earth(
+		&mut self,
+		colours: EarthColours,
+		window: &mut Window,
+		cx: &mut Context<Self>,
+	) -> AnyElement {
+		if self.update_earth(cx) {
+			self.request_next_frame(window, cx);
+		}
+		// `EarthScene` is `Copy`, so the canvas (which paints after `render` returns) gets its
+		// own copy of the scene.
+		let scene = self.earth;
+		// Where the sun and Moon really are right now, by the clock (see `earth::sky_now`).
+		let sky = sky_now();
+		canvas(
+			|_, _, _| {},
+			move |bounds, _, window, _| paint_earth(bounds, scene, sky, colours, window),
+		)
+		.size_full()
+		.into_any_element()
+	}
+
 	fn render_canyon(
 		&mut self,
 		colours: CanyonColours,
@@ -866,6 +935,19 @@ impl Render for VisualizerPanel {
 				let colours = self.dynamic_canyon_colours(cx);
 				self.render_canyon(colours, window, cx)
 			}
+			VisualizerPreset::Earth => {
+				self.shown = None;
+				self.render_earth(EarthColours::Natural, window, cx)
+			}
+			VisualizerPreset::ThemeEarth => {
+				self.shown = None;
+				let colours = theme_earth_colours(cx);
+				self.render_earth(colours, window, cx)
+			}
+			VisualizerPreset::DynamicEarth => {
+				let colours = self.dynamic_earth_colours(cx);
+				self.render_earth(colours, window, cx)
+			}
 		};
 		// Album Art paints its own background (from the cover); black shows when there's none.
 		// The dynamic presets paint the cover's colour over the theme's. Spectrum is always on
@@ -880,11 +962,14 @@ impl Render for VisualizerPanel {
 			| VisualizerPreset::ThemeLines
 			| VisualizerPreset::DynamicLines
 			| VisualizerPreset::ThemeCanyon
-			| VisualizerPreset::DynamicCanyon => cx.theme().sidebar,
+			| VisualizerPreset::DynamicCanyon
+			| VisualizerPreset::ThemeEarth
+			| VisualizerPreset::DynamicEarth => cx.theme().sidebar,
 			VisualizerPreset::AlbumArt
 			| VisualizerPreset::Spectrum
 			| VisualizerPreset::Lines
-			| VisualizerPreset::Canyon => black(),
+			| VisualizerPreset::Canyon
+			| VisualizerPreset::Earth => black(),
 		};
 		div().size_full().bg(background).child(content)
 	}
