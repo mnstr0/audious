@@ -1,6 +1,7 @@
 //! The About popup (About → About Audious…): what the app is, that it's vibecoded, the two
 //! projects it's built on (Audacious and Zed), the projects that inspired visualizers
-//! (meltform and CAVA), the built-in colour themes with their licences,
+//! (meltform, CAVA and the PlayStation 3's music visualizers), the map data of the Earth
+//! visualizers (Natural Earth), the built-in colour themes with their licences,
 //! plus the licence notices for code taken from other projects. "Show licence texts" opens the
 //! full licence text of every theme and of everything in [`NOTICES`].
 //!
@@ -72,6 +73,33 @@ const CAVA_TEXT: &str = "The Spectrum visualizer's smooth bar movement and its f
 	each reading and fall with gravity, autosens (the picture turns itself up for quiet music \
 	and down for loud), more bars in a wider band, and Monstercat smoothing that turns spikes \
 	into hills. Only the ideas are borrowed; no code was copied.";
+
+const PS3_URL: &str = "https://en.wikipedia.org/wiki/PlayStation_3_system_software";
+const PS3_TITLE: &str = "PlayStation 3 system software by Sony (music visualizers)";
+/// None of Sony's code, shaders, settings values or images are used (every scene is drawn from
+/// scratch), so it is credited here rather than in [`NOTICES`], which holds the licences of code
+/// Audious includes. The link goes to an encyclopaedia page about the software, not to Sony.
+const PS3_TEXT: &str = "The Lines, Ribbons, Canyon and Earth visualizers (with their Theme and \
+	Dynamic versions) are inspired by the music visualizers and the menu's background wave on \
+	the PlayStation 3: a ribbon of glowing lines over a sky that follows the time of day, a \
+	flight down a canyon shaped by the music, and the Earth seen from orbit. Only the ideas are \
+	borrowed; no code, shaders, settings or images were copied. PlayStation is a trademark of \
+	Sony Interactive Entertainment; Audious is not affiliated with or endorsed by Sony.";
+
+const MAP_HEADING: &str = "Map data";
+
+const NATURAL_EARTH_URL: &str = "https://www.naturalearthdata.com";
+const NATURAL_EARTH_TITLE: &str = "Natural Earth (map data for the Earth visualizers)";
+/// Natural Earth is in the public domain, so no licence text has to come along and it is credited
+/// here rather than in [`NOTICES`]. The data is used (not only borrowed as an idea), so it has
+/// its own heading instead of sitting under "Inspired by".
+const NATURAL_EARTH_TEXT: &str = "The Earth visualizers draw the real planet from Natural \
+	Earth's free map data: the continents and islands (1:110m land outlines), the ice sheets \
+	and glaciers (1:110m glaciated areas), the deserts (1:50m geography regions) and the city \
+	lights (1:50m populated places, brighter for bigger cities). Natural Earth is in the \
+	public domain and is made by volunteers and supported by the North American Cartographic \
+	Information Society (NACIS). The files were fetched from the natural-earth-vector copy on \
+	GitHub and thinned out by scripts/gen-earth-land.py.";
 
 const THEMES_HEADING: &str = "Built-in themes";
 const THEMES_TEXT: &str = "These colour themes come with Audious, converted from their \
@@ -240,6 +268,29 @@ pub fn body(scroll: &ScrollHandle, window: &mut Window, cx: &mut App) -> impl In
 					CAVA_TITLE,
 					CAVA_TEXT,
 					CAVA_URL,
+					scroll,
+					window,
+					cx,
+				))
+				.child(project_section(
+					"ps3-link", PS3_TITLE, PS3_TEXT, PS3_URL, scroll, window, cx,
+				)),
+		)
+		.child(
+			v_flex()
+				.gap_3()
+				.child(
+					div()
+						.text_sm()
+						.font_weight(FontWeight::SEMIBOLD)
+						.text_color(muted)
+						.child(MAP_HEADING),
+				)
+				.child(project_section(
+					"natural-earth-link",
+					NATURAL_EARTH_TITLE,
+					NATURAL_EARTH_TEXT,
+					NATURAL_EARTH_URL,
 					scroll,
 					window,
 					cx,
@@ -575,6 +626,29 @@ mod tests {
 		assert!(CAVA_TITLE.contains("CAVA") && CAVA_TITLE.contains("Karl Stavestrand"));
 		assert!(CAVA_TEXT.contains("Spectrum"));
 		assert!(CAVA_TEXT.contains("no code was copied"));
+	}
+
+	#[test]
+	fn credits_the_ps3_for_lines_ribbons_canyon_and_earth() {
+		assert!(PS3_TITLE.contains("PlayStation 3") && PS3_TITLE.contains("Sony"));
+		for visualizer in ["Lines", "Ribbons", "Canyon", "Earth"] {
+			assert!(
+				PS3_TEXT.contains(visualizer),
+				"{visualizer} is not credited"
+			);
+		}
+		assert!(PS3_TEXT.contains("no code, shaders, settings or images were copied"));
+		assert!(PS3_TEXT.contains("not affiliated with or endorsed by Sony"));
+	}
+
+	#[test]
+	fn credits_natural_earth_for_the_earth_maps() {
+		assert_eq!(NATURAL_EARTH_URL, "https://www.naturalearthdata.com");
+		assert!(NATURAL_EARTH_TITLE.contains("Natural Earth"));
+		for data in ["continents", "ice", "deserts", "city"] {
+			assert!(NATURAL_EARTH_TEXT.contains(data), "{data} is not credited");
+		}
+		assert!(NATURAL_EARTH_TEXT.contains("public domain"));
 	}
 
 	#[test]
