@@ -287,9 +287,9 @@ fn tag_number(n: Option<u32>) -> SharedString {
 
 /// The columns in the sort menu, in the order the headers show them (left to right).
 const SORT_MENU_COLUMNS: [Column; 7] = [
+	Column::Number,
 	Column::Disc,
 	Column::Track,
-	Column::Number,
 	Column::Title,
 	Column::Artist,
 	Column::Album,
@@ -1409,6 +1409,11 @@ impl PlaylistView {
 			.border_b_1()
 			.border_color(theme.border)
 			.child(
+				header("h-num", "#", Column::Number, cx)
+					.w(px(40.))
+					.justify_end(),
+			)
+			.child(
 				header("h-disc", "DISC", Column::Disc, cx)
 					.w(px(DISC_WIDTH))
 					.justify_end(),
@@ -1416,11 +1421,6 @@ impl PlaylistView {
 			.child(
 				header("h-track", "TRACK", Column::Track, cx)
 					.w(px(TRACK_WIDTH))
-					.justify_end(),
-			)
-			.child(
-				header("h-num", "#", Column::Number, cx)
-					.w(px(40.))
 					.justify_end(),
 			)
 			.child(
@@ -1644,8 +1644,8 @@ impl PlaylistView {
 	}
 }
 
-/// One track row's contents: disc, track, row number (or a play/pause icon on the playing
-/// track), title, artist, album and length, in the header's columns. The list rows and the
+/// One track row's contents: row number (or a play/pause icon on the playing track), disc,
+/// track, title, artist, album and length, in the header's columns. The list rows and the
 /// see-through copy that follows the mouse during a drag are both built with this, so they
 /// always look alike. With `slide` (when the mouse entered the row), titles, artists and albums
 /// too long for their column slide to their end and back.
@@ -1720,8 +1720,6 @@ fn track_row(
 		.when(playing, |d| {
 			d.text_color(theme.primary).font_weight(FontWeight::MEDIUM)
 		})
-		.child(mono("disc", number_cell(DISC_WIDTH, text.disc, theme)))
-		.child(mono("track", number_cell(TRACK_WIDTH, text.track, theme)))
 		.child(mono(
 			"number",
 			h_flex()
@@ -1732,6 +1730,8 @@ fn track_row(
 				.font_family(theme.mono_font_family.clone())
 				.child(number),
 		))
+		.child(mono("disc", number_cell(DISC_WIDTH, text.disc, theme)))
+		.child(mono("track", number_cell(TRACK_WIDTH, text.track, theme)))
 		.child(spun(
 			"title",
 			div().flex_1().min_w_0().truncate(),
