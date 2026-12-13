@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use audious_core::equalizer::{self, BAND_FREQUENCIES};
+use audious_core::signal::SHARED_OUTPUT;
 use audious_core::{ExclusiveInfo, MeasuredParts, ReplayGainTags, SignalPath, TrackInfo};
 use audious_library::Settings;
 use audious_library::settings::ReplayGain;
@@ -197,7 +198,7 @@ pub fn audio_details(
 			// Whether the kernel agrees the card runs at the rate and format shown under Output.
 			rows.push(("Device check", now.path.device.to_string()));
 		}
-		None => rows.push(("Device", "shared (PipeWire)".into())),
+		None => rows.push(("Device", format!("shared ({SHARED_OUTPUT})"))),
 	}
 	rows.push((
 		"Buffer",
@@ -688,7 +689,8 @@ mod tests {
 		let rows = audio_details(&flac_now(path, None), None, 0.5, &[]);
 		assert_eq!(row(&rows, "Status"), Some("resampling 44.1 kHz → 48 kHz"));
 		assert_eq!(row(&rows, "Resampling"), Some("44.1 kHz → 48 kHz"));
-		assert_eq!(row(&rows, "Device"), Some("shared (PipeWire)"));
+		let shared = format!("shared ({SHARED_OUTPUT})");
+		assert_eq!(row(&rows, "Device"), Some(shared.as_str()));
 		assert_eq!(row(&rows, "Device check"), None, "exclusive mode only");
 		assert_eq!(row(&rows, "Buffer"), Some("driver default"));
 		assert_eq!(

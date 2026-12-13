@@ -245,7 +245,7 @@ impl SignalPath {
 	}
 
 	/// What the path is like when the player changes nothing: `lossy source`, `bit-perfect`
-	/// (exclusive mode) or `lossless to PipeWire` (shared mode).
+	/// (exclusive mode) or [`LOSSLESS_TO_SHARED`] (shared mode).
 	fn quality(&self) -> &'static str {
 		if self.lossy_source {
 			"lossy source"
@@ -253,10 +253,26 @@ impl SignalPath {
 			"bit-perfect"
 		} else {
 			// Our samples are untouched, but the sound server may still resample or mix them.
-			"lossless to PipeWire"
+			LOSSLESS_TO_SHARED
 		}
 	}
 }
+
+/// The sound system shared (non-exclusive) output plays through, as named in labels: PipeWire
+/// on Linux, Core Audio on macOS.
+pub const SHARED_OUTPUT: &str = if cfg!(target_os = "macos") {
+	"Core Audio"
+} else {
+	"PipeWire"
+};
+
+/// The signal-path quality in shared mode when the player changes nothing (see
+/// [`SHARED_OUTPUT`]).
+const LOSSLESS_TO_SHARED: &str = if cfg!(target_os = "macos") {
+	"lossless to Core Audio"
+} else {
+	"lossless to PipeWire"
+};
 
 #[cfg(test)]
 mod tests {
@@ -342,7 +358,7 @@ mod tests {
 		let path = SignalPath::new(&source(44_100, 2, Some(16)), true, &out, 1.0, false);
 		assert!(path.is_unaltered());
 		assert!(!path.is_bit_perfect());
-		assert_eq!(path.to_string(), "lossless to PipeWire");
+		assert_eq!(path.to_string(), LOSSLESS_TO_SHARED);
 	}
 
 	#[test]
@@ -366,7 +382,10 @@ mod tests {
 
 		let mut shared = SignalPath::new(&source(44_100, 2, Some(16)), true, &out, 1.0, false);
 		shared.replay_gain = true;
-		assert_eq!(shared.to_string(), "ReplayGain · lossless to PipeWire");
+		assert_eq!(
+			shared.to_string(),
+			format!("ReplayGain · {LOSSLESS_TO_SHARED}")
+		);
 	}
 
 	#[test]
@@ -410,7 +429,7 @@ mod tests {
 		// Shared mode and lossy files say so in the same place.
 		let shared = SignalPath::new(&source(44_100, 2, Some(16)), true, &out, 1.0, false);
 		let lossy = SignalPath::new(&source(44_100, 2, None), false, &out, 1.0, true);
-		for (mut path, quality) in [(shared, "lossless to PipeWire"), (lossy, "lossy source")] {
+		for (mut path, quality) in [(shared, LOSSLESS_TO_SHARED), (lossy, "lossy source")] {
 			path.replay_gain = true;
 			path.extra_stereo = true;
 			assert_eq!(
@@ -456,7 +475,7 @@ mod tests {
 		// Shared mode and lossy files say so in the same place.
 		let shared = SignalPath::new(&source(44_100, 2, Some(16)), true, &out, 1.0, false);
 		let lossy = SignalPath::new(&source(44_100, 2, None), false, &out, 1.0, true);
-		for (mut path, quality) in [(shared, "lossless to PipeWire"), (lossy, "lossy source")] {
+		for (mut path, quality) in [(shared, LOSSLESS_TO_SHARED), (lossy, "lossy source")] {
 			path.replay_gain = true;
 			path.background_music = true;
 			assert_eq!(
@@ -493,7 +512,7 @@ mod tests {
 		// Shared mode was never bit-perfect, so nothing changes there.
 		let mut shared = SignalPath::new(&source(44_100, 2, Some(16)), true, &out, 1.0, false);
 		shared.soft_clipping = true;
-		assert_eq!(shared.to_string(), "lossless to PipeWire");
+		assert_eq!(shared.to_string(), LOSSLESS_TO_SHARED);
 	}
 
 	#[test]
@@ -574,5 +593,16 @@ mod tests {
 			false,
 		);
 		assert_eq!(hi.to_string(), "resampling 192 kHz → 48 kHz");
+	}
+
+	#[test]
+	fn shared_output_is_named_for_the_platform() {
+		if cfg!(target_os = "macos") {
+			assert_eq!(SHARED_OUTPUT, "Core Audio");
+			assert_eq!(LOSSLESS_TO_SHARED, "lossless to Core Audio");
+		} else {
+			assert_eq!(SHARED_OUTPUT, "PipeWire");
+			assert_eq!(LOSSLESS_TO_SHARED, "lossless to PipeWire");
+		}
 	}
 }
