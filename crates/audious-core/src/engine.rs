@@ -237,7 +237,7 @@ pub struct ExclusiveInfo {
 }
 
 impl Player {
-	pub fn new(mut config: PlayerConfig) -> Result<Self> {
+	pub fn new(config: PlayerConfig) -> Result<Self> {
 		let (cmd_tx, cmd_rx) = crossbeam_channel::unbounded();
 		let (evt_tx, evt_rx) = crossbeam_channel::unbounded();
 		// `Arc` lets the engine thread (which writes the scope) and the UI (which reads it)
@@ -246,7 +246,10 @@ impl Player {
 		let engine_scope = scope.clone();
 
 		// Only work out which card is meant here; taking it from the sound server can block, so
-		// that happens on the engine thread.
+		// that happens on the engine thread. Exclusive mode points `config.device` at the card,
+		// so only Linux needs `config` to be changeable.
+		#[cfg(target_os = "linux")]
+		let mut config = config;
 		#[cfg(target_os = "linux")]
 		let (exclusive, card) = match config.exclusive.as_deref() {
 			Some(sel) => {

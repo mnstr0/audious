@@ -173,9 +173,19 @@ fn main() {
 				// The frame draws the window's border, shadow and resize edges around it.
 				cx.new(|_| WindowFrame::new(workspace))
 			});
-			if let Err(e) = opened {
-				eprintln!("failed to open window: {e}");
-				cx.quit();
+			match opened {
+				// macOS opens a new app's window behind the one in front (e.g. Terminal) until
+				// the app asks to come forward. Linux desktops do that by themselves (GPUI's
+				// `activate` there only logs that it isn't needed), so only ask on macOS.
+				Ok(_) => {
+					if cfg!(target_os = "macos") {
+						cx.activate(true);
+					}
+				}
+				Err(e) => {
+					eprintln!("failed to open window: {e}");
+					cx.quit();
+				}
 			}
 		});
 }
