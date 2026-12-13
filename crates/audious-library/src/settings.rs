@@ -216,10 +216,10 @@ pub enum VisualizerPreset {
 	ThemeRibbons,
 	/// Ribbons in the Dynamic Lines colours, from the playing track's album art.
 	DynamicRibbons,
-	/// A slow flight down a winding canyon of glowing ridge lines, seen through a perspective
-	/// camera, in its own dusk colours. A line of light crosses the ground ahead and leaves a
-	/// glow on the ridges it passes, brighter the louder the music. Inspired by the PS3's
-	/// Canyon visualizer, drawn from scratch.
+	/// A flight down a winding canyon of glowing ridge lines, seen through a perspective
+	/// camera, in its own dusk colours. The music's spectrum is written into the land at the far
+	/// end and rolls towards the camera, and now and then the canyon opens into a wide valley
+	/// and closes again. Inspired by the PS3's Canyon visualizer, drawn from scratch.
 	Canyon,
 	/// Canyon in colours from the theme: its band colour for the sky and the shadows, its
 	/// accent colour for the lines and the light.

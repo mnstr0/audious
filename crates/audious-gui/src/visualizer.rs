@@ -47,9 +47,10 @@
 //!   the ribbons' sheen and glow). Tracks without a cover use the Theme Lines colours.
 //! - **Ribbons**, **Theme Ribbons** and **Dynamic Ribbons**: the same, in the same colours, but
 //!   with three narrower ribbons waving at different depths instead of one.
-//! - **Canyon**: a slow flight down a winding canyon drawn as rows of glowing ridge lines, in
-//!   dusk colours, with a curtain of light ahead that rises with the music and leaves a glow on
-//!   the ridges it passes (see [`crate::canyon`]). The idea comes from the PS3's Canyon
+//! - **Canyon**: a flight down a winding canyon drawn as rows of glowing ridge lines, in dusk
+//!   colours. The music's spectrum is written into the land at the far end (bass in the middle,
+//!   treble by the walls) and rolls towards the camera, and now and then the canyon opens into
+//!   a wide valley and closes again (see [`crate::canyon`]). The idea comes from the PS3's Canyon
 //!   visualizer; the drawing is our own.
 //! - **Theme Canyon**: Canyon in the theme's band colour (sky and shadows) and accent colour
 //!   (lines and light).
@@ -77,7 +78,7 @@ use gpui::{
 	ParentElement, Pixels, Render, Styled, Task, Window, black, canvas, div, fill, point, px, size,
 };
 
-use crate::canyon::{CanyonColours, CanyonScene, paint_canyon};
+use crate::canyon::{CANYON_BANDS, CanyonColours, CanyonScene, paint_canyon};
 use crate::clock::local_time;
 use crate::cover::{COLOUR_GRID, ColourGrid};
 use crate::earth::{EarthColours, EarthScene, paint_earth, sky_now};
@@ -799,14 +800,34 @@ impl VisualizerPanel {
 		(state.transport, music)
 	}
 
+	/// For Canyon: how loud each of its frequency bands is in the newest audio (decibels, bass
+	/// first, see [`measure`]), or nothing when no music is playing.
+	fn canyon_bands(&self, cx: &Context<Self>) -> Vec<f32> {
+		let state = self.state.read(cx);
+		match (state.transport, state.scope()) {
+			(Transport::Playing, Some(scope)) => {
+				// As for Spectrum: 48 kHz is a fair guess before the engine has told us.
+				let rate = state
+					.now
+					.as_ref()
+					.map_or(48_000, |now| now.output.sample_rate);
+				let mut samples = vec![0.0; window_len(rate)];
+				scope.snapshot_smoothed(&mut samples);
+				measure(&samples, rate, CANYON_BANDS)
+			}
+			_ => Vec::new(),
+		}
+	}
+
 	/// For Canyon: fly on by the time since the last frame, faster and with a higher curtain of
-	/// light the louder the newest audio is (see [`CanyonScene::advance`]). Returns whether to
-	/// keep animating.
+	/// light the louder the newest audio is, building the land from its frequency bands (see
+	/// [`CanyonScene::advance`]). Returns whether to keep animating.
 	fn update_canyon(&mut self, cx: &Context<Self>) -> bool {
 		let now = Instant::now();
 		let elapsed = self.last_canyon.map_or(Duration::ZERO, |last| now - last);
 		let (transport, music) = self.music_level(cx);
-		let moving = self.canyon.advance(elapsed, transport, music);
+		let bands = self.canyon_bands(cx);
+		let moving = self.canyon.advance(elapsed, transport, music, &bands);
 		self.last_canyon = moving.then_some(now);
 		moving
 	}
