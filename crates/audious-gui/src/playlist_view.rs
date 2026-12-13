@@ -17,11 +17,11 @@ use crate::ui::{
 	Theme, edge_scroll_speed, focus_line, h_flex, scrolled_by, v_flex,
 };
 use gpui::{
-	App, AppContext, Bounds, ClickEvent, Context, Corner, DismissEvent, DispatchPhase, Entity,
-	FocusHandle, Focusable, FontWeight, Hsla, InteractiveElement, IntoElement, MouseButton,
-	MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, Render,
-	ScrollStrategy, SharedString, StatefulInteractiveElement, Styled, Subscription, Task,
-	UniformListScrollHandle, Window, anchored, black, canvas, deferred, div, point,
+	Animation, AnimationExt, App, AppContext, Bounds, ClickEvent, Context, Corner, DismissEvent,
+	DispatchPhase, Entity, FocusHandle, Focusable, FontWeight, Hsla, InteractiveElement,
+	IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels,
+	Point, Render, ScrollStrategy, SharedString, StatefulInteractiveElement, Styled, Subscription,
+	Task, UniformListScrollHandle, Window, anchored, black, canvas, deferred, div, point,
 	prelude::FluentBuilder, px, relative, uniform_list,
 };
 
@@ -394,6 +394,46 @@ where
 	E: Styled + IntoElement + 'static,
 {
 	glow(element, name, true, lit, dim)
+}
+
+/// How long one pulse of the playing tab's icon takes, from normal brightness up and back.
+const MARKER_PULSE_PERIOD: Duration = Duration::from_millis(1600);
+/// How far the icon moves at the top of a pulse: 0.0 is its normal colour, 1.0 white on a dark
+/// theme or black on a light one.
+const MARKER_PULSE_PEAK: f32 = 1.0;
+
+/// How far into a pulse the icon is at `progress` (0.0 = start of a cycle, 1.0 = end): 0.0 at
+/// both ends of the cycle and 1.0 in the middle, easing smoothly between.
+fn marker_pulse(progress: f32) -> f32 {
+	(1.0 - (progress * std::f32::consts::TAU).cos()) / 2.0
+}
+
+/// `color` moved `amount` of the way towards white (0.0 = unchanged, 1.0 = white). Hue,
+/// saturation and opacity stay as they were, so the colour keeps its character as it brightens.
+fn brighten(color: Hsla, amount: f32) -> Hsla {
+	Hsla {
+		l: color.l + (1.0 - color.l) * amount.clamp(0.0, 1.0),
+		..color
+	}
+}
+
+/// `color` moved `amount` of the way towards black (0.0 = unchanged, 1.0 = black), keeping hue,
+/// saturation and opacity.
+fn darken(color: Hsla, amount: f32) -> Hsla {
+	Hsla {
+		l: color.l * (1.0 - amount.clamp(0.0, 1.0)),
+		..color
+	}
+}
+
+/// The icon's colour at `amount` of a pulse: it lights up on a dark theme, where brighter stands
+/// out, and darkens on a light theme, where white would vanish into the background.
+fn pulse_color(color: Hsla, amount: f32, dark_theme: bool) -> Hsla {
+	if dark_theme {
+		brighten(color, amount)
+	} else {
+		darken(color, amount)
+	}
 }
 
 /// The icon a playlist tab shows in front of its name: only the playing playlist has one, and
@@ -1285,7 +1325,9 @@ impl PlaylistView {
 		let s = self.state.read(cx);
 		let playing = s.playing_playlist;
 		let transport = s.transport;
+		let active = s.session.active;
 		let primary = cx.theme().primary;
+		let dark = cx.theme().dark;
 		// The tab itself lightens on hover, so the close button darkens instead; a ghost button's
 		// own hover colour is the same as the tab's and would vanish against it.
 		let close_button_colors = ButtonCustomVariant::new()
@@ -1312,13 +1354,32 @@ impl PlaylistView {
 				// they don't carry empty space before the label. The icons are drawn with about
 				// 3 px of blank margin inside their box, so pull the box 3 px left to line the
 				// visible shape up with where the label starts on the other tabs.
+				// The playing tab's icon pulses (lighter, or darker on a light theme) while another tab is showing, so you
+				// can spot where the music comes from. On the shown tab, or while paused or
+				// stopped, it stays steady.
+				let pulses = i != active && transport == Transport::Playing;
 				let marker = tab_marker(i, playing, transport).map(|icon| {
-					h_flex()
+					let marker = h_flex()
+						.id(("tab-marker", i))
 						.ml(px(-3.))
 						.size_4()
 						.justify_center()
 						.text_color(primary)
-						.child(icon)
+						.child(icon);
+					if pulses {
+						marker
+							.with_animation(
+								("tab-marker-pulse", i),
+								Animation::new(MARKER_PULSE_PERIOD).repeat(),
+								move |marker, progress| {
+									let amount = MARKER_PULSE_PEAK * marker_pulse(progress);
+									marker.text_color(pulse_color(primary, amount, dark))
+								},
+							)
+							.into_any_element()
+					} else {
+						marker.into_any_element()
+					}
 				});
 				// The button has its own padding, so pull it 6 px towards the tab's right edge to
 				// sit as far from that edge as the marker does from the left.
@@ -2153,6 +2214,44 @@ mod tests {
 			tab_marker(0, p, Transport::Stopped),
 			Some(IconName::Square)
 		));
+	}
+
+	#[test]
+	fn marker_pulse_rises_and_falls_once_per_cycle() {
+		assert!(marker_pulse(0.0).abs() < 1e-6);
+		assert!((marker_pulse(0.5) - 1.0).abs() < 1e-6);
+		assert!(marker_pulse(1.0).abs() < 1e-6);
+		assert!(marker_pulse(0.25) > 0.0 && marker_pulse(0.25) < 1.0);
+	}
+
+	#[test]
+	fn brighten_moves_lightness_only() {
+		let color = gpui::hsla(0.6, 0.8, 0.4, 0.9);
+		assert_eq!(brighten(color, 0.0), color, "no amount: unchanged");
+		let lighter = brighten(color, 0.5);
+		assert!((lighter.l - 0.7).abs() < 1e-6);
+		assert_eq!(
+			(lighter.h, lighter.s, lighter.a),
+			(color.h, color.s, color.a)
+		);
+		assert_eq!(brighten(color, 5.0).l, 1.0, "never past white");
+	}
+
+	#[test]
+	fn darken_moves_lightness_only() {
+		let color = gpui::hsla(0.6, 0.8, 0.4, 0.9);
+		assert_eq!(darken(color, 0.0), color, "no amount: unchanged");
+		let darker = darken(color, 0.5);
+		assert!((darker.l - 0.2).abs() < 1e-6);
+		assert_eq!((darker.h, darker.s, darker.a), (color.h, color.s, color.a));
+		assert_eq!(darken(color, 5.0).l, 0.0, "never past black");
+	}
+
+	#[test]
+	fn pulse_lightens_on_dark_themes_and_darkens_on_light_ones() {
+		let color = gpui::hsla(0.6, 0.8, 0.5, 1.0);
+		assert!(pulse_color(color, 0.5, true).l > color.l);
+		assert!(pulse_color(color, 0.5, false).l < color.l);
 	}
 
 	#[test]
