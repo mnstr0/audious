@@ -17,12 +17,12 @@ use std::rc::Rc;
 
 use gpui::{
 	Action, App, ClickEvent, Div, ElementId, FocusHandle, Hsla, InteractiveElement, Interactivity,
-	IntoElement, KeyBinding, NoAction, ParentElement, Pixels, RenderOnce, SharedString, Stateful,
-	StatefulInteractiveElement, Styled, Window, actions, div, prelude::FluentBuilder, px, relative,
-	transparent_black,
+	IntoElement, KeyBinding, NoAction, ParentElement, Pixels, Rems, RenderOnce, SharedString,
+	Stateful, StatefulInteractiveElement, Styled, Window, actions, div, prelude::FluentBuilder, px,
+	relative, transparent_black,
 };
 
-use super::{ActiveTheme, Icon, IconName, Theme, Tooltip};
+use super::{ActiveTheme, Icon, IconName, Theme, Tooltip, rems_from_px};
 
 actions!(audious_button, [Press]);
 
@@ -90,30 +90,30 @@ enum Size {
 }
 
 impl Size {
-	/// Height in pixels; icon-only buttons are square at this size.
-	fn height(self) -> Pixels {
+	/// Height (20, 24 or 32 pixels at the default size); icon-only buttons are square.
+	fn height(self) -> Rems {
 		match self {
-			Size::XSmall => px(20.),
-			Size::Small => px(24.),
-			Size::Medium => px(32.),
+			Size::XSmall => rems_from_px(20.),
+			Size::Small => rems_from_px(24.),
+			Size::Medium => rems_from_px(32.),
 		}
 	}
 
 	/// Space left and right of the content, for buttons with a label.
-	fn padding_x(self) -> Pixels {
+	fn padding_x(self) -> Rems {
 		match self {
-			Size::XSmall => px(4.),
-			Size::Small => px(8.),
-			Size::Medium => px(10.),
+			Size::XSmall => rems_from_px(4.),
+			Size::Small => rems_from_px(8.),
+			Size::Medium => rems_from_px(10.),
 		}
 	}
 
-	/// Icon size in pixels.
-	fn icon(self) -> Pixels {
+	/// Icon size (12, 14 or 16 pixels at the default size).
+	fn icon(self) -> Rems {
 		match self {
-			Size::XSmall => px(12.),
-			Size::Small => px(14.),
-			Size::Medium => px(16.),
+			Size::XSmall => rems_from_px(12.),
+			Size::Small => rems_from_px(14.),
+			Size::Medium => rems_from_px(16.),
 		}
 	}
 }
@@ -519,9 +519,9 @@ mod tests {
 
 	#[test]
 	fn icon_sizes_grow_with_the_button() {
-		assert!(Size::XSmall.icon() < Size::Small.icon());
-		assert!(Size::Small.icon() < Size::Medium.icon());
-		assert!(Size::XSmall.icon() < Size::XSmall.height());
+		assert!(Size::XSmall.icon().0 < Size::Small.icon().0);
+		assert!(Size::Small.icon().0 < Size::Medium.icon().0);
+		assert!(Size::XSmall.icon().0 < Size::XSmall.height().0);
 	}
 
 	fn test_theme() -> Theme {

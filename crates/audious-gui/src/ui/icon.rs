@@ -5,7 +5,9 @@
 //! [`super::assets::Assets`]. GPUI draws SVGs on the GPU and tints them with the text colour,
 //! so an icon picks up whatever colour the text around it has.
 
-use gpui::{App, Hsla, IntoElement, Pixels, RenderOnce, SharedString, Styled, Window, px, svg};
+use gpui::{AbsoluteLength, App, Hsla, IntoElement, RenderOnce, SharedString, Styled, Window, svg};
+
+use super::rems_from_px;
 
 /// Writes [`IconName`] and its methods from one list of `Name => "file.svg"` pairs, so adding
 /// an icon is one line. (`macro_rules!` defines a macro: code that writes code while compiling.)
@@ -103,7 +105,7 @@ impl RenderOnce for IconName {
 #[derive(IntoElement)]
 pub struct Icon {
 	name: IconName,
-	size: Option<Pixels>,
+	size: Option<AbsoluteLength>,
 	color: Option<Hsla>,
 }
 
@@ -117,15 +119,15 @@ impl Icon {
 		}
 	}
 
-	/// A fixed size in pixels (the icon is square).
-	pub fn size(mut self, size: Pixels) -> Self {
-		self.size = Some(size);
+	/// A fixed size, in pixels or rems (the icon is square).
+	pub fn size(mut self, size: impl Into<AbsoluteLength>) -> Self {
+		self.size = Some(size.into());
 		self
 	}
 
-	/// 14px, for small buttons and list rows.
+	/// 14 pixels at the default size, for small buttons and list rows.
 	pub fn small(self) -> Self {
-		self.size(px(14.))
+		self.size(rems_from_px(14.))
 	}
 
 	/// Draw the icon in `color` instead of the surrounding text colour.
@@ -140,7 +142,8 @@ impl RenderOnce for Icon {
 		let text = window.text_style();
 		let size = self
 			.size
-			.unwrap_or_else(|| text.font_size.to_pixels(window.rem_size()));
+			.unwrap_or(text.font_size)
+			.to_pixels(window.rem_size());
 		svg()
 			.path(self.name.path())
 			.flex_shrink_0()

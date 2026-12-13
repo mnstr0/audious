@@ -26,6 +26,7 @@ pub mod text_input;
 mod theme;
 mod title_bar;
 pub mod tooltip;
+mod units;
 mod window_frame;
 
 /// Set up our widgets (key bindings). Call once at startup, after `gpui::init`.
@@ -51,4 +52,5 @@ pub(crate) use tabs::{DRAG_THRESHOLD, MAX_EDGE_SCROLL_STEP, edge_scroll_speed, s
 pub use theme::{ActiveTheme, COLOR_KEYS, Theme, mix};
 pub use title_bar::TitleBar;
 pub use tooltip::Tooltip;
+pub use units::rems_from_px;
 pub use window_frame::WindowFrame;

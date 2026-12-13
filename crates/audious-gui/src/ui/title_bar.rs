@@ -21,7 +21,7 @@ use gpui::{
 	Styled, TitlebarOptions, Window, WindowOptions, div, point, prelude::FluentBuilder, px, white,
 };
 
-use super::{ActiveTheme, Icon, IconName, Theme, h_flex};
+use super::{ActiveTheme, Icon, IconName, Theme, h_flex, rems_from_px};
 
 /// Height of the title bar, in pixels. The window buttons are square at this size.
 const TITLE_BAR_HEIGHT: f32 = 34.0;
@@ -112,8 +112,8 @@ impl RenderOnce for TitleBar {
 			.relative()
 			.flex_shrink_0()
 			.justify_between()
-			.h(px(TITLE_BAR_HEIGHT))
-			.pl(px(LEFT_PADDING))
+			.h(rems_from_px(TITLE_BAR_HEIGHT))
+			.pl(rems_from_px(LEFT_PADDING))
 			.bg(theme.title_bar)
 			.border_b_1()
 			.border_color(theme.border)
@@ -201,8 +201,8 @@ impl RenderOnce for TitleBar {
 fn app_title(theme: &Theme, on_click: Option<TitleClickHandler>) -> impl IntoElement {
 	let word = div()
 		.id("title-bar-app-name")
-		.px(px(TITLE_PILL_PADDING_X))
-		.py(px(TITLE_PILL_PADDING_Y))
+		.px(rems_from_px(TITLE_PILL_PADDING_X))
+		.py(rems_from_px(TITLE_PILL_PADDING_Y))
 		// A fully rounded box: a pill.
 		.rounded_full()
 		.text_sm()
@@ -304,7 +304,7 @@ fn window_button(button: WindowButton, theme: &Theme) -> impl IntoElement {
 		.flex_shrink_0()
 		.items_center()
 		.justify_center()
-		.size(px(TITLE_BAR_HEIGHT))
+		.size(rems_from_px(TITLE_BAR_HEIGHT))
 		.text_color(theme.foreground)
 		.hover(|s| s.bg(hover_bg).text_color(hover_fg))
 		.active(|s| s.bg(pressed_bg).text_color(hover_fg))
@@ -323,7 +323,7 @@ fn window_button(button: WindowButton, theme: &Theme) -> impl IntoElement {
 /// The icon on a window button. It takes the button's text colour, so it turns white with the
 /// close button's red hover.
 fn button_symbol(button: WindowButton) -> Icon {
-	Icon::new(button.icon()).size(px(16.))
+	Icon::new(button.icon()).size(rems_from_px(16.))
 }
 
 #[cfg(test)]

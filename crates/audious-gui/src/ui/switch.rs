@@ -4,10 +4,10 @@ use std::rc::Rc;
 
 use gpui::{
 	App, ElementId, Hsla, InteractiveElement, IntoElement, ParentElement, RenderOnce,
-	StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px, white,
+	StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, white,
 };
 
-use super::{ActiveTheme, Theme};
+use super::{ActiveTheme, Theme, rems_from_px};
 
 /// Size of the track, in pixels.
 const TRACK_WIDTH: f32 = 32.0;
@@ -88,8 +88,8 @@ impl RenderOnce for Switch {
 			.id(self.id)
 			.relative()
 			.flex_shrink_0()
-			.w(px(TRACK_WIDTH))
-			.h(px(TRACK_HEIGHT))
+			.w(rems_from_px(TRACK_WIDTH))
+			.h(rems_from_px(TRACK_HEIGHT))
 			.rounded_full()
 			.bg(track_color(checked, cx.theme()))
 			.when(self.disabled, |s| s.opacity(0.5))
@@ -100,9 +100,9 @@ impl RenderOnce for Switch {
 			.child(
 				div()
 					.absolute()
-					.top(px(KNOB_GAP))
-					.left(px(knob_offset(checked)))
-					.size(px(KNOB))
+					.top(rems_from_px(KNOB_GAP))
+					.left(rems_from_px(knob_offset(checked)))
+					.size(rems_from_px(KNOB))
 					.rounded_full()
 					.bg(white()),
 			)

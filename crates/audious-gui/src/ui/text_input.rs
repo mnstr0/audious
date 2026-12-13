@@ -24,7 +24,7 @@ use gpui::{
 
 use super::button::Button;
 use super::text_edit::TextEdit;
-use super::{ActiveTheme, IconName, h_flex};
+use super::{ActiveTheme, IconName, h_flex, rems_from_px};
 
 actions!(
 	audious_input,
@@ -678,9 +678,9 @@ impl Render for InputState {
 			.gap_1()
 			.map(|d| {
 				if look.small {
-					d.h(px(28.)).text_sm()
+					d.h(rems_from_px(28.)).text_sm()
 				} else {
-					d.h(px(32.))
+					d.h(rems_from_px(32.))
 				}
 			})
 			.line_height(relative(1.3))

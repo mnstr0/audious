@@ -21,7 +21,7 @@ use gpui::{
 	px, relative,
 };
 
-use super::{ActiveTheme, h_flex, v_flex};
+use super::{ActiveTheme, h_flex, rems_from_px, v_flex};
 
 /// What a slider reports to whoever subscribes to its state.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -336,9 +336,13 @@ impl RenderOnce for Slider {
 			horizontal_track(filled, bar, rest, thumb, self.disabled)
 		};
 		let slider = if s.vertical {
-			v_flex().relative().h_full().w(px(24.)).items_center()
+			v_flex()
+				.relative()
+				.h_full()
+				.w(rems_from_px(24.))
+				.items_center()
 		} else {
-			h_flex().relative().w_full().h(px(24.))
+			h_flex().relative().w_full().h(rems_from_px(24.))
 		};
 
 		let measure = self.state.clone();
@@ -377,11 +381,11 @@ impl RenderOnce for Slider {
 	}
 }
 
-/// The round handle: a faint ring around a solid dot. 16 pixels across.
+/// The round handle: a faint ring around a solid dot. 16 pixels across at the default size.
 fn handle(bar: Hsla, thumb: Hsla) -> gpui::Div {
 	div()
 		.absolute()
-		.size(px(16.))
+		.size(rems_from_px(16.))
 		.p(px(1.))
 		.rounded_full()
 		.bg(bar.opacity(0.5))
@@ -393,7 +397,7 @@ fn horizontal_track(filled: f32, bar: Hsla, rest: Hsla, thumb: Hsla, disabled: b
 	div()
 		.relative()
 		.w_full()
-		.h(px(6.))
+		.h(rems_from_px(6.))
 		.rounded_full()
 		.bg(rest)
 		// The part left of the handle.
@@ -411,9 +415,9 @@ fn horizontal_track(filled: f32, bar: Hsla, rest: Hsla, thumb: Hsla, disabled: b
 		.when(!disabled, |track| {
 			track.child(
 				handle(bar, thumb)
-					.top(px(-5.))
+					.top(rems_from_px(-5.))
 					.left(relative(filled))
-					.ml(px(-8.)),
+					.ml(rems_from_px(-8.)),
 			)
 		})
 		.into_any_element()
@@ -424,7 +428,7 @@ fn vertical_track(filled: f32, bar: Hsla, rest: Hsla, thumb: Hsla, disabled: boo
 	div()
 		.relative()
 		.h_full()
-		.w(px(6.))
+		.w(rems_from_px(6.))
 		.rounded_full()
 		.bg(rest)
 		// The part below the handle.
@@ -441,9 +445,9 @@ fn vertical_track(filled: f32, bar: Hsla, rest: Hsla, thumb: Hsla, disabled: boo
 		.when(!disabled, |track| {
 			track.child(
 				handle(bar, thumb)
-					.left(px(-5.))
+					.left(rems_from_px(-5.))
 					.bottom(relative(filled))
-					.mb(px(-8.)),
+					.mb(rems_from_px(-8.)),
 			)
 		})
 		.into_any_element()

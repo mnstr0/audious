@@ -20,6 +20,7 @@ use gpui::{
 use super::button::Button;
 use super::dialog::{CloseHandler, Dialog};
 use super::notification::{Notification, NotificationKind, NotificationQueue};
+use super::rems_from_px;
 use super::spotlight::{SPOTLIGHT_DURATION, SPOTLIGHT_PADDING, spotlight_opacity, target_bounds};
 use super::{ActiveTheme, IconName, Scrollbar, Theme, h_flex, v_flex};
 
@@ -275,7 +276,7 @@ impl Overlay {
 					.max_h(relative(0.9))
 					.overflow_hidden()
 					.gap_3()
-					.p(px(DIALOG_PADDING))
+					.p(rems_from_px(DIALOG_PADDING))
 					// Solid even in see-through (blurred) themes, so the window underneath
 					// doesn't show through the text.
 					.bg(solid(theme.background))
@@ -315,7 +316,7 @@ impl Overlay {
 							.min_h_0()
 							// Reach into the dialog's right padding, so the scrollbar sits there
 							// instead of over the content; the content keeps its place.
-							.mr(px(-DIALOG_PADDING))
+							.mr(rems_from_px(-DIALOG_PADDING))
 							.child(
 								v_flex()
 									.id("dialog-body")
@@ -323,7 +324,7 @@ impl Overlay {
 									.min_h_0()
 									.overflow_y_scroll()
 									.track_scroll(&self.body_scroll)
-									.pr(px(DIALOG_PADDING))
+									.pr(rems_from_px(DIALOG_PADDING))
 									.children(dialog.children),
 							)
 							.child(Scrollbar::for_scroll_handle(
@@ -339,9 +340,9 @@ impl Overlay {
 	fn render_notifications(&self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
 		v_flex()
 			.absolute()
-			.top(px(NOTIFICATION_MARGIN))
-			.right(px(NOTIFICATION_MARGIN))
-			.w(px(NOTIFICATION_WIDTH))
+			.top(rems_from_px(NOTIFICATION_MARGIN))
+			.right(rems_from_px(NOTIFICATION_MARGIN))
+			.w(rems_from_px(NOTIFICATION_WIDTH))
 			.gap_2()
 			.children(self.notifications.items().iter().map(|(id, note)| {
 				let id = *id;
@@ -361,9 +362,9 @@ impl Overlay {
 					// A dot in the kind's colour (blue info, green success, ...).
 					.child(
 						div()
-							.mt(px(6.))
+							.mt(rems_from_px(6.))
 							.flex_shrink_0()
-							.size(px(8.))
+							.size(rems_from_px(8.))
 							.rounded_full()
 							.bg(kind_color(note.kind, theme)),
 					)

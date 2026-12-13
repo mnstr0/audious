@@ -13,6 +13,7 @@ use crate::state_update::update_state;
 use crate::ui::IconName;
 use crate::ui::WindowExt;
 use crate::ui::button::{Button, pressable};
+use crate::ui::rems_from_px;
 use crate::ui::setting::{
 	NumberFieldOptions, SettingField, SettingGroup, SettingItem, SettingPage, Settings,
 };
@@ -197,7 +198,7 @@ fn show(ctx: Ctx, page: Option<&'static str>, window: &mut Window, cx: &mut App)
 /// All the settings pages, opened on `page` (or the first page for `None`).
 fn build_settings(ctx: &Ctx, page: Option<&'static str>, cx: &App) -> Settings {
 	let settings = Settings::new("audious-settings")
-		.sidebar_width(px(180.))
+		.sidebar_width(rems_from_px(180.))
 		.page(library_page(ctx))
 		.page(appearance_page(ctx))
 		.page(visualizer_page(ctx))

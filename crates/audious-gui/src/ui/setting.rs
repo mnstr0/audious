@@ -2,7 +2,7 @@
 //!
 //! ```ignore
 //! Settings::new("settings")
-//! .sidebar_width(px(180.))
+//! .sidebar_width(rems_from_px(180.))
 //! .page(
 //! SettingPage::new("Playlist").group(
 //! SettingGroup::new()
@@ -21,14 +21,16 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui::{
-	AnyElement, App, Corner, Div, ElementId, Entity, FocusHandle, FontWeight, InteractiveElement,
-	IntoElement, KeyBinding, ParentElement, Pixels, RenderOnce, ScrollHandle, SharedString,
-	Stateful, StatefulInteractiveElement, Styled, Window, actions, div, prelude::FluentBuilder, px,
+	AbsoluteLength, AnyElement, App, Corner, Div, ElementId, Entity, FocusHandle, FontWeight,
+	InteractiveElement, IntoElement, KeyBinding, ParentElement, RenderOnce, ScrollHandle,
+	SharedString, Stateful, StatefulInteractiveElement, Styled, Window, actions, div,
+	prelude::FluentBuilder, px,
 };
 
 use super::button::Button;
 use super::menu::PopupMenuItem;
 use super::overlay::{FocusNext, FocusPrevious};
+use super::rems_from_px;
 use super::reveal::reveal_when_focused;
 use super::switch::Switch;
 use super::{ActiveTheme, Icon, IconName, Scrollbar, Theme, h_flex, v_flex};
@@ -382,7 +384,7 @@ impl SettingPage {
 #[derive(IntoElement)]
 pub struct Settings {
 	id: ElementId,
-	sidebar_width: Pixels,
+	sidebar_width: AbsoluteLength,
 	pages: Vec<SettingPage>,
 	/// Title of the page shown when the form first appears. `None` shows the first page.
 	initial_page: Option<SharedString>,
@@ -393,7 +395,7 @@ impl Settings {
 	pub fn new(id: impl Into<ElementId>) -> Self {
 		Self {
 			id: id.into(),
-			sidebar_width: px(180.),
+			sidebar_width: rems_from_px(180.).into(),
 			pages: Vec::new(),
 			initial_page: None,
 		}
@@ -406,8 +408,8 @@ impl Settings {
 	}
 
 	/// Width of the page list on the left.
-	pub fn sidebar_width(mut self, width: Pixels) -> Self {
-		self.sidebar_width = width;
+	pub fn sidebar_width(mut self, width: impl Into<AbsoluteLength>) -> Self {
+		self.sidebar_width = width.into();
 		self
 	}
 
@@ -989,7 +991,7 @@ fn render_field(
 				))
 				.child(
 					div()
-						.min_w(px(48.))
+						.min_w(rems_from_px(48.))
 						.text_center()
 						.text_sm()
 						.font_family(theme.mono_font_family.clone())

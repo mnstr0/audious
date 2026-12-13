@@ -28,7 +28,7 @@ use gpui::{
 	prelude::FluentBuilder, px, transparent_black,
 };
 
-use super::{ActiveTheme, Theme, h_flex};
+use super::{ActiveTheme, Theme, h_flex, rems_from_px};
 
 /// Height of a tab, in pixels.
 const TAB_HEIGHT: f32 = 30.0;
@@ -561,8 +561,8 @@ impl RenderOnce for TabBar {
 					.id(("tab", index))
 					.relative()
 					.flex_shrink_0()
-					.h(px(TAB_HEIGHT))
-					.px(px(TAB_PADDING_X))
+					.h(rems_from_px(TAB_HEIGHT))
+					.px(rems_from_px(TAB_PADDING_X))
 					.gap_1()
 					.text_sm()
 					.whitespace_nowrap()
@@ -643,7 +643,7 @@ impl RenderOnce for TabBar {
 			let dragged = tabs.remove(drag.index);
 			let gap = div()
 				.flex_shrink_0()
-				.h(px(TAB_HEIGHT))
+				.h(rems_from_px(TAB_HEIGHT))
 				.w(px(drag.widths[drag.index]));
 			tabs.insert(drag.drop_index(scroll_x), gap.into_any_element());
 			tabs.push(

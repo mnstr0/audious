@@ -1,0 +1,34 @@
+//! Lengths that grow with the UI's base text size.
+//!
+//! A rem is one "root font size". GPUI starts every window at 16 pixels per rem, and we never
+//! change it, so today `rems_from_px(32.)` draws exactly like `px(32.)`. The difference shows
+//! once the rem size is raised (a future UI-scale setting): widget sizes and spacing given in
+//! rems grow with it, while lengths given in pixels (borders, shadows, the window frame) stay put.
+
+use gpui::Rems;
+
+/// Pixels in one rem at GPUI's default size.
+pub const BASE_REM_PX: f32 = 16.0;
+
+/// A length designed in pixels at the default size, as rems, e.g. `rems_from_px(32.)` for a
+/// button that is 32 pixels tall at the default size.
+pub const fn rems_from_px(pixels: f32) -> Rems {
+	Rems(pixels / BASE_REM_PX)
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+	use gpui::px;
+
+	#[test]
+	fn matches_pixels_at_the_default_rem_size() {
+		assert_eq!(rems_from_px(32.).to_pixels(px(BASE_REM_PX)), px(32.));
+		assert_eq!(rems_from_px(-8.).to_pixels(px(BASE_REM_PX)), px(-8.));
+	}
+
+	#[test]
+	fn grows_with_the_rem_size() {
+		assert_eq!(rems_from_px(32.).to_pixels(px(20.)), px(40.));
+	}
+}

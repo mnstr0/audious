@@ -19,7 +19,7 @@ use gpui::{
 
 use super::button::Button;
 use super::overlay;
-use super::{ActiveTheme, Icon, IconName, h_flex, v_flex};
+use super::{ActiveTheme, Icon, IconName, h_flex, rems_from_px, v_flex};
 
 actions!(audious_menu, [SelectPrevious, SelectNext, Confirm, Dismiss]);
 
@@ -395,6 +395,10 @@ fn key_name(key: &str) -> String {
 impl Render for PopupMenu {
 	fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
 		let theme = cx.theme().clone();
+		// The padding above and below the entries (in rems) plus the 1-pixel border on each side,
+		// in pixels, to take off `max_height`.
+		let padding_and_border =
+			rems_from_px(2. * MENU_PADDING).to_pixels(window.rem_size()) + px(2.);
 		let tick_column = self.entries.iter().any(|e| {
 			matches!(
 				e,
@@ -423,7 +427,7 @@ impl Render for PopupMenu {
 						.and_then(|a| self.shortcut(a.as_ref(), window));
 					h_flex()
 						.id(("menu-entry", index))
-						.h(px(ENTRY_HEIGHT))
+						.h(rems_from_px(ENTRY_HEIGHT))
 						.px_2()
 						.gap_2()
 						.rounded_sm()
@@ -444,9 +448,12 @@ impl Render for PopupMenu {
 							))
 						})
 						.when(tick_column, |row| {
-							row.child(div().size(px(14.)).flex_shrink_0().when(*checked, |slot| {
-								slot.child(Icon::new(IconName::Check).size(px(14.)))
-							}))
+							row.child(div().size(rems_from_px(14.)).flex_shrink_0().when(
+								*checked,
+								|slot| {
+									slot.child(Icon::new(IconName::Check).size(rems_from_px(14.)))
+								},
+							))
 						})
 						.child(div().flex_1().child(label.clone()))
 						.when_some(shortcut, |row, text| {
@@ -487,8 +494,8 @@ impl Render for PopupMenu {
 			.on_mouse_down_out(cx.listener(|_, _, window, cx| {
 				cx.defer_in(window, |_, _, cx| cx.emit(DismissEvent));
 			}))
-			.min_w(px(200.))
-			.p(px(MENU_PADDING))
+			.min_w(rems_from_px(200.))
+			.p(rems_from_px(MENU_PADDING))
 			.bg(theme.popover)
 			.text_color(theme.popover_foreground)
 			.text_sm()
@@ -504,7 +511,7 @@ impl Render for PopupMenu {
 					.track_scroll(&self.scroll)
 					.when_some(self.max_height, |entries, height| {
 						entries
-							.max_h(height - px(2. * (MENU_PADDING + 1.)))
+							.max_h(height - padding_and_border)
 							.overflow_y_scroll()
 					})
 					.children(rows),
