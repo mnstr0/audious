@@ -779,7 +779,7 @@ impl Workspace {
 					})
 					.ghost()
 					.xsmall()
-					.tooltip("Toggle library (Ctrl+B)")
+					.tooltip_for_action("Toggle library", &ToggleLibrary, CONTEXT)
 					.on_click(cx.listener(|this, _, window, cx| {
 						this.toggle_library(&ToggleLibrary, window, cx)
 					})),
@@ -867,7 +867,7 @@ impl Workspace {
 					})
 					.ghost()
 					.xsmall()
-					.tooltip("Toggle now playing (Ctrl+Shift+B)")
+					.tooltip_for_action("Toggle now playing", &ToggleNowPlaying, CONTEXT)
 					.on_click(cx.listener(|this, _, window, cx| {
 						this.toggle_now_playing(&ToggleNowPlaying, window, cx)
 					})),

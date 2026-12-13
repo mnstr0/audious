@@ -1457,7 +1457,7 @@ impl PlaylistView {
 					.icon(IconName::Plus)
 					.ghost()
 					.small()
-					.tooltip("New playlist (Ctrl+T)")
+					.tooltip_for_action("New playlist", &NewPlaylist, CONTEXT)
 					.on_click(cx.listener(|this, _, _, cx| {
 						update_state(&this.state, cx, |s| s.new_numbered_playlist());
 					})),

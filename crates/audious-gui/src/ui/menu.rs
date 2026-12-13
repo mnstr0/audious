@@ -306,13 +306,18 @@ impl PopupMenu {
 	fn shortcut(&self, action: &dyn Action, window: &Window) -> Option<SharedString> {
 		let target = self.action_context.as_ref().unwrap_or(&self.focus);
 		let binding = window.highest_precedence_binding_for_action_in(action, target)?;
-		let keystrokes: Vec<Keystroke> = binding
-			.keystrokes()
-			.iter()
-			.map(|k| k.inner().clone())
-			.collect();
-		Some(shortcut_text(&keystrokes).into())
+		Some(binding_text(&binding).into())
 	}
+}
+
+/// How a key binding is shown to people, e.g. "Ctrl+O" (see [`shortcut_text`]).
+pub fn binding_text(binding: &KeyBinding) -> String {
+	let keystrokes: Vec<Keystroke> = binding
+		.keystrokes()
+		.iter()
+		.map(|k| k.inner().clone())
+		.collect();
+	shortcut_text(&keystrokes)
 }
 
 /// The next selectable entry after (or before, if `!forward`) `current`, wrapping around the

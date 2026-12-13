@@ -298,7 +298,7 @@ impl Overlay {
 									.icon(IconName::Close)
 									.ghost()
 									.xsmall()
-									.tooltip("Close (Esc)")
+									.tooltip_for_action("Close", &CloseDialog, DIALOG_CONTEXT)
 									.on_click(cx.listener(|this, _, window, cx| {
 										this.close_dialog(window, cx)
 									})),

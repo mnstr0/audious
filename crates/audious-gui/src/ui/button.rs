@@ -5,7 +5,7 @@
 //! .icon(IconName::Play)
 //! .ghost()
 //! .small()
-//! .tooltip("Play / Pause (Space)")
+//! .tooltip_for_action("Play / Pause", &PlayPause, CONTEXT)
 //! .on_click(cx.listener(|this, _, _, cx| this.toggle_pause(cx)))
 //! ```
 //!
@@ -16,7 +16,7 @@
 use std::rc::Rc;
 
 use gpui::{
-	App, ClickEvent, Div, ElementId, FocusHandle, Hsla, InteractiveElement, Interactivity,
+	Action, App, ClickEvent, Div, ElementId, FocusHandle, Hsla, InteractiveElement, Interactivity,
 	IntoElement, KeyBinding, NoAction, ParentElement, Pixels, RenderOnce, SharedString, Stateful,
 	StatefulInteractiveElement, Styled, Window, actions, div, prelude::FluentBuilder, px, relative,
 	transparent_black,
@@ -243,6 +243,9 @@ pub struct Button {
 	trailing_icon: Option<IconName>,
 	label: Option<SharedString>,
 	tooltip: Option<SharedString>,
+	/// The action whose shortcut is shown after the tooltip text, and the key context it is
+	/// bound in (see [`Button::tooltip_for_action`]).
+	tooltip_action: Option<(Box<dyn Action>, &'static str)>,
 	variant: Variant,
 	size: Size,
 	radius: Pixels,
@@ -265,6 +268,7 @@ impl Button {
 			trailing_icon: None,
 			label: None,
 			tooltip: None,
+			tooltip_action: None,
 			variant: Variant::Ghost,
 			size: Size::Medium,
 			radius: px(6.),
@@ -296,6 +300,20 @@ impl Button {
 	/// Show `text` when the mouse rests on the button.
 	pub fn tooltip(mut self, text: impl Into<SharedString>) -> Self {
 		self.tooltip = Some(text.into());
+		self
+	}
+
+	/// Show `text` and the keyboard shortcut of `action` when the mouse rests on the button,
+	/// e.g. "Toggle library (Ctrl+B)". `context` is the key context the shortcut is bound in.
+	/// The shortcut is looked up when the tooltip opens, so it always matches the real key.
+	pub fn tooltip_for_action(
+		mut self,
+		text: impl Into<SharedString>,
+		action: &dyn Action,
+		context: &'static str,
+	) -> Self {
+		self.tooltip = Some(text.into());
+		self.tooltip_action = Some((action.boxed_clone(), context));
 		self
 	}
 
@@ -391,6 +409,7 @@ impl RenderOnce for Button {
 		});
 		let focused = focus.as_ref().is_some_and(|f| f.is_focused(window));
 		let press = self.on_click.clone().filter(|_| interactive);
+		let tooltip_action = self.tooltip_action;
 
 		self.base
 			.flex()
@@ -446,7 +465,15 @@ impl RenderOnce for Button {
 				b.on_click(move |event, window, cx| handler(event, window, cx))
 			})
 			.when_some(self.tooltip, |b, text| {
-				b.tooltip(move |window, cx| Tooltip::text(text.clone()).build(window, cx))
+				b.tooltip(move |window, cx| {
+					let tooltip = match &tooltip_action {
+						Some((action, context)) => {
+							Tooltip::for_action(text.clone(), action.as_ref(), context)
+						}
+						None => Tooltip::text(text.clone()),
+					};
+					tooltip.build(window, cx)
+				})
 			})
 			.when_some(self.icon, |b, icon| {
 				b.child(Icon::new(icon).size(size.icon()))
