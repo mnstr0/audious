@@ -81,6 +81,10 @@ actions!(
 		/// Library: show every track in one flat list.
 		ShowTracks,
 		RemoveSelected,
+		/// Playlist: bring back the tracks the last removal took out.
+		UndoRemove,
+		/// Playlist: remove the tracks again after an undo.
+		RedoRemove,
 		SelectAll,
 		MoveSelectionUp,
 		MoveSelectionDown,
@@ -176,6 +180,8 @@ pub fn bind_keys(cx: &mut App) {
 		KeyBinding::new("enter", PlaySelected, Some(NOT_TYPING)),
 		KeyBinding::new("x", RemoveSelected, Some(NOT_TYPING_OR_LIBRARY)),
 		KeyBinding::new("delete", RemoveSelected, Some(NOT_TYPING)),
+		KeyBinding::new("ctrl-z", UndoRemove, Some(NOT_TYPING)),
+		KeyBinding::new("ctrl-shift-z", RedoRemove, Some(NOT_TYPING)),
 		KeyBinding::new("ctrl-a", SelectAll, Some(NOT_TYPING)),
 		KeyBinding::new("c", ScrollToPlaying, Some(NOT_TYPING_OR_LIBRARY)),
 		KeyBinding::new("ctrl-f", FindTrack, Some(CONTEXT)),
@@ -279,6 +285,8 @@ pub fn palette_commands() -> Vec<(&'static str, Box<dyn gpui::Action>)> {
 		),
 		("Sort…", Box::new(SortMenu)),
 		("Remove Selected Tracks", Box::new(RemoveSelected)),
+		("Undo Remove Tracks", Box::new(UndoRemove)),
+		("Redo Remove Tracks", Box::new(RedoRemove)),
 		("Toggle Library Panel", Box::new(ToggleLibrary)),
 		(
 			"Switch Focus: Playlist / Library",

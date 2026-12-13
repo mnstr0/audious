@@ -75,6 +75,8 @@ const TRACKS: Group = Group {
 		kb(&["alt-e"], "Move to next playlist"),
 		kb(&["f", "enter"], "Play the selected track"),
 		kb(&["x", "delete"], "Remove selected tracks"),
+		kb(&["ctrl-z"], "Undo removing tracks"),
+		kb(&["ctrl-shift-z"], "Redo removing tracks"),
 		kb(&["ctrl-a"], "Select all"),
 		kb(&["c"], "Scroll to the playing track"),
 		kb(&["ctrl-f"], "Find a track"),

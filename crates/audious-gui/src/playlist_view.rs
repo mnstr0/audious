@@ -1214,6 +1214,35 @@ impl PlaylistView {
 		self.anchor = self.cursor;
 	}
 
+	/// Ctrl+Z: bring back the tracks the last removal took out, and select them.
+	fn undo_remove(&mut self, _: &UndoRemove, _: &mut Window, cx: &mut Context<Self>) {
+		let Some((playlist, rows)) = update_state(&self.state, cx, |s| s.undo_remove()) else {
+			return;
+		};
+		// The removal may have been in another tab; show it.
+		update_state(&self.state, cx, |s| s.session.active = playlist);
+		self.selection = rows.iter().copied().collect();
+		self.cursor = rows.first().copied();
+		self.anchor = self.cursor;
+	}
+
+	/// Ctrl+Shift+Z: remove the tracks again after an undo.
+	fn redo_remove(&mut self, _: &RedoRemove, _: &mut Window, cx: &mut Context<Self>) {
+		let Some((playlist, first)) = update_state(&self.state, cx, |s| s.redo_remove()) else {
+			return;
+		};
+		update_state(&self.state, cx, |s| s.session.active = playlist);
+		// Same cursor rule as a normal removal.
+		let len = self.len(cx);
+		self.selection = if len > 0 {
+			BTreeSet::from([first.min(len - 1)])
+		} else {
+			BTreeSet::new()
+		};
+		self.cursor = self.selection.first().copied();
+		self.anchor = self.cursor;
+	}
+
 	fn select_all(&mut self, _: &SelectAll, _: &mut Window, cx: &mut Context<Self>) {
 		self.selection = (0..self.len(cx)).collect();
 		cx.notify();
@@ -1860,6 +1889,8 @@ impl Render for PlaylistView {
 			.on_action(cx.listener(|this, _: &SeekBackward, _, cx| this.step_tab(false, cx)))
 			.on_action(cx.listener(Self::play_selected))
 			.on_action(cx.listener(Self::remove_selected))
+			.on_action(cx.listener(Self::undo_remove))
+			.on_action(cx.listener(Self::redo_remove))
 			.on_action(cx.listener(Self::select_all))
 			.on_action(cx.listener(|this, _: &SelectUp, _, cx| this.move_cursor(-1, false, cx)))
 			.on_action(cx.listener(|this, _: &SelectDown, _, cx| this.move_cursor(1, false, cx)))

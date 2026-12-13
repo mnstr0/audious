@@ -145,6 +145,19 @@ pub struct AppState {
 	/// Recently closed playlist tabs, most recent last, each with the tab position it had.
 	/// Ctrl+Shift+T reopens them. Kept only while the app runs.
 	closed_playlists: Vec<(usize, Playlist)>,
+	/// Row removals that Ctrl+Z can bring back, most recent last. Kept only while the app runs.
+	undo_removals: Vec<RemovedRows>,
+	/// Removals that were undone and Ctrl+Shift+Z can repeat. Emptied by any new removal.
+	redo_removals: Vec<RemovedRows>,
+}
+
+/// Tracks taken out of one playlist by a single removal, remembered so it can be undone.
+#[derive(Debug, Clone)]
+struct RemovedRows {
+	/// The playlist (tab index) the rows were removed from.
+	playlist: usize,
+	/// Each removed track with the row it had, in ascending row order.
+	rows: Vec<(usize, PathBuf)>,
 }
 
 const MAX_ERRORS: usize = 20;
@@ -219,6 +232,8 @@ fn unreachable_message(path: &Path) -> String {
 }
 /// How many closed tabs [`AppState::reopen_closed_playlist`] can bring back.
 const MAX_CLOSED_PLAYLISTS: usize = 20;
+/// How many row removals [`AppState::undo_remove`] can step back through.
+const MAX_REMOVAL_HISTORY: usize = 50;
 
 /// Seek slider resolution: the slider works on `0..SEEK_STEPS` of the track.
 pub const SEEK_STEPS: f32 = 1000.0;
@@ -312,6 +327,8 @@ impl AppState {
 			edits: 0,
 			duration_cache: RefCell::new(HashMap::new()),
 			closed_playlists: Vec::new(),
+			undo_removals: Vec::new(),
+			redo_removals: Vec::new(),
 		}
 	}
 
@@ -945,8 +962,42 @@ impl AppState {
 		self.apply_edit(playlist, tracks, origin);
 	}
 
-	/// Remove rows from a playlist.
+	/// Remove rows from a playlist. The removal is remembered so [`Self::undo_remove`] can bring
+	/// the tracks back.
 	pub fn remove_rows(&mut self, playlist: usize, rows: &[usize]) {
+		let Some(removed) = self.removed_rows(playlist, rows) else {
+			return;
+		};
+		let rows: Vec<usize> = removed.rows.iter().map(|(row, _)| *row).collect();
+		self.remove_rows_untracked(playlist, &rows);
+		self.undo_removals.push(removed);
+		if self.undo_removals.len() > MAX_REMOVAL_HISTORY {
+			self.undo_removals.remove(0);
+		}
+		// A new removal starts a new history, so the old "redo" no longer makes sense.
+		self.redo_removals.clear();
+	}
+
+	/// The tracks at `rows` in a playlist, sorted by row with duplicates and out-of-range rows
+	/// dropped. `None` if there is nothing to remove.
+	fn removed_rows(&self, playlist: usize, rows: &[usize]) -> Option<RemovedRows> {
+		let p = self.session.playlists.get(playlist)?;
+		let mut rows: Vec<usize> = rows
+			.iter()
+			.copied()
+			.filter(|&r| r < p.tracks.len())
+			.collect();
+		rows.sort_unstable();
+		rows.dedup();
+		if rows.is_empty() {
+			return None;
+		}
+		let rows = rows.into_iter().map(|r| (r, p.tracks[r].clone())).collect();
+		Some(RemovedRows { playlist, rows })
+	}
+
+	/// The removal itself, without touching the undo history.
+	fn remove_rows_untracked(&mut self, playlist: usize, rows: &[usize]) {
 		let Some(p) = self.session.playlists.get(playlist) else {
 			return;
 		};
@@ -968,6 +1019,49 @@ impl AppState {
 		if removes_playing {
 			self.stop();
 		}
+	}
+
+	/// Undo the latest row removal: the tracks return to the rows they had (or the end of the
+	/// list if it has shrunk since). Playback is not resumed. Returns the playlist and the rows
+	/// that were restored, or `None` if there is nothing to undo.
+	pub fn undo_remove(&mut self) -> Option<(usize, Vec<usize>)> {
+		let removed = self.undo_removals.pop()?;
+		let playlist = removed.playlist;
+		let p = self.session.playlists.get(playlist)?;
+		let old_len = p.tracks.len();
+		let mut tracks = p.tracks.clone();
+		// `origin[new_row]` = the row the track had before, `None` for the restored ones.
+		let mut origin: Vec<Option<usize>> = (0..old_len).map(Some).collect();
+		let mut restored = Vec::with_capacity(removed.rows.len());
+		// Ascending order, so each insert lands after the ones before it and rows stay right.
+		for (row, path) in &removed.rows {
+			let at = (*row).min(tracks.len());
+			tracks.insert(at, path.clone());
+			origin.insert(at, None);
+			restored.push(at);
+		}
+		self.apply_edit(playlist, tracks, origin);
+		self.redo_removals.push(removed);
+		Some((playlist, restored))
+	}
+
+	/// Repeat the removal that [`Self::undo_remove`] undid. Returns the playlist and the row
+	/// the first removed track had, or `None` if there is nothing to redo.
+	pub fn redo_remove(&mut self) -> Option<(usize, usize)> {
+		let removed = self.redo_removals.pop()?;
+		let playlist = removed.playlist;
+		let rows: Vec<usize> = removed.rows.iter().map(|(row, _)| *row).collect();
+		let first = rows.first().copied()?;
+		self.remove_rows_untracked(playlist, &rows);
+		self.undo_removals.push(removed);
+		Some((playlist, first))
+	}
+
+	/// Forget the removal history. Called when tab positions change, because the history
+	/// refers to playlists by position.
+	fn clear_removal_history(&mut self) {
+		self.undo_removals.clear();
+		self.redo_removals.clear();
 	}
 
 	/// Insert tracks at `at` (or the end). Returns the row of the first inserted track.
@@ -1076,6 +1170,7 @@ impl AppState {
 		}
 		let closed = self.session.playlists.remove(playlist);
 		self.remember_closed(playlist, closed);
+		self.clear_removal_history();
 		self.edits += 1;
 		self.playing_playlist = match self.playing_playlist {
 			Some(p) if p == playlist => None,
@@ -1101,6 +1196,7 @@ impl AppState {
 		}
 		let playlist = self.session.playlists.remove(from);
 		self.session.playlists.insert(to, playlist);
+		self.clear_removal_history();
 		// Tab positions changed, so caches keyed by position must recompute.
 		self.edits += 1;
 		self.session.active = index_after_move(self.session.active, from, to);
@@ -1122,6 +1218,7 @@ impl AppState {
 		// Other tabs may have closed since, so the old position might be past the end.
 		let index = position.min(self.session.playlists.len());
 		self.session.playlists.insert(index, playlist);
+		self.clear_removal_history();
 		self.edits += 1;
 		// The playing tab moves right if the reopened tab lands before it.
 		if let Some(p) = self.playing_playlist
@@ -2214,6 +2311,105 @@ mod tests {
 			.iter()
 			.map(|t| t.to_str().expect("test paths are UTF-8"))
 			.collect()
+	}
+
+	fn five_track_state() -> (AppState, usize) {
+		let mut s = AppState::new(Settings::default(), Session::default(), "x".into());
+		let p = s.new_playlist(
+			"A",
+			["/a", "/b", "/c", "/d", "/e"].map(PathBuf::from).to_vec(),
+		);
+		(s, p)
+	}
+
+	#[test]
+	fn undo_puts_removed_rows_back_where_they_were() {
+		let (mut s, p) = five_track_state();
+		s.remove_rows(p, &[4, 0, 2, 2]);
+		assert_eq!(track_names(&s, p), ["/b", "/d"]);
+
+		assert_eq!(s.undo_remove(), Some((p, vec![0, 2, 4])));
+		assert_eq!(track_names(&s, p), ["/a", "/b", "/c", "/d", "/e"]);
+		assert_eq!(s.undo_remove(), None);
+	}
+
+	#[test]
+	fn redo_removes_the_rows_again_and_a_new_removal_clears_it() {
+		let (mut s, p) = five_track_state();
+		s.remove_rows(p, &[1, 3]);
+		s.undo_remove();
+
+		assert_eq!(s.redo_remove(), Some((p, 1)));
+		assert_eq!(track_names(&s, p), ["/a", "/c", "/e"]);
+		// Undo and redo can go back and forth.
+		s.undo_remove();
+		assert_eq!(track_names(&s, p).len(), 5);
+
+		s.remove_rows(p, &[0]);
+		assert_eq!(s.redo_remove(), None);
+	}
+
+	#[test]
+	fn undo_steps_back_through_several_removals() {
+		let (mut s, p) = five_track_state();
+		s.remove_rows(p, &[0]);
+		s.remove_rows(p, &[0]);
+		assert_eq!(track_names(&s, p), ["/c", "/d", "/e"]);
+		s.undo_remove();
+		assert_eq!(track_names(&s, p), ["/b", "/c", "/d", "/e"]);
+		s.undo_remove();
+		assert_eq!(track_names(&s, p), ["/a", "/b", "/c", "/d", "/e"]);
+	}
+
+	#[test]
+	fn undo_after_the_list_shrank_appends_instead_of_panicking() {
+		let (mut s, p) = five_track_state();
+		s.remove_rows(p, &[3, 4]);
+		// Cut the list down to one track by some other edit, so rows 3 and 4 no longer exist.
+		s.rearrange(p, &[0]);
+		assert!(s.undo_remove().is_some());
+		assert_eq!(track_names(&s, p), ["/a", "/d", "/e"]);
+	}
+
+	#[test]
+	fn undoing_removal_of_the_playing_track_keeps_playback_stopped() {
+		let (mut s, p) = five_track_state();
+		s.start_queue(p, 1, None, false);
+		s.apply_event(Event::TrackStarted {
+			index: 1,
+			info: Box::new(info("/b")),
+			output: output(),
+			path: path(),
+		});
+		s.remove_rows(p, &[1]);
+		// With no engine attached, play the engine's answer to the Stop command by hand.
+		s.apply_event(Event::Stopped);
+		assert_eq!(s.playing_row(p), None);
+		s.undo_remove();
+		assert_eq!(track_names(&s, p), ["/a", "/b", "/c", "/d", "/e"]);
+		assert_eq!(s.playing_row(p), None, "undo does not resume playback");
+	}
+
+	#[test]
+	fn removing_nothing_leaves_no_undo_step() {
+		let (mut s, p) = five_track_state();
+		s.remove_rows(p, &[]);
+		s.remove_rows(p, &[99]);
+		assert_eq!(s.undo_remove(), None);
+	}
+
+	#[test]
+	fn changing_tabs_clears_the_removal_history() {
+		let (mut s, p) = five_track_state();
+		let q = s.new_playlist("B", vec![PathBuf::from("/z")]);
+		s.remove_rows(p, &[0]);
+		s.close_playlist(q);
+		assert_eq!(s.undo_remove(), None);
+
+		s.remove_rows(p, &[0]);
+		s.new_playlist("C", Vec::new());
+		s.move_playlist(0, 1);
+		assert_eq!(s.undo_remove(), None);
 	}
 
 	#[test]
