@@ -91,3 +91,30 @@ when it becomes necessary.
      `channel = "<that version>"`).
 - **Remove when:** a `gpui` upgrade no longer pulls it in (`cargo tree -i proc-macro-error2`
   finds nothing), or a fixed `proc-macro-error2` release is used.
+
+### block 0.1.6 (macOS only; may stop compiling on a future Rust)
+
+- **Where it comes from:** `gpui` 0.2.2's macOS dependencies: `cocoa`, `cocoa-foundation`,
+  `metal` and `core-video` (through `core-graphics2`). Linux builds never compile it. Check
+  with `cargo tree -i block --target aarch64-apple-darwin` (works from Linux too).
+- **Why:** first seen on the first macOS build (December 2026): Rust reports it among the
+  "packages [that] contain code that will be rejected by a future version of Rust". Which
+  rule it breaks hasn't been looked up yet. On a Mac, after a build, run
+  `cargo report future-incompatibilities --package block` and write the answer here (file,
+  line and the Rust issue number), as for `proc-macro-error2` above. `block` 0.1.6 (2017)
+  is unmaintained; the `objc2` family of crates replaced it.
+- **Today's sign:** on macOS, every build ends with `warning: the following packages contain
+  code that will be rejected by a future version of Rust: block v0.1.6, proc-macro-error2
+  v2.0.1`.
+- **The day it breaks:** after a `rustup update`, `cargo build` fails inside `block` on the
+  Mac only. Linux keeps building.
+- **Fix, in order of preference:**
+  1. Check whether a newer `gpui` release still depends on `block`. Upgrading `gpui` is its
+     own task (see CLAUDE.md), not a quick fix.
+  2. Otherwise vendor it like `xattr`: copy `~/.cargo/registry/src/*/block-0.1.6` to
+     `vendor/block`, make the smallest change the compiler's error suggests, add
+     `block = { path = "vendor/block" }` under `[patch.crates-io]`, and move this entry up
+     into a normal section (Why / Change / Licence / Remove when). Licence: MIT.
+  3. As a stopgap, pin the last Rust version that still builds with a `rust-toolchain.toml`
+     (see `proc-macro-error2` above).
+- **Remove when:** `cargo tree -i block --target aarch64-apple-darwin` finds nothing.

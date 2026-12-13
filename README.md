@@ -1,6 +1,6 @@
 # Audious
 
-A local hi-res music player for Linux, written in Rust. It offers bit-perfect output, an exclusive mode for direct DAC access, a library scanner, playlist management, a range of GPU-drawn music visualizers and a Wayland-native desktop GUI that is fully navigable from the keyboard: one hand on `W A S D` reaches playback, the library, the menus and the settings.
+A local hi-res music player for Linux (with an early, experimental macOS build; see [Building on macOS](#building-on-macos)), written in Rust. It offers bit-perfect output, an exclusive mode for direct DAC access, a library scanner, playlist management, a range of GPU-drawn music visualizers and a Wayland-native desktop GUI that is fully navigable from the keyboard: one hand on `W A S D` reaches playback, the library, the menus and the settings.
 
 <p align="center">
 	<img src="assets/screenshots/audious-gui.png" alt="The Audious desktop player: one of its visualizers across the top, the library tree on the left, playlist tabs in the centre and the now-playing panel with album art and bit-perfect output details on the right" width="100%">
@@ -39,7 +39,7 @@ Thank you to everyone who builds and maintains them. Audious also stands on many
 **Playback**
 
 - Bit-perfect output when the device and the source match (no resampling, no loss of precision)
-- Exclusive mode: bypasses PipeWire and plays straight to an ALSA hardware device (`hw:`), so the DAC switches its clock to each file's sample rate. The previous state is restored when playback ends.
+- Exclusive mode (Linux): bypasses PipeWire and plays straight to an ALSA hardware device (`hw:`), so the DAC switches its clock to each file's sample rate. The previous state is restored when playback ends.
 - Automatic resampling (`rubato`) when the device can't natively play the source format
 - FLAC, MP3, Ogg Vorbis, Opus, M4A and other formats supported by `symphonia`
 
@@ -62,7 +62,7 @@ Thank you to everyone who builds and maintains them. Audious also stands on many
 - Playlist tabs with drag-to-reorder, find and search
 - Theming: built-in Catppuccin, Dracula, Nightfox, Tokyo Night, One Dark (the default) and One Light themes, plus your own theme files in `~/.config/audious/themes/` (format: [`crates/audious-gui/assets/themes/README.md`](crates/audious-gui/assets/themes/README.md))
 - Fully keyboard-navigable: every arrow key has a `W A S D` twin, the menus and popups (Settings, Effects, Equalizer) work from the keyboard, and no shortcut clashes with KDE Plasma's own ([Keyboard shortcuts](#keyboard-shortcuts-gui))
-- MPRIS integration for KDE Plasma media controls and keyboard media keys
+- MPRIS integration for KDE Plasma media controls and keyboard media keys (Linux)
 - Resumes where you left off
 
 **Terminal player**
@@ -84,6 +84,8 @@ rustup default stable
 ```
 
 The GUI draws on the GPU through Vulkan, so you also need a Vulkan driver for your graphics card: `vulkan-radeon`, `vulkan-intel` or `nvidia-utils`. For sound through PipeWire, install `pipewire-alsa`. The file dialog needs `xdg-desktop-portal-kde`.
+
+On macOS, see [Building on macOS](#building-on-macos) instead.
 
 ### Build
 
@@ -135,6 +137,78 @@ RUST_LOG=info cargo run --release --bin audious-gui   # logs the GPU in use
 ZED_DEVICE_ID=0x1234 cargo run --bin audious-gui      # force a specific GPU (PCI id)
 ```
 
+On macOS the GUI draws through Metal instead of Vulkan; nothing extra is needed.
+
+### Building on macOS
+
+The macOS version is **early and experimental**. It builds from source and the desktop player opens, but a ready-made `Audious.app` doesn't exist yet (it's planned), and some Linux features are missing (see [What's different on macOS](#whats-different-on-macos)).
+
+These steps were worked out on an Apple Silicon Mac. Run them in **Terminal** (Applications → Utilities → Terminal).
+
+**1. Install Xcode from the Mac App Store** (free, several GB) and open it once so it finishes setting up. GPUI, the GUI framework, compiles its graphics shaders with Apple's `metal` tool, which only comes with the full Xcode: the smaller Command Line Tools (`xcode-select --install`) are not enough.
+
+**2. Point the system at Xcode and finish its setup:**
+
+```bash
+xcode-select -p
+# If that prints /Library/Developer/CommandLineTools, switch to the full Xcode:
+sudo xcode-select --switch /Applications/Xcode.app/Contents/Developer
+
+xcodebuild -runFirstLaunch                      # Xcode's one-time setup; needed before the next line works
+xcodebuild -downloadComponent MetalToolchain    # the Metal shader compiler, a separate download
+```
+
+Without the Metal toolchain the build stops with `cannot execute tool 'metal' due to missing Metal Toolchain`.
+
+**3. Install [Homebrew](https://brew.sh), then the Opus library** (used to decode Opus files):
+
+```bash
+brew install opus
+```
+
+**4. Install Rust with rustup** (not `brew install rust`; two Rust installs fight over which `cargo` you get):
+
+```bash
+curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh   # press Enter for the default install
+. "$HOME/.cargo/env"                                               # or open a new Terminal window
+rustc --version                                                    # check it worked
+```
+
+**5. Tell the build where Homebrew put Opus.** On Linux the build finds it by itself; on macOS it needs this setting, or the build fails at the end with `ld: library 'opus' not found`:
+
+```bash
+echo 'export OPUS_LIB_DIR="$(brew --prefix opus)/lib"' >> ~/.zshrc
+source ~/.zshrc
+```
+
+The name is case-sensitive: it must be `OPUS_LIB_DIR`, in capitals.
+
+**6. Get the code, build and run:**
+
+```bash
+git clone https://github.com/mnstr0/audious.git
+cd audious
+cargo build                         # the first build takes a while: it compiles GPUI from scratch
+cargo run --bin audious-gui         # desktop player
+cargo run --bin audious -- play ~/Music/song.flac   # terminal player
+```
+
+To update later: `git pull`, then `cargo build` again.
+
+**Warnings you can ignore.** The build prints five `use of deprecated type alias 'libc::uint32_t'` warnings from `vendor/xattr` (a third-party crate kept here with a small fix) and a note that `block` and `proc-macro-error2` "contain code that will be rejected by a future version of Rust" (both come with GPUI). None of them stop the build.
+
+#### Music folder permission
+
+macOS protects some folders, including the Apple Music library in `~/Music/Music`. Until you allow it, the library scan skips that folder and logs `Operation not permitted`. While you run Audious from Terminal, macOS asks on behalf of **Terminal**: allow it under **System Settings → Privacy & Security → Media & Apple Music** (on some macOS versions, **Files and Folders**), then restart Audious. Music kept in other folders or on external drives isn't affected; add those in Settings.
+
+#### What's different on macOS
+
+- **Shortcuts:** `Ctrl` in the [Keyboard shortcuts](#keyboard-shortcuts-gui) tables is `⌘ Cmd` on a Mac (`⌘ O` opens files, `⌘ Q` quits). In text fields, jumping a word at a time uses `⌥ Option`, as in other Mac apps.
+- **Sound** goes through Core Audio. Exclusive (bit-perfect) mode is Linux-only, so its menu entries, shortcuts, settings and status-bar button are hidden.
+- **No media keys or Control Center** "Now Playing" controls yet (MPRIS, which provides them on Linux, doesn't exist on macOS).
+- **Window:** Audious still draws its own Linux-style title bar and in-window menus; Mac-style window buttons and the menu bar at the top of the screen are planned.
+- **Settings and playlists** are kept in `~/Library/Application Support/audious/` and the library cache in `~/Library/Caches/audious/` (see [Configuration and data](#configuration-and-data)).
+
 ## Keyboard shortcuts (GUI)
 
 The player is built to be used with the left hand resting on `W A S D`, with `Shift`, `Ctrl` and `Alt` under the little finger and thumb.
@@ -144,6 +218,8 @@ The player is built to be used with the left hand resting on `W A S D`, with `Sh
 - **No clashes with KDE Plasma.** Nothing uses `Meta` or `Ctrl + Alt`, or any other shortcut Plasma sets up out of the box, and a test keeps it that way.
 
 Help → View Keybinds… (`Shift + F1`) shows the full list inside the app.
+
+On macOS, read `Ctrl` in these tables as `⌘ Cmd` (see [What's different on macOS](#whats-different-on-macos)).
 
 ### The WASD grid
 
@@ -242,6 +318,8 @@ The bindings live in [`crates/audious-gui/src/actions.rs`](crates/audious-gui/sr
 | `~/.config/audious/themes/` | Your own colour themes (optional; see the theme format in `crates/audious-gui/assets/themes/README.md`) |
 | `~/.local/share/audious/playlists/` | Playlists and session state |
 
+On macOS, `~/.config/audious/` and `~/.local/share/audious/` are both `~/Library/Application Support/audious/` (so the themes folder is `~/Library/Application Support/audious/themes/`).
+
 The settings file and playlists folder are created on first use; the themes folder only if you make it. A corrupt settings file is saved as `settings.json.bad` so it can be recovered.
 
 ## Project layout
@@ -259,12 +337,12 @@ A Cargo workspace of four crates:
 
 | Job | Crate |
 |---|---|
-| Audio output | `cpal`, `alsa` |
+| Audio output | `cpal` (PipeWire/ALSA on Linux, Core Audio on macOS), `alsa` (exclusive mode, Linux) |
 | Decoding | `symphonia` |
 | Resampling | `rubato` |
 | Tags and cover art | `lofty` |
 | GUI framework | `gpui` (from Zed), with our own widgets |
-| MPRIS / Plasma controls | `mpris-server` |
+| MPRIS / Plasma controls (Linux) | `mpris-server` |
 | Command-line parsing | `clap` |
 | File walking | `walkdir` |
 | Search | `nucleo-matcher` |
