@@ -77,9 +77,6 @@ fn main() {
 			ui::init(cx);
 			actions::bind_keys(cx);
 			menu_bar::init(cx);
-			if native_menus::native_menu_bar() {
-				native_menus::install(cx);
-			}
 
 			let themes = theme::installed_themes();
 			let chosen = theme::resolve(&themes, settings.theme.as_deref()).clone();
@@ -100,6 +97,9 @@ fn main() {
 			bridge::start_library(&state, cx);
 			#[cfg(target_os = "linux")]
 			mpris::start(&state, cx);
+			if native_menus::native_menu_bar() {
+				native_menus::install(&state, cx);
+			}
 			// Files on the command line play now; otherwise pick up where the last session
 			// stopped (paused, so nothing starts playing unexpectedly).
 			update_state(&state, cx, |s| {

@@ -176,15 +176,18 @@ impl RenderOnce for TitleBar {
 				h_flex()
 					.h_full()
 					.flex_shrink_0()
-					// Always shown, so there is a way back out of full screen.
-					.child(window_button(
-						if fullscreen {
-							WindowButton::ExitFullScreen
-						} else {
-							WindowButton::EnterFullScreen
-						},
-						&theme,
-					))
+					// Always shown, so there is a way back out of full screen. Not on macOS: there
+					// the green traffic light (and View → Enter Full Screen) does that.
+					.when(!cfg!(target_os = "macos"), |b| {
+						b.child(window_button(
+							if fullscreen {
+								WindowButton::ExitFullScreen
+							} else {
+								WindowButton::EnterFullScreen
+							},
+							&theme,
+						))
+					})
 					.when(show_window_buttons, |b| {
 						b.when(controls.minimize, |b| {
 							b.child(window_button(WindowButton::Minimize, &theme))

@@ -4,21 +4,28 @@
 //! GPUI the same menus as the in-window menu bar (`menu_bar.rs`) and doesn't draw that one.
 //!
 //! GPUI's native menus only hold a name and an action, so compared with the in-window menus:
-//! - On/off entries can't show a checkmark, so they are named after what they do
-//!   ("Toggle Visualizer" rather than "✓ Visualizer").
-//! - "Repeat: Off" can't show the current mode, so it is "Cycle Repeat".
+//! - On/off entries can't show a checkmark. Instead their names say what choosing them will
+//!   do, as Mac apps do ("Hide Visualizer" while it shows, "Show Visualizer" while it
+//!   doesn't). [`install`] rebuilds the menus whenever one of those settings changes.
 //! - Entries for features that don't exist yet are left out rather than greyed out.
 //! - Exclusive output is left out: it is Linux-only (see `sound_server`).
 //! - "Now Playing at Bottom" is left out: it only applies to portrait windows, and a native
 //!   menu can't hide it in landscape ones.
-//! - About, Settings and Quit sit in the app menu (the bold "Audious" one), as on any Mac app.
+//! - Full screen is left out of View: macOS adds its own "Enter Full Screen" there.
+//! - Mac conventions: About, Settings and Quit sit in the app menu (the bold one titled with
+//!   the app's name), and the playlist (tab) commands sit in File, like New Tab and Close
+//!   Tab in Safari. Settings is also in File, where it is on Linux.
 //!
 //! The shortcuts shown next to each entry come from the key bindings in `actions.rs`.
-//! A test checks that this file and `menu_bar.rs` offer the same actions.
+//! A test checks that these menus and `menu_bar.rs` offer the same actions.
 
-use gpui::{App, Menu, MenuItem, SystemMenuType};
+use audious_library::Settings;
+use audious_library::settings::Repeat;
+use gpui::{App, Entity, Menu, MenuItem, SystemMenuType};
 
 use crate::actions::*;
+use crate::menu_bar::repeat_label;
+use crate::state::AppState;
 
 /// True where the menus live in the system's menu bar instead of inside the window (macOS).
 ///
@@ -28,19 +35,59 @@ pub fn native_menu_bar() -> bool {
 	cfg!(target_os = "macos")
 }
 
-/// Puts Audious's menus in the system menu bar. Call once at startup, on macOS only.
-pub fn install(cx: &mut App) {
-	cx.set_menus(menus());
+/// The settings the menu names depend on. When none of them changed, the menus are left alone.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct MenuState {
+	library: bool,
+	now_playing: bool,
+	seek_bar_at_top: bool,
+	visualizer: bool,
+	visualizer_60fps: bool,
+	shuffle: bool,
+	repeat: Repeat,
+	bit_perfect: bool,
+}
+
+impl MenuState {
+	fn from_settings(s: &Settings) -> Self {
+		MenuState {
+			library: s.left_dock.visible,
+			now_playing: s.right_dock.visible,
+			seek_bar_at_top: s.seek_bar_at_top,
+			visualizer: s.visualizer,
+			visualizer_60fps: s.visualizer_60fps,
+			shuffle: s.shuffle,
+			repeat: s.repeat,
+			bit_perfect: s.bit_perfect_mode(),
+		}
+	}
+}
+
+/// Puts Audious's menus in the system menu bar, and renames the on/off entries whenever their
+/// setting changes. Call once at startup, on macOS only.
+pub fn install(state: &Entity<AppState>, cx: &mut App) {
+	let mut shown = MenuState::from_settings(&state.read(cx).settings);
+	cx.set_menus(menus(shown));
+	// `observe` runs this every time the app state changes (that includes playback progress,
+	// many times a second), so the menus are only rebuilt when a name would change.
+	cx.observe(state, move |state, cx| {
+		let now = MenuState::from_settings(&state.read(cx).settings);
+		if now != shown {
+			shown = now;
+			cx.set_menus(menus(now));
+		}
+	})
+	.detach();
 }
 
 /// Every menu, left to right. The first is the app menu, which macOS titles with the app's name.
-fn menus() -> Vec<Menu> {
+fn menus(state: MenuState) -> Vec<Menu> {
 	vec![
 		app_menu(),
 		file_menu(),
 		playlist_menu(),
-		output_menu(),
-		view_menu(),
+		output_menu(state),
+		view_menu(state),
 		help_menu(),
 	]
 }
@@ -50,6 +97,11 @@ fn menu(name: &'static str, items: Vec<MenuItem>) -> Menu {
 		name: name.into(),
 		items,
 	}
+}
+
+/// `on` picks the first name, otherwise the second: `show_hide(true, "Hide X", "Show X")`.
+fn show_hide(on: bool, when_on: &'static str, when_off: &'static str) -> &'static str {
+	if on { when_on } else { when_off }
 }
 
 fn app_menu() -> Menu {
@@ -68,18 +120,25 @@ fn app_menu() -> Menu {
 }
 
 fn file_menu() -> Menu {
-	menu("File", vec![MenuItem::action("Open Files…", OpenFiles)])
+	menu(
+		"File",
+		vec![
+			MenuItem::action("Open Files…", OpenFiles),
+			MenuItem::separator(),
+			MenuItem::action("New Playlist", NewPlaylist),
+			MenuItem::action("Close Playlist", ClosePlaylist),
+			MenuItem::action("Reopen Closed Playlist", ReopenClosedPlaylist),
+			MenuItem::action("Rename Playlist…", RenamePlaylist),
+			MenuItem::separator(),
+			MenuItem::action("Settings…", OpenSettings),
+		],
+	)
 }
 
 fn playlist_menu() -> Menu {
 	menu(
 		"Playlist",
 		vec![
-			MenuItem::action("New Playlist", NewPlaylist),
-			MenuItem::action("Rename Playlist…", RenamePlaylist),
-			MenuItem::action("Close Playlist", ClosePlaylist),
-			MenuItem::action("Reopen Closed Playlist", ReopenClosedPlaylist),
-			MenuItem::separator(),
 			MenuItem::action("Next Playlist", NextPlaylist),
 			MenuItem::action("Previous Playlist", PreviousPlaylist),
 			MenuItem::action("Find Playlist…", FindPlaylist),
@@ -104,7 +163,7 @@ fn playlist_menu() -> Menu {
 	)
 }
 
-fn output_menu() -> Menu {
+fn output_menu(state: MenuState) -> Menu {
 	menu(
 		"Output",
 		vec![
@@ -113,7 +172,11 @@ fn output_menu() -> Menu {
 			MenuItem::action("Mute", ToggleMute),
 			MenuItem::separator(),
 			MenuItem::action(
-				"Toggle Bit-Perfect (Effects and ReplayGain Off)",
+				show_hide(
+					state.bit_perfect,
+					"Turn Bit-Perfect Off (Effects and ReplayGain Back On)",
+					"Turn Bit-Perfect On (Effects and ReplayGain Off)",
+				),
 				ToggleBitPerfect,
 			),
 			MenuItem::separator(),
@@ -124,22 +187,52 @@ fn output_menu() -> Menu {
 	)
 }
 
-fn view_menu() -> Menu {
+fn view_menu(state: MenuState) -> Menu {
 	menu(
 		"View",
 		vec![
-			MenuItem::action("Toggle Library Panel", ToggleLibrary),
-			MenuItem::action("Toggle Now Playing Panel", ToggleNowPlaying),
-			MenuItem::action("Toggle Seek Bar at Top", ToggleSeekBarPosition),
-			MenuItem::action("Toggle Visualizer", ToggleVisualizer),
+			MenuItem::action(
+				show_hide(state.library, "Hide Library Panel", "Show Library Panel"),
+				ToggleLibrary,
+			),
+			MenuItem::action(
+				show_hide(
+					state.now_playing,
+					"Hide Now Playing Panel",
+					"Show Now Playing Panel",
+				),
+				ToggleNowPlaying,
+			),
+			MenuItem::action(
+				show_hide(
+					state.seek_bar_at_top,
+					"Move Seek Bar to Bottom",
+					"Move Seek Bar to Top",
+				),
+				ToggleSeekBarPosition,
+			),
+			MenuItem::action(
+				show_hide(state.visualizer, "Hide Visualizer", "Show Visualizer"),
+				ToggleVisualizer,
+			),
 			MenuItem::action("Change Visualizer…", ChangeVisualizer),
-			MenuItem::action("Toggle 60 FPS Visualizer Limit", ToggleVisualizerFpsLimit),
+			MenuItem::action(
+				show_hide(
+					state.visualizer_60fps,
+					"Remove 60 FPS Visualizer Limit",
+					"Limit Visualizer to 60 FPS",
+				),
+				ToggleVisualizerFpsLimit,
+			),
 			MenuItem::separator(),
-			MenuItem::action("Toggle Full Screen", ToggleFullScreen),
 			MenuItem::action("Full-Screen Visualizer", ToggleVisualizerFullScreen),
 			MenuItem::separator(),
-			MenuItem::action("Toggle Shuffle", ToggleShuffle),
-			MenuItem::action("Cycle Repeat (Off / Playlist / Track)", CycleRepeat),
+			MenuItem::action(
+				show_hide(state.shuffle, "Turn Shuffle Off", "Turn Shuffle On"),
+				ToggleShuffle,
+			),
+			// Like the in-window menu: shows the current mode; choosing it moves to the next.
+			MenuItem::action(repeat_label(state.repeat), CycleRepeat),
 			MenuItem::separator(),
 			MenuItem::action("Select Theme…", SelectTheme),
 			MenuItem::action("Command Palette…", CommandPalette),
@@ -156,22 +249,66 @@ fn help_menu() -> Menu {
 
 #[cfg(test)]
 mod tests {
+	use super::*;
 	use std::collections::BTreeSet;
+
+	/// Everything off (and Repeat off).
+	fn all_off() -> MenuState {
+		MenuState {
+			library: false,
+			now_playing: false,
+			seek_bar_at_top: false,
+			visualizer: false,
+			visualizer_60fps: false,
+			shuffle: false,
+			repeat: Repeat::Off,
+			bit_perfect: false,
+		}
+	}
+
+	/// Everything on (and Repeat on one track).
+	fn all_on() -> MenuState {
+		MenuState {
+			library: true,
+			now_playing: true,
+			seek_bar_at_top: true,
+			visualizer: true,
+			visualizer_60fps: true,
+			shuffle: true,
+			repeat: Repeat::One,
+			bit_perfect: true,
+		}
+	}
+
+	/// Each entry's name and action (as the action's type name, e.g. `ToggleLibrary`), in
+	/// order, from every menu.
+	fn entries(state: MenuState) -> Vec<(String, String)> {
+		menus(state)
+			.into_iter()
+			.flat_map(|menu| menu.items)
+			.filter_map(|item| match item {
+				MenuItem::Action { name, action, .. } => {
+					let full = action.name();
+					let short = full.rsplit("::").next().unwrap_or(full);
+					Some((name.to_string(), short.to_string()))
+				}
+				_ => None,
+			})
+			.collect()
+	}
+
+	/// The name of the entry that runs `action`.
+	fn name_for(state: MenuState, action: &str) -> String {
+		entries(state)
+			.into_iter()
+			.find(|(_, a)| a == action)
+			.map(|(name, _)| name)
+			.unwrap_or_else(|| panic!("no entry runs {action}"))
+	}
 
 	/// The part of a source file above its tests, so names in the tests themselves don't count.
 	fn code_above_tests(source: &str) -> &str {
 		source.split("#[cfg(test)]").next().unwrap_or(source)
-	}
-
-	/// The first type name (a word starting with a capital letter) in `text`, e.g.
-	/// `OpenFiles` in `" OpenFiles),"`.
-	fn first_type_name(text: &str) -> Option<String> {
-		let name: String = text
-			.chars()
-			.skip_while(|c| !c.is_ascii_uppercase())
-			.take_while(|c| c.is_ascii_alphanumeric())
-			.collect();
-		(!name.is_empty()).then_some(name)
 	}
 
 	/// Actions of the in-window menus: written `Box::new(Action)` in menu_bar.rs.
@@ -179,22 +316,16 @@ mod tests {
 		code_above_tests(include_str!("menu_bar.rs"))
 			.split("Box::new(")
 			.skip(1)
-			.filter_map(first_type_name)
+			.map(|rest| {
+				rest.chars()
+					.take_while(|c| c.is_ascii_alphanumeric())
+					.collect()
+			})
 			.collect()
 	}
 
-	/// Actions of the native menus: written `MenuItem::action("Label", Action)` above.
-	fn native_actions() -> BTreeSet<String> {
-		code_above_tests(include_str!("native_menus.rs"))
-			.split("MenuItem::action(")
-			.skip(1)
-			.filter_map(|entry| entry.split_once("\",").map(|(_label, rest)| rest))
-			.filter_map(first_type_name)
-			.collect()
-	}
-
-	/// The two menu bars must offer the same actions, apart from the ones this file leaves out
-	/// on purpose (see the module comment), so adding an entry to one reminds you of the other.
+	/// The two menu bars must offer the same actions, apart from the ones left out on purpose
+	/// (see the module comment), so adding an entry to one reminds you of the other.
 	#[test]
 	fn native_menus_match_the_in_window_menus() {
 		let left_out_on_purpose = [
@@ -202,19 +333,81 @@ mod tests {
 			"ToggleExclusive",
 			"ChooseExclusiveCard",
 			"ToggleNowPlayingPosition",
+			"ToggleFullScreen",
 		];
 		let expected: BTreeSet<String> = in_window_actions()
 			.into_iter()
 			.filter(|name| !left_out_on_purpose.contains(&name.as_str()))
 			.collect();
-		assert_eq!(native_actions(), expected);
+		let native: BTreeSet<String> = entries(all_off()).into_iter().map(|(_, a)| a).collect();
+		assert!(expected.len() > 30, "found too few in-window actions");
+		assert_eq!(native, expected);
 	}
 
 	#[test]
-	fn the_readers_find_the_menus() {
-		// Guards the test above against passing because both readers found nothing.
-		assert!(native_actions().contains("OpenFiles"));
-		assert!(native_actions().contains("Quit"));
-		assert!(in_window_actions().len() > 30);
+	fn on_off_entries_say_what_choosing_them_does() {
+		assert_eq!(name_for(all_on(), "ToggleLibrary"), "Hide Library Panel");
+		assert_eq!(name_for(all_off(), "ToggleLibrary"), "Show Library Panel");
+		assert_eq!(name_for(all_on(), "ToggleVisualizer"), "Hide Visualizer");
+		assert_eq!(name_for(all_off(), "ToggleVisualizer"), "Show Visualizer");
+		assert_eq!(
+			name_for(all_on(), "ToggleSeekBarPosition"),
+			"Move Seek Bar to Bottom"
+		);
+		assert_eq!(name_for(all_on(), "ToggleShuffle"), "Turn Shuffle Off");
+		assert_eq!(name_for(all_off(), "ToggleShuffle"), "Turn Shuffle On");
+		assert_eq!(name_for(all_on(), "CycleRepeat"), "Repeat: Track");
+		assert_eq!(name_for(all_off(), "CycleRepeat"), "Repeat: Off");
+	}
+
+	#[test]
+	fn every_on_off_entry_changes_its_name() {
+		// The entries whose names differ between all-on and all-off are exactly the on/off ones.
+		let on = entries(all_on());
+		let off = entries(all_off());
+		let changed: BTreeSet<&str> = on
+			.iter()
+			.zip(&off)
+			.filter(|(a, b)| a.0 != b.0)
+			.map(|(a, _)| a.1.as_str())
+			.collect();
+		let expected: BTreeSet<&str> = [
+			"ToggleLibrary",
+			"ToggleNowPlaying",
+			"ToggleSeekBarPosition",
+			"ToggleVisualizer",
+			"ToggleVisualizerFpsLimit",
+			"ToggleShuffle",
+			"CycleRepeat",
+			"ToggleBitPerfect",
+		]
+		.into_iter()
+		.collect();
+		assert_eq!(changed, expected);
+	}
+
+	#[test]
+	fn playlist_tab_commands_and_settings_are_in_file() {
+		let file = menus(all_off())
+			.into_iter()
+			.find(|menu| menu.name.as_ref() == "File")
+			.expect("a File menu");
+		let names: Vec<String> = file
+			.items
+			.iter()
+			.filter_map(|item| match item {
+				MenuItem::Action { name, .. } => Some(name.to_string()),
+				_ => None,
+			})
+			.collect();
+		for wanted in [
+			"Open Files…",
+			"New Playlist",
+			"Close Playlist",
+			"Reopen Closed Playlist",
+			"Settings…",
+		] {
+			assert!(names.iter().any(|n| n == wanted), "File lacks {wanted}");
+		}
 	}
 }

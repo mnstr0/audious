@@ -424,8 +424,9 @@ fn help_menu(menu: PopupMenu) -> PopupMenu {
 	menu.menu("View Keybinds…", Box::new(OpenKeybinds))
 }
 
-/// The Repeat entry shows the current mode, e.g. "Repeat: Playlist".
-fn repeat_label(repeat: Repeat) -> &'static str {
+/// The Repeat entry shows the current mode, e.g. "Repeat: Playlist". Also used by the macOS
+/// menu bar (`native_menus.rs`).
+pub(crate) fn repeat_label(repeat: Repeat) -> &'static str {
 	match repeat {
 		Repeat::Off => "Repeat: Off",
 		Repeat::All => "Repeat: Playlist",
