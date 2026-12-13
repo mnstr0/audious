@@ -19,11 +19,12 @@ use std::sync::OnceLock;
 
 use audious_library::paths;
 
-use gpui::{App, Hsla, Rgba};
+use gpui::{App, Global, Hsla, Rgba};
 use serde_json::Value;
 
+use crate::cover::{self, DynamicColours, Tone};
 use crate::system_font;
-use crate::ui::COLOR_KEYS;
+use crate::ui::{COLOR_KEYS, mix};
 
 /// A colour theme, loaded from a theme file.
 #[derive(Debug, Clone)]
@@ -242,7 +243,12 @@ fn built_in_themes() -> Vec<ColorTheme> {
 /// When two share a name, the earlier one is kept, so a user's theme file replaces a built-in
 /// theme of the same name.
 pub fn installed_themes() -> Vec<ColorTheme> {
-	let mut themes = themes_in_folder(&paths::themes_dir());
+	// The Dynamic themes go first, so a user's theme file can't take their names.
+	let mut themes: Vec<ColorTheme> = DYNAMIC_THEMES
+		.iter()
+		.map(|&(_, tone)| dynamic_theme(None, tone))
+		.collect();
+	themes.extend(themes_in_folder(&paths::themes_dir()));
 	themes.extend(built_in_themes());
 	// Only kept if One Dark is somehow missing, so there is always a theme to show.
 	themes.push(last_resort_theme());
@@ -312,8 +318,124 @@ fn last_resort_theme() -> ColorTheme {
 	}
 }
 
-/// Apply a theme (and the desktop's fonts) to the app.
+/// The names of the themes that take their colours from the playing track's cover, one per
+/// [`Tone`]: the background as bright as the cover's, always dark, or always light.
+const DYNAMIC_THEMES: [(&str, Tone); 3] = [
+	("Dynamic", Tone::Cover),
+	("Dynamic Dark", Tone::Dark),
+	("Dynamic Light", Tone::Light),
+];
+
+/// The Dynamic theme called `name`'s tone, or `None` if `name` isn't a Dynamic theme.
+fn dynamic_tone(name: &str) -> Option<Tone> {
+	DYNAMIC_THEMES
+		.iter()
+		.find(|(dynamic, _)| *dynamic == name)
+		.map(|&(_, tone)| tone)
+}
+
+/// The name of the Dynamic theme of `tone`.
+fn dynamic_name(tone: Tone) -> &'static str {
+	DYNAMIC_THEMES
+		.iter()
+		.find(|&&(_, t)| t == tone)
+		.map_or("Dynamic", |&(name, _)| name)
+}
+
+/// What the Dynamic themes need to remember between tracks, kept as a GPUI global (one value
+/// for the whole app).
+#[derive(Default)]
+struct DynamicState {
+	/// The playing track's cover colours, or `None` if it has no cover (or nothing has played).
+	cover: Option<DynamicColours>,
+	/// The Dynamic theme on screen (picked, or being previewed), if one is, so a new cover
+	/// should repaint the window.
+	showing: Option<Tone>,
+}
+
+impl Global for DynamicState {}
+
+/// The Dynamic theme of `tone` for `cover`'s colours. Without a cover it looks like One Light
+/// (Dynamic Light) or One Dark (the other two) until a track with a cover plays.
+///
+/// From the three cover colours, the side panels and menus get the background mixed with a
+/// little of the text colour, so they stand apart from the main area; every other colour is
+/// worked out from these by `ui::Theme::from_colors`.
+pub fn dynamic_theme(cover: Option<&DynamicColours>, tone: Tone) -> ColorTheme {
+	let name = dynamic_name(tone).to_string();
+	let Some(cover) = cover.map(|c| c.for_tone(tone)) else {
+		return ColorTheme {
+			name,
+			..plain_theme(tone).clone()
+		};
+	};
+	let colors = [
+		("window_background", cover.background),
+		("foreground", cover.text),
+		("primary", cover.accent),
+		("sidebar", mix(cover.background, cover.text, 0.05)),
+		("popover", mix(cover.background, cover.text, 0.08)),
+	];
+	ColorTheme {
+		name,
+		dark: cover::is_dark(cover.background),
+		blur: false,
+		colors: colors
+			.into_iter()
+			.map(|(key, colour)| (key.to_string(), colour))
+			.collect(),
+	}
+}
+
+/// The built-in theme a Dynamic theme of `tone` looks like without a cover: One Light for
+/// Dynamic Light, One Dark for the others. The built-in themes are read once.
+fn plain_theme(tone: Tone) -> &'static ColorTheme {
+	static BUILT_IN: OnceLock<Vec<ColorTheme>> = OnceLock::new();
+	static LAST_RESORT: OnceLock<ColorTheme> = OnceLock::new();
+	let themes = BUILT_IN.get_or_init(built_in_themes);
+	let find = |name: &str| themes.iter().find(|t| t.name == name);
+	let light = (tone == Tone::Light)
+		.then(|| find(PLAIN_LIGHT_NAME))
+		.flatten();
+	light
+		.or_else(|| find(FALLBACK_NAME))
+		.unwrap_or_else(|| LAST_RESORT.get_or_init(last_resort_theme))
+}
+
+/// The built-in light theme Dynamic Light looks like without a cover.
+const PLAIN_LIGHT_NAME: &str = "One Light";
+
+/// Tell the Dynamic themes the playing track's cover colours (`None`: the track has no cover).
+/// If a Dynamic theme is on screen and the colours changed, the window is repainted in them.
+pub fn set_cover_colours(cover: Option<DynamicColours>, cx: &mut App) {
+	let state = cx.default_global::<DynamicState>();
+	if state.cover == cover {
+		return; // same album, same colours
+	}
+	state.cover = cover;
+	if let Some(tone) = state.showing {
+		apply_colours(&dynamic_theme(cover.as_ref(), tone), cx);
+		cx.refresh_windows();
+	}
+}
+
+/// Apply a theme (and the desktop's fonts) to the app. For the Dynamic themes, the colours
+/// come from the playing track's cover (see [`set_cover_colours`]).
 pub fn apply(theme: &ColorTheme, cx: &mut App) {
+	let tone = dynamic_tone(&theme.name);
+	let state = cx.default_global::<DynamicState>();
+	state.showing = tone;
+	match tone {
+		Some(tone) => {
+			let cover = state.cover;
+			apply_colours(&dynamic_theme(cover.as_ref(), tone), cx);
+		}
+		None => apply_colours(theme, cx),
+	}
+}
+
+/// Apply `theme`'s colours as they are (and the desktop's fonts) to the app.
+fn apply_colours(theme: &ColorTheme, cx: &mut App) {
 	let mut ours = crate::ui::Theme::from_colors(theme.dark, |key| theme.color(key));
 	ours.blurred = theme.blur;
 	// Fonts: the desktop's choice, else a default. A family that isn't installed is skipped,
@@ -554,6 +676,68 @@ mod tests {
 			built_in_themes().iter().any(|t| t.name == FALLBACK_NAME),
 			"the default theme is a built-in one, so it is credited too"
 		);
+	}
+
+	#[test]
+	fn the_dynamic_themes_use_their_own_three_colours() {
+		let colours = |background: &str, text: &str, accent: &str| cover::ThemeColours {
+			background: parse_hex(background).expect("valid hex"),
+			text: parse_hex(text).expect("valid hex"),
+			accent: parse_hex(accent).expect("valid hex"),
+		};
+		let cover = DynamicColours {
+			cover: colours("#f4f0e8", "#202020", "#c01010"),
+			dark: colours("#2a2620", "#f4f0e8", "#e03030"),
+			light: colours("#faf6ee", "#1a1a1a", "#b00a0a"),
+		};
+		for (name, tone) in DYNAMIC_THEMES {
+			let theme = dynamic_theme(Some(&cover), tone);
+			let expected = cover.for_tone(tone);
+			assert_eq!(theme.name, name);
+			assert_eq!(theme.dark, tone == Tone::Dark, "{name}");
+			assert_eq!(theme.color("window_background"), Some(expected.background));
+			assert_eq!(theme.color("foreground"), Some(expected.text));
+			assert_eq!(theme.color("primary"), Some(expected.accent));
+			let sidebar = theme.color("sidebar").expect("a sidebar colour");
+			assert_ne!(
+				sidebar, expected.background,
+				"{name}: panels stand apart from the main area"
+			);
+		}
+	}
+
+	#[test]
+	fn the_dynamic_themes_without_a_cover_look_like_one_dark_or_one_light() {
+		let built_in = built_in_themes();
+		let colours_of = |name: &str| {
+			let theme = built_in.iter().find(|t| t.name == name);
+			theme.expect("built in").colors.clone()
+		};
+		for (name, tone) in DYNAMIC_THEMES {
+			let theme = dynamic_theme(None, tone);
+			assert_eq!(theme.name, name);
+			let plain = if tone == Tone::Light {
+				PLAIN_LIGHT_NAME
+			} else {
+				FALLBACK_NAME
+			};
+			assert_eq!(theme.colors, colours_of(plain), "{name}");
+		}
+	}
+
+	#[test]
+	fn the_dynamic_themes_are_offered() {
+		let themes = installed_themes();
+		for (name, tone) in DYNAMIC_THEMES {
+			assert!(themes.iter().any(|t| t.name == name), "{name} missing");
+			assert_eq!(dynamic_tone(name), Some(tone));
+			assert_eq!(dynamic_name(tone), name);
+		}
+		assert_eq!(
+			resolve(&themes, Some("dynamic light")).name,
+			"Dynamic Light"
+		);
+		assert_eq!(dynamic_tone("One Dark"), None);
 	}
 
 	#[test]

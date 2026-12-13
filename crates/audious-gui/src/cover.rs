@@ -122,6 +122,52 @@ pub struct ColourGrid {
 	/// For Dynamic Lava Lamp: the colour of the wax's cool rims, a second colour family clearly
 	/// different from the wax's. `None` if the cover has no such colour.
 	pub lamp_rim: Option<Hsla>,
+	/// For the Dynamic interface themes: the three colours the whole window is drawn in, for
+	/// each of Dynamic, Dynamic Dark and Dynamic Light.
+	pub theme: DynamicColours,
+}
+
+/// Which of the Dynamic themes: whether the background follows the cover's own brightness or
+/// is kept dark or light whatever the cover looks like.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tone {
+	/// As bright or dark as the cover's most common colour ("Dynamic").
+	Cover,
+	/// Always a deep shade of it ("Dynamic Dark").
+	Dark,
+	/// Always a pale tint of it ("Dynamic Light").
+	Light,
+}
+
+/// The Dynamic themes' colours for one cover, one set per [`Tone`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DynamicColours {
+	pub cover: ThemeColours,
+	pub dark: ThemeColours,
+	pub light: ThemeColours,
+}
+
+impl DynamicColours {
+	/// The colours for the Dynamic theme of `tone`.
+	pub fn for_tone(&self, tone: Tone) -> ThemeColours {
+		match tone {
+			Tone::Cover => self.cover,
+			Tone::Dark => self.dark,
+			Tone::Light => self.light,
+		}
+	}
+}
+
+/// The three colours a Dynamic theme takes from a cover (see [`theme_colours`]). They are
+/// chosen so text is easy to read on the background and the accent clearly shows up on it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ThemeColours {
+	/// The window's background: the cover's most common colour, toned down.
+	pub background: Hsla,
+	/// Normal text: a quiet cover colour that reads well on the background.
+	pub text: Hsla,
+	/// The accent (playing track, seek bar, selected tab): the cover's boldest other colour.
+	pub accent: Hsla,
 }
 
 /// The cover's [`ColourGrid`], averaged from its smallest copy (`copies` largest first, as
@@ -177,6 +223,7 @@ fn colour_grid(bgra: &[u8], width: usize, height: usize, n: usize) -> Option<Col
 	let scope_trail = scope_trail(&pixels, scope_background, scope_wave);
 	let (lamp_background, lamp_wax, lamp_rim) = lamp_colours(&pixels, scope_wave);
 	Some(ColourGrid {
+		theme: dynamic_colours(&pixels),
 		scope_wave,
 		scope_background,
 		scope_trail,
@@ -226,6 +273,20 @@ const BROWN_MAX: f32 = 0.5;
 const LAMP_CONTRAST: f32 = 0.35;
 /// How many colour families the colour wheel is split into (each 30° wide).
 const HUE_FAMILIES: usize = 12;
+/// The Dynamic theme's background is at most this saturated (see [`theme_colours`]).
+const THEME_BACKGROUND_SATURATION: f32 = 0.5;
+/// Dynamic Dark's background is at most this light: a deep shade of the cover's colour.
+const DARK_BACKGROUND: f32 = 0.15;
+/// Dynamic Light's background is at least this light: a pale tint of the cover's colour.
+const LIGHT_BACKGROUND: f32 = 0.92;
+/// The Dynamic theme's text reaches at least this contrast ratio with the background (see
+/// [`contrast`]): the accessibility guidelines' minimum for normal text.
+const TEXT_CONTRAST: f32 = 4.5;
+/// The Dynamic theme's accent reaches at least this contrast ratio with the background: the
+/// guidelines' minimum for controls such as the seek bar.
+const ACCENT_CONTRAST: f32 = 3.0;
+/// A bold Dynamic theme accent is made at least this saturated, so it looks like a colour.
+const ACCENT_SATURATION: f32 = 0.6;
 
 /// A family of pixels with similar hue (see [`hue_families`]): how many pixels, and their colour
 /// sums, each pixel counted as much as it is colourful, so vivid pixels decide the colour.
@@ -396,13 +457,135 @@ struct ColourGroup {
 fn scope_colours(colours: &[Hsla]) -> (Hsla, Hsla) {
 	let groups = colour_groups(colours);
 	let background = groups.first().map_or(gpui::black(), |group| group.colour);
-	let wave = groups
+	let wave = strongest_accent(&groups, background);
+	(stand_out_from(background, wave), background)
+}
+
+/// The cover's strongest accent, from its colour `groups` (most common first, so the first is
+/// the `background`): of the other bold colours with a different hue from the background, the
+/// one with the most colour overall ([`accent_weight`]). A cover in only one colour gets that
+/// colour's opposite on the colour wheel.
+fn strongest_accent(groups: &[ColourGroup], background: Hsla) -> Hsla {
+	groups
 		.iter()
 		.skip(1)
 		.filter(|group| is_bold(group.colour) && !same_hue(group.colour, background))
 		.max_by(|a, b| accent_weight(a).total_cmp(&accent_weight(b)))
-		.map_or_else(|| complementary(background), |group| group.colour);
-	(stand_out_from(background, wave), background)
+		.map_or_else(|| complementary(background), |group| group.colour)
+}
+
+/// The colours of all three Dynamic themes for a cover's pixel `colours`.
+fn dynamic_colours(colours: &[Hsla]) -> DynamicColours {
+	let groups = colour_groups(colours);
+	DynamicColours {
+		cover: theme_colours(&groups, Tone::Cover),
+		dark: theme_colours(&groups, Tone::Dark),
+		light: theme_colours(&groups, Tone::Light),
+	}
+}
+
+/// A Dynamic theme's colours, from a cover's colour `groups` (most common first, see
+/// [`colour_groups`]) and the theme's `tone`.
+///
+/// - Background: the most common colour, with its saturation capped at
+///   [`THEME_BACKGROUND_SATURATION`] (a full-strength colour over the whole window is tiring to
+///   read on, and leaves the accent nothing to stand out from). For [`Tone::Dark`] it is made at
+///   most [`DARK_BACKGROUND`] light, for [`Tone::Light`] at least [`LIGHT_BACKGROUND`].
+/// - Text: the most common quiet (not bold) colour that already reads well on the background
+///   ([`TEXT_CONTRAST`]). If the cover has none, a near-white or near-black tinted with the
+///   background's hue.
+/// - Accent: the strongest accent ([`strongest_accent`]), made at least
+///   [`ACCENT_SATURATION`] saturated.
+///
+/// The text and accent are then made lighter or darker, if needed, until they reach
+/// [`TEXT_CONTRAST`] and [`ACCENT_CONTRAST`] against the background ([`with_contrast`]).
+fn theme_colours(groups: &[ColourGroup], tone: Tone) -> ThemeColours {
+	let cover_background = groups.first().map_or(gpui::black(), |group| group.colour);
+	let l = match tone {
+		Tone::Cover => cover_background.l,
+		Tone::Dark => cover_background.l.min(DARK_BACKGROUND),
+		Tone::Light => cover_background.l.max(LIGHT_BACKGROUND),
+	};
+	let background = Hsla {
+		s: cover_background.s.min(THEME_BACKGROUND_SATURATION),
+		l,
+		a: 1.0,
+		..cover_background
+	};
+	let dark = is_dark(background);
+
+	// Every group may be the text, the most common one too: in Dynamic Dark, a white cover's
+	// white makes good text on the dark background. Groups too close to the background fail
+	// the contrast test anyway.
+	let cover_text = groups
+		.iter()
+		.map(|group| group.colour)
+		.find(|&colour| !is_bold(colour) && contrast(colour, background) >= TEXT_CONTRAST);
+	let text = cover_text.unwrap_or(Hsla {
+		h: background.h,
+		s: background.s.min(0.2),
+		l: if dark { 0.95 } else { 0.1 },
+		a: 1.0,
+	});
+
+	let accent = strongest_accent(groups, cover_background);
+	let accent = if is_bold(accent) {
+		Hsla {
+			s: accent.s.max(ACCENT_SATURATION),
+			..accent
+		}
+	} else {
+		accent
+	};
+
+	ThemeColours {
+		background,
+		text: with_contrast(text, background, TEXT_CONTRAST),
+		accent: with_contrast(accent, background, ACCENT_CONTRAST),
+	}
+}
+
+/// Whether light text reads better than dark text on `background`.
+pub fn is_dark(background: Hsla) -> bool {
+	contrast(gpui::white(), background) > contrast(gpui::black(), background)
+}
+
+/// How bright a colour looks to the eye, from 0 (black) to 1 (white): the "relative luminance"
+/// of the WCAG accessibility guidelines. Green looks much brighter than blue at the same
+/// strength, so the channels are weighted.
+fn luminance(colour: Hsla) -> f32 {
+	let rgb = gpui::Rgba::from(colour);
+	// Undo the screen's gamma curve, so the values are proportional to real light.
+	let linear = |value: f32| {
+		if value <= 0.04045 {
+			value / 12.92
+		} else {
+			((value + 0.055) / 1.055).powf(2.4)
+		}
+	};
+	0.2126 * linear(rgb.r) + 0.7152 * linear(rgb.g) + 0.0722 * linear(rgb.b)
+}
+
+/// The WCAG contrast ratio between two colours: 1 for the same brightness, up to 21 for black
+/// on white. The guidelines ask for 4.5 for normal text and 3 for buttons and other controls.
+fn contrast(a: Hsla, b: Hsla) -> f32 {
+	let (a, b) = (luminance(a), luminance(b));
+	(a.max(b) + 0.05) / (a.min(b) + 0.05)
+}
+
+/// `colour` made lighter (on a dark `background`) or darker (on a light one), a step at a time,
+/// until its contrast with the background is at least `ratio`. Hue and saturation are kept.
+/// At the end of the road it is white or black, which always reach about 4.5 at least.
+fn with_contrast(colour: Hsla, background: Hsla, ratio: f32) -> Hsla {
+	let step = if is_dark(background) { 0.02 } else { -0.02 };
+	let mut colour = Hsla { a: 1.0, ..colour };
+	while contrast(colour, background) < ratio && (0.0..=1.0).contains(&(colour.l + step)) {
+		colour.l += step;
+	}
+	if contrast(colour, background) < ratio {
+		colour.l = if step > 0.0 { 1.0 } else { 0.0 };
+	}
+	colour
 }
 
 /// The colour older Dynamic Blur Scope waveforms fade into, for a cover's pixel `colours` and
@@ -980,5 +1163,121 @@ mod tests {
 		assert!((colour.r - 30.0 / 255.0).abs() < 0.01, "got {colour:?}");
 		assert!((colour.b - 10.0 / 255.0).abs() < 0.01, "got {colour:?}");
 		assert_eq!(colour_grid_of(&[]), None);
+	}
+
+	#[test]
+	fn contrast_matches_the_wcag_values() {
+		let (black, white) = (gpui::black(), gpui::white());
+		assert!((contrast(black, white) - 21.0).abs() < 0.01);
+		assert!((contrast(white, black) - 21.0).abs() < 0.01, "either order");
+		assert!((contrast(white, white) - 1.0).abs() < 0.01);
+		// Pure red on white is a well-known 4.0.
+		assert!((contrast(rgb(1.0, 0.0, 0.0), white) - 4.0).abs() < 0.01);
+	}
+
+	#[test]
+	fn a_white_cover_with_black_text_and_red_gives_those_three() {
+		let white = rgb(0.96, 0.96, 0.95);
+		let black = rgb(0.05, 0.05, 0.05);
+		let red = rgb(0.85, 0.1, 0.1);
+		let theme = dynamic_colours(&cover(&[(white, 70), (black, 20), (red, 10)])).cover;
+		assert!(
+			theme.background.l > 0.9,
+			"white, got {:?}",
+			theme.background
+		);
+		assert!(theme.text.l < 0.1, "black, got {:?}", theme.text);
+		assert!(hue_near(theme.accent, red), "red, got {:?}", theme.accent);
+	}
+
+	#[test]
+	fn a_dark_cover_with_yellow_lettering_has_a_yellow_accent_and_light_text() {
+		let black = rgb(0.06, 0.06, 0.08);
+		let yellow = rgb(0.95, 0.8, 0.1);
+		let theme = dynamic_colours(&cover(&[(black, 90), (yellow, 10)])).cover;
+		assert!(is_dark(theme.background));
+		assert!(theme.text.l > 0.8, "light text, got {:?}", theme.text);
+		assert!(
+			hue_near(theme.accent, yellow),
+			"yellow, got {:?}",
+			theme.accent
+		);
+	}
+
+	#[test]
+	fn a_vivid_background_is_toned_down() {
+		let red = rgb(0.9, 0.05, 0.05);
+		let theme = dynamic_colours(&cover(&[(red, 100)])).cover;
+		assert!(theme.background.s <= THEME_BACKGROUND_SATURATION + 1e-3);
+		assert!(hue_near(theme.background, red), "still red");
+	}
+
+	#[test]
+	fn dynamic_theme_text_and_accent_are_always_readable() {
+		// Awkward covers: mid greys, one flat colour, colours close in brightness.
+		let covers = [
+			cover(&[(rgb(0.5, 0.5, 0.5), 100)]),
+			cover(&[(rgb(0.45, 0.45, 0.45), 60), (rgb(0.55, 0.55, 0.55), 40)]),
+			cover(&[(rgb(0.2, 0.6, 0.2), 70), (rgb(0.7, 0.2, 0.2), 30)]),
+			cover(&[(rgb(0.0, 0.0, 1.0), 80), (rgb(1.0, 0.0, 0.0), 20)]),
+			cover(&[(rgb(1.0, 1.0, 0.0), 50), (rgb(1.0, 1.0, 1.0), 50)]),
+			cover(&[(rgb(0.0, 0.0, 0.0), 100)]),
+			cover(&[(rgb(1.0, 1.0, 1.0), 100)]),
+		];
+		for (i, pixels) in covers.iter().enumerate() {
+			let colours = dynamic_colours(pixels);
+			for tone in [Tone::Cover, Tone::Dark, Tone::Light] {
+				let theme = colours.for_tone(tone);
+				let text = contrast(theme.text, theme.background);
+				let accent = contrast(theme.accent, theme.background);
+				assert!(
+					text >= TEXT_CONTRAST,
+					"cover {i}, {tone:?}: text contrast {text}"
+				);
+				assert!(
+					accent >= ACCENT_CONTRAST,
+					"cover {i}, {tone:?}: accent contrast {accent}"
+				);
+			}
+		}
+	}
+
+	#[test]
+	fn dynamic_dark_is_dark_and_dynamic_light_is_light_whatever_the_cover() {
+		let white = rgb(0.96, 0.96, 0.95);
+		let black = rgb(0.05, 0.05, 0.05);
+		let red = rgb(0.85, 0.1, 0.1);
+		for pixels in [
+			cover(&[(white, 70), (black, 20), (red, 10)]),
+			cover(&[(black, 70), (white, 20), (red, 10)]),
+		] {
+			let colours = dynamic_colours(&pixels);
+			assert!(is_dark(colours.dark.background), "{:?}", colours.dark);
+			assert!(!is_dark(colours.light.background), "{:?}", colours.light);
+			for theme in [colours.dark, colours.light] {
+				assert!(
+					hue_near(theme.accent, red),
+					"the accent is still the cover's red, got {:?}",
+					theme.accent
+				);
+			}
+		}
+	}
+
+	#[test]
+	fn dynamic_dark_and_light_keep_the_covers_hue() {
+		let teal = rgb(0.2, 0.55, 0.55);
+		let colours = dynamic_colours(&cover(&[(teal, 100)]));
+		for theme in [colours.dark, colours.light] {
+			assert!(
+				hue_near(theme.background, teal),
+				"teal, got {:?}",
+				theme.background
+			);
+		}
+		// On a white cover, Dynamic Dark's text is the cover's own white.
+		let white = rgb(0.96, 0.96, 0.95);
+		let dark = dynamic_colours(&cover(&[(white, 100)])).dark;
+		assert!(dark.text.l > 0.9, "white text, got {:?}", dark.text);
 	}
 }

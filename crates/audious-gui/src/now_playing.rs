@@ -23,6 +23,7 @@ use crate::cover::{self, ColourGrid};
 use crate::format;
 use crate::script_fonts::{ScriptFonts, text_cell};
 use crate::state::AppState;
+use crate::theme;
 
 /// How the now-playing panel is laid out; chosen by the workspace from the window shape.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -168,6 +169,12 @@ impl NowPlayingPanel {
 					return; // another track started meanwhile; its own load takes over
 				}
 				this.loading = None;
+				// The Dynamic theme follows the cover (a track without one gets the plain look).
+				let colours = cover
+					.as_ref()
+					.and_then(|c| c.grid.as_ref())
+					.map(|g| g.theme);
+				theme::set_cover_colours(colours, cx);
 				let old = this.art.replace((path, cover.clone())).and_then(|(_, c)| c);
 				// Free the old cover's texture on the graphics card, unless it is the same image
 				// (same album). Not straight away: see COVER_RELEASE_DELAY.
