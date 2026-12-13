@@ -16,6 +16,7 @@ use audious_core::{
 	PlayingIndex, RepeatMode, ReplayGainMode, ReplayGainSettings, ReplayGainTags, Scope,
 	SignalPath, TrackInfo,
 };
+use audious_library::history::History;
 use audious_library::settings::{Repeat, ReplayGain};
 use audious_library::{
 	Index, Playlist, ScanProgress, SearchHit, Searcher, Session, Settings, Track,
@@ -75,6 +76,10 @@ pub enum Transport {
 pub struct AppState {
 	pub settings: Settings,
 	pub session: Session,
+	/// Recently played tracks, newest first (shown by the library's history button).
+	pub history: History,
+	/// True when `history` has plays that aren't in the history file yet.
+	history_dirty: bool,
 	/// The playlist tab the engine queue came from.
 	pub playing_playlist: Option<usize>,
 	/// Play order sent to the engine: `queue[i]` is the playlist row of the engine's entry `i`.
@@ -296,6 +301,8 @@ impl AppState {
 		Self {
 			settings,
 			session,
+			history: History::default(),
+			history_dirty: false,
 			playing_playlist: None,
 			queue: Vec::new(),
 			starting_row: None,
@@ -498,6 +505,7 @@ impl AppState {
 				output,
 				path,
 			} => {
+				self.record_play(&info.path);
 				self.duration = info.duration;
 				self.position = Duration::ZERO;
 				self.starting_row = None;
@@ -770,6 +778,16 @@ impl AppState {
 			settings.equalizer_preamp_db = 0.0;
 			settings.equalizer_gains_db = vec![0.0; BAND_COUNT];
 		});
+	}
+
+	/// Add a play of `path`, starting now, to the history.
+	fn record_play(&mut self, path: &Path) {
+		let now = std::time::SystemTime::now()
+			.duration_since(std::time::UNIX_EPOCH)
+			.map_or(0, |d| d.as_secs());
+		self.history
+			.record(path.to_path_buf(), now, self.settings.history_limit);
+		self.history_dirty = true;
 	}
 
 	/// The playlist row of the playing track (in the playing playlist).
@@ -1234,7 +1252,7 @@ impl AppState {
 	/// so a crash loses at most a few seconds of edits. (The playback position alone doesn't
 	/// count as a change; it's saved on quit.)
 	pub fn autosave(&mut self) {
-		if !self.unchanged_since_save() {
+		if self.history_dirty || !self.unchanged_since_save() {
 			self.save();
 		}
 	}
@@ -1289,6 +1307,12 @@ impl AppState {
 		}
 		if let Err(e) = self.settings.save(&audious_library::paths::settings_file()) {
 			log::warn!("saving settings: {e}");
+		}
+		if self.history_dirty {
+			match self.history.save(&audious_library::paths::history_file()) {
+				Ok(()) => self.history_dirty = false,
+				Err(e) => log::warn!("saving history: {e}"),
+			}
 		}
 		// Only playlists that changed since the last save are written, unless the library (and
 		// so the titles in the files) changed too.
@@ -1829,6 +1853,46 @@ mod tests {
 		let now = s.now.as_ref().expect("still playing");
 		assert!(now.path.volume_scaled);
 		assert_eq!(now.path.to_string(), "volume scaled");
+	}
+
+	#[test]
+	fn starting_a_track_adds_it_to_the_history() {
+		let mut s = AppState::new(Settings::default(), Session::default(), "x".into());
+		assert!(s.history.entries().is_empty());
+		for file in ["/m/a.flac", "/m/b.flac"] {
+			s.apply_event(Event::TrackStarted {
+				index: 0,
+				info: Box::new(info(file)),
+				output: output(),
+				path: path(),
+			});
+		}
+		let played: Vec<&Path> = s
+			.history
+			.entries()
+			.iter()
+			.map(|e| e.path.as_path())
+			.collect();
+		assert_eq!(played, [Path::new("/m/b.flac"), Path::new("/m/a.flac")]);
+		assert!(s.history.entries()[0].played_at > 0);
+	}
+
+	#[test]
+	fn history_keeps_only_the_configured_number_of_plays() {
+		let settings = Settings {
+			history_limit: 2,
+			..Settings::default()
+		};
+		let mut s = AppState::new(settings, Session::default(), "x".into());
+		for file in ["/m/a.flac", "/m/b.flac", "/m/c.flac"] {
+			s.apply_event(Event::TrackStarted {
+				index: 0,
+				info: Box::new(info(file)),
+				output: output(),
+				path: path(),
+			});
+		}
+		assert_eq!(s.history.entries().len(), 2);
 	}
 
 	/// In exclusive mode the engine takes the sound card's own level; the slider follows.

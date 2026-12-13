@@ -132,6 +132,16 @@ pub struct LibraryPanel {
 	rows: Vec<Row>,
 	selected: Option<usize>,
 	scroll: UniformListScrollHandle,
+	/// True while the history button is on: the panel shows recently played tracks instead
+	/// of the library.
+	show_history: bool,
+	scroll_history: UniformListScrollHandle,
+	/// The highlighted history row. Separate from `selected`, so the library keeps its own
+	/// highlight while the history is shown.
+	history_selected: Option<usize>,
+	/// How many plays the history had, and when the newest started, when the panel last drew
+	/// it. A change means the list needs redrawing.
+	history_marker: (usize, u64),
 	/// True while the scrollbar is being dragged; rows then show no hover highlight.
 	scrollbar_drag: Rc<Cell<bool>>,
 	/// The scan progress line last shown (`None` when not scanning). Kept so the panel only
@@ -335,6 +345,9 @@ impl LibraryPanel {
 			if this.sync_scan_text(cx) {
 				cx.notify();
 			}
+			if this.show_history && this.sync_history_marker(cx) {
+				cx.notify();
+			}
 		})
 		.detach();
 		// The library at startup is the empty placeholder, so building it here is instant.
@@ -358,6 +371,10 @@ impl LibraryPanel {
 			rows: Vec::new(),
 			selected: None,
 			scroll: UniformListScrollHandle::new(),
+			show_history: false,
+			scroll_history: UniformListScrollHandle::new(),
+			history_selected: None,
+			history_marker: (0, 0),
 			scrollbar_drag: Rc::new(Cell::new(false)),
 			scan_text: None,
 			hovered: None,
@@ -646,6 +663,261 @@ impl LibraryPanel {
 		cx.notify();
 	}
 
+	/// The clock button in the LIBRARY heading: shows the recently played tracks in place of the
+	/// library, and brings the library back when pressed again.
+	fn history_button(&self, cx: &mut Context<Self>) -> Button {
+		Button::new("lib-history")
+			.icon(IconName::History)
+			.ghost()
+			.xsmall()
+			.tooltip("History")
+			.selected(self.show_history)
+			.on_click(cx.listener(|this, _, _, cx| {
+				this.show_history = !this.show_history;
+				this.history_selected = None;
+				this.hovered = None;
+				this.sync_history_marker(cx);
+				cx.notify();
+			}))
+	}
+
+	/// Remember the history's current size and newest play. True if that differs from what
+	/// the panel last drew.
+	fn sync_history_marker(&mut self, cx: &App) -> bool {
+		let entries = self.state.read(cx).history.entries();
+		let marker = (entries.len(), entries.first().map_or(0, |e| e.played_at));
+		let changed = marker != self.history_marker;
+		if changed {
+			// A new play goes in at the top, so the highlighted track is now one row lower.
+			self.history_selected = shift_for_new_play(self.history_selected, entries.len());
+		}
+		self.history_marker = marker;
+		changed
+	}
+
+	/// The file of history row `index`.
+	fn history_path(&self, index: usize, cx: &App) -> Option<PathBuf> {
+		let state = self.state.read(cx);
+		state.history.entries().get(index).map(|e| e.path.clone())
+	}
+
+	/// Highlight history row `index`. A long name on it starts sliding from now.
+	fn select_history(&mut self, index: usize) {
+		self.history_selected = Some(index);
+		self.selected_started = Instant::now();
+	}
+
+	/// ↑/↓ in the history: move the highlight by `delta` rows and keep it in view.
+	fn move_history_selection(&mut self, delta: isize, cx: &mut Context<Self>) {
+		let len = self.state.read(cx).history.entries().len();
+		let Some(next) = step_selection(self.history_selected, delta, len) else {
+			return;
+		};
+		self.select_history(next);
+		let strategy = if delta < 0 {
+			ScrollStrategy::Top
+		} else {
+			ScrollStrategy::Bottom
+		};
+		self.scroll_history.scroll_to_item(next, strategy);
+		cx.notify();
+	}
+
+	/// A click on history row `index`: highlight it; a double-click also plays it.
+	fn click_history(&mut self, index: usize, event: &ClickEvent, cx: &mut Context<Self>) {
+		self.select_history(index);
+		if matches!(event, ClickEvent::Mouse(m) if m.down.click_count >= 2) {
+			self.activate_history(index, cx);
+		}
+		cx.notify();
+	}
+
+	/// Play history row `index` (a double-click or Enter): the track is added to the current
+	/// playlist and starts, as with a track in the library.
+	fn activate_history(&mut self, index: usize, cx: &mut Context<Self>) {
+		let Some(path) = self.history_path(index, cx) else {
+			return;
+		};
+		update_state(&self.state, cx, |s| {
+			let p = s.active_or_new_playlist("Library");
+			let at = s.insert_tracks(p, None, vec![path]);
+			s.play_playlist(p, at);
+		});
+	}
+
+	/// Add history row `index` to the end of the current playlist.
+	fn append_history(&mut self, index: usize, cx: &mut Context<Self>) {
+		let Some(path) = self.history_path(index, cx) else {
+			return;
+		};
+		update_state(&self.state, cx, |s| {
+			let p = s.active_or_new_playlist("Library");
+			s.insert_tracks(p, None, vec![path]);
+		});
+	}
+
+	/// The left button went down on history row `index`; tell the playlist, which turns the
+	/// press into a drag once the mouse moves far enough.
+	fn press_history(&mut self, index: usize, event: &MouseDownEvent, cx: &mut Context<Self>) {
+		if let Some(path) = self.history_path(index, cx) {
+			cx.emit(TrackPressed {
+				paths: vec![path],
+				position: event.position,
+			});
+		}
+	}
+
+	/// The list of recently played tracks, newest first, or a note when nothing was played yet.
+	fn history_list(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+		let muted = cx.theme().muted_foreground;
+		let count = self.state.read(cx).history.entries().len();
+		if count == 0 {
+			return div()
+				.px_3()
+				.text_sm()
+				.text_color(muted)
+				.child("No plays yet")
+				.into_any_element();
+		}
+		div()
+			.relative()
+			.flex_1()
+			.min_h_0()
+			.child(
+				uniform_list(
+					"history-rows",
+					count,
+					cx.processor(|this, range, _window, cx| this.render_history_rows(range, cx)),
+				)
+				.track_scroll(self.scroll_history.clone())
+				.size_full(),
+			)
+			.child(Scrollbar::new(
+				"history-scrollbar",
+				&self.scroll_history,
+				&self.scrollbar_drag,
+			))
+			.into_any_element()
+	}
+
+	/// The rows `range` of the history list: the track's name and artist (or its file name if
+	/// it has left the library) and when it was played.
+	fn render_history_rows(
+		&mut self,
+		range: std::ops::Range<usize>,
+		cx: &mut Context<Self>,
+	) -> Vec<gpui::AnyElement> {
+		let theme = cx.theme();
+		let (list_active, list_hover, muted) =
+			(theme.list_active, theme.list_hover, theme.muted_foreground);
+		let mono_font = theme.mono_font_family.clone();
+		let fonts = ScriptFonts::current(cx);
+		let order = format::date_order();
+		// Read what the rows show first: reading the state borrows `cx`, which the click
+		// handlers below need to borrow again.
+		let rows: Vec<(usize, SharedString, String)> = {
+			let state = self.state.read(cx);
+			range
+				.filter_map(|i| state.history.entries().get(i).map(|entry| (i, entry)))
+				.map(|(i, entry)| {
+					let label = match state.track(&entry.path) {
+						Some(t) => format!("{} — {}", t.display_title(), t.display_artist()),
+						None => entry
+							.path
+							.file_stem()
+							.map(|name| name.to_string_lossy().into_owned())
+							.unwrap_or_default(),
+					};
+					(
+						i,
+						label.into(),
+						format::history_stamp(entry.played_at, order),
+					)
+				})
+				.collect()
+		};
+		let scrolling = self.scrollbar_drag.get();
+		rows.into_iter()
+			.map(|(i, label, stamp)| {
+				let selected = self.history_selected == Some(i);
+				let hovered = self.hovered == Some(i) && !scrolling;
+				// As in the library: the highlighted row slides a long name from when the
+				// highlight arrived, a hovered row from when the mouse arrived.
+				let slide_from = if selected && !scrolling {
+					Some(self.selected_started)
+				} else if hovered {
+					Some(self.hover_started)
+				} else {
+					None
+				};
+				h_flex()
+					.id(("history-row", i))
+					.w_full()
+					.h(px(ROW_HEIGHT))
+					.px_2()
+					.gap_1()
+					.text_sm()
+					.cursor_default()
+					.when(selected, |d| d.bg(list_active))
+					.when(!selected && !scrolling, |d| d.hover(|d| d.bg(list_hover)))
+					.child(if let Some(started) = slide_from {
+						let name = text_cell(
+							div().flex_shrink_0().whitespace_nowrap().text_color(muted),
+							label,
+							&fonts,
+						);
+						marquee(name, started).into_any_element()
+					} else {
+						text_cell(
+							div().flex_1().min_w_0().truncate().text_color(muted),
+							label,
+							&fonts,
+						)
+						.into_any_element()
+					})
+					.child(
+						div()
+							.flex_shrink_0()
+							.text_sm()
+							.font_family(mono_font.clone())
+							.text_color(muted)
+							.child(stamp),
+					)
+					// A fixed-size slot, so the text doesn't move when the button appears.
+					.child(div().size_5().flex_shrink_0().when(hovered, |d| {
+						d.child(
+							Button::new(("history-add", i))
+								.icon(IconName::Plus)
+								.ghost()
+								.xsmall()
+								.tooltip("Add to current playlist")
+								// Pressing the button shouldn't also pick up the track.
+								.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+								.on_click(cx.listener(move |this, _, _, cx| {
+									cx.stop_propagation();
+									this.append_history(i, cx);
+								})),
+						)
+					}))
+					.on_hover(cx.listener(move |this, is_hovered: &bool, _, cx| {
+						this.set_hovered(i, *is_hovered, cx)
+					}))
+					// A press may become a drag into the playlist.
+					.on_mouse_down(
+						MouseButton::Left,
+						cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+							this.press_history(i, ev, cx)
+						}),
+					)
+					.on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
+						window.focus(&this.focus);
+						this.click_history(i, ev, cx)
+					}))
+					.into_any_element()
+			})
+			.collect()
+	}
+
 	/// The "⋯" button in the LIBRARY heading, with Expand All and Collapse All. Hidden in the
 	/// track list, where there is nothing to open or close.
 	fn tree_menu_button(&self, cx: &mut Context<Self>) -> Option<DropdownMenu> {
@@ -751,6 +1023,10 @@ impl LibraryPanel {
 
 	/// ↑/↓: move the highlight by `delta` rows and keep it in view.
 	fn move_selection(&mut self, delta: isize, cx: &mut Context<Self>) {
+		if self.show_history {
+			self.move_history_selection(delta, cx);
+			return;
+		}
 		let Some(next) = step_selection(self.selected, delta, self.rows.len()) else {
 			return;
 		};
@@ -1184,6 +1460,15 @@ impl LibraryPanel {
 	/// is obvious where ↑/↓ and Enter will act.
 	pub fn take_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
 		window.focus(&self.focus);
+		if self.show_history {
+			let empty = self.state.read(cx).history.entries().is_empty();
+			if self.history_selected.is_none() && !empty {
+				self.select_history(0);
+				self.scroll_history.scroll_to_item(0, ScrollStrategy::Top);
+			}
+			cx.notify();
+			return;
+		}
 		if self.selected.is_none() && !self.rows.is_empty() {
 			self.select(0);
 			self.scroll.scroll_to_item(0, ScrollStrategy::Top);
@@ -1227,7 +1512,7 @@ impl LibraryPanel {
 	fn on_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
 		// Once the filter has the keyboard it does its own typing; the key still bubbles up
 		// to the panel, so step aside.
-		if self.filter.focus_handle(cx).is_focused(window) {
+		if self.show_history || self.filter.focus_handle(cx).is_focused(window) {
 			return;
 		}
 		match type_ahead(&event.keystroke) {
@@ -1280,17 +1565,25 @@ impl Render for LibraryPanel {
 			// list and highlights the first result.
 			.on_action(cx.listener(|this, _: &MoveDown, window, cx| this.take_focus(window, cx)))
 			.on_action(cx.listener(|this, _: &SelectUp, _, cx| this.move_selection(-1, cx)))
-			.on_action(cx.listener(|this, _: &ExpandSelected, _, cx| this.expand_selected(cx)))
-			.on_action(cx.listener(|this, _: &CollapseSelected, _, cx| this.collapse_selected(cx)))
+			.on_action(cx.listener(|this, _: &ExpandSelected, _, cx| {
+				if !this.show_history {
+					this.expand_selected(cx);
+				}
+			}))
+			.on_action(cx.listener(|this, _: &CollapseSelected, _, cx| {
+				if !this.show_history {
+					this.collapse_selected(cx);
+				}
+			}))
 			// Ctrl+→ / Ctrl+←: the ⋯ menu's Expand All and Collapse All. The flat track list
 			// has nothing to open or close.
 			.on_action(cx.listener(|this, _: &ExpandAll, _, cx| {
-				if this.level != ViewLevel::Tracks {
+				if !this.show_history && this.level != ViewLevel::Tracks {
 					this.expand_all(cx);
 				}
 			}))
 			.on_action(cx.listener(|this, _: &CollapseAll, _, cx| {
-				if this.level != ViewLevel::Tracks {
+				if !this.show_history && this.level != ViewLevel::Tracks {
 					this.collapse_all(cx);
 				}
 			}))
@@ -1310,12 +1603,20 @@ impl Render for LibraryPanel {
 			}))
 			.on_action(cx.listener(|this, _: &SelectDown, _, cx| this.move_selection(1, cx)))
 			.on_action(cx.listener(|this, _: &PlaySelected, _, cx| {
-				if let Some(index) = this.selected {
+				if this.show_history {
+					if let Some(index) = this.history_selected {
+						this.activate_history(index, cx);
+					}
+				} else if let Some(index) = this.selected {
 					this.activate(index, cx);
 				}
 			}))
 			.on_action(cx.listener(|this, _: &AppendSelected, _, cx| {
-				if let Some(index) = this.selected {
+				if this.show_history {
+					if let Some(index) = this.history_selected {
+						this.append_history(index, cx);
+					}
+				} else if let Some(index) = this.selected {
 					this.append(index, cx);
 				}
 			}))
@@ -1323,68 +1624,86 @@ impl Render for LibraryPanel {
 				h_flex()
 					.items_center()
 					.pr_2()
-					.child(dock_heading("LIBRARY", cx))
+					.child(dock_heading(
+						if self.show_history {
+							"HISTORY"
+						} else {
+							"LIBRARY"
+						},
+						cx,
+					))
 					// Empty space that pushes the menu button to the right edge.
 					.child(div().flex_1())
+					.child(self.history_button(cx))
 					.children(self.tree_menu_button(cx)),
 			)
-			.child(
-				v_flex()
-					.px_2()
-					.pb_2()
-					.gap_1p5()
-					.child(Input::new(&self.filter).small().cleanable(true))
-					.child(match scan {
-						// While scanning, show progress instead of the buttons.
-						Some(text) => div()
-							.px_1()
-							.text_xs()
-							.text_color(theme.muted_foreground)
-							.child(text)
-							.into_any_element(),
-						None => h_flex()
-							.gap_1()
-							.child(self.level_button(ViewLevel::Artists, artists, "artists", cx))
-							.child(self.level_button(ViewLevel::Albums, albums, "albums", cx))
-							.child(self.level_button(ViewLevel::Tracks, tracks, "tracks", cx))
-							// Empty space that pushes the sort button to the right edge.
-							.child(div().flex_1())
-							.child(self.sort_button(cx))
-							.into_any_element(),
-					}),
-			)
-			.child(if count == 0 {
-				div()
-					.px_3()
-					.text_sm()
-					.text_color(theme.muted_foreground)
-					.child(if self.query.is_empty() {
-						"Library is empty"
-					} else {
-						"No matches"
-					})
-					.into_any_element()
-			} else {
-				div()
-					.relative()
-					.flex_1()
-					.min_h_0()
-					.child(
-						uniform_list(
-							"library-rows",
-							count,
-							cx.processor(|this, range, _window, cx| this.render_rows(range, cx)),
+			.when(!self.show_history, |d| {
+				d.child(
+					v_flex()
+						.px_2()
+						.pb_2()
+						.gap_1p5()
+						.child(Input::new(&self.filter).small().cleanable(true))
+						.child(match scan {
+							// While scanning, show progress instead of the buttons.
+							Some(text) => div()
+								.px_1()
+								.text_xs()
+								.text_color(theme.muted_foreground)
+								.child(text)
+								.into_any_element(),
+							None => h_flex()
+								.gap_1()
+								.child(self.level_button(
+									ViewLevel::Artists,
+									artists,
+									"artists",
+									cx,
+								))
+								.child(self.level_button(ViewLevel::Albums, albums, "albums", cx))
+								.child(self.level_button(ViewLevel::Tracks, tracks, "tracks", cx))
+								// Empty space that pushes the sort button to the right edge.
+								.child(div().flex_1())
+								.child(self.sort_button(cx))
+								.into_any_element(),
+						}),
+				)
+				.child(if count == 0 {
+					div()
+						.px_3()
+						.text_sm()
+						.text_color(theme.muted_foreground)
+						.child(if self.query.is_empty() {
+							"Library is empty"
+						} else {
+							"No matches"
+						})
+						.into_any_element()
+				} else {
+					div()
+						.relative()
+						.flex_1()
+						.min_h_0()
+						.child(
+							uniform_list(
+								"library-rows",
+								count,
+								cx.processor(|this, range, _window, cx| {
+									this.render_rows(range, cx)
+								}),
+							)
+							.track_scroll(self.scroll.clone())
+							.size_full(),
 						)
-						.track_scroll(self.scroll.clone())
-						.size_full(),
-					)
-					.child(Scrollbar::new(
-						"library-scrollbar",
-						&self.scroll,
-						&self.scrollbar_drag,
-					))
-					.into_any_element()
+						.child(Scrollbar::new(
+							"library-scrollbar",
+							&self.scroll,
+							&self.scrollbar_drag,
+						))
+						.into_any_element()
+				})
 			})
+			.when(self.show_history, |d| d.child(self.history_list(cx)))
 			.when(focused, |d| d.child(focus_line(self.focus_flash, cx)))
 	}
 }
@@ -1428,9 +1747,24 @@ fn step_selection(current: Option<usize>, delta: isize, len: usize) -> Option<us
 	})
 }
 
+/// The highlighted history row after a new play is added at the top of a list that now has
+/// `len` rows: the same track, one row lower. `None` if that pushes it off the end.
+fn shift_for_new_play(selected: Option<usize>, len: usize) -> Option<usize> {
+	selected.map(|i| i + 1).filter(|&i| i < len)
+}
+
 #[cfg(test)]
 mod tests {
 	use super::*;
+
+	#[test]
+	fn a_new_play_pushes_the_highlight_down_one_row() {
+		assert_eq!(shift_for_new_play(Some(0), 5), Some(1));
+		assert_eq!(shift_for_new_play(Some(3), 5), Some(4));
+		// The highlighted play fell off the end of a full history.
+		assert_eq!(shift_for_new_play(Some(4), 5), None);
+		assert_eq!(shift_for_new_play(None, 5), None);
+	}
 
 	/// A key press as the window would report it: `source` like "shift-a", plus the
 	/// character it types (`Keystroke::parse` doesn't fill that in).

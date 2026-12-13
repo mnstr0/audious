@@ -56,6 +56,8 @@ icons! {
 	Close => "close.svg",
 	/// Three dots: a menu of more options.
 	Ellipsis => "ellipsis.svg",
+	/// A clock with a counter-clockwise arrow, like a browser's history button.
+	History => "history.svg",
 	/// Arrows pointing outwards: enter full screen.
 	Maximize2 => "maximize-2.svg",
 	/// Arrows pointing inwards: leave full screen.

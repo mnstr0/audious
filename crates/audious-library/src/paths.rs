@@ -43,6 +43,11 @@ pub fn measured_gains_file() -> PathBuf {
 	data_dir().join("replaygain.json")
 }
 
+/// The recently played tracks. In the data folder: it is the user's own record, not a cache.
+pub fn history_file() -> PathBuf {
+	data_dir().join("history.json")
+}
+
 /// `~/.config/audious/themes`: the user's own theme files, added to the built-in ones.
 pub fn themes_dir() -> PathBuf {
 	config_dir().join("themes")

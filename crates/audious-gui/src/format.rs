@@ -383,9 +383,94 @@ pub fn signal_path_parts(label: &str) -> Vec<String> {
 	parts
 }
 
+/// The order a locale writes dates in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DateOrder {
+	/// 12/31/2024 (United States).
+	MonthDayYear,
+	/// 31/12/2024 (most of the world).
+	DayMonthYear,
+	/// 2024/12/31 (Japan, China, Korea, Sweden and others).
+	YearMonthDay,
+}
+
+/// The date order of the computer's locale, read from `LC_ALL`, `LC_TIME` or `LANG` (the first
+/// one that is set, as the system does). Month/day/year when none is set or it isn't
+/// recognised.
+pub fn date_order() -> DateOrder {
+	["LC_ALL", "LC_TIME", "LANG"]
+		.iter()
+		.filter_map(|name| std::env::var(name).ok())
+		.find(|value| !value.is_empty())
+		.and_then(|locale| date_order_for_locale(&locale))
+		.unwrap_or(DateOrder::MonthDayYear)
+}
+
+/// The date order for a locale name like `en_GB.UTF-8`, or `None` for the plain `C`/`POSIX`
+/// locale and for names that don't look like a language.
+fn date_order_for_locale(locale: &str) -> Option<DateOrder> {
+	// `en_GB.UTF-8@euro` -> `en_GB`
+	let name = locale.split(['.', '@']).next()?;
+	let (language, territory) = name.split_once('_').unwrap_or((name, ""));
+	if language.len() < 2 || !language.chars().all(|c| c.is_ascii_lowercase()) {
+		return None; // "C", "POSIX", or something else
+	}
+	Some(match (language, territory) {
+		("en", "US") => DateOrder::MonthDayYear,
+		("en", "CA") => DateOrder::YearMonthDay,
+		("ja" | "zh" | "ko" | "hu" | "lt" | "sv", _) => DateOrder::YearMonthDay,
+		_ => DateOrder::DayMonthYear,
+	})
+}
+
+/// When a track was played, like `12/31/2024 18:05`: the date in `order`, then the 24-hour
+/// time, in the computer's time zone. `played_at` is seconds since 1 January 1970 (UTC).
+pub fn history_stamp(played_at: u64, order: DateOrder) -> String {
+	stamp_for(crate::clock::local_datetime(played_at), order)
+}
+
+fn stamp_for(t: crate::clock::LocalDateTime, order: DateOrder) -> String {
+	let date = match order {
+		DateOrder::MonthDayYear => format!("{:02}/{:02}/{}", t.month, t.day, t.year),
+		DateOrder::DayMonthYear => format!("{:02}/{:02}/{}", t.day, t.month, t.year),
+		DateOrder::YearMonthDay => format!("{}/{:02}/{:02}", t.year, t.month, t.day),
+	};
+	format!("{date} {:02}:{:02}", t.hour, t.minute)
+}
+
 #[cfg(test)]
 mod tests {
 	use super::*;
+
+	#[test]
+	fn history_stamp_follows_the_date_order() {
+		let t = crate::clock::LocalDateTime {
+			year: 2024,
+			month: 3,
+			day: 9,
+			hour: 7,
+			minute: 5,
+		};
+		assert_eq!(stamp_for(t, DateOrder::MonthDayYear), "03/09/2024 07:05");
+		assert_eq!(stamp_for(t, DateOrder::DayMonthYear), "09/03/2024 07:05");
+		assert_eq!(stamp_for(t, DateOrder::YearMonthDay), "2024/03/09 07:05");
+	}
+
+	#[test]
+	fn locale_names_pick_a_date_order() {
+		let order = date_order_for_locale;
+		assert_eq!(order("en_US.UTF-8"), Some(DateOrder::MonthDayYear));
+		assert_eq!(order("en_GB.UTF-8"), Some(DateOrder::DayMonthYear));
+		assert_eq!(order("en_CA"), Some(DateOrder::YearMonthDay));
+		assert_eq!(order("de_DE@euro"), Some(DateOrder::DayMonthYear));
+		assert_eq!(order("ja_JP.UTF-8"), Some(DateOrder::YearMonthDay));
+		assert_eq!(order("sv_SE.UTF-8"), Some(DateOrder::YearMonthDay));
+		// No real locale: the caller falls back to month/day/year.
+		assert_eq!(order("C"), None);
+		assert_eq!(order("POSIX"), None);
+		assert_eq!(order("C.UTF-8"), None);
+		assert_eq!(order(""), None);
+	}
 	use audious_core::{DeviceCheck, OutputFormat, SignalPath, StreamSpec};
 
 	#[test]

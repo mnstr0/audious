@@ -31,6 +31,8 @@ pub struct Settings {
 	pub fixed_volume_cards: Vec<String>,
 	pub shuffle: bool,
 	pub repeat: Repeat,
+	/// How many recently played tracks the history keeps.
+	pub history_limit: usize,
 	/// Which ReplayGain value evens out loudness between tracks, if any.
 	pub replay_gain: ReplayGain,
 	/// With ReplayGain on, lower the gain when it would make a track clip.
@@ -329,6 +331,7 @@ impl Default for Settings {
 			fixed_volume_cards: Vec::new(),
 			shuffle: false,
 			repeat: Repeat::Off,
+			history_limit: crate::history::DEFAULT_HISTORY_LIMIT,
 			replay_gain: ReplayGain::Off,
 			replay_gain_prevent_clipping: true,
 			replay_gain_preamp_db: 0.0,

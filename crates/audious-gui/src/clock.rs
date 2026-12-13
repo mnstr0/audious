@@ -41,6 +41,47 @@ pub fn local_time() -> LocalTime {
 	}
 }
 
+/// A local date and time of day, to the minute.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LocalDateTime {
+	pub year: i64,
+	/// 1 to 12.
+	pub month: i64,
+	/// 1 to 31.
+	pub day: i64,
+	/// 0 to 23.
+	pub hour: i64,
+	/// 0 to 59.
+	pub minute: i64,
+}
+
+/// The local date and time at `unix` seconds after 1 January 1970 (UTC), using the computer's
+/// time zone.
+pub fn local_datetime(unix: u64) -> LocalDateTime {
+	let unix = unix as i64;
+	date_time_at(unix + local_offset(unix))
+}
+
+/// The calendar date and time of day at `seconds` after midnight on 1 January 1970, with no
+/// time zone applied.
+fn date_time_at(seconds: i64) -> LocalDateTime {
+	let year = year_of(seconds);
+	let day_number = seconds.div_euclid(DAY);
+	// The month is the last one that has already started by this day.
+	let month = (1..=12)
+		.rev()
+		.find(|&m| days_from_civil(year, m, 1) <= day_number)
+		.unwrap_or(1);
+	let time_of_day = seconds.rem_euclid(DAY);
+	LocalDateTime {
+		year,
+		month,
+		day: day_number - days_from_civil(year, month, 1) + 1,
+		hour: time_of_day / HOUR,
+		minute: time_of_day % HOUR / 60,
+	}
+}
+
 /// The day of the year (0 on 1 January) at `seconds` after midnight on 1 January 1970.
 fn day_of_year(seconds: i64) -> f32 {
 	let days = seconds.div_euclid(DAY);
@@ -361,6 +402,24 @@ fn year_of(seconds: i64) -> i64 {
 #[cfg(test)]
 mod tests {
 	use super::*;
+
+	#[test]
+	fn date_and_time_from_seconds() {
+		let at = |year, month, day, hour, minute| LocalDateTime {
+			year,
+			month,
+			day,
+			hour,
+			minute,
+		};
+		assert_eq!(date_time_at(0), at(1970, 1, 1, 0, 0));
+		// The last second of 2024, and the first of 2025.
+		assert_eq!(date_time_at(1_735_689_599), at(2024, 12, 31, 23, 59));
+		assert_eq!(date_time_at(1_735_689_600), at(2025, 1, 1, 0, 0));
+		// A leap day, and the day after it.
+		assert_eq!(date_time_at(1_709_210_096), at(2024, 2, 29, 12, 34));
+		assert_eq!(date_time_at(1_709_251_200), at(2024, 3, 1, 0, 0));
+	}
 
 	#[test]
 	fn calendar_days_count_from_1970() {

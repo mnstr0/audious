@@ -4,6 +4,7 @@
 
 pub mod cover_cache;
 pub mod error;
+pub mod history;
 pub mod index;
 pub mod loudness;
 pub mod measured;

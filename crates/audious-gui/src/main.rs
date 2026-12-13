@@ -39,6 +39,7 @@ use std::path::PathBuf;
 
 use crate::state_update::update_state;
 use crate::ui::{ActiveTheme, TitleBar, WindowFrame};
+use audious_library::history::History;
 use audious_library::{PlaylistStore, Settings, paths};
 use gpui::{
 	App, AppContext, Application, Bounds, Entity, GpuSpecs, Window, WindowBackgroundAppearance,
@@ -58,6 +59,10 @@ fn main() {
 			log::warn!("playlists: {e}");
 			Default::default()
 		});
+	let history = History::load(&paths::history_file()).unwrap_or_else(|e| {
+		log::warn!("history: {e}");
+		Default::default()
+	});
 	let files: Vec<PathBuf> = std::env::args_os().skip(1).map(PathBuf::from).collect();
 
 	// Icons (window controls, transport buttons) are SVG assets; without an asset source they
@@ -79,7 +84,11 @@ fn main() {
 			let window_size = settings.window.map_or(size(px(1280.), px(800.)), |w| {
 				size(px(w.width), px(w.height))
 			});
-			let state = cx.new(|_| AppState::new(settings, session, chosen.name.clone()));
+			let state = cx.new(|_| {
+				let mut state = AppState::new(settings, session, chosen.name.clone());
+				state.history = history;
+				state
+			});
 			bridge::start_player(&state, cx);
 			bridge::start_library(&state, cx);
 			mpris::start(&state, cx);
