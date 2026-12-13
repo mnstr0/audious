@@ -127,11 +127,17 @@ pub const CONTEXT: &str = "Workspace";
 /// not fall through to the player (A seeking, X removing tracks out of sight).
 const NOT_TYPING: &str = "Workspace && !AudiousInput && !AudiousDialog && !AudiousMenu";
 /// Letter keys, with or without Shift, are also off in the library, where typing a letter
-/// starts a search. There only the arrow keys (and Ctrl/Alt combinations) work.
+/// starts a search. There only the arrow keys (and Ctrl/Alt combinations) work. The history
+/// view has its own context (`LibraryHistory`, not `Library`) because it has no search, so
+/// the letters work there.
 const NOT_TYPING_OR_LIBRARY: &str =
 	"Workspace && !AudiousInput && !AudiousDialog && !AudiousMenu && !Library";
 /// The library panel's key context, active while it has keyboard focus.
 pub const LIBRARY_CONTEXT: &str = "Library";
+/// The library panel's key context while the history view is shown instead of the library.
+pub const HISTORY_CONTEXT: &str = "LibraryHistory";
+/// Either of the two: for keys that work in the library and in the history view.
+const LIBRARY_OR_HISTORY: &str = "Library || LibraryHistory";
 
 /// Binds the app-wide keys. The layout is built around the left hand resting on W A S D:
 ///
@@ -191,8 +197,8 @@ pub fn bind_keys(cx: &mut App) {
 		KeyBinding::new("left", CollapseSelected, Some(LIBRARY_CONTEXT)),
 		KeyBinding::new("ctrl-right", ExpandAll, Some(LIBRARY_CONTEXT)),
 		KeyBinding::new("ctrl-left", CollapseAll, Some(LIBRARY_CONTEXT)),
-		KeyBinding::new("alt-e", AppendSelected, Some(LIBRARY_CONTEXT)),
-		KeyBinding::new("ctrl-enter", AppendSelected, Some(LIBRARY_CONTEXT)),
+		KeyBinding::new("alt-e", AppendSelected, Some(LIBRARY_OR_HISTORY)),
+		KeyBinding::new("ctrl-enter", AppendSelected, Some(LIBRARY_OR_HISTORY)),
 		KeyBinding::new("alt-1", ShowArtists, Some(LIBRARY_CONTEXT)),
 		KeyBinding::new("alt-2", ShowAlbums, Some(LIBRARY_CONTEXT)),
 		KeyBinding::new("alt-3", ShowTracks, Some(LIBRARY_CONTEXT)),
@@ -314,4 +320,27 @@ pub fn palette_commands() -> Vec<(&'static str, Box<dyn gpui::Action>)> {
 		("About Audious…", Box::new(OpenAbout)),
 		("Quit", Box::new(Quit)),
 	]
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+	use gpui::{KeyBindingContextPredicate, KeyContext};
+
+	/// Whether the letter-key rule matches when the keyboard is inside `panel` (a key context
+	/// string for the library panel) within the workspace.
+	fn letters_work_in(panel: &str) -> bool {
+		let rule = KeyBindingContextPredicate::parse(NOT_TYPING_OR_LIBRARY).expect("valid rule");
+		let stack = [
+			KeyContext::parse(CONTEXT).expect("valid context"),
+			KeyContext::parse(panel).expect("valid context"),
+		];
+		rule.depth_of(&stack).is_some()
+	}
+
+	#[test]
+	fn letters_work_in_history_but_not_in_the_library() {
+		assert!(!letters_work_in(LIBRARY_CONTEXT));
+		assert!(letters_work_in(HISTORY_CONTEXT));
+	}
 }

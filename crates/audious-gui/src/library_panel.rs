@@ -31,8 +31,9 @@ use gpui::{
 };
 
 use crate::actions::{
-	AppendSelected, CollapseAll, CollapseSelected, ExpandAll, ExpandSelected, LIBRARY_CONTEXT,
-	PlaySelected, SelectDown, SelectUp, ShowAlbums, ShowArtists, ShowFocus, ShowTracks, SortMenu,
+	AppendSelected, CollapseAll, CollapseSelected, ExpandAll, ExpandSelected, HISTORY_CONTEXT,
+	LIBRARY_CONTEXT, PlaySelected, SelectDown, SelectUp, ShowAlbums, ShowArtists, ShowFocus,
+	ShowTracks, SortMenu,
 };
 use crate::format;
 use crate::script_fonts::{ScriptFonts, text_cell};
@@ -1555,7 +1556,11 @@ impl Render for LibraryPanel {
 		v_flex()
 			.size_full()
 			.track_focus(&self.focus)
-			.key_context(LIBRARY_CONTEXT)
+			.key_context(if self.show_history {
+				HISTORY_CONTEXT
+			} else {
+				LIBRARY_CONTEXT
+			})
 			.on_key_down(cx.listener(Self::on_key_down))
 			.on_action(cx.listener(|this, _: &ShowFocus, _, cx| {
 				this.focus_flash += 1;
