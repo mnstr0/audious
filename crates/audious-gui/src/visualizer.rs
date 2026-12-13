@@ -37,13 +37,16 @@
 //!   lamp's background behind, and bars that glow hottest (the lamp's core) at the bottom of
 //!   the band, the wax colour halfway up, and cool at the top. Tracks without a cover use the
 //!   Theme Spectrum colours.
-//! - **Lines**: three ribbons of thin, glowing lines hanging in 3D space over a dark gradient
-//!   in the month's colour, seen through a perspective camera (see [`crate::lines`]). The idea comes from the
-//!   PS3's menu wave; the drawing is our own.
+//! - **Lines**: one wide, springy ribbon of thin, glowing lines sweeping through 3D space over
+//!   a sky in the month's colour that follows the time of day, seen through a perspective
+//!   camera (see [`crate::lines`]). The idea comes from the PS3's menu wave; the drawing is our
+//!   own.
 //! - **Theme Lines**: Lines in the theme's band colour (behind) and accent colour (the lines).
 //! - **Dynamic Lines**: Lines in colours from the playing track's cover, picked like Dynamic Blur
 //!   Scope's (a background, a line colour made to stand out against it, and a third colour for
 //!   the ribbons' sheen and glow). Tracks without a cover use the Theme Lines colours.
+//! - **Ribbons**, **Theme Ribbons** and **Dynamic Ribbons**: the same, in the same colours, but
+//!   with three narrower ribbons waving at different depths instead of one.
 //! - **Canyon**: a slow flight down a winding canyon drawn as rows of glowing ridge lines, in
 //!   dusk colours, with a curtain of light ahead that rises with the music and leaves a glow on
 //!   the ridges it passes (see [`crate::canyon`]). The idea comes from the PS3's Canyon
@@ -75,11 +78,13 @@ use gpui::{
 };
 
 use crate::canyon::{CanyonColours, CanyonScene, paint_canyon};
+use crate::clock::local_hour;
 use crate::cover::{COLOUR_GRID, ColourGrid};
 use crate::earth::{EarthColours, EarthScene, paint_earth, sky_now};
 use crate::lava_lamp::{LampStyle, LavaLamp, WaxColours, dimmed, fresh_seed, paint_lamp};
 use crate::lines::{
-	LOUDNESS_SAMPLES, LinesColours, LinesScene, current_month, level, loudness, paint_lines,
+	LOUDNESS_SAMPLES, LinesColours, LinesScene, LinesShape, current_month, daylight, level,
+	loudness, paint_lines,
 };
 use crate::now_playing::NowPlayingPanel;
 use crate::spectrum::{Spectrum, SpectrumColours, bar_count, measure, paint_spectrum, window_len};
@@ -209,6 +214,17 @@ fn theme_earth_colours(cx: &App) -> EarthColours {
 	EarthColours::Theme {
 		band: theme.sidebar,
 		accent: theme.primary,
+	}
+}
+
+/// The ribbons a Lines or Ribbons preset draws: three for the Ribbons presets, one for the
+/// rest.
+fn lines_shape(preset: VisualizerPreset) -> LinesShape {
+	match preset {
+		VisualizerPreset::Ribbons
+		| VisualizerPreset::ThemeRibbons
+		| VisualizerPreset::DynamicRibbons => LinesShape::ThreeRibbons,
+		_ => LinesShape::OneRibbon,
 	}
 }
 
@@ -850,6 +866,7 @@ impl VisualizerPanel {
 
 	fn render_lines(
 		&mut self,
+		shape: LinesShape,
 		colours: LinesColours,
 		window: &mut Window,
 		cx: &mut Context<Self>,
@@ -862,7 +879,7 @@ impl VisualizerPanel {
 		let scene = self.lines;
 		canvas(
 			|_, _, _| {},
-			move |bounds, _, window, _| paint_lines(bounds, scene, colours, window),
+			move |bounds, _, window, _| paint_lines(bounds, scene, shape, colours, window),
 		)
 		.size_full()
 		.into_any_element()
@@ -906,21 +923,22 @@ impl Render for VisualizerPanel {
 				let colours = self.dynamic_spectrum_colours(cx);
 				self.render_spectrum(colours, window, cx)
 			}
-			VisualizerPreset::Lines => {
+			VisualizerPreset::Lines | VisualizerPreset::Ribbons => {
 				self.shown = None;
 				let colours = LinesColours::Classic {
 					month: current_month(),
+					daylight: daylight(local_hour()),
 				};
-				self.render_lines(colours, window, cx)
+				self.render_lines(lines_shape(preset), colours, window, cx)
 			}
-			VisualizerPreset::ThemeLines => {
+			VisualizerPreset::ThemeLines | VisualizerPreset::ThemeRibbons => {
 				self.shown = None;
 				let colours = theme_lines_colours(cx);
-				self.render_lines(colours, window, cx)
+				self.render_lines(lines_shape(preset), colours, window, cx)
 			}
-			VisualizerPreset::DynamicLines => {
+			VisualizerPreset::DynamicLines | VisualizerPreset::DynamicRibbons => {
 				let colours = self.dynamic_lines_colours(cx);
-				self.render_lines(colours, window, cx)
+				self.render_lines(lines_shape(preset), colours, window, cx)
 			}
 			VisualizerPreset::Canyon => {
 				self.shown = None;
@@ -961,6 +979,8 @@ impl Render for VisualizerPanel {
 			| VisualizerPreset::DynamicSpectrum
 			| VisualizerPreset::ThemeLines
 			| VisualizerPreset::DynamicLines
+			| VisualizerPreset::ThemeRibbons
+			| VisualizerPreset::DynamicRibbons
 			| VisualizerPreset::ThemeCanyon
 			| VisualizerPreset::DynamicCanyon
 			| VisualizerPreset::ThemeEarth
@@ -968,6 +988,7 @@ impl Render for VisualizerPanel {
 			VisualizerPreset::AlbumArt
 			| VisualizerPreset::Spectrum
 			| VisualizerPreset::Lines
+			| VisualizerPreset::Ribbons
 			| VisualizerPreset::Canyon
 			| VisualizerPreset::Earth => black(),
 		};

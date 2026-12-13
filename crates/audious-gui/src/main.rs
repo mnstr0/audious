@@ -6,6 +6,7 @@ mod about_dialog;
 mod actions;
 mod bridge;
 mod canyon;
+mod clock;
 mod cover;
 mod earth;
 mod earth_land;

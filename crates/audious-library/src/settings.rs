@@ -197,9 +197,9 @@ pub enum VisualizerPreset {
 	/// the bottom of the band and cooling towards the top. Tracks without art use the Theme
 	/// Spectrum colours.
 	DynamicSpectrum,
-	/// Three glowing ribbons of thin lines hanging in 3D space, seen through a perspective
-	/// camera over a dark gradient, in their own colours, which change with the month.
-	/// Inspired by the PS3's menu wave, drawn from scratch.
+	/// One wide, springy ribbon of thin, glowing lines sweeping through 3D space on an S-shaped
+	/// path, seen through a perspective camera, over a sky in its own colours, which change
+	/// with the month and the time of day. Inspired by the PS3's menu wave, drawn from scratch.
 	Lines,
 	/// Lines in two colours from the theme: its band colour for the gradient and its accent
 	/// colour for the ribbons.
@@ -209,6 +209,13 @@ pub enum VisualizerPreset {
 	/// sheen and glow a third colour from the cover where it has one. Tracks without art use
 	/// the Theme Lines colours.
 	DynamicLines,
+	/// Like Lines, but three narrower ribbons waving at different depths instead of one
+	/// sweeping ribbon. Same sky, particles and glow.
+	Ribbons,
+	/// Ribbons in the Theme Lines colours.
+	ThemeRibbons,
+	/// Ribbons in the Dynamic Lines colours, from the playing track's album art.
+	DynamicRibbons,
 	/// A slow flight down a winding canyon of glowing ridge lines, seen through a perspective
 	/// camera, in its own dusk colours. A line of light crosses the ground ahead and leaves a
 	/// glow on the ridges it passes, brighter the louder the music. Inspired by the PS3's
@@ -236,7 +243,7 @@ pub enum VisualizerPreset {
 
 impl VisualizerPreset {
 	/// Every preset, in the order they are listed in the picker.
-	pub const ALL: [VisualizerPreset; 17] = [
+	pub const ALL: [VisualizerPreset; 20] = [
 		VisualizerPreset::BlurScope,
 		VisualizerPreset::DynamicBlurScope,
 		VisualizerPreset::AlbumArt,
@@ -248,6 +255,9 @@ impl VisualizerPreset {
 		VisualizerPreset::Lines,
 		VisualizerPreset::ThemeLines,
 		VisualizerPreset::DynamicLines,
+		VisualizerPreset::Ribbons,
+		VisualizerPreset::ThemeRibbons,
+		VisualizerPreset::DynamicRibbons,
 		VisualizerPreset::Canyon,
 		VisualizerPreset::ThemeCanyon,
 		VisualizerPreset::DynamicCanyon,
@@ -270,6 +280,9 @@ impl VisualizerPreset {
 			VisualizerPreset::Lines => "Lines",
 			VisualizerPreset::ThemeLines => "Theme Lines",
 			VisualizerPreset::DynamicLines => "Dynamic Lines",
+			VisualizerPreset::Ribbons => "Ribbons",
+			VisualizerPreset::ThemeRibbons => "Theme Ribbons",
+			VisualizerPreset::DynamicRibbons => "Dynamic Ribbons",
 			VisualizerPreset::Canyon => "Canyon",
 			VisualizerPreset::ThemeCanyon => "Theme Canyon",
 			VisualizerPreset::DynamicCanyon => "Dynamic Canyon",
@@ -691,6 +704,9 @@ mod tests {
 			(VisualizerPreset::Lines, r#""lines""#),
 			(VisualizerPreset::ThemeLines, r#""theme-lines""#),
 			(VisualizerPreset::DynamicLines, r#""dynamic-lines""#),
+			(VisualizerPreset::Ribbons, r#""ribbons""#),
+			(VisualizerPreset::ThemeRibbons, r#""theme-ribbons""#),
+			(VisualizerPreset::DynamicRibbons, r#""dynamic-ribbons""#),
 		];
 		for (preset, name) in cases {
 			let saved = serde_json::to_string(&preset).unwrap();

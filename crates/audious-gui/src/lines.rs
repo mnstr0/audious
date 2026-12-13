@@ -1,9 +1,12 @@
-//! The Lines visualizer: three ribbons of thin, glowing lines hanging in 3D space over a soft
-//! gradient, seen through a perspective camera.
+//! The Lines and Ribbons visualizers: thin, glowing lines sweeping through 3D space over a soft
+//! gradient, seen through a perspective camera. Lines draws one wide, springy ribbon; Ribbons
+//! three narrower ones waving at different depths (see [`LinesShape`]). Everything else here
+//! (the sky, the colours, the particles, the bloom) is shared between them.
 //!
-//! The idea comes from the PS3's menu background wave, which is built from layered sets of
-//! lines with glowing edges over a colour gradient. Only that idea is borrowed: none of Sony's
-//! code, shaders or settings are used, and the shapes, numbers and colours here are our own.
+//! The idea comes from the PS3's menu background wave: a single ribbon of lines, moving like
+//! springy strings, swept across the screen on a long curve, with glowing edges over a colour
+//! gradient. Only those ideas are borrowed: none of Sony's code, shaders or settings are used,
+//! and the shapes, numbers and colours here are our own.
 //!
 //! **How the 3D works.** GPUI draws flat shapes; it has no 3D engine. So the scene is kept in
 //! 3D here, and every frame each point on each line is *projected*: moved to where it would
@@ -12,15 +15,21 @@
 //! lines cover farther ones (the "painter's algorithm"). Only a few hundred points are worked
 //! out per frame; the GPU still does all the drawing.
 //!
-//! **The scene.** Each ribbon is a bundle of [`STRANDS`] lines running left to right. The
-//! strands sit one behind the other, a little apart in depth, and a slow *twist* lifts the
-//! back strands while it lowers the front ones (and the other way round further along), so
-//! the bundle fans open and pinches shut like a turning ribbon. Each ribbon also bends away
-//! from the camera towards its ends. Farther lines are drawn thinner and fainter, like fog.
-//! Between its front and back strands, each ribbon has a faint see-through surface, and the
-//! two nearer ribbons' strands glow (wider, fainter copies of each line drawn underneath).
-//! Soft particles drift slowly among the ribbons, slotted in between them by depth so they
-//! pass behind the nearer ribbons and in front of the farther ones.
+//! **The scene.** Lines' ribbon is a bundle of 16 lines (each of Ribbons' three has 6; see
+//! [`RIBBON`] and [`RIBBONS`]). The strands sit one behind the
+//! other, a little apart in depth, and a slow *twist* lifts the back strands while it lowers
+//! the front ones (and the other way round further along), so the bundle fans open and pinches
+//! shut like a turning ribbon. Lines' ribbon sweeps across the band on a long, slowly
+//! breathing S-shaped path, rising to the right, its left end running off into the distance (see
+//! [`path_height`] and [`strand_depth`]). Farther lines are drawn thinner and fainter, like
+//! fog. Between its front and back strands, the ribbon has a faint see-through surface, and
+//! its strands glow (wider, fainter copies of each line drawn underneath). Soft particles
+//! drift among the strands, the ones behind the ribbon passing behind it.
+//!
+//! **Springy strings.** On top of its smooth waves, Lines' ribbon carries ripples, worked out like
+//! a string of little weights joined by springs (see [`LinesScene::ripple_step`]): every so
+//! often a random spot gets a nudge, and the ripple runs along the ribbon and dies away. The
+//! back strands follow the front ones a moment later, so a ripple rolls through the bundle.
 //!
 //! **Finishing touches**, again ideas only, suggested by the names of the PS3 scene's parts:
 //! - *Edge-on glow* (like a Fresnel effect, where a surface seen side-on reflects more light):
@@ -31,27 +40,38 @@
 //! - *Edge lines*: each ribbon's front and back strands are drawn bolder than the ones inside.
 //! - *A colour for every month*: Lines' own colours change with the calendar month (see
 //!   [`MONTH_HUES`]).
-//! - *Particles with a life*: each particle fades in, drifts for a while, fades out, and comes
-//!   back somewhere new. Each is a slowly turning flake of glitter: dim for most of its turn,
-//!   it flashes for a moment as it faces the light (see [`glint`]).
+//! - *Time of day*: Lines' own sky is darker at night, with whiter lines, and brighter by day;
+//!   at dawn and dusk the glow and the right of the sky warm towards orange (see [`daylight`],
+//!   which reads the local time through `crate::clock`).
+//! - *A four-colour sky*: the background fades from one colour at the top to another at the
+//!   bottom, with a tint over each side.
+//! - *Bloom*: where the ribbon pinches edge-on, light spills round it, with a faint coloured
+//!   fringe, as bright things look through a camera lens (see [`paint_bloom`]).
+//! - *Particles with a life*: each particle is thrown out, mostly upwards, then sinks slowly as
+//!   the wind carries it along, wandering a little like dust in the air (see [`blown`] and
+//!   [`fallen`]). It fades out and comes back somewhere new. Each is a slowly turning flake of
+//!   glitter: dim for most of its turn, it flashes for a moment as it faces the light (see
+//!   [`glint`]), and its colour runs round the rainbow as it turns (see [`shimmer`]).
 //! - *Depth of field*: particles range from just in front of the camera to far behind the last
 //!   ribbon. Like a camera lens focused on the middle ribbon, those near the focus are crisp
 //!   points and the rest go soft, the nearest becoming large out-of-focus blobs (see
 //!   [`defocus`]). Near particles also drift past faster than far ones, as they would in life.
 //!
-//! **The music.** The louder the music, the higher the ribbons swell and the faster they flow.
+//! **The music.** The louder the music, the higher the ribbon swells, the faster it flows, and
+//! the harder and more often its strings are nudged.
 //! Loudness is measured as RMS (the average strength of the newest samples, see [`loudness`]),
 //! turned into a level from 0 to 1 (see [`level`]), then smoothed into the scene's *energy*:
 //! it rises quickly when the music gets louder and falls slowly when it gets quieter, so the
-//! ribbons breathe with the music instead of jittering with every drum hit.
+//! ribbon breathes with the music instead of jittering with every drum hit.
 //!
-//! Lines draws in its own colours (a dark night in the month's colour with pale lines); Theme
+//! Lines draws in its own colours (a sky in the month's colour, following the time of day); Theme
 //! Lines takes the theme's band and accent colours instead, and Dynamic Lines the playing
 //! track's cover colours (see [`LinesColours`]).
 
 use std::f32::consts::{PI, TAU};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use crate::canyon::smoothstep;
 use crate::lava_lamp::mix;
 use crate::state::Transport;
 
@@ -60,17 +80,48 @@ use gpui::{
 	hsla, linear_color_stop, linear_gradient, point, px, size,
 };
 
-/// Lines (strands) per ribbon.
-const STRANDS: usize = 6;
 /// Straight pieces each strand is drawn with. More is smoother but costs more to draw.
 const SEGMENTS: usize = 64;
-/// How far a ribbon's strands are spread in depth, front to back (world units).
-const RIBBON_DEPTH: f32 = 1.0;
+/// Points along each strand: one more than its pieces.
+const POINTS: usize = SEGMENTS + 1;
 /// How far to each side a strand reaches, as a share of the band's half-width at the ribbon's
 /// depth. Above 1, so the ends stay off-screen even where the ribbon bends away.
 const SPAN: f32 = 1.7;
-/// How much a ribbon bends away from the camera towards its ends (world units at the very end).
+/// How much the ribbon bends away from the camera towards its ends (world units at the very
+/// end).
 const BEND: f32 = 0.35;
+/// The ribbon's sweeping path (see [`path_height`]): how far it rises from left to right and how
+/// deep its S-curve is (shares of the band's half-height), how far the S breathes to and fro
+/// (radians), and how fast (radians per second of scene time).
+const PATH_TILT: f32 = 0.22;
+const PATH_S: f32 = 0.18;
+const PATH_SWAY: f32 = 0.6;
+const PATH_DRIFT: f32 = 0.05;
+/// How much further away the ribbon's left end is than its right (world units, half each way),
+/// so it sweeps out of the distance towards the camera.
+const DEPTH_SWING: f32 = 0.5;
+/// The springy strings (see [`LinesScene::ripple_step`]). The ripples are worked out in fixed
+/// steps of this long (seconds of scene time), so they behave the same at any frame rate; after
+/// a long stall at most `MAX_CATCH_UP` steps are made up, and the rest skipped.
+const RIPPLE_STEP: f32 = 1.0 / 120.0;
+const MAX_CATCH_UP: u32 = 120;
+/// How hard each point is pulled towards its neighbours (which carries ripples along), how
+/// hard back to the ribbon's smooth shape, and how quickly ripples lose their energy.
+const TENSION: f32 = 300.0;
+const SPRING_BACK: f32 = 2.0;
+const DAMPING: f32 = 1.2;
+/// How often the strings are nudged (times a second, when quiet) and how much more often at
+/// full energy (2.0 is three times as often), how hard (speed given to the nudged point, in
+/// shares of the half-height per second), and how wide a nudge is (points along the strand).
+const NUDGE_RATE: f32 = 0.8;
+const NUDGE_LOUD: f32 = 2.0;
+const NUDGE: f32 = 0.3;
+const NUDGE_WIDTH: f32 = 3.0;
+/// The furthest a ripple can carry the ribbon from its smooth shape (share of the half-height).
+const MAX_RIPPLE: f32 = 0.12;
+/// How many points along the back strand lags the front one, so a ripple rolls through the
+/// bundle rather than moving every strand at once.
+const RIPPLE_LAG: f32 = 3.0;
 /// Half the camera's view from top to bottom, as the tangent of the angle (about 25 degrees).
 const TAN_HALF_VIEW: f32 = 0.466;
 /// Points closer to the camera than this are not drawn (they would blow up to huge sizes).
@@ -112,14 +163,29 @@ const MIN_SWELL: f32 = 0.6;
 const MAX_SWELL: f32 = 1.4;
 /// How much faster the ribbons flow at full energy: 0.5 is half as fast again.
 const MAX_SPEEDUP: f32 = 0.5;
-/// The glow under each strand of the nearer ribbons: extra, wider copies of the line, each as
-/// `(how many times the line's width, how visible)`. Together they look like light bleeding
-/// from the line.
+/// The glow under each strand: extra, wider copies of the line, each as `(how many times the
+/// line's width, how visible)`. Together they look like light bleeding from the line.
 const GLOW_PASSES: [(f32, f32); 2] = [(5.0, 0.06), (2.5, 0.15)];
-/// Only ribbons nearer than this glow: the far one is faint in the fog anyway, and skipping
-/// it saves a third of the drawing.
-const GLOW_DEPTH: f32 = 5.0;
-/// How visible a ribbon's see-through surface is, before fog.
+/// Bloom: where the ribbon turns edge-on its strands pile up into a bright pinch, and light
+/// spills round it. The spill starts once the ribbon is this edge-on (0 wide open, 1 side-on).
+const BLOOM_FROM: f32 = 0.7;
+/// How wide the spill is (world units, so it shrinks with distance), and how far the faint
+/// coloured fringe round it reaches (times that).
+const BLOOM_SIZE: f32 = 0.32;
+const BLOOM_FRINGE: f32 = 1.9;
+/// How visible the spill and its fringe are at the brightest pinch.
+const BLOOM_ALPHA: f32 = 0.2;
+const FRINGE_ALPHA: f32 = 0.1;
+/// Light spills round every this many points along the ribbon.
+const BLOOM_EVERY: usize = 2;
+/// How much brighter the spill is in loud music (0.5 is half as bright again).
+const BLOOM_LOUD: f32 = 0.5;
+/// The hue (degrees) the fringe leans towards, as a camera lens tints light spilling round
+/// something bright, and how far it leans in Lines' own colours and in the others (where it
+/// stays close to the palette's colour).
+const FRINGE_HUE: f32 = 8.0;
+const FRINGE_LEAN: (f32, f32) = (0.55, 0.15);
+/// How visible the ribbon's see-through surface is, before fog.
 const SHEET_ALPHA: f32 = 0.08;
 /// The see-through surface is drawn in this many pieces across the band, each shaded from how
 /// edge-on the ribbon is at its left border to how edge-on it is at its right. Must divide
@@ -132,7 +198,7 @@ const FRESNEL_PEAK: f32 = 2.4;
 /// How far the surface's colour shifts as the ribbon turns (degrees round the colour wheel,
 /// in Lines' own colours only).
 const SHEEN: f32 = 30.0;
-/// Each ribbon's front and back strands are this many times wider than the inner ones, and the
+/// The ribbon's front and back strands are this many times wider than the inner ones, and the
 /// inner ones this visible compared with the edges.
 const EDGE_WIDTH: f32 = 1.4;
 const INNER_ALPHA: f32 = 0.7;
@@ -141,10 +207,26 @@ const INNER_ALPHA: f32 = 0.7;
 const MONTH_HUES: [f32; 12] = [
 	210.0, 250.0, 170.0, 135.0, 90.0, 45.0, 190.0, 25.0, 280.0, 12.0, 330.0, 222.0,
 ];
-/// How many particles float among the ribbons.
+/// The local hours the sky brightens over (dawn) and darkens over (dusk) in Lines' own colours.
+const DAWN: (f32, f32) = (5.0, 7.5);
+const DUSK: (f32, f32) = (17.5, 21.0);
+/// How dark Lines' own sky is at the top and bottom of the band, at night and by day.
+const SKY_TOP: (f32, f32) = (0.04, 0.13);
+const SKY_BOTTOM: (f32, f32) = (0.08, 0.22);
+/// How strongly the line colour shows at night and by day (lower is whiter): pale, almost
+/// white lines on a dark night, more colourful ones by day.
+const LINE_COLOUR: (f32, f32) = (0.3, 0.7);
+/// The hue (degrees) the sunrise and sunset glow warms towards, and how far it goes.
+const TWILIGHT_HUE: f32 = 28.0;
+const TWILIGHT_WARMTH: f32 = 0.65;
+/// How far round the colour wheel the left and right of the sky lean from the month's hue,
+/// and how strongly the tint shows.
+const SIDE_TURN: (f32, f32) = (35.0, -45.0);
+const SIDE_TINT: f32 = 0.22;
+/// How many particles float around the ribbon.
 const PARTICLES: usize = 40;
-/// The nearest and farthest a particle can be (world units): from in front of the nearest
-/// ribbon to behind the farthest.
+/// The nearest and farthest a particle can be (world units): from well in front of the ribbon
+/// to well behind it.
 const PARTICLE_NEAR: f32 = 1.2;
 const PARTICLE_FAR: f32 = 9.0;
 // Checked when the program is built: the nearest particles must stay in front of the point
@@ -152,7 +234,7 @@ const PARTICLE_FAR: f32 = 9.0;
 const _: () = assert!(PARTICLE_NEAR > NEAR_CLIP);
 /// Depth of field: the distance the "lens" is focused at (the middle ribbon), and how far in
 /// front of and behind it a particle has to be to go fully out of focus. Focus falls off
-/// faster towards the camera, as it does with a real lens.
+/// faster towards the camera, as it does with a real lens. (The focus is the ribbon's middle.)
 const FOCUS_DEPTH: f32 = 4.5;
 const FOCUS_RANGE_NEAR: f32 = 3.0;
 const FOCUS_RANGE_FAR: f32 = 6.0;
@@ -166,12 +248,34 @@ const PARTICLE_SIZE: f32 = 5.0;
 /// (seconds of scene time).
 const PARTICLE_LIFE_MIN: f32 = 6.0;
 const PARTICLE_LIFE_MAX: f32 = 14.0;
-/// How fast particles drift sideways (share of the band's half-width per second, at average
-/// pace).
-const PARTICLE_DRIFT: f32 = 0.04;
-/// How far up and down particles are spread, and how far each bobs (shares of the half-height).
+/// The wind carrying the particles sideways (share of the band's half-width per second, at
+/// average pace): its usual speed, how much it gusts (a share of that; above 1 it sometimes
+/// turns round and blows the other way for a moment) and how quickly the gusts come and go
+/// (radians per second).
+const WIND: f32 = 0.04;
+const WIND_GUST: f32 = 1.2;
+const WIND_RATE: f32 = 0.09;
+/// Gravity and air: particles sink towards a steady falling speed (share of the half-height
+/// per second) that air resistance lets them reach, and `FRICTION` (per second) is how
+/// quickly the air brings them to it.
+const FALL_SPEED: f32 = 0.02;
+const FRICTION: f32 = 1.0;
+/// Particles are thrown out at birth, mostly upwards, at up to this speed (share of the
+/// half-height per second), then the air slows them.
+const THROW: f32 = 0.06;
+/// How far particles wander about at random as they go, like dust in the air (share of the
+/// half-height or half-width), and how quickly (radians per second).
+const JIGGLE: f32 = 0.02;
+const JIGGLE_RATE: (f32, f32) = (0.7, 1.9);
+/// How far up and down particles are spread when they are born (share of the half-height).
 const PARTICLE_HEIGHT: f32 = 0.8;
-const PARTICLE_BOB: f32 = 0.06;
+/// Iridescence: a flake's colour runs round the rainbow as it turns, this many times a turn,
+/// and leans this far from the line colour towards it, in Lines' own colours and in the others
+/// (where it stays close to the palette). Most when the flake flashes, least between.
+const IRIDESCENT_TURNS: f32 = 0.31;
+const IRIDESCENCE: (f32, f32) = (0.6, 0.18);
+/// The share of the lean a flake keeps between flashes.
+const IRIDESCENT_DIM: f32 = 0.35;
 /// How visible a particle's soft halo and its crisp core are, before fog: `(dim, flashing)`.
 /// Between flashes a particle keeps the dim value, so it never disappears.
 const HALO_ALPHA: (f32, f32) = (0.45, 1.0);
@@ -191,10 +295,22 @@ const GLINT_SHARPNESS: i32 = 24;
 /// Once stopped, the scene keeps animating until the energy has faded below this.
 const SETTLED_ENERGY: f32 = 0.01;
 
-/// One ribbon's fixed shape. Heights are shares of the band's half-height at the ribbon's
+/// A ribbon's fixed shape. Heights are shares of the band's half-height at the ribbon's
 /// depth: 0 is the middle of the band, 1 its top edge, -1 its bottom edge.
 #[derive(Debug, Clone, Copy)]
 struct Ribbon {
+	/// How many lines (strands) it is made of.
+	strands: usize,
+	/// How far its strands are spread in depth, front to back (world units).
+	thickness: f32,
+	/// Whether it follows the long, sweeping S-shaped path, its left end running off into the
+	/// distance (see [`path_height`] and [`DEPTH_SWING`]), rather than waving around one
+	/// height.
+	sweeps: bool,
+	/// Whether it carries the springy ripples (see [`LinesScene::ripple_step`]).
+	springy: bool,
+	/// Whether its strands glow (see [`GLOW_PASSES`]).
+	glows: bool,
 	/// How far from the camera the middle of the ribbon is (world units).
 	depth: f32,
 	/// The height the ribbon waves around.
@@ -203,13 +319,35 @@ struct Ribbon {
 	amplitude: f32,
 	/// How much the twist spreads the front and back strands apart.
 	twist: f32,
-	/// Shifts this ribbon's waves along, so the three don't move in step.
+	/// Shifts the ribbon's waves along.
 	phase: f32,
 }
 
-/// The three ribbons, nearest first. (Our own numbers, picked by eye.)
+/// Lines' one ribbon: a wide bundle of many strands, sweeping and springy. (Our own numbers,
+/// picked by eye.)
+const RIBBON: Ribbon = Ribbon {
+	strands: 16,
+	thickness: 1.4,
+	sweeps: true,
+	springy: true,
+	glows: true,
+	depth: 4.2,
+	base: -0.02,
+	amplitude: 0.16,
+	twist: 0.4,
+	phase: 0.0,
+};
+
+/// Ribbons' three ribbons, nearest first: narrower bundles of a few strands each, waving at
+/// different depths. Only the nearer two glow: the far one is faint in the fog anyway, and
+/// skipping it saves drawing. (Our own numbers, picked by eye.)
 const RIBBONS: [Ribbon; 3] = [
 	Ribbon {
+		strands: 6,
+		thickness: 1.0,
+		sweeps: false,
+		springy: false,
+		glows: true,
 		depth: 3.0,
 		base: -0.2,
 		amplitude: 0.3,
@@ -217,6 +355,11 @@ const RIBBONS: [Ribbon; 3] = [
 		phase: 0.0,
 	},
 	Ribbon {
+		strands: 6,
+		thickness: 1.0,
+		sweeps: false,
+		springy: false,
+		glows: true,
 		depth: 4.5,
 		base: 0.05,
 		amplitude: 0.28,
@@ -224,6 +367,11 @@ const RIBBONS: [Ribbon; 3] = [
 		phase: 2.1,
 	},
 	Ribbon {
+		strands: 6,
+		thickness: 1.0,
+		sweeps: false,
+		springy: false,
+		glows: false,
 		depth: 6.5,
 		base: -0.05,
 		amplitude: 0.22,
@@ -232,12 +380,34 @@ const RIBBONS: [Ribbon; 3] = [
 	},
 ];
 
+/// Which ribbons are drawn: Lines' one sweeping, springy ribbon, or Ribbons' three waving at
+/// different depths. Everything else (the sky, the colours, the particles, the bloom) is
+/// shared.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LinesShape {
+	/// Lines: one wide ribbon (see [`RIBBON`]).
+	OneRibbon,
+	/// Ribbons: three narrower ribbons (see [`RIBBONS`]).
+	ThreeRibbons,
+}
+
+impl LinesShape {
+	/// The ribbons of this shape, nearest first.
+	fn ribbons(self) -> &'static [Ribbon] {
+		match self {
+			LinesShape::OneRibbon => &[RIBBON],
+			LinesShape::ThreeRibbons => &RIBBONS,
+		}
+	}
+}
+
 /// The colours Lines is drawn in.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum LinesColours {
-	/// Lines' own colours: a dark night in the colour of `month` (1 to 12, see
-	/// [`MONTH_HUES`]) with pale lines of a nearby shade.
-	Classic { month: u8 },
+	/// Lines' own colours: a sky in the colour of `month` (1 to 12, see [`MONTH_HUES`]) with
+	/// lines of a nearby shade, darker at night and brighter by day: `daylight` runs from 0
+	/// (night) to 1 (day), see [`daylight`].
+	Classic { month: u8, daylight: f32 },
 	/// Theme Lines: the theme's band colour behind, its accent colour for the lines.
 	Theme { band: Hsla, accent: Hsla },
 	/// Dynamic Lines: colours from the playing track's cover. `background` fills the band,
@@ -251,28 +421,88 @@ pub enum LinesColours {
 }
 
 impl LinesColours {
-	/// The flat colour filling the band.
-	fn background(self) -> Hsla {
+	/// The sky at the top and the bottom of the band (the background fades from one to the
+	/// other).
+	fn sky(self) -> (Hsla, Hsla) {
 		match self {
-			LinesColours::Classic { month } => hsla(hue(month_hue(month)), 0.65, 0.07, 1.0),
-			LinesColours::Theme { band, .. } => band,
-			LinesColours::Dynamic { background, .. } => background,
+			LinesColours::Classic { month, daylight } => {
+				let base = month_hue(month);
+				let top = between(SKY_TOP, daylight);
+				let bottom = between(SKY_BOTTOM, daylight);
+				(
+					hsla(hue(base), 0.65, top, 1.0),
+					hsla(hue(base - 10.0), 0.6, bottom, 1.0),
+				)
+			}
+			LinesColours::Theme { band, accent } => (band, mix(band, accent.opacity(1.0), 0.08)),
+			LinesColours::Dynamic {
+				background, line, ..
+			} => (background, mix(background, line.opacity(1.0), 0.08)),
 		}
 	}
 
-	/// The soft glow rising from the bottom of the band over the background.
+	/// The tints laid over the left and right of the sky (see-through colours, so the sky shows
+	/// through). In Lines' own colours the right warms at dawn and dusk, as if the sun were
+	/// just off to that side.
+	fn sides(self) -> (Hsla, Hsla) {
+		match self {
+			LinesColours::Classic { month, daylight } => {
+				let base = month_hue(month);
+				let left = hsla(hue(base + SIDE_TURN.0), 0.7, 0.45, SIDE_TINT);
+				let right = hsla(hue(base + SIDE_TURN.1), 0.7, 0.45, SIDE_TINT);
+				let sun = hsla(hue(TWILIGHT_HUE), 0.9, 0.5, 0.4);
+				(left, mix(right, sun, twilight(daylight)))
+			}
+			LinesColours::Theme { accent, .. } => (accent.opacity(0.0), accent.opacity(0.07)),
+			LinesColours::Dynamic { line, sheen, .. } => {
+				(sheen.unwrap_or(line).opacity(0.08), line.opacity(0.0))
+			}
+		}
+	}
+
+	/// The soft glow rising from the bottom of the band over the background: warmer at dawn
+	/// and dusk in Lines' own colours.
 	fn glow(self) -> Hsla {
 		match self {
-			LinesColours::Classic { month } => hsla(hue(month_hue(month) - 17.0), 0.8, 0.45, 0.45),
+			LinesColours::Classic { month, daylight } => {
+				let glow = hsla(hue(month_hue(month) - 17.0), 0.8, 0.45, 0.45);
+				let sun = hsla(hue(TWILIGHT_HUE), 0.9, 0.5, 0.45);
+				mix(glow, sun, TWILIGHT_WARMTH * twilight(daylight))
+			}
 			LinesColours::Theme { accent, .. } => accent.opacity(0.2),
 			LinesColours::Dynamic { line, sheen, .. } => sheen.unwrap_or(line).opacity(0.25),
 		}
 	}
 
+	/// The fringe of the light spilling round the ribbon's bright pinches (see
+	/// [`paint_bloom`]): the line colour leaning towards [`FRINGE_HUE`], a long way in Lines'
+	/// own colours and only a little in the theme's or the cover's.
+	fn fringe(self) -> Hsla {
+		let lean = match self {
+			LinesColours::Classic { .. } => FRINGE_LEAN.0,
+			LinesColours::Theme { .. } | LinesColours::Dynamic { .. } => FRINGE_LEAN.1,
+		};
+		let line = self.line();
+		mix(line, hsla(hue(FRINGE_HUE), 1.0, 0.6, line.a), lean)
+	}
+
+	/// A particle's colour, with its flake `shimmer` round the rainbow (see [`shimmer`]) and
+	/// flashing by `glint` (see [`glint`]): the line colour leaning towards the rainbow colour,
+	/// further in Lines' own colours than in the others, and most during a flash.
+	fn flake(self, shimmer: f32, glint: f32) -> Hsla {
+		let lean = match self {
+			LinesColours::Classic { .. } => IRIDESCENCE.0,
+			LinesColours::Theme { .. } | LinesColours::Dynamic { .. } => IRIDESCENCE.1,
+		};
+		let line = self.line();
+		let rainbow = hsla(shimmer, 0.85, 0.75, line.a);
+		mix(line, rainbow, lean * between((IRIDESCENT_DIM, 1.0), glint))
+	}
+
 	/// The lines.
 	fn line(self) -> Hsla {
 		match self {
-			LinesColours::Classic { month } => hsla(hue(month_hue(month) - 27.0), 0.7, 0.88, 1.0),
+			LinesColours::Classic { .. } => self.sheet(0.5),
 			LinesColours::Theme { accent, .. } => accent,
 			LinesColours::Dynamic { line, .. } => line,
 		}
@@ -283,9 +513,10 @@ impl LinesColours {
 	/// turning into the cover's sheen colour as the ribbon turns edge-on.
 	fn sheet(self, edge_on: f32) -> Hsla {
 		match self {
-			LinesColours::Classic { month } => {
+			LinesColours::Classic { month, daylight } => {
 				let shift = SHEEN * (edge_on - 0.5);
-				hsla(hue(month_hue(month) - 27.0 + shift), 0.7, 0.88, 1.0)
+				let colour = between(LINE_COLOUR, daylight);
+				hsla(hue(month_hue(month) - 27.0 + shift), colour, 0.88, 1.0)
 			}
 			LinesColours::Theme { accent, .. } => accent,
 			LinesColours::Dynamic { line, sheen, .. } => match sheen {
@@ -300,6 +531,18 @@ impl LinesColours {
 fn month_hue(month: u8) -> f32 {
 	let index = usize::from(month.clamp(1, 12)) - 1;
 	MONTH_HUES[index]
+}
+
+/// How light it is at `hour` (local time, 0 up to 24) in Lines' own colours: 0 at night,
+/// rising through [`DAWN`] to 1 by day, and falling through [`DUSK`] back to 0.
+pub fn daylight(hour: f32) -> f32 {
+	smoothstep(DAWN.0, DAWN.1, hour) * (1.0 - smoothstep(DUSK.0, DUSK.1, hour))
+}
+
+/// How much like sunrise or sunset it is at `daylight` (see [`daylight`]): 0 at night and by
+/// day, 1 halfway through dawn or dusk.
+fn twilight(daylight: f32) -> f32 {
+	1.0 - (2.0 * daylight.clamp(0.0, 1.0) - 1.0).abs()
 }
 
 /// `degrees` round the colour wheel as GPUI's hue, from 0 to 1.
@@ -337,7 +580,7 @@ fn month_of(seconds: u64) -> u8 {
 }
 
 /// Where the scene is in its movement.
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct LinesScene {
 	/// Scene time in seconds, which drives the waves and the camera's sway. It only runs while
 	/// the ribbons move, so pausing and resuming carries on from the same picture.
@@ -346,6 +589,29 @@ pub struct LinesScene {
 	speed: f32,
 	/// How loud the music has been lately, smoothed, from 0 to 1 (see the module notes).
 	energy: f32,
+	/// The springy strings: how far each point along the ribbon is carried from its smooth
+	/// shape (share of the half-height), and how fast it is moving (per second).
+	ripple: [f32; POINTS],
+	ripple_speed: [f32; POINTS],
+	/// Scene time not yet worked into the ripples (less than one [`RIPPLE_STEP`]).
+	ripple_left: f32,
+	/// How many ripple steps have been made, which picks where and how the strings are nudged.
+	ripple_steps: u32,
+}
+
+// Written out by hand because Rust only fills in `Default` for arrays of up to 32 items.
+impl Default for LinesScene {
+	fn default() -> Self {
+		LinesScene {
+			time: 0.0,
+			speed: 0.0,
+			energy: 0.0,
+			ripple: [0.0; POINTS],
+			ripple_speed: [0.0; POINTS],
+			ripple_left: 0.0,
+			ripple_steps: 0,
+		}
+	}
 }
 
 impl LinesScene {
@@ -366,8 +632,70 @@ impl LinesScene {
 			}
 		}
 		let speedup = 1.0 + MAX_SPEEDUP * self.energy;
-		self.time += elapsed.as_secs_f32() * self.speed * speedup;
+		let step = elapsed.as_secs_f32() * self.speed * speedup;
+		self.time += step;
+		self.ripple_left += step;
+		let mut steps = 0;
+		while self.ripple_left >= RIPPLE_STEP && steps < MAX_CATCH_UP {
+			self.ripple_step(true);
+			self.ripple_left -= RIPPLE_STEP;
+			steps += 1;
+		}
+		if steps == MAX_CATCH_UP {
+			self.ripple_left = 0.0;
+		}
 		transport == Transport::Playing || self.speed > 0.0 || self.energy > SETTLED_ENERGY
+	}
+
+	/// Move the springy strings on by one [`RIPPLE_STEP`]. Each point is pulled towards its two
+	/// neighbours (the ends towards the smooth shape), which is what carries a ripple along the
+	/// ribbon; it is also pulled gently back to the smooth shape and slowed a little, so ripples
+	/// die away. With `nudges`, now and then a random spot is given a push, more often and
+	/// harder the louder the music.
+	fn ripple_step(&mut self, nudges: bool) {
+		if nudges {
+			let seed = self.ripple_steps.wrapping_mul(4);
+			let rate = NUDGE_RATE * (1.0 + NUDGE_LOUD * self.energy);
+			if unit(0x0D00_0000 ^ seed) < rate * RIPPLE_STEP {
+				let at = unit(0x0D00_0000 ^ (seed + 1)) * (POINTS - 1) as f32;
+				let way = if unit(0x0D00_0000 ^ (seed + 2)) < 0.5 {
+					-1.0
+				} else {
+					1.0
+				};
+				let strength = 0.5 + unit(0x0D00_0000 ^ (seed + 3));
+				self.nudge(at, way * NUDGE * strength * (1.0 + self.energy));
+			}
+		}
+		self.ripple_steps = self.ripple_steps.wrapping_add(1);
+		let before = self.ripple;
+		for i in 0..POINTS {
+			let left = if i == 0 { 0.0 } else { before[i - 1] };
+			let right = if i + 1 == POINTS { 0.0 } else { before[i + 1] };
+			let pull = TENSION * (left + right - 2.0 * before[i])
+				- SPRING_BACK * before[i]
+				- DAMPING * self.ripple_speed[i];
+			self.ripple_speed[i] += pull * RIPPLE_STEP;
+		}
+		for (place, speed) in self.ripple.iter_mut().zip(self.ripple_speed) {
+			*place = (*place + speed * RIPPLE_STEP).clamp(-MAX_RIPPLE, MAX_RIPPLE);
+		}
+	}
+
+	/// Push the strings at `at` (points along the ribbon), giving the points there a speed of
+	/// `kick`, fading off over about [`NUDGE_WIDTH`] points either side.
+	fn nudge(&mut self, at: f32, kick: f32) {
+		for (i, speed) in self.ripple_speed.iter_mut().enumerate() {
+			let distance = (i as f32 - at) / NUDGE_WIDTH;
+			*speed += kick * (-distance * distance).exp();
+		}
+	}
+
+	/// How far the strings carry strand `offset` (see [`strand_offset`]) from its smooth shape at
+	/// `point` along it: the back strands follow the front ones a few points behind.
+	fn ripple_at(self, point: usize, offset: f32) -> f32 {
+		let lagged = (point as f32 - (offset + 0.5) * RIPPLE_LAG).round();
+		self.ripple[lagged.clamp(0.0, (POINTS - 1) as f32) as usize]
 	}
 
 	/// How high the waves are right now, as a share of their normal height.
@@ -462,15 +790,30 @@ fn project(camera: Camera, x: f32, y: f32, depth: f32) -> Option<(f32, f32)> {
 /// its back), at scene `time` seconds. Measured as a share of the band's half-height at the
 /// ribbon's depth, so -1 to 1 is the band.
 ///
-/// Two waves travelling in opposite directions make the main shape; a third, slower one is the
-/// twist, which lifts the back strands and lowers the front ones (or the other way round).
-/// `swell` scales the main waves (see [`LinesScene::swell`]); the twist stays the same.
+/// A sweeping ribbon follows its path (see [`path_height`]). Two waves travelling in opposite
+/// directions ride on it; a third, slower one is the twist, which lifts the back strands and
+/// lowers the front ones (or the other way round). `swell` scales the riding waves (see
+/// [`LinesScene::swell`]); the path and the twist stay the same. (A springy ribbon's ripples
+/// are added on top, see [`LinesScene::ripple_at`].)
 fn strand_height(ribbon: Ribbon, along: f32, offset: f32, time: f32, swell: f32) -> f32 {
 	let p = ribbon.phase;
 	let main = 0.6 * (1.3 * along + 0.40 * time + p).sin()
 		+ 0.4 * (2.9 * along - 0.27 * time + 1.7 * p).sin();
 	let twist = twist_wave(ribbon, along, time);
-	ribbon.base + ribbon.amplitude * swell * main + ribbon.twist * twist * offset
+	let path = if ribbon.sweeps {
+		path_height(along, time)
+	} else {
+		0.0
+	};
+	ribbon.base + path + ribbon.amplitude * swell * main + ribbon.twist * twist * offset
+}
+
+/// The height of the ribbon's sweeping path at `along` and scene `time`: rising gently from left
+/// to right ([`PATH_TILT`]) in a long S-curve ([`PATH_S`]) that slowly breathes to and fro.
+fn path_height(along: f32, time: f32) -> f32 {
+	let share = along / SPAN;
+	let breathe = PATH_SWAY * (PATH_DRIFT * time).sin();
+	PATH_TILT * share + PATH_S * (PI * share + breathe).sin()
 }
 
 /// The slow twist of `ribbon` at `along` and `time`, from -1 to 1. At 0 all its strands sit at
@@ -485,10 +828,10 @@ fn fresnel(edge_on: f32) -> f32 {
 	FRESNEL_BASE + FRESNEL_PEAK * edge_on.powi(3)
 }
 
-/// How a strand stands out in its ribbon: `(times the width, times the visibility)`. The
-/// front and back strands are the ribbon's edges and are drawn bolder.
-fn strand_emphasis(strand: usize) -> (f32, f32) {
-	if strand == 0 || strand == STRANDS - 1 {
+/// How strand `strand` of `strands` stands out in its ribbon: `(times the width, times the
+/// visibility)`. The front and back strands are the ribbon's edges and are drawn bolder.
+fn strand_emphasis(strand: usize, strands: usize) -> (f32, f32) {
+	if strand == 0 || strand + 1 == strands {
 		(EDGE_WIDTH, 1.0)
 	} else {
 		(1.0, INNER_ALPHA)
@@ -496,9 +839,15 @@ fn strand_emphasis(strand: usize) -> (f32, f32) {
 }
 
 /// How far from the camera a strand's point is: the ribbon's depth, the strand's place in the
-/// bundle, and the bend that carries the ends away from the camera.
+/// bundle, the bend that carries the ends away from the camera, and (for a sweeping ribbon)
+/// the swing that takes the left end further off than the right.
 fn strand_depth(ribbon: Ribbon, along: f32, offset: f32) -> f32 {
-	ribbon.depth + offset * RIBBON_DEPTH + BEND * along * along
+	let swing = if ribbon.sweeps {
+		DEPTH_SWING * along / SPAN
+	} else {
+		0.0
+	};
+	ribbon.depth + offset * ribbon.thickness + BEND * along * along - swing
 }
 
 /// How visible a strand at `depth` is: clearest up close, fading into the fog further back.
@@ -512,9 +861,9 @@ fn stroke_width(depth: f32) -> f32 {
 	(STROKE * NEAR_DEPTH / depth).max(MIN_STROKE)
 }
 
-/// A strand's place in the bundle, from -0.5 (front) to 0.5 (back).
-fn strand_offset(strand: usize) -> f32 {
-	strand as f32 / (STRANDS - 1) as f32 - 0.5
+/// Strand `strand`'s place in a bundle of `strands`, from -0.5 (front) to 0.5 (back).
+fn strand_offset(strand: usize, strands: usize) -> f32 {
+	strand as f32 / (strands - 1) as f32 - 0.5
 }
 
 /// What every part of the picture needs to place itself: the camera, the band's half-width
@@ -537,20 +886,42 @@ struct Speck {
 	alpha: f32,
 	/// How directly its flake faces the light right now (0 to 1, see [`glint`]).
 	glint: f32,
+	/// Where its flake's colour is round the rainbow right now (0 to 1, see [`shimmer`]).
+	shimmer: f32,
 	/// How out of focus it is (0 sharp to 1 fully soft, see [`defocus`]).
 	defocus: f32,
 }
 
-/// Paint `scene` into `bounds` in `colours`: the background and its glow, then the ribbons
-/// farthest first, with the particles slotted in between them by depth.
+/// Paint `scene` into `bounds` in `colours`: the background and its glow, the particles behind
+/// the ribbon, the ribbon, then the particles in front of it.
 pub fn paint_lines(
 	bounds: Bounds<Pixels>,
 	scene: LinesScene,
+	shape: LinesShape,
 	colours: LinesColours,
 	window: &mut Window,
 ) {
-	window.paint_quad(fill(bounds, colours.background()));
-	// An angle of 0 runs the gradient upwards: the first colour at the bottom.
+	// An angle of 0 runs a gradient upwards (the first colour at the bottom) and 90 to the
+	// right (the first colour at the left). Four colours in all: the sky's top and bottom, then
+	// a tint at each side over it.
+	let (top, bottom) = colours.sky();
+	window.paint_quad(fill(
+		bounds,
+		linear_gradient(
+			0.0,
+			linear_color_stop(bottom, 0.0),
+			linear_color_stop(top, 1.0),
+		),
+	));
+	let (left, right) = colours.sides();
+	window.paint_quad(fill(
+		bounds,
+		linear_gradient(
+			90.0,
+			linear_color_stop(left, 0.0),
+			linear_color_stop(right, 1.0),
+		),
+	));
 	let glow = colours.glow();
 	window.paint_quad(fill(
 		bounds,
@@ -586,7 +957,7 @@ pub fn paint_lines(
 	let mut specks = specks.into_iter().peekable();
 	// Paths can reach outside the band (the ends are off-screen), so clip them to it.
 	window.with_content_mask(Some(ContentMask { bounds }), |window| {
-		for ribbon in RIBBONS.iter().rev() {
+		for ribbon in shape.ribbons().iter().rev() {
 			// Particles behind this ribbon go first, so the ribbon passes in front of them.
 			while let Some(speck) = specks.next_if(|s| s.depth > ribbon.depth) {
 				paint_speck(speck, colours, window);
@@ -599,12 +970,12 @@ pub fn paint_lines(
 	});
 }
 
-/// Paint one ribbon: its see-through sheet, then its strands back to front, the nearer
-/// ribbons' strands each with a soft glow underneath.
+/// Paint the ribbon: its see-through sheet, then its strands back to front, each with a soft
+/// glow underneath.
 fn paint_ribbon(ribbon: Ribbon, view: View, colours: LinesColours, window: &mut Window) {
-	let strands: Vec<(f32, Vec<Point<Pixels>>)> = (0..STRANDS)
+	let strands: Vec<(f32, Vec<Point<Pixels>>)> = (0..ribbon.strands)
 		.map(|strand| {
-			let offset = strand_offset(strand);
+			let offset = strand_offset(strand, ribbon.strands);
 			(offset, strand_points(ribbon, offset, view))
 		})
 		.collect();
@@ -612,13 +983,12 @@ fn paint_ribbon(ribbon: Ribbon, view: View, colours: LinesColours, window: &mut 
 		paint_sheet(ribbon, front, back, view, colours, window);
 	}
 	let line = colours.line();
-	let glows = ribbon.depth < GLOW_DEPTH;
 	for (strand, (offset, points)) in strands.iter().enumerate().rev() {
 		let depth = strand_depth(ribbon, 0.0, *offset);
-		let (wider, visible) = strand_emphasis(strand);
+		let (wider, visible) = strand_emphasis(strand, ribbon.strands);
 		let width = stroke_width(depth) * wider;
 		let alpha = fog_alpha(depth) * visible;
-		if glows {
+		if ribbon.glows {
 			for (wider, visible) in GLOW_PASSES {
 				if let Some(path) = stroke_path(points, width * wider) {
 					window.paint_path(path, line.opacity(alpha * visible));
@@ -629,9 +999,76 @@ fn paint_ribbon(ribbon: Ribbon, view: View, colours: LinesColours, window: &mut 
 			window.paint_path(path, line.opacity(alpha));
 		}
 	}
+	if let (Some((_, front)), Some((_, back))) = (strands.first(), strands.last()) {
+		paint_bloom(ribbon, front, back, view, colours, window);
+	}
 }
 
-/// Paint the see-through surface between a ribbon's `front` and `back` strands, in
+/// Paint light spilling round the ribbon where it turns edge-on (see [`bloom`]): a soft spot
+/// halfway between the `front` and `back` strands every [`BLOOM_EVERY`] points, inside a
+/// fainter, wider fringe leaning towards [`FRINGE_HUE`]. Laid over the strands, so the pinches
+/// look brighter than the lines themselves.
+fn paint_bloom(
+	ribbon: Ribbon,
+	front: &[Point<Pixels>],
+	back: &[Point<Pixels>],
+	view: View,
+	colours: LinesColours,
+	window: &mut Window,
+) {
+	// Without every point, the strands no longer line up point by point.
+	if front.len() != POINTS || back.len() != POINTS {
+		return;
+	}
+	let loud = 1.0 + BLOOM_LOUD * view.scene.energy;
+	let fog = fog_alpha(ribbon.depth);
+	let line = colours.line();
+	let fringe = colours.fringe();
+	for point in (0..POINTS).step_by(BLOOM_EVERY) {
+		let along = SPAN * (2.0 * point as f32 / SEGMENTS as f32 - 1.0);
+		let edge_on = 1.0 - twist_wave(ribbon, along, view.scene.time).abs();
+		let strength = bloom(edge_on) * loud * fog;
+		if strength <= 0.0 {
+			continue;
+		}
+		let x = (f32::from(front[point].x) + f32::from(back[point].x)) / 2.0;
+		let y = (f32::from(front[point].y) + f32::from(back[point].y)) / 2.0;
+		let depth = strand_depth(ribbon, along, 0.0);
+		let diameter = BLOOM_SIZE * view.camera.focal / depth;
+		soft_spot(
+			window,
+			x,
+			y,
+			diameter * BLOOM_FRINGE,
+			fringe.opacity(FRINGE_ALPHA * strength),
+		);
+		soft_spot(window, x, y, diameter, line.opacity(BLOOM_ALPHA * strength));
+	}
+}
+
+/// How strongly light spills round the ribbon where it is `edge_on` (0 wide open to the
+/// camera, 1 side-on): none until [`BLOOM_FROM`], rising smoothly to 1 side-on.
+fn bloom(edge_on: f32) -> f32 {
+	smoothstep(BLOOM_FROM, 1.0, edge_on)
+}
+
+/// A soft round blob of `colour`, `diameter` pixels across, centred on `(x, y)`, fading out
+/// towards its edge.
+fn soft_spot(window: &mut Window, x: f32, y: f32, diameter: f32, colour: Hsla) {
+	let shadow = BoxShadow {
+		color: colour,
+		offset: point(px(0.0), px(0.0)),
+		blur_radius: px(diameter / 2.0),
+		spread_radius: px(0.0),
+	};
+	window.paint_shadows(
+		circle(x, y, diameter / 2.0),
+		Corners::all(px(diameter / 4.0)),
+		&[shadow],
+	);
+}
+
+/// Paint the see-through surface between the ribbon's `front` and `back` strands, in
 /// [`SHEET_PIECES`] pieces lit for how edge-on the ribbon is (see [`fresnel`]). Each piece is
 /// a left-to-right gradient between the colours at its two borders (see [`piece_colours`]), so
 /// neighbouring pieces meet in the same colour and the light changes smoothly across the
@@ -646,7 +1083,7 @@ fn paint_sheet(
 	window: &mut Window,
 ) {
 	let fog = fog_alpha(ribbon.depth);
-	if front.len() != SEGMENTS + 1 || back.len() != SEGMENTS + 1 {
+	if front.len() != POINTS || back.len() != POINTS {
 		if let Some(sheet) = sheet_path(front, back) {
 			window.paint_path(sheet, colours.sheet(0.5).opacity(SHEET_ALPHA * fog));
 		}
@@ -696,17 +1133,23 @@ fn piece_colours(
 	(at(first), at(last))
 }
 
-/// Where one strand of `ribbon` appears on screen, left to right: [`SEGMENTS`] + 1 points
-/// (fewer if some are behind the camera).
+/// Where one strand of `ribbon` appears on screen, left to right: [`POINTS`] points (fewer if
+/// some are behind the camera).
 fn strand_points(ribbon: Ribbon, offset: f32, view: View) -> Vec<Point<Pixels>> {
 	// Heights are shares of the half-height at the ribbon's depth (see `strand_height`).
 	let half_height = TAN_HALF_VIEW * ribbon.depth;
 	let swell = view.scene.swell();
-	(0..=SEGMENTS)
+	(0..POINTS)
 		.filter_map(|i| {
 			let along = SPAN * (2.0 * i as f32 / SEGMENTS as f32 - 1.0);
 			let x = along * view.half_width * ribbon.depth;
-			let y = strand_height(ribbon, along, offset, view.scene.time, swell) * half_height;
+			let ripple = if ribbon.springy {
+				view.scene.ripple_at(i, offset)
+			} else {
+				0.0
+			};
+			let height = strand_height(ribbon, along, offset, view.scene.time, swell) + ripple;
+			let y = height * half_height;
 			let depth = strand_depth(ribbon, along, offset);
 			let (sx, sy) = project(view.camera, x, y, depth)?;
 			Some(point(px(sx), px(sy)))
@@ -747,9 +1190,10 @@ fn sheet_path(front: &[Point<Pixels>], back: &[Point<Pixels>]) -> Option<Path<Pi
 }
 
 /// Particle `i` for this frame, or `None` if it is behind the camera. Each particle gets its
-/// own fixed random place, depth and pace from its number (see [`unit`]), drifts slowly to the
-/// right (coming back in on the left), bobs a little and glints (see [`glint`]). It moves with scene time,
-/// so it freezes on pause like the ribbons.
+/// own random place, depth and pace from its number (see [`unit()`]), drifts on the wind
+/// (leaving one side, it comes back in on the other), sinks slowly and glints (see
+/// [`particle_place`] and [`glint`]). It moves with scene time, so it freezes on pause like the
+/// ribbon.
 fn speck(i: usize, view: View) -> Option<Speck> {
 	let time = view.scene.time;
 	let (along, height, depth, brightness) = particle_place(i, time);
@@ -763,6 +1207,7 @@ fn speck(i: usize, view: View) -> Option<Speck> {
 		diameter: PARTICLE_SIZE * NEAR_DEPTH / depth,
 		alpha: fog_alpha(depth) * brightness,
 		glint: glint(i, time),
+		shimmer: shimmer(i, time),
 		defocus: defocus(depth),
 	})
 }
@@ -815,13 +1260,57 @@ fn particle_place(i: usize, time: f32) -> (f32, f32, f32, f32) {
 	let depth = PARTICLE_NEAR + random(0) * (PARTICLE_FAR - PARTICLE_NEAR);
 	let pace = 0.5 + random(2);
 	let start = SPAN * (2.0 * random(1) - 1.0);
-	// Drift and bob are distances in the 3D world, so near particles slide and bob further on
-	// screen than far ones (parallax).
+	// Thrown out in a cone around straight up: sideways a little, upwards always.
+	let throw_up = THROW * (0.5 + 0.5 * random(4));
+	let throw_side = THROW * 0.5 * (2.0 * random(5) - 1.0);
+	// Every movement is a distance in the 3D world, so near particles move further on screen
+	// than far ones (parallax).
 	let near = nearness(depth);
-	let along = wrapped(start + phase * life * PARTICLE_DRIFT * pace * near, SPAN);
-	let bob = PARTICLE_BOB * near * (0.6 * time + TAU * random(2)).sin();
-	let height = PARTICLE_HEIGHT * (2.0 * random(3) - 1.0) + bob;
-	(along, height, depth, life_envelope(phase))
+	let age = phase * life;
+	let born = time - age;
+	let jiggle = |seed: u32| {
+		let (slow, fast) = JIGGLE_RATE;
+		let turn = TAU * random(seed);
+		0.6 * (slow * time + turn).sin() + 0.4 * (fast * time + 2.0 * turn).sin()
+	};
+	let along = start
+		+ near * pace * blown(born, time)
+		+ near * throw_side * coasted(age)
+		+ near * JIGGLE * jiggle(6);
+	// Born low enough that the throw can't lift it out of the top, and high enough that it
+	// can't sink out of the bottom before it dies.
+	let rise = near * (throw_up / FRICTION + JIGGLE);
+	let drop = near * (FALL_SPEED * life + JIGGLE);
+	let lowest = -PARTICLE_HEIGHT + drop;
+	let highest = PARTICLE_HEIGHT - rise;
+	let birth_height = lowest + random(3) * (highest - lowest).max(0.0);
+	let height = birth_height
+		+ near * throw_up * coasted(age)
+		+ near * fallen(age)
+		+ near * JIGGLE * jiggle(7);
+	(wrapped(along, SPAN), height, depth, life_envelope(phase))
+}
+
+/// How far the wind has carried a particle sideways from scene time `born` to `now`, at
+/// average pace (share of the half-width): the wind's speed is [`WIND`] times
+/// `1 + WIND_GUST * sin(WIND_RATE * t)`, added up over the time in between. Every particle
+/// feels the same gusts at the same moment, so they move together like things in a breeze.
+fn blown(born: f32, now: f32) -> f32 {
+	let steady = now - born;
+	let gusts = ((WIND_RATE * born).cos() - (WIND_RATE * now).cos()) / WIND_RATE;
+	WIND * (steady + WIND_GUST * gusts)
+}
+
+/// How far something thrown at one unit per second has travelled after `age` seconds, as the
+/// air slows it: it starts at full speed and coasts to a stop at `1 / FRICTION`.
+fn coasted(age: f32) -> f32 {
+	(1.0 - (-FRICTION * age).exp()) / FRICTION
+}
+
+/// How far a particle has sunk after `age` seconds (share of the half-height, so below 0),
+/// starting still: gravity speeds it up until the air holds it at [`FALL_SPEED`].
+fn fallen(age: f32) -> f32 {
+	-FALL_SPEED * (age - coasted(age))
 }
 
 /// How directly particle `i`'s flake of glitter faces the light at scene `time`, from 0 (edge
@@ -829,9 +1318,23 @@ fn particle_place(i: usize, time: f32) -> (f32, f32, f32, f32) {
 /// starting angle. Facing is the cosine of its angle, raised to [`GLINT_SHARPNESS`] so it stays
 /// near 0 for most of the turn and spikes briefly to 1: the moment glitter catches the light.
 fn glint(i: usize, time: f32) -> f32 {
+	flake_angle(i, time).cos().abs().powi(GLINT_SHARPNESS)
+}
+
+/// Where particle `i`'s flake's colour is round the rainbow at scene `time` (0 to 1, as GPUI's
+/// hue): like a soap bubble or a beetle's shell, the colour changes as the flake turns. It
+/// goes round [`IRIDESCENT_TURNS`] times a turn, starting from its own place, so flakes
+/// flash in different colours, and the same flake in a new colour each time.
+fn shimmer(i: usize, time: f32) -> f32 {
+	let turns = flake_angle(i, time) / TAU * IRIDESCENT_TURNS;
+	(turns + unit(0x0300_0000 ^ i as u32)).rem_euclid(1.0)
+}
+
+/// The angle particle `i`'s flake has turned to at scene `time` (radians): each turns at its
+/// own steady speed from its own starting angle.
+fn flake_angle(i: usize, time: f32) -> f32 {
 	let spin = GLINT_SPIN_MIN + unit(0x2000_0000 ^ i as u32) * (GLINT_SPIN_MAX - GLINT_SPIN_MIN);
-	let angle = spin * time + TAU * unit(0x1000_0000 ^ i as u32);
-	angle.cos().abs().powi(GLINT_SHARPNESS)
+	spin * time + TAU * unit(0x1000_0000 ^ i as u32)
 }
 
 /// The value `share` (0 to 1) of the way from `range.0` to `range.1`.
@@ -861,7 +1364,7 @@ pub fn unit(seed: u32) -> f32 {
 
 /// Paint one particle as a soft, glowing dot (a blurred GPU shadow, as Album Art uses).
 fn paint_speck(speck: Speck, colours: LinesColours, window: &mut Window) {
-	let line = colours.line();
+	let line = colours.flake(speck.shimmer, speck.glint);
 	// The soft halo, swelling as the flake flashes, and spreading into a fainter blob the more
 	// out of focus it is.
 	let halo = speck.diameter * (1.0 + GLINT_SWELL * speck.glint);
@@ -935,14 +1438,19 @@ mod tests {
 
 	#[test]
 	fn strands_stay_inside_the_band() {
-		for ribbon in RIBBONS {
-			for strand in 0..STRANDS {
+		// Even at full swell, with the biggest ripple on top for springy ribbons.
+		let ribbons = [LinesShape::OneRibbon, LinesShape::ThreeRibbons]
+			.into_iter()
+			.flat_map(|shape| shape.ribbons().iter().copied());
+		for ribbon in ribbons {
+			let ripple = if ribbon.springy { MAX_RIPPLE } else { 0.0 };
+			for strand in 0..ribbon.strands {
 				for step in 0..=200 {
 					let along = SPAN * (step as f32 / 100.0 - 1.0);
-					for time in [0.0, 1.3, 17.0, 250.0] {
-						let offset = strand_offset(strand);
+					for time in [0.0, 1.3, 17.0, 250.0, 2_000.0] {
+						let offset = strand_offset(strand, ribbon.strands);
 						let h = strand_height(ribbon, along, offset, time, MAX_SWELL);
-						assert!(h.abs() <= 1.0, "height {h} leaves the band");
+						assert!(h.abs() + ripple <= 1.0, "height {h} leaves the band");
 					}
 				}
 			}
@@ -950,9 +1458,83 @@ mod tests {
 	}
 
 	#[test]
+	fn lines_has_one_ribbon_and_ribbons_three_nearest_first() {
+		assert_eq!(LinesShape::OneRibbon.ribbons().len(), 1);
+		let three = LinesShape::ThreeRibbons.ribbons();
+		assert_eq!(three.len(), 3);
+		// The painter draws them farthest first, so they must be listed nearest first.
+		assert!(three.windows(2).all(|pair| pair[0].depth < pair[1].depth));
+		// The three wave around their own heights: no sweeping path, no springs.
+		assert!(three.iter().all(|ribbon| !ribbon.sweeps && !ribbon.springy));
+		assert!(three[0].glows && !three[2].glows);
+	}
+
+	#[test]
+	fn the_path_rises_from_left_to_right_in_an_s_curve() {
+		let at = |share: f32| path_height(share * SPAN, 0.0);
+		assert!(at(-1.0) < at(1.0), "rises to the right");
+		// An S: below the straight line between the ends on the left half, above it on the right.
+		assert!(at(-0.5) < -PATH_TILT * 0.5);
+		assert!(at(0.5) > PATH_TILT * 0.5);
+	}
+
+	#[test]
+	fn ripples_run_along_the_ribbon_and_die_away() {
+		let mut scene = LinesScene::default();
+		scene.nudge(32.0, NUDGE);
+		for _ in 0..30 {
+			scene.ripple_step(false);
+		}
+		// A quarter of a second later the ripple has spread to points well away from the nudge.
+		assert!(scene.ripple[32].abs() > 0.0);
+		assert!(scene.ripple[24].abs() > 1e-4 && scene.ripple[40].abs() > 1e-4);
+		// With no more nudges, it dies away.
+		for _ in 0..(20 * 120) {
+			scene.ripple_step(false);
+		}
+		assert!(scene.ripple.iter().all(|r| r.abs() < 1e-3));
+	}
+
+	#[test]
+	fn ripples_stay_within_their_limit_even_in_loud_music() {
+		let mut scene = LinesScene::default();
+		for _ in 0..(60 * 60) {
+			scene.advance(Duration::from_millis(16), Transport::Playing, 1.0);
+			assert!(scene.ripple.iter().all(|r| r.abs() <= MAX_RIPPLE));
+		}
+	}
+
+	#[test]
+	fn loud_music_nudges_the_strings_harder() {
+		let mut quiet = LinesScene::default();
+		let mut loud = LinesScene::default();
+		let (mut quiet_motion, mut loud_motion) = (0.0, 0.0);
+		for _ in 0..(30 * 60) {
+			quiet.advance(Duration::from_millis(16), Transport::Playing, 0.0);
+			loud.advance(Duration::from_millis(16), Transport::Playing, 1.0);
+			quiet_motion += quiet.ripple.iter().map(|r| r.abs()).sum::<f32>();
+			loud_motion += loud.ripple.iter().map(|r| r.abs()).sum::<f32>();
+		}
+		assert!(quiet_motion > 0.0, "quiet music still ripples a little");
+		assert!(loud_motion > 1.5 * quiet_motion);
+	}
+
+	#[test]
+	fn back_strands_follow_the_front_ones_a_moment_later() {
+		let mut scene = LinesScene::default();
+		scene.ripple[20] = 0.1;
+		assert_eq!(scene.ripple_at(20, -0.5), 0.1);
+		assert_eq!(scene.ripple_at(20 + RIPPLE_LAG as usize, 0.5), 0.1);
+		// The ends never reach past the strand.
+		assert_eq!(scene.ripple_at(0, 0.5), scene.ripple[0]);
+	}
+
+	#[test]
 	fn strands_run_from_front_to_back() {
-		assert_eq!(strand_offset(0), -0.5);
-		assert_eq!(strand_offset(STRANDS - 1), 0.5);
+		for strands in [RIBBON.strands, RIBBONS[0].strands] {
+			assert_eq!(strand_offset(0, strands), -0.5);
+			assert_eq!(strand_offset(strands - 1, strands), 0.5);
+		}
 	}
 
 	#[test]
@@ -1074,7 +1656,7 @@ mod tests {
 	}
 
 	#[test]
-	fn the_sway_slides_near_ribbons_further_than_far_ones() {
+	fn the_sway_slides_near_strands_further_than_far_ones() {
 		let swayed = Camera {
 			x: SWAY,
 			..camera()
@@ -1149,15 +1731,73 @@ mod tests {
 
 	#[test]
 	fn particles_range_from_in_front_of_the_ribbons_to_behind_them() {
-		let nearest = RIBBONS.iter().map(|r| r.depth).fold(f32::MAX, f32::min);
-		let farthest = RIBBONS.iter().map(|r| r.depth).fold(0.0, f32::max);
-		assert!(PARTICLE_NEAR < nearest && PARTICLE_FAR > farthest);
+		for ribbon in [RIBBON, RIBBONS[0], RIBBONS[1], RIBBONS[2]] {
+			let nearest = strand_depth(ribbon, 0.0, -0.5).min(strand_depth(ribbon, SPAN, -0.5));
+			let farthest = strand_depth(ribbon, -SPAN, 0.5);
+			assert!(PARTICLE_NEAR < nearest && PARTICLE_FAR > farthest);
+		}
 	}
 
 	#[test]
 	fn near_particles_drift_past_faster_than_far_ones() {
 		assert!(nearness(PARTICLE_NEAR) > nearness(FOCUS_DEPTH));
 		assert!(nearness(FOCUS_DEPTH) > nearness(PARTICLE_FAR));
+	}
+
+	#[test]
+	fn the_wind_carries_particles_one_way_then_gusts_turn_it_back() {
+		// Over a long while the wind blows to the right...
+		assert!(blown(0.0, 200.0) > 0.0);
+		// ...always at the same speed for every particle alive at the same time...
+		assert!((blown(10.0, 20.0) + blown(20.0, 30.0) - blown(10.0, 30.0)).abs() < 1e-5);
+		// ...but now and then the gusts turn it round for a moment.
+		let steps: Vec<f32> = (0..700)
+			.map(|t| blown(t as f32 * 0.1, t as f32 * 0.1 + 0.1))
+			.collect();
+		assert!(steps.iter().any(|&step| step < 0.0));
+		assert!(steps.iter().filter(|&&step| step > 0.0).count() > steps.len() / 2);
+	}
+
+	#[test]
+	fn particles_sink_and_the_air_holds_them_at_a_steady_speed() {
+		assert_eq!(fallen(0.0), 0.0);
+		assert!(fallen(1.0) < 0.0);
+		assert!(fallen(5.0) < fallen(1.0));
+		// Speeding up at first...
+		let early = fallen(0.5) - fallen(1.0);
+		let later = fallen(1.0) - fallen(1.5);
+		assert!(later > early);
+		// ...until the air holds them at the steady falling speed.
+		let steady = fallen(20.0) - fallen(21.0);
+		assert!((steady - FALL_SPEED).abs() < 1e-4, "{steady}");
+		// A throw slows to a stop.
+		assert!(coasted(1.0) > coasted(0.5));
+		assert!((coasted(30.0) - 1.0 / FRICTION).abs() < 1e-4);
+	}
+
+	#[test]
+	fn flakes_flash_in_different_colours() {
+		// Different flakes, and the same flake at different moments, show different colours.
+		let now: Vec<f32> = (0..PARTICLES).map(|i| shimmer(i, 3.0)).collect();
+		assert!(now.iter().all(|s| (0.0..1.0).contains(s)));
+		assert!(now.iter().any(|&s| (s - now[0]).abs() > 0.1));
+		assert!((shimmer(0, 3.0) - shimmer(0, 13.0)).abs() > 0.01);
+		// In Lines' own colours they lean further from the line colour, most during a flash.
+		let away = |colours: LinesColours, glint: f32| {
+			let (line, flake) = (colours.line().to_rgb(), colours.flake(0.4, glint).to_rgb());
+			(line.r - flake.r).abs() + (line.g - flake.g).abs() + (line.b - flake.b).abs()
+		};
+		let classic = LinesColours::Classic {
+			month: 1,
+			daylight: 1.0,
+		};
+		let theme = LinesColours::Theme {
+			band: hsla(0.0, 0.0, 0.1, 1.0),
+			accent: classic.line(),
+		};
+		assert!(away(classic, 1.0) > away(classic, 0.0));
+		assert!(away(classic, 1.0) > away(theme, 1.0));
+		assert!(away(theme, 1.0) > 0.0);
 	}
 
 	#[test]
@@ -1196,8 +1836,90 @@ mod tests {
 	}
 
 	#[test]
+	fn light_spills_only_round_edge_on_pinches() {
+		assert_eq!(bloom(0.0), 0.0);
+		assert_eq!(bloom(BLOOM_FROM), 0.0);
+		assert_eq!(bloom(1.0), 1.0);
+		assert!(bloom(0.8) < bloom(0.9));
+		assert!(bloom(0.9) < bloom(1.0));
+	}
+
+	#[test]
+	fn the_fringe_leans_further_in_lines_own_colours() {
+		let leans_by = |colours: LinesColours| {
+			let (line, fringe) = (colours.line().to_rgb(), colours.fringe().to_rgb());
+			(line.r - fringe.r).abs() + (line.g - fringe.g).abs() + (line.b - fringe.b).abs()
+		};
+		let classic = LinesColours::Classic {
+			month: 1,
+			daylight: 1.0,
+		};
+		// The same colour as January's lines by day, so only the lean differs.
+		let theme = LinesColours::Theme {
+			band: hsla(0.0, 0.0, 0.1, 1.0),
+			accent: classic.line(),
+		};
+		assert!(leans_by(classic) > 2.0 * leans_by(theme));
+		assert!(leans_by(theme) > 0.0);
+	}
+
+	#[test]
+	fn it_is_night_before_dawn_and_after_dusk_and_day_between() {
+		assert_eq!(daylight(2.0), 0.0);
+		assert_eq!(daylight(12.0), 1.0);
+		assert_eq!(daylight(23.5), 0.0);
+		let dawn = daylight(6.25);
+		let dusk = daylight(19.25);
+		assert!(dawn > 0.2 && dawn < 0.8, "dawn {dawn}");
+		assert!(dusk > 0.2 && dusk < 0.8, "dusk {dusk}");
+		assert!(daylight(6.0) < daylight(7.0));
+		assert!(daylight(18.0) > daylight(20.0));
+		assert_eq!(twilight(0.0), 0.0);
+		assert_eq!(twilight(1.0), 0.0);
+		assert_eq!(twilight(0.5), 1.0);
+	}
+
+	#[test]
+	fn lines_own_sky_is_darker_at_night_with_whiter_lines() {
+		let night = LinesColours::Classic {
+			month: 3,
+			daylight: 0.0,
+		};
+		let day = LinesColours::Classic {
+			month: 3,
+			daylight: 1.0,
+		};
+		assert!(night.sky().0.l < day.sky().0.l);
+		assert!(night.sky().1.l < day.sky().1.l);
+		// The bottom of the sky is lighter than the top, night and day.
+		assert!(night.sky().1.l > night.sky().0.l);
+		assert!(night.line().s < day.line().s);
+		assert!(night.sheet(1.0).s < day.sheet(1.0).s);
+	}
+
+	#[test]
+	fn the_glow_and_the_right_of_the_sky_warm_at_dawn_and_dusk() {
+		// April's hue is green, well away from the orange of sunrise.
+		let at = |daylight| LinesColours::Classic { month: 4, daylight };
+		let sun = hsla(hue(TWILIGHT_HUE), 0.9, 0.5, 1.0).to_rgb();
+		let distance = |colour: Hsla| {
+			let colour = colour.to_rgb();
+			(colour.r - sun.r).abs() + (colour.g - sun.g).abs() + (colour.b - sun.b).abs()
+		};
+		for colour in [|c: LinesColours| c.glow(), |c: LinesColours| c.sides().1] {
+			assert!(distance(colour(at(0.5))) < distance(colour(at(0.0))));
+			assert!(distance(colour(at(0.5))) < distance(colour(at(1.0))));
+		}
+		// The left of the sky stays as it is.
+		assert_eq!(at(0.5).sides().0, at(0.0).sides().0);
+	}
+
+	#[test]
 	fn the_sheen_shifts_lines_own_colours_but_not_the_themes() {
-		let classic = LinesColours::Classic { month: 12 };
+		let classic = LinesColours::Classic {
+			month: 12,
+			daylight: 0.0,
+		};
 		assert_ne!(classic.sheet(0.0).h, classic.sheet(1.0).h);
 		let accent = hsla(0.3, 0.5, 0.5, 1.0);
 		let theme = LinesColours::Theme {
@@ -1239,10 +1961,15 @@ mod tests {
 
 	#[test]
 	fn edge_strands_are_bolder_than_inner_ones() {
-		let (edge_width, edge_alpha) = strand_emphasis(0);
-		let (inner_width, inner_alpha) = strand_emphasis(STRANDS / 2);
-		assert!(edge_width > inner_width && edge_alpha > inner_alpha);
-		assert_eq!(strand_emphasis(STRANDS - 1), strand_emphasis(0));
+		for strands in [RIBBON.strands, RIBBONS[0].strands] {
+			let (edge_width, edge_alpha) = strand_emphasis(0, strands);
+			let (inner_width, inner_alpha) = strand_emphasis(strands / 2, strands);
+			assert!(edge_width > inner_width && edge_alpha > inner_alpha);
+			assert_eq!(
+				strand_emphasis(strands - 1, strands),
+				strand_emphasis(0, strands)
+			);
+		}
 	}
 
 	#[test]
@@ -1274,8 +2001,11 @@ mod tests {
 
 	#[test]
 	fn neighbouring_sheet_pieces_meet_in_the_same_colour() {
-		let colours = LinesColours::Classic { month: 12 };
-		for ribbon in RIBBONS {
+		let colours = LinesColours::Classic {
+			month: 12,
+			daylight: 0.0,
+		};
+		for ribbon in [RIBBON, RIBBONS[0], RIBBONS[1], RIBBONS[2]] {
 			for time in [0.0, 7.5, 90.0] {
 				for piece in 0..SHEET_PIECES - 1 {
 					let (_, right) = piece_colours(ribbon, piece, time, colours, 0.8);
@@ -1301,7 +2031,24 @@ mod tests {
 
 	#[test]
 	fn ribbon_ends_bend_away_from_the_camera() {
-		let ribbon = RIBBONS[0];
-		assert!(strand_depth(ribbon, 1.5, 0.0) > strand_depth(ribbon, 0.0, 0.0));
+		assert!(strand_depth(RIBBON, 1.5, 0.0) > strand_depth(RIBBON, 0.0, 0.0));
+		assert!(strand_depth(RIBBON, -1.5, 0.0) > strand_depth(RIBBON, 0.0, 0.0));
+		// The left end sweeps further off than the right.
+		assert!(strand_depth(RIBBON, -1.5, 0.0) > strand_depth(RIBBON, 1.5, 0.0));
+		// Nothing comes too close to draw.
+		assert!(strand_depth(RIBBON, SPAN, -0.5) > NEAR_CLIP);
+	}
+
+	#[test]
+	fn the_three_ribbons_bend_away_evenly_at_both_ends() {
+		for ribbon in RIBBONS {
+			let middle = strand_depth(ribbon, 0.0, 0.0);
+			assert!(strand_depth(ribbon, 1.5, 0.0) > middle);
+			assert_eq!(
+				strand_depth(ribbon, -1.5, 0.0),
+				strand_depth(ribbon, 1.5, 0.0)
+			);
+			assert!(strand_depth(ribbon, 0.0, -0.5) > NEAR_CLIP);
+		}
 	}
 }
