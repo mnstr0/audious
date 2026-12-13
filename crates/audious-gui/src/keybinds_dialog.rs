@@ -6,6 +6,7 @@
 //! still match. The "Menus and popups" group describes the keys bound in `ui/` (dialogs,
 //! settings rows, menus); the test leaves it out.
 
+use crate::native_menus::native_menu_bar;
 use crate::sound_server::exclusive_output_supported;
 use crate::ui::menu::shortcut_text;
 use crate::ui::{ActiveTheme, WindowExt, h_flex, v_flex};
@@ -20,9 +21,9 @@ const KEYBINDS_WIDTH: f32 = 980.0;
 struct Keybind {
 	keys: &'static [&'static str],
 	description: &'static str,
-	/// Only shown where exclusive output exists (see
-	/// [`crate::sound_server::exclusive_output_supported`]).
-	exclusive_only: bool,
+	/// Whether the shortcut exists on this system. Most always do; exclusive output and the
+	/// in-window menu bar don't exist everywhere.
+	shown: fn() -> bool,
 }
 
 /// A heading with the shortcuts listed under it.
@@ -36,7 +37,7 @@ const fn kb(keys: &'static [&'static str], description: &'static str) -> Keybind
 	Keybind {
 		keys,
 		description,
-		exclusive_only: false,
+		shown: everywhere,
 	}
 }
 
@@ -45,8 +46,28 @@ const fn exclusive_kb(keys: &'static [&'static str], description: &'static str) 
 	Keybind {
 		keys,
 		description,
-		exclusive_only: true,
+		shown: exclusive_output_supported,
 	}
+}
+
+/// A [`Keybind`] for the in-window menu bar, hidden where the menus live in the system's menu
+/// bar instead (macOS).
+const fn menu_bar_kb(keys: &'static [&'static str], description: &'static str) -> Keybind {
+	Keybind {
+		keys,
+		description,
+		shown: in_window_menu_bar,
+	}
+}
+
+/// For shortcuts that exist on every system.
+fn everywhere() -> bool {
+	true
+}
+
+/// True where the menus are drawn inside the window (everywhere but macOS).
+fn in_window_menu_bar() -> bool {
+	!native_menu_bar()
 }
 
 const PLAYBACK: Group = Group {
@@ -125,7 +146,7 @@ const VIEW: Group = Group {
 		kb(&["tab"], "Focus playlist / library"),
 		kb(&["shift-tab"], "Show which panel has focus"),
 		kb(&["alt-o"], "Sort menu (playlist columns / library order)"),
-		kb(&["f10", "alt-f"], "Open the menus"),
+		menu_bar_kb(&["f10", "alt-f"], "Open the menus"),
 		kb(&["f1"], "Command palette"),
 		kb(&["shift-f1"], "Keyboard shortcuts"),
 		kb(&["secondary-b"], "Show / hide library"),
@@ -217,7 +238,7 @@ fn group_section(group: &Group, cx: &App) -> impl IntoElement {
 			group
 				.keybinds
 				.iter()
-				.filter(|keybind| !keybind.exclusive_only || exclusive_output_supported())
+				.filter(|keybind| (keybind.shown)())
 				.map(|keybind| row(keybind, cx)),
 		)
 }

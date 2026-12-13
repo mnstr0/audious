@@ -45,6 +45,7 @@ use crate::keybinds_dialog;
 use crate::layout::{self, LayoutClass};
 use crate::library_panel::{LibraryPanel, TrackPressed};
 use crate::menu_bar::MenuBar;
+use crate::native_menus::native_menu_bar;
 use crate::now_playing::{NowPlayingPanel, PanelShape, signal_path_tooltip};
 use crate::palette::{Mode, Palette, PaletteEvent};
 use crate::playlist_view::PlaylistView;
@@ -517,7 +518,8 @@ impl Workspace {
 	fn render_menu_bar(&self) -> impl IntoElement {
 		TitleBar::new()
 			.on_title_click(|window, cx| window.dispatch_action(Box::new(OpenAbout), cx))
-			.child(self.menu_bar.clone())
+			// On macOS the menus are in the system's menu bar instead (see native_menus.rs).
+			.when(!native_menu_bar(), |bar| bar.child(self.menu_bar.clone()))
 	}
 
 	/// The row under the menus: transport buttons, shuffle/repeat, the playing track, volume.
@@ -1554,6 +1556,10 @@ impl Workspace {
 	/// F10 / Alt+F: open the menu bar's first menu, or close the open one. Does nothing while
 	/// another popup has the keyboard.
 	fn open_menu_bar(&mut self, _: &OpenMenuBar, window: &mut Window, cx: &mut Context<Self>) {
+		// Not drawn where the menus are in the system's menu bar, so there is nothing to open.
+		if native_menu_bar() {
+			return;
+		}
 		let menu_open = self.menu_bar.read(cx).is_open();
 		if menu_open || self.panels_have_keyboard(window, cx) {
 			self.menu_bar

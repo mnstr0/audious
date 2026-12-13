@@ -27,6 +27,12 @@ use super::{ActiveTheme, Icon, IconName, Theme, h_flex, rems_from_px};
 const TITLE_BAR_HEIGHT: f32 = 34.0;
 /// Space before the first item on the left.
 const LEFT_PADDING: f32 = 12.0;
+/// Space before the first item on the left on macOS, where the system draws its close,
+/// minimise and zoom buttons ("traffic lights") at the bar's left end: three 14-pixel circles
+/// with 6-pixel gaps, starting at [`TRAFFIC_LIGHT_INSET`], plus room to breathe.
+const MAC_LEFT_PADDING: f32 = 78.0;
+/// Where the traffic lights' top-left corner sits, in pixels from the window's corner.
+const TRAFFIC_LIGHT_INSET: f32 = 9.0;
 /// The name shown in the middle of the bar.
 const APP_TITLE: &str = "Audious";
 /// Space around the app's name inside its pill-shaped highlight.
@@ -66,7 +72,10 @@ impl TitleBar {
 			titlebar: Some(TitlebarOptions {
 				title: None,
 				appears_transparent: true,
-				traffic_light_position: Some(point(px(9.0), px(9.0))),
+				traffic_light_position: Some(point(
+					px(TRAFFIC_LIGHT_INSET),
+					px(TRAFFIC_LIGHT_INSET),
+				)),
 			}),
 			..Default::default()
 		}
@@ -106,6 +115,12 @@ impl RenderOnce for TitleBar {
 		let controls = window.window_controls();
 		let maximized = window.is_maximized();
 		let drag = window.use_state(cx, |_, _| DragState { should_move: false });
+		// macOS hides the traffic lights in full screen, so the gap is only needed outside it.
+		let left_padding = if cfg!(target_os = "macos") && !fullscreen {
+			MAC_LEFT_PADDING
+		} else {
+			LEFT_PADDING
+		};
 
 		h_flex()
 			.id("title-bar")
@@ -113,7 +128,7 @@ impl RenderOnce for TitleBar {
 			.flex_shrink_0()
 			.justify_between()
 			.h(rems_from_px(TITLE_BAR_HEIGHT))
-			.pl(rems_from_px(LEFT_PADDING))
+			.pl(rems_from_px(left_padding))
 			.bg(theme.title_bar)
 			.border_b_1()
 			.border_color(theme.border)

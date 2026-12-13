@@ -2,6 +2,7 @@
 
 use gpui::{App, KeyBinding, actions};
 
+use crate::native_menus::native_menu_bar;
 use crate::sound_server::exclusive_output_supported;
 
 actions!(
@@ -234,8 +235,6 @@ pub fn bind_keys(cx: &mut App) {
 		KeyBinding::new("alt-right", FocusPlaylist, Some(CONTEXT)),
 		KeyBinding::new("tab", SwitchPanelFocus, Some(CONTEXT)),
 		KeyBinding::new("shift-tab", ShowFocus, Some(CONTEXT)),
-		KeyBinding::new("f10", OpenMenuBar, Some(CONTEXT)),
-		KeyBinding::new("alt-f", OpenMenuBar, Some(CONTEXT)),
 		KeyBinding::new("f1", CommandPalette, Some(CONTEXT)),
 		KeyBinding::new("shift-f1", OpenKeybinds, Some(CONTEXT)),
 		KeyBinding::new("secondary-b", ToggleLibrary, Some(CONTEXT)),
@@ -252,6 +251,14 @@ pub fn bind_keys(cx: &mut App) {
 		KeyBinding::new("secondary-shift-g", OpenReplayGain, Some(CONTEXT)),
 		KeyBinding::new("secondary-q", Quit, None),
 	]);
+	// The in-window menu bar only exists where the menus aren't in the system's menu bar. On
+	// macOS, Option+F types "ƒ", so it mustn't be taken there.
+	if !native_menu_bar() {
+		cx.bind_keys([
+			KeyBinding::new("f10", OpenMenuBar, Some(CONTEXT)),
+			KeyBinding::new("alt-f", OpenMenuBar, Some(CONTEXT)),
+		]);
+	}
 	if exclusive_output_supported() {
 		cx.bind_keys([
 			KeyBinding::new("secondary-shift-d", ChooseExclusiveCard, Some(CONTEXT)),

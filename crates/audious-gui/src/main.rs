@@ -23,6 +23,7 @@ mod menu_bar;
 // MPRIS (media keys, Plasma's media controls) talks D-Bus, which only Linux has.
 #[cfg(target_os = "linux")]
 mod mpris;
+mod native_menus;
 mod now_playing;
 mod palette;
 mod playlist_view;
@@ -76,6 +77,9 @@ fn main() {
 			ui::init(cx);
 			actions::bind_keys(cx);
 			menu_bar::init(cx);
+			if native_menus::native_menu_bar() {
+				native_menus::install(cx);
+			}
 
 			let themes = theme::installed_themes();
 			let chosen = theme::resolve(&themes, settings.theme.as_deref()).clone();
