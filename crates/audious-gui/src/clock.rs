@@ -3,7 +3,7 @@
 //! Linux keeps the computer's time zone in `/etc/localtime`, a small file in the standard
 //! "TZif" format: a list of the moments the clocks change (to and from summer time) with the
 //! offset from UTC after each, followed by a rule (such as `PST8PDT,M3.2.0,M11.1.0`) for dates
-//! after the list ends. [`local_hour`] reads it to turn the UTC clock into the local hour.
+//! after the list ends. [`local_time`] reads it to turn the UTC clock into the local time.
 //! Without the file (or if it can't be read), UTC is used.
 
 use std::sync::Mutex;
@@ -20,12 +20,31 @@ const DAY: i64 = 86_400;
 /// of the program at a time use the value inside, so it can be shared safely.)
 static CACHED: Mutex<Option<(i64, i64)>> = Mutex::new(None);
 
-/// The local time of day right now, in hours after midnight (0 up to 24, with fractions).
-pub fn local_hour() -> f32 {
+/// A local moment: the time of day and the day of the year.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LocalTime {
+	/// Hours after midnight (0 up to 24, with fractions).
+	pub hour: f32,
+	/// Days since 1 January (0 on 1 January, up to 365 on 31 December in a leap year).
+	pub day: f32,
+}
+
+/// The local time right now.
+pub fn local_time() -> LocalTime {
 	let now = SystemTime::now()
 		.duration_since(UNIX_EPOCH)
 		.map_or(0, |since| since.as_secs() as i64);
-	hour_of_day(now + local_offset(now))
+	let local = now + local_offset(now);
+	LocalTime {
+		hour: hour_of_day(local),
+		day: day_of_year(local),
+	}
+}
+
+/// The day of the year (0 on 1 January) at `seconds` after midnight on 1 January 1970.
+fn day_of_year(seconds: i64) -> f32 {
+	let days = seconds.div_euclid(DAY);
+	(days - days_from_civil(year_of(seconds), 1, 1)) as f32
 }
 
 /// The hour of the day (0 up to 24) at `seconds` after midnight on 1 January 1970.
@@ -456,6 +475,14 @@ mod tests {
 		let mut cut_short = zone_file(&[1_710_064_800], "PST8PDT,M3.2.0,M11.1.0");
 		cut_short.truncate(60);
 		assert_eq!(offset_from_zone_file(&cut_short, 0), None);
+	}
+
+	#[test]
+	fn days_of_the_year_start_from_1_january() {
+		assert_eq!(day_of_year(0), 0.0); // 1 January 1970
+		assert_eq!(day_of_year(1_719_835_200), 182.0); // 1 July 2024, a leap year
+		assert_eq!(day_of_year(1_735_689_599), 365.0); // 31 December 2024
+		assert_eq!(day_of_year(1_735_689_600), 0.0); // 1 January 2025
 	}
 
 	#[test]

@@ -78,7 +78,7 @@ use gpui::{
 };
 
 use crate::canyon::{CanyonColours, CanyonScene, paint_canyon};
-use crate::clock::local_hour;
+use crate::clock::local_time;
 use crate::cover::{COLOUR_GRID, ColourGrid};
 use crate::earth::{EarthColours, EarthScene, paint_earth, sky_now};
 use crate::lava_lamp::{LampStyle, LavaLamp, WaxColours, dimmed, fresh_seed, paint_lamp};
@@ -925,9 +925,10 @@ impl Render for VisualizerPanel {
 			}
 			VisualizerPreset::Lines | VisualizerPreset::Ribbons => {
 				self.shown = None;
+				let now = local_time();
 				let colours = LinesColours::Classic {
 					month: current_month(),
-					daylight: daylight(local_hour()),
+					daylight: daylight(now.hour, now.day),
 				};
 				self.render_lines(lines_shape(preset), colours, window, cx)
 			}

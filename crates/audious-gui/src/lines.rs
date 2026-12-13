@@ -146,6 +146,11 @@ const SETTLE_TIME: Duration = Duration::from_millis(1500);
 /// ones as it moves, which is what makes the depth visible.
 const SWAY: f32 = 0.4;
 const SWAY_RATE: f32 = 0.11;
+/// The most the camera sways, as a share of the band's half-width one unit in front of it. A
+/// tall, narrow band shows little of the world from side to side, so the full [`SWAY`] would
+/// drag the near strands' ends inside its edges; there the sway is kept to this share instead,
+/// which looks the same on screen as the full sway in a wider band.
+const MAX_SWAY_SHARE: f32 = 0.32;
 /// How many of the newest samples the loudness is measured over (about 43 ms at 48 kHz).
 pub const LOUDNESS_SAMPLES: usize = 2048;
 /// Music this quiet (RMS, in decibels below full scale) or quieter counts as level 0, and this
@@ -207,9 +212,18 @@ const INNER_ALPHA: f32 = 0.7;
 const MONTH_HUES: [f32; 12] = [
 	210.0, 250.0, 170.0, 135.0, 90.0, 45.0, 190.0, 25.0, 280.0, 12.0, 330.0, 222.0,
 ];
-/// The local hours the sky brightens over (dawn) and darkens over (dusk) in Lines' own colours.
-const DAWN: (f32, f32) = (5.0, 7.5);
-const DUSK: (f32, f32) = (17.5, 21.0);
+/// When the sun rises and sets in Lines' own colours (see [`sun_times`]): worked out for a
+/// typical latitude in the northern half of the world (degrees), with the sun highest at
+/// this local clock hour (a little after 12, splitting the difference between winter time
+/// and summer time).
+const LATITUDE: f32 = 45.0;
+const SOLAR_NOON: f32 = 12.5;
+/// How far the Earth's axis is tilted (degrees), which is what makes winter days short.
+const AXIS_TILT: f32 = 23.44;
+/// How long the sky takes to brighten around sunrise (dawn) and to darken around sunset (dusk),
+/// in hours, each half before and half after. Dusk lingers longer.
+const DAWN_HOURS: f32 = 2.5;
+const DUSK_HOURS: f32 = 3.5;
 /// How dark Lines' own sky is at the top and bottom of the band, at night and by day.
 const SKY_TOP: (f32, f32) = (0.04, 0.13);
 const SKY_BOTTOM: (f32, f32) = (0.08, 0.22);
@@ -533,10 +547,27 @@ fn month_hue(month: u8) -> f32 {
 	MONTH_HUES[index]
 }
 
-/// How light it is at `hour` (local time, 0 up to 24) in Lines' own colours: 0 at night,
-/// rising through [`DAWN`] to 1 by day, and falling through [`DUSK`] back to 0.
-pub fn daylight(hour: f32) -> f32 {
-	smoothstep(DAWN.0, DAWN.1, hour) * (1.0 - smoothstep(DUSK.0, DUSK.1, hour))
+/// How light it is at `hour` (local time, 0 up to 24) on `day` of the year (0 on 1 January)
+/// in Lines' own colours: 0 at night, rising through dawn to 1 by day, and falling through
+/// dusk back to 0. Dawn and dusk are centred on sunrise and sunset (see [`sun_times`]), so
+/// winter evenings get dark early and summer ones late.
+pub fn daylight(hour: f32, day: f32) -> f32 {
+	let (sunrise, sunset) = sun_times(day);
+	let dawn = smoothstep(sunrise - DAWN_HOURS / 2.0, sunrise + DAWN_HOURS / 2.0, hour);
+	let dusk = smoothstep(sunset - DUSK_HOURS / 2.0, sunset + DUSK_HOURS / 2.0, hour);
+	dawn * (1.0 - dusk)
+}
+
+/// Sunrise and sunset (local clock hours) on `day` of the year at [`LATITUDE`]. The sun's
+/// height over the year follows the tilt of the Earth's axis (its *declination*, furthest north
+/// around 21 June, day 172); from that, the usual sunrise formula gives how long the sun is up,
+/// shared evenly either side of [`SOLAR_NOON`].
+fn sun_times(day: f32) -> (f32, f32) {
+	let declination = AXIS_TILT.to_radians() * (TAU * (day - 81.0) / 365.25).sin();
+	let latitude = LATITUDE.to_radians();
+	let cos_half = (-latitude.tan() * declination.tan()).clamp(-1.0, 1.0);
+	let half_day = cos_half.acos() / TAU * 24.0;
+	(SOLAR_NOON - half_day, SOLAR_NOON + half_day)
 }
 
 /// How much like sunrise or sunset it is at `daylight` (see [`daylight`]): 0 at night and by
@@ -875,6 +906,25 @@ struct View {
 	scene: LinesScene,
 }
 
+impl View {
+	/// The view of `scene` in a band of the given size and position, with the camera swayed to
+	/// where it is at the scene's time.
+	fn for_band(left: f32, top: f32, width: f32, height: f32, scene: LinesScene) -> Self {
+		let camera = Camera::for_band(left, top, width, height);
+		// Half the band's width in world units at one unit away from the camera.
+		let half_width = width / 2.0 / camera.focal;
+		let sway = SWAY.min(MAX_SWAY_SHARE * half_width);
+		View {
+			camera: Camera {
+				x: sway * (SWAY_RATE * scene.time).sin(),
+				..camera
+			},
+			half_width,
+			scene,
+		}
+	}
+}
+
 /// One particle, worked out for this frame: where it is on screen, how big and how visible.
 #[derive(Debug, Clone, Copy)]
 struct Speck {
@@ -936,21 +986,13 @@ pub fn paint_lines(
 	if width <= 0.0 || height <= 0.0 {
 		return;
 	}
-	let camera = Camera {
-		x: SWAY * (SWAY_RATE * scene.time).sin(),
-		..Camera::for_band(
-			f32::from(bounds.origin.x),
-			f32::from(bounds.origin.y),
-			width,
-			height,
-		)
-	};
-	let view = View {
-		camera,
-		// Half the band's width in world units at one unit away from the camera.
-		half_width: width / 2.0 / camera.focal,
+	let view = View::for_band(
+		f32::from(bounds.origin.x),
+		f32::from(bounds.origin.y),
+		width,
+		height,
 		scene,
-	};
+	);
 	// Farthest first, like everything else.
 	let mut specks: Vec<Speck> = (0..PARTICLES).filter_map(|i| speck(i, view)).collect();
 	specks.sort_by(|a, b| b.depth.total_cmp(&a.depth));
@@ -1458,6 +1500,65 @@ mod tests {
 	}
 
 	#[test]
+	fn wide_bands_keep_the_full_sway_and_narrow_ones_sway_less() {
+		// A quarter of the way through a sway the camera is furthest to one side.
+		let scene = LinesScene {
+			time: TAU / SWAY_RATE / 4.0,
+			..LinesScene::default()
+		};
+		let wide = View::for_band(0.0, 0.0, 2000.0, 300.0, scene);
+		let narrow = View::for_band(0.0, 0.0, 300.0, 600.0, scene);
+		assert!((wide.camera.x - SWAY).abs() < 1e-4);
+		assert!(narrow.camera.x < SWAY / 2.0);
+		assert!(narrow.camera.x / narrow.half_width <= MAX_SWAY_SHARE + 1e-4);
+	}
+
+	#[test]
+	fn strand_ends_reach_past_both_edges_of_any_band() {
+		// From a tall, narrow band to a short, wide one, over a whole sway of the camera, both
+		// ends of every strand must be drawn outside the band, or the lines stop short of it.
+		let mut worst = (f32::MAX, String::new());
+		for (width, height) in [
+			(300.0, 600.0),
+			(656.0, 550.0),
+			(800.0, 300.0),
+			(2000.0, 120.0),
+		] {
+			for shape in [LinesShape::OneRibbon, LinesShape::ThreeRibbons] {
+				for step in 0..120 {
+					let scene = LinesScene {
+						time: step as f32 * TAU / SWAY_RATE / 120.0,
+						..LinesScene::default()
+					};
+					let view = View::for_band(0.0, 0.0, width, height, scene);
+					for (r, ribbon) in shape.ribbons().iter().enumerate() {
+						for strand in 0..ribbon.strands {
+							let offset = strand_offset(strand, ribbon.strands);
+							let points = strand_points(*ribbon, offset, view);
+							let (Some(first), Some(last)) = (points.first(), points.last()) else {
+								panic!("a strand with no points");
+							};
+							// How far past each edge the ends are, as a share of the width.
+							let left = -f32::from(first.x) / width;
+							let right = (f32::from(last.x) - width) / width;
+							let margin = left.min(right);
+							if margin < worst.0 {
+								worst = (
+									margin,
+									format!(
+										"{shape:?} ribbon {r} strand {strand} band {width}x{height} step {step} left {left:.3} right {right:.3}"
+									),
+								);
+							}
+						}
+					}
+				}
+			}
+		}
+		assert!(worst.0 > 0.0, "a strand ends inside the band: {}", worst.1);
+	}
+
+	#[test]
 	fn lines_has_one_ribbon_and_ribbons_three_nearest_first() {
 		assert_eq!(LinesShape::OneRibbon.ribbons().len(), 1);
 		let three = LinesShape::ThreeRibbons.ribbons();
@@ -1865,18 +1966,37 @@ mod tests {
 
 	#[test]
 	fn it_is_night_before_dawn_and_after_dusk_and_day_between() {
-		assert_eq!(daylight(2.0), 0.0);
-		assert_eq!(daylight(12.0), 1.0);
-		assert_eq!(daylight(23.5), 0.0);
-		let dawn = daylight(6.25);
-		let dusk = daylight(19.25);
-		assert!(dawn > 0.2 && dawn < 0.8, "dawn {dawn}");
-		assert!(dusk > 0.2 && dusk < 0.8, "dusk {dusk}");
-		assert!(daylight(6.0) < daylight(7.0));
-		assert!(daylight(18.0) > daylight(20.0));
+		for day in [0.0, 80.0, 172.0, 265.0, 355.0] {
+			assert_eq!(daylight(2.0, day), 0.0);
+			assert_eq!(daylight(12.5, day), 1.0);
+			assert_eq!(daylight(23.5, day), 0.0);
+			let (sunrise, sunset) = sun_times(day);
+			let dawn = daylight(sunrise, day);
+			let dusk = daylight(sunset, day);
+			assert!(dawn > 0.2 && dawn < 0.8, "dawn {dawn} on day {day}");
+			assert!(dusk > 0.2 && dusk < 0.8, "dusk {dusk} on day {day}");
+			assert!(daylight(sunrise - 0.5, day) < daylight(sunrise + 0.5, day));
+			assert!(daylight(sunset - 0.5, day) > daylight(sunset + 0.5, day));
+		}
 		assert_eq!(twilight(0.0), 0.0);
 		assert_eq!(twilight(1.0), 0.0);
 		assert_eq!(twilight(0.5), 1.0);
+	}
+
+	#[test]
+	fn winter_days_are_short_and_summer_days_long() {
+		let length = |day: f32| {
+			let (sunrise, sunset) = sun_times(day);
+			sunset - sunrise
+		};
+		// Around 21 June (day 172) the day is longest, around 21 December (day 355) shortest,
+		// and at the equinoxes about 12 hours.
+		assert!(length(172.0) > 15.0 && length(172.0) < 16.0);
+		assert!(length(355.0) > 8.5 && length(355.0) < 9.0);
+		assert!((length(80.0) - 12.0).abs() < 0.2);
+		// So at half past five a December evening is darker than a June one.
+		assert!(daylight(17.5, 346.0) < 0.5);
+		assert_eq!(daylight(17.5, 172.0), 1.0);
 	}
 
 	#[test]
