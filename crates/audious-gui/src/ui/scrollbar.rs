@@ -55,6 +55,18 @@ const RUT_SHARE: f32 = 0.4;
 /// How long the bar takes to fade in or out.
 const FADE: Duration = Duration::from_millis(150);
 
+/// The "fade" used before the mouse has been over the list: short enough to look instant.
+/// Never zero: GPUI divides the time since an animation started by its length, and on a
+/// clock that can read no time passed at all (as macOS's can) 0 / 0 isn't a number, which
+/// makes GPUI's debug check panic ("delta should always be between 0 and 1").
+const NO_FADE: Duration = Duration::from_millis(1);
+
+/// How long a change of look takes: [`FADE`] once the mouse has been over the list
+/// (`touched`), otherwise [`NO_FADE`].
+fn fade_length(touched: bool) -> Duration {
+	if touched { FADE } else { NO_FADE }
+}
+
 /// How long the list can go without the mouse moving or the wheel scrolling over it before
 /// the bar fades away again.
 const IDLE: Duration = Duration::from_millis(1200);
@@ -338,7 +350,7 @@ impl RenderOnce for Scrollbar {
 			}
 			(s.from, s.level, s.touched)
 		});
-		let fade = if touched { FADE } else { Duration::ZERO };
+		let fade = fade_length(touched);
 		let top_of_list = viewport_bounds.top();
 
 		let press_list = self.scroll.clone();
@@ -490,6 +502,14 @@ impl RenderOnce for Scrollbar {
 #[cfg(test)]
 mod tests {
 	use super::*;
+
+	#[test]
+	fn fades_are_never_zero_length() {
+		// A zero-length animation crashed debug builds on macOS (see NO_FADE).
+		assert!(!fade_length(false).is_zero());
+		assert!(!fade_length(true).is_zero());
+		assert!(fade_length(false) < fade_length(true));
+	}
 
 	#[test]
 	fn blend_runs_from_start_to_end() {
