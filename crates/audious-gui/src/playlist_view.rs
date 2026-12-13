@@ -18,7 +18,7 @@ use crate::ui::{
 };
 use gpui::{
 	Animation, AnimationExt, App, AppContext, Bounds, ClickEvent, Context, Corner, DismissEvent,
-	DispatchPhase, Entity, FocusHandle, Focusable, FontWeight, Hsla, InteractiveElement,
+	DispatchPhase, ElementId, Entity, FocusHandle, Focusable, FontWeight, Hsla, InteractiveElement,
 	IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels,
 	Point, Render, ScrollStrategy, SharedString, StatefulInteractiveElement, Styled, Subscription,
 	Task, UniformListScrollHandle, Window, anchored, black, canvas, deferred, div, point,
@@ -434,6 +434,27 @@ fn pulse_color(color: Hsla, amount: f32, dark_theme: bool) -> Hsla {
 	} else {
 		darken(color, amount)
 	}
+}
+
+/// Makes `element`'s text colour pulse from `color` towards white (or black on a light theme)
+/// and back, over and over. `id` must differ between pulsing elements that are drawn together.
+fn pulsing<E>(
+	element: E,
+	id: impl Into<ElementId>,
+	color: Hsla,
+	dark_theme: bool,
+) -> impl IntoElement
+where
+	E: Styled + IntoElement + 'static,
+{
+	element.with_animation(
+		id,
+		Animation::new(MARKER_PULSE_PERIOD).repeat(),
+		move |element, progress| {
+			let amount = MARKER_PULSE_PEAK * marker_pulse(progress);
+			element.text_color(pulse_color(color, amount, dark_theme))
+		},
+	)
 }
 
 /// The icon a playlist tab shows in front of its name: only the playing playlist has one, and
@@ -1367,16 +1388,7 @@ impl PlaylistView {
 						.text_color(primary)
 						.child(icon);
 					if pulses {
-						marker
-							.with_animation(
-								("tab-marker-pulse", i),
-								Animation::new(MARKER_PULSE_PERIOD).repeat(),
-								move |marker, progress| {
-									let amount = MARKER_PULSE_PEAK * marker_pulse(progress);
-									marker.text_color(pulse_color(primary, amount, dark))
-								},
-							)
-							.into_any_element()
+						pulsing(marker, ("tab-marker-pulse", i), primary, dark).into_any_element()
 					} else {
 						marker.into_any_element()
 					}
@@ -1757,20 +1769,26 @@ fn track_row(
 		};
 		// The number stays in the layout but is hidden, and the icon is centred on top of
 		// it, so the icon sits exactly where the (right-aligned) number would be.
+		let icon_box = h_flex()
+			.absolute()
+			.top_0()
+			.left_0()
+			.size_full()
+			.justify_center()
+			// The icon keeps glowing while paused, unlike the other mono cells.
+			.text_color(theme.primary)
+			.child(icon);
+		let icon_box = if transport == Transport::Playing {
+			// While playing, the icon pulses, like the playing playlist's tab does when another
+			// playlist is shown. This row only exists while that playlist is the one shown.
+			pulsing(icon_box, "row-icon-pulse", theme.primary, theme.dark).into_any_element()
+		} else {
+			icon_box.into_any_element()
+		};
 		div()
 			.relative()
 			.child(div().invisible().child(row_number))
-			.child(
-				h_flex()
-					.absolute()
-					.top_0()
-					.left_0()
-					.size_full()
-					.justify_center()
-					// The icon keeps glowing while paused, unlike the other mono cells.
-					.text_color(theme.primary)
-					.child(icon),
-			)
+			.child(icon_box)
 			.into_any_element()
 	} else {
 		div().child(row_number).into_any_element()
