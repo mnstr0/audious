@@ -52,12 +52,15 @@ pub fn detect() -> &'static SystemFonts {
 /// True when `XDG_CURRENT_DESKTOP` (e.g. `"KDE"` or `"ubuntu:GNOME"`) names `desktop`.
 fn desktop_is(desktop: &str) -> bool {
 	std::env::var("XDG_CURRENT_DESKTOP")
-		.map(|value| {
-			value
-				.split(':')
-				.any(|part| part.eq_ignore_ascii_case(desktop))
-		})
+		.map(|value| desktop_matches(&value, desktop))
 		.unwrap_or(false)
+}
+
+/// True when the colon-separated desktop list `value` contains `desktop` (ignoring case).
+fn desktop_matches(value: &str, desktop: &str) -> bool {
+	value
+		.split(':')
+		.any(|part| part.eq_ignore_ascii_case(desktop))
 }
 
 /// KDE Plasma: the user's `kdeglobals`, then the defaults Plasma's global theme wrote.
@@ -150,14 +153,36 @@ fn parse_qt_font(value: &str) -> Option<String> {
 	(!family.is_empty()).then(|| family.to_string())
 }
 
-/// The family from `gsettings get` output such as `'Cantarell 11'` (the size is dropped).
+/// Style words GNOME's font picker can put between the family and the size,
+/// e.g. `'Cantarell Bold 11'`. They are not part of the family name.
+const STYLE_WORDS: &[&str] = &[
+	"Regular",
+	"Thin",
+	"Light",
+	"Medium",
+	"Semi-Bold",
+	"Bold",
+	"Heavy",
+	"Black",
+	"Italic",
+	"Oblique",
+];
+
+/// The family from `gsettings get` output such as `'Cantarell 11'` (size and style are dropped).
 fn parse_gsettings_font(output: &str) -> Option<String> {
 	let text = output.trim().trim_matches('\'').trim();
 	// The size is the last word, when it is a number; everything before it is the family.
-	let family = match text.rsplit_once(' ') {
+	let mut family = match text.rsplit_once(' ') {
 		Some((name, size)) if size.parse::<f32>().is_ok() => name.trim(),
 		_ => text,
 	};
+	// Then drop trailing style words, but never the whole name.
+	while let Some((name, last)) = family.rsplit_once(' ') {
+		if !STYLE_WORDS.contains(&last) {
+			break;
+		}
+		family = name.trim();
+	}
 	(!family.is_empty()).then(|| family.to_string())
 }
 
@@ -211,14 +236,34 @@ fixed=Also Wrong,10
 		);
 		assert_eq!(
 			parse_gsettings_font("'Noto Sans Bold 10.5'").as_deref(),
-			Some("Noto Sans Bold")
+			Some("Noto Sans")
 		);
+		assert_eq!(
+			parse_gsettings_font("'Cantarell Bold Italic 11'").as_deref(),
+			Some("Cantarell")
+		);
+		assert_eq!(
+			parse_gsettings_font("'IBM Plex Sans  10'").as_deref(),
+			Some("IBM Plex Sans")
+		);
+		// A lone style word is the whole name, so it stays.
+		assert_eq!(parse_gsettings_font("'Bold 11'").as_deref(), Some("Bold"));
 		assert_eq!(
 			parse_gsettings_font("'Source Code Pro'").as_deref(),
 			Some("Source Code Pro")
 		);
 		assert_eq!(parse_gsettings_font("''"), None);
 		assert_eq!(parse_gsettings_font(""), None);
+	}
+
+	#[test]
+	fn desktop_names_are_matched_per_part() {
+		assert!(desktop_matches("KDE", "KDE"));
+		assert!(desktop_matches("kde", "KDE"));
+		assert!(desktop_matches("ubuntu:GNOME", "GNOME"));
+		assert!(!desktop_matches("ubuntu:GNOME", "KDE"));
+		assert!(!desktop_matches("X-Cinnamon", "KDE"));
+		assert!(!desktop_matches("", "KDE"));
 	}
 
 	#[test]
