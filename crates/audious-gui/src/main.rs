@@ -20,6 +20,8 @@ mod layout;
 mod library_panel;
 mod lines;
 mod menu_bar;
+// MPRIS (media keys, Plasma's media controls) talks D-Bus, which only Linux has.
+#[cfg(target_os = "linux")]
 mod mpris;
 mod now_playing;
 mod palette;
@@ -92,6 +94,7 @@ fn main() {
 			});
 			bridge::start_player(&state, cx);
 			bridge::start_library(&state, cx);
+			#[cfg(target_os = "linux")]
 			mpris::start(&state, cx);
 			// Files on the command line play now; otherwise pick up where the last session
 			// stopped (paused, so nothing starts playing unexpectedly).

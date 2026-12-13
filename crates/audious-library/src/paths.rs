@@ -1,4 +1,4 @@
-//! Standard file locations (XDG on Linux).
+//! Standard file locations: XDG folders on Linux, `~/Library` folders on macOS (via `dirs`).
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};

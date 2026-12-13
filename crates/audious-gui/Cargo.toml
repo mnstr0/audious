@@ -17,9 +17,12 @@ image.workspace = true
 futures.workspace = true
 ctrlc.workspace = true
 json5.workspace = true
-mpris-server.workspace = true
 serde_json.workspace = true
 dirs.workspace = true
 anyhow.workspace = true
 log.workspace = true
 env_logger.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# MPRIS: KDE/GNOME media controls over D-Bus. Linux only; macOS has no D-Bus.
+mpris-server.workspace = true
