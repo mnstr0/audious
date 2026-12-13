@@ -29,7 +29,7 @@ use crate::bridge;
 use crate::state::{AppState, can_start_replaygain_scan, replaygain_scan_text};
 use crate::theme::{self, ColorTheme};
 use crate::workspace::{OUTPUT_MODE_TARGET, Workspace};
-use audious_library::settings::{Repeat, ReplayGain};
+use audious_library::settings::{LinesOptions, Repeat, ReplayGain, Settings as AppSettings};
 
 /// Fraction of the window the popup covers, in each direction. Using the same fraction for
 /// width and height gives the popup the window's aspect ratio.
@@ -200,6 +200,8 @@ fn build_settings(ctx: &Ctx, page: Option<&'static str>, cx: &App) -> Settings {
 		.sidebar_width(px(180.))
 		.page(library_page(ctx))
 		.page(appearance_page(ctx))
+		.page(visualizer_page(ctx))
+		.page(customize_library_page(ctx))
 		.page(audio_page(ctx, cx))
 		.page(playlist_page(ctx))
 		.page(song_info_page())
@@ -422,6 +424,160 @@ fn dock_item(ctx: &Ctx, title: &'static str, side: DockSide) -> SettingItem {
 			},
 		),
 	)
+}
+
+// ----- Customization -----
+
+/// The sidebar heading that the Visualizer and Library pages are listed under.
+const CUSTOMIZATION: &str = "Customization";
+
+/// Customization → Visualizer: options for each kind of visualizer.
+fn visualizer_page(ctx: &Ctx) -> SettingPage {
+	SettingPage::new("Visualizer")
+		.in_section(CUSTOMIZATION)
+		.group(lines_options_group(
+			ctx,
+			LinesKind::Lines,
+			"Lines, Theme Lines and Dynamic Lines.",
+		))
+		.group(lines_options_group(
+			ctx,
+			LinesKind::Ribbons,
+			"Ribbons, Theme Ribbons and Dynamic Ribbons.",
+		))
+}
+
+/// Customization → Library: options for the library panel.
+fn customize_library_page(ctx: &Ctx) -> SettingPage {
+	SettingPage::new("Library").in_section(CUSTOMIZATION).group(
+		SettingGroup::new()
+			.title("History")
+			.item(history_limit_item(ctx)),
+	)
+}
+
+/// Which visualizer family a group of Customization options belongs to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LinesKind {
+	Lines,
+	Ribbons,
+}
+
+impl LinesKind {
+	fn title(self) -> &'static str {
+		match self {
+			LinesKind::Lines => "Lines",
+			LinesKind::Ribbons => "Ribbons",
+		}
+	}
+
+	/// This family's options in `settings`, to change them.
+	fn options_mut(self, settings: &mut AppSettings) -> &mut LinesOptions {
+		match self {
+			LinesKind::Lines => &mut settings.lines,
+			LinesKind::Ribbons => &mut settings.ribbons,
+		}
+	}
+
+	/// A copy of this family's options (`LinesOptions` is `Copy`: two small bools).
+	fn options(self, settings: &AppSettings) -> LinesOptions {
+		match self {
+			LinesKind::Lines => settings.lines,
+			LinesKind::Ribbons => settings.ribbons,
+		}
+	}
+}
+
+/// One switch in a [`LinesKind`] group.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LinesOption {
+	Glitter,
+	MusicPulse,
+}
+
+impl LinesOption {
+	fn get(self, options: LinesOptions) -> bool {
+		match self {
+			LinesOption::Glitter => options.glitter,
+			LinesOption::MusicPulse => options.music_pulse,
+		}
+	}
+
+	fn set(self, options: &mut LinesOptions, on: bool) {
+		match self {
+			LinesOption::Glitter => options.glitter = on,
+			LinesOption::MusicPulse => options.music_pulse = on,
+		}
+	}
+}
+
+/// The group of options for the Lines or Ribbons visualizers.
+fn lines_options_group(ctx: &Ctx, kind: LinesKind, description: &'static str) -> SettingGroup {
+	SettingGroup::new()
+		.title(kind.title())
+		.description(description)
+		.item(
+			lines_option_item(ctx, "Glitter", kind, LinesOption::Glitter)
+				.description("Floating flakes that flash as they turn."),
+		)
+		.item(
+			lines_option_item(ctx, "Music pulse", kind, LinesOption::MusicPulse)
+				.description("The ribbons swell, speed up and ripple with how loud the music is."),
+		)
+}
+
+/// A switch for `option` of the `kind` visualizers.
+fn lines_option_item(
+	ctx: &Ctx,
+	title: &'static str,
+	kind: LinesKind,
+	option: LinesOption,
+) -> SettingItem {
+	let (read, write) = (ctx.state.clone(), ctx.state.clone());
+	SettingItem::new(
+		title,
+		SettingField::switch(
+			move |cx| option.get(kind.options(&read.read(cx).settings)),
+			move |on, cx| {
+				update_state(&write, cx, |s| {
+					option.set(kind.options_mut(&mut s.settings), on)
+				})
+			},
+		),
+	)
+}
+
+/// Limits of the History length field.
+const HISTORY_LIMIT_FIELD: NumberFieldOptions = NumberFieldOptions {
+	min: 10.0,
+	max: 1000.0,
+	step: 10.0,
+};
+
+fn history_limit_item(ctx: &Ctx) -> SettingItem {
+	let (read, write) = (ctx.state.clone(), ctx.state.clone());
+	SettingItem::new(
+		"History length",
+		SettingField::number_input(
+			HISTORY_LIMIT_FIELD,
+			move |cx| read.read(cx).settings.history_limit as f64,
+			move |value, cx| {
+				let limit = history_limit(value);
+				update_state(&write, cx, |s| s.set_history_limit(limit));
+			},
+		),
+	)
+	.description("How many recently played tracks the library's History view keeps.")
+}
+
+/// A value from the History length field as a whole number of plays, within the field's range.
+fn history_limit(value: f64) -> usize {
+	if !value.is_finite() {
+		return audious_library::history::DEFAULT_HISTORY_LIMIT;
+	}
+	value
+		.round()
+		.clamp(HISTORY_LIMIT_FIELD.min, HISTORY_LIMIT_FIELD.max) as usize
 }
 
 // ----- Audio -----
@@ -1207,6 +1363,15 @@ mod tests {
 		}
 		assert_eq!(option_from_key(&Repeat::ALL, "sometimes"), None);
 		assert_eq!(option_from_key(&Repeat::ALL, "3"), None, "past the end");
+	}
+
+	#[test]
+	fn history_lengths_are_whole_plays_within_range() {
+		assert_eq!(history_limit(100.0), 100);
+		assert_eq!(history_limit(49.6), 50);
+		assert_eq!(history_limit(0.0), 10);
+		assert_eq!(history_limit(5000.0), 1000);
+		assert_eq!(history_limit(f64::NAN), 100);
 	}
 
 	#[test]

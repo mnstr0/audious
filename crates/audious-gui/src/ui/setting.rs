@@ -31,7 +31,7 @@ use super::menu::PopupMenuItem;
 use super::overlay::{FocusNext, FocusPrevious};
 use super::reveal::reveal_when_focused;
 use super::switch::Switch;
-use super::{ActiveTheme, IconName, Scrollbar, Theme, h_flex, v_flex};
+use super::{ActiveTheme, Icon, IconName, Scrollbar, Theme, h_flex, v_flex};
 
 actions!(
 	audious_setting,
@@ -343,6 +343,8 @@ pub struct SettingPage {
 	title: SharedString,
 	show_heading: bool,
 	groups: Vec<SettingGroup>,
+	/// The sidebar section the page is listed under, if any (see [`Self::in_section`]).
+	section: Option<SharedString>,
 }
 
 impl SettingPage {
@@ -352,7 +354,15 @@ impl SettingPage {
 			title: title.into(),
 			show_heading: true,
 			groups: Vec::new(),
+			section: None,
 		}
+	}
+
+	/// List the page under a sidebar heading called `section`, which opens and closes to show
+	/// or hide its pages. Pages of one section must be added one after another.
+	pub fn in_section(mut self, section: impl Into<SharedString>) -> Self {
+		self.section = Some(section.into());
+		self
 	}
 
 	/// Leave out the page's heading, for a popup whose own title already says what the page is.
@@ -411,6 +421,59 @@ impl Settings {
 /// Which page is open. Kept in per-window state, so it survives redraws.
 struct OpenPage(usize);
 
+/// The sidebar sections that are open (showing their pages), by title. Kept like [`OpenPage`].
+struct OpenSections(Vec<SharedString>);
+
+/// One row of the sidebar.
+#[derive(Debug, Clone, PartialEq)]
+enum SidebarRow {
+	/// The tab of page `index`. `nested` when it sits inside a section.
+	Page { index: usize, nested: bool },
+	/// A section's heading. `first` is the section's first page.
+	Section {
+		title: SharedString,
+		first: usize,
+		open: bool,
+	},
+}
+
+/// The sidebar's rows for pages in the sections `sections` (one per page, in order): a
+/// heading where each section starts, then its pages only if `is_open` says it is open.
+/// Pages outside any section are always listed.
+fn sidebar_rows(
+	sections: &[Option<SharedString>],
+	is_open: impl Fn(&SharedString) -> bool,
+) -> Vec<SidebarRow> {
+	let mut rows = Vec::new();
+	let mut previous: Option<&SharedString> = None;
+	for (index, section) in sections.iter().enumerate() {
+		let Some(title) = section else {
+			previous = None;
+			rows.push(SidebarRow::Page {
+				index,
+				nested: false,
+			});
+			continue;
+		};
+		let open = is_open(title);
+		if previous != Some(title) {
+			rows.push(SidebarRow::Section {
+				title: title.clone(),
+				first: index,
+				open,
+			});
+		}
+		previous = Some(title);
+		if open {
+			rows.push(SidebarRow::Page {
+				index,
+				nested: true,
+			});
+		}
+	}
+	rows
+}
+
 impl RenderOnce for Settings {
 	fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
 		let theme = cx.theme().clone();
@@ -449,6 +512,14 @@ impl RenderOnce for Settings {
 			})
 			.collect();
 
+		let open_sections = window.use_keyed_state((self.id.clone(), "sections"), cx, |_, _| {
+			OpenSections(Vec::new())
+		});
+		let sections: Vec<Option<SharedString>> =
+			self.pages.iter().map(|page| page.section.clone()).collect();
+		let selected_section = sections.get(selected).cloned().flatten();
+		let rows = sidebar_rows(&sections, |title| open_sections.read(cx).0.contains(title));
+
 		let show_sidebar = self.pages.len() > 1;
 		let sidebar = v_flex()
 			.w(self.sidebar_width)
@@ -458,37 +529,91 @@ impl RenderOnce for Settings {
 			.gap_0p5()
 			.border_r_1()
 			.border_color(theme.border)
-			.children(self.pages.iter().enumerate().map(|(index, page)| {
-				let (open, select) = (open.clone(), open.clone());
-				let focus = tabs[index].clone();
-				let focused = focus.is_focused(window);
-				let tab_focus = focus.clone();
-				let flag = focus_first_row.clone();
-				div()
-					.id(("settings-page-tab", index))
-					.key_context(FIELD_CONTEXT)
-					.track_focus(&focus)
-					.on_action(move |_: &Activate, window, cx| {
-						show_page(&select, &tab_focus, index, &flag, window, cx)
-					})
-					.when(focused && index != selected, |tab| tab.bg(theme.list_hover))
-					.px_2()
-					.py_1()
-					.rounded_sm()
-					.text_sm()
-					.cursor_pointer()
-					.map(|tab| {
-						if index == selected {
-							tab.bg(theme.list_active)
-						} else {
-							tab.hover(|s| s.bg(theme.list_hover))
-						}
-					})
-					.on_click(move |_, window, cx| {
-						open.update(cx, |open, _| open.0 = index);
-						window.refresh();
-					})
-					.child(page.title.clone())
+			.children(rows.into_iter().map(|row| match row {
+				SidebarRow::Page { index, nested } => {
+					let (open, select) = (open.clone(), open.clone());
+					let focus = tabs[index].clone();
+					let focused = focus.is_focused(window);
+					let tab_focus = focus.clone();
+					let flag = focus_first_row.clone();
+					div()
+						.id(("settings-page-tab", index))
+						.key_context(FIELD_CONTEXT)
+						.track_focus(&focus)
+						.on_action(move |_: &Activate, window, cx| {
+							show_page(&select, &tab_focus, index, &flag, window, cx)
+						})
+						.when(focused && index != selected, |tab| tab.bg(theme.list_hover))
+						.px_2()
+						// Pages inside a section are indented under its heading.
+						.when(nested, |tab| tab.pl_6())
+						.py_1()
+						.rounded_sm()
+						.text_sm()
+						.cursor_pointer()
+						.map(|tab| {
+							if index == selected {
+								tab.bg(theme.list_active)
+							} else {
+								tab.hover(|s| s.bg(theme.list_hover))
+							}
+						})
+						.on_click(move |_, window, cx| {
+							open.update(cx, |open, _| open.0 = index);
+							window.refresh();
+						})
+						.child(self.pages[index].title.clone())
+						.into_any_element()
+				}
+				SidebarRow::Section {
+					title,
+					first,
+					open: section_open,
+				} => {
+					// A closed section holding the open page is highlighted, so it is clear
+					// where that page is.
+					let holds_selected = !section_open && selected_section.as_ref() == Some(&title);
+					let (page, sections) = (open.clone(), open_sections.clone());
+					let name = title.clone();
+					let chevron = if section_open {
+						IconName::ChevronDown
+					} else {
+						IconName::ChevronRight
+					};
+					h_flex()
+						.id(("settings-section", first))
+						.gap_1()
+						.px_2()
+						.py_1()
+						.rounded_sm()
+						.text_sm()
+						.cursor_pointer()
+						.map(|heading| {
+							if holds_selected {
+								heading.bg(theme.list_active)
+							} else {
+								heading.hover(|s| s.bg(theme.list_hover))
+							}
+						})
+						// Opening a section also shows its first page; closing it only hides
+						// its pages.
+						.on_click(move |_, window, cx| {
+							sections.update(cx, |sections, _| {
+								if section_open {
+									sections.0.retain(|open| open != &name);
+								} else {
+									sections.0.push(name.clone());
+								}
+							});
+							if !section_open {
+								page.update(cx, |page, _| page.0 = first);
+							}
+							window.refresh();
+						})
+						.child(Icon::new(chevron).small())
+						.child(title)
+						.into_any_element()
+				}
 			}));
 
 		let page = self.pages.into_iter().nth(selected);
@@ -919,6 +1044,33 @@ fn format_number(value: f64) -> String {
 #[cfg(test)]
 mod tests {
 	use super::*;
+
+	#[test]
+	fn sidebar_lists_a_section_heading_and_its_pages_only_when_open() {
+		let custom: Option<SharedString> = Some("Customization".into());
+		let sections = [None, custom.clone(), custom.clone(), None];
+		let heading = |open| SidebarRow::Section {
+			title: "Customization".into(),
+			first: 1,
+			open,
+		};
+		let page = |index, nested| SidebarRow::Page { index, nested };
+
+		let closed = sidebar_rows(&sections, |_| false);
+		assert_eq!(closed, [page(0, false), heading(false), page(3, false)]);
+
+		let open = sidebar_rows(&sections, |_| true);
+		assert_eq!(
+			open,
+			[
+				page(0, false),
+				heading(true),
+				page(1, true),
+				page(2, true),
+				page(3, false)
+			]
+		);
+	}
 
 	const BUFFER: NumberFieldOptions = NumberFieldOptions {
 		min: 50.0,

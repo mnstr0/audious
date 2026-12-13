@@ -943,12 +943,14 @@ struct Speck {
 }
 
 /// Paint `scene` into `bounds` in `colours`: the background and its glow, the particles behind
-/// the ribbon, the ribbon, then the particles in front of it.
+/// the ribbon, the ribbon, then the particles in front of it. Without `glitter` there are no
+/// particles.
 pub fn paint_lines(
 	bounds: Bounds<Pixels>,
 	scene: LinesScene,
 	shape: LinesShape,
 	colours: LinesColours,
+	glitter: bool,
 	window: &mut Window,
 ) {
 	// An angle of 0 runs a gradient upwards (the first colour at the bottom) and 90 to the
@@ -994,7 +996,8 @@ pub fn paint_lines(
 		scene,
 	);
 	// Farthest first, like everything else.
-	let mut specks: Vec<Speck> = (0..PARTICLES).filter_map(|i| speck(i, view)).collect();
+	let particles = if glitter { PARTICLES } else { 0 };
+	let mut specks: Vec<Speck> = (0..particles).filter_map(|i| speck(i, view)).collect();
 	specks.sort_by(|a, b| b.depth.total_cmp(&a.depth));
 	let mut specks = specks.into_iter().peekable();
 	// Paths can reach outside the band (the ends are off-screen), so clip them to it.

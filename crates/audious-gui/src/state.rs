@@ -672,6 +672,17 @@ impl AppState {
 		}
 	}
 
+	/// Set how many recent plays the history keeps, dropping the oldest ones beyond it now
+	/// rather than on the next play.
+	pub fn set_history_limit(&mut self, limit: usize) {
+		self.settings.history_limit = limit;
+		let before = self.history.entries().len();
+		self.history.trim(limit);
+		if self.history.entries().len() != before {
+			self.history_dirty = true;
+		}
+	}
+
 	/// Change the settings with `f`, then tell the engine about whatever that changed (repeat,
 	/// ReplayGain, skip silence, crossfade, the effects). For example
 	/// `s.update_settings(|settings| settings.crossfade = true)`.
@@ -1893,6 +1904,23 @@ mod tests {
 			});
 		}
 		assert_eq!(s.history.entries().len(), 2);
+	}
+
+	#[test]
+	fn lowering_the_history_limit_drops_old_plays_at_once() {
+		let mut s = AppState::new(Settings::default(), Session::default(), "x".into());
+		for file in ["/m/a.flac", "/m/b.flac", "/m/c.flac"] {
+			s.apply_event(Event::TrackStarted {
+				index: 0,
+				info: Box::new(info(file)),
+				output: output(),
+				path: path(),
+			});
+		}
+		s.set_history_limit(1);
+		assert_eq!(s.settings.history_limit, 1);
+		assert_eq!(s.history.entries().len(), 1);
+		assert_eq!(s.history.entries()[0].path, Path::new("/m/c.flac"));
 	}
 
 	/// In exclusive mode the engine takes the sound card's own level; the slider follows.

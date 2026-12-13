@@ -81,6 +81,10 @@ pub struct Settings {
 	/// Limit the visualizer to 60 frames per second instead of the monitor's refresh rate.
 	/// On by default.
 	pub visualizer_60fps: bool,
+	/// Options for the Lines visualizers (Lines, Theme Lines, Dynamic Lines).
+	pub lines: LinesOptions,
+	/// Options for the Ribbons visualizers (Ribbons, Theme Ribbons, Dynamic Ribbons).
+	pub ribbons: LinesOptions,
 	/// Portrait windows only: show the now-playing strip above the seek bar instead of at
 	/// the top.
 	pub now_playing_at_bottom: bool,
@@ -295,6 +299,25 @@ impl VisualizerPreset {
 	}
 }
 
+/// Options for the Lines and Ribbons visualizers, set in Settings → Customization.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LinesOptions {
+	/// Draw the floating, flashing glitter particles.
+	pub glitter: bool,
+	/// Let the ribbons swell, speed up and ripple with how loud the music is.
+	pub music_pulse: bool,
+}
+
+impl Default for LinesOptions {
+	fn default() -> Self {
+		Self {
+			glitter: true,
+			music_pulse: true,
+		}
+	}
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct Dock {
 	pub visible: bool,
@@ -360,6 +383,8 @@ impl Default for Settings {
 			visualizer_height: None,
 			visualizer_preset: VisualizerPreset::BlurScope,
 			visualizer_60fps: true,
+			lines: LinesOptions::default(),
+			ribbons: LinesOptions::default(),
 			now_playing_at_bottom: false,
 			now_playing_strip_height: None,
 			portrait_library_height: None,
@@ -501,6 +526,22 @@ impl Settings {
 #[cfg(test)]
 mod tests {
 	use super::*;
+
+	#[test]
+	fn lines_options_are_on_by_default_and_in_older_files() {
+		let on = LinesOptions {
+			glitter: true,
+			music_pulse: true,
+		};
+		assert_eq!(Settings::default().lines, on);
+		assert_eq!(Settings::default().ribbons, on);
+		let older: Settings = serde_json::from_str(r#"{"shuffle": true}"#).unwrap();
+		assert_eq!(older.lines, on);
+		assert_eq!(older.ribbons, on);
+		let partial: Settings = serde_json::from_str(r#"{"ribbons": {"glitter": false}}"#).unwrap();
+		assert!(!partial.ribbons.glitter);
+		assert!(partial.ribbons.music_pulse);
+	}
 
 	#[test]
 	fn defaults_round_trip_and_partial_files() {

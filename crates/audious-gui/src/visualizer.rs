@@ -72,7 +72,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crate::ui::ActiveTheme;
-use audious_library::settings::VisualizerPreset;
+use audious_library::settings::{LinesOptions, Settings, VisualizerPreset};
 use gpui::{
 	AnyElement, App, Bounds, BoxShadow, ContentMask, Context, Corners, Entity, Hsla, IntoElement,
 	ParentElement, Pixels, Render, Styled, Task, Window, black, canvas, div, fill, point, px, size,
@@ -226,6 +226,14 @@ fn lines_shape(preset: VisualizerPreset) -> LinesShape {
 		| VisualizerPreset::ThemeRibbons
 		| VisualizerPreset::DynamicRibbons => LinesShape::ThreeRibbons,
 		_ => LinesShape::OneRibbon,
+	}
+}
+
+/// The Customization options for a shape: Ribbons' for three ribbons, Lines' for one.
+fn lines_options(settings: &Settings, shape: LinesShape) -> LinesOptions {
+	match shape {
+		LinesShape::OneRibbon => settings.lines,
+		LinesShape::ThreeRibbons => settings.ribbons,
 	}
 }
 
@@ -775,11 +783,14 @@ impl VisualizerPanel {
 	}
 
 	/// For Lines: move the ribbons on by the time since the last frame, swelling with how loud
-	/// the newest audio is (see [`LinesScene::advance`]). Returns whether to keep animating.
-	fn update_lines(&mut self, cx: &Context<Self>) -> bool {
+	/// the newest audio is (see [`LinesScene::advance`]), unless `music_pulse` is off. Returns
+	/// whether to keep animating.
+	fn update_lines(&mut self, music_pulse: bool, cx: &Context<Self>) -> bool {
 		let now = Instant::now();
 		let elapsed = self.last_lines.map_or(Duration::ZERO, |last| now - last);
-		let (transport, music) = self.music_level(cx);
+		let (transport, level) = self.music_level(cx);
+		// With the pulse off the ribbons hear silence, so they keep their calm idle motion.
+		let music = if music_pulse { level } else { 0.0 };
 		let moving = self.lines.advance(elapsed, transport, music);
 		self.last_lines = moving.then_some(now);
 		moving
@@ -892,15 +903,17 @@ impl VisualizerPanel {
 		window: &mut Window,
 		cx: &mut Context<Self>,
 	) -> AnyElement {
-		if self.update_lines(cx) {
+		let options = lines_options(&self.state.read(cx).settings, shape);
+		if self.update_lines(options.music_pulse, cx) {
 			self.request_next_frame(window, cx);
 		}
 		// `LinesScene` is `Copy`, so the canvas (which paints after `render` returns) gets its
 		// own copy of the scene.
 		let scene = self.lines;
+		let glitter = options.glitter;
 		canvas(
 			|_, _, _| {},
-			move |bounds, _, window, _| paint_lines(bounds, scene, shape, colours, window),
+			move |bounds, _, window, _| paint_lines(bounds, scene, shape, colours, glitter, window),
 		)
 		.size_full()
 		.into_any_element()
@@ -1354,6 +1367,17 @@ fn in_disc(x: f32, y: f32, side: f32) -> bool {
 #[cfg(test)]
 mod tests {
 	use super::*;
+
+	#[test]
+	fn lines_and_ribbons_have_their_own_options() {
+		let mut settings = Settings::default();
+		settings.lines.glitter = false;
+		settings.ribbons.music_pulse = false;
+		let lines = lines_options(&settings, LinesShape::OneRibbon);
+		let ribbons = lines_options(&settings, LinesShape::ThreeRibbons);
+		assert!(!lines.glitter && lines.music_pulse);
+		assert!(ribbons.glitter && !ribbons.music_pulse);
+	}
 
 	#[test]
 	fn album_key_is_the_album_or_else_the_folder() {

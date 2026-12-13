@@ -57,6 +57,11 @@ impl History {
 	/// Add a play at the front, then drop the oldest plays beyond `limit`.
 	pub fn record(&mut self, path: PathBuf, played_at: u64, limit: usize) {
 		self.entries.insert(0, HistoryEntry { path, played_at });
+		self.trim(limit);
+	}
+
+	/// Drop the oldest plays beyond `limit` (e.g. after the limit is lowered in Settings).
+	pub fn trim(&mut self, limit: usize) {
 		self.entries.truncate(limit);
 	}
 
@@ -69,6 +74,17 @@ impl History {
 #[cfg(test)]
 mod tests {
 	use super::*;
+
+	#[test]
+	fn trim_keeps_only_the_newest_plays() {
+		let mut history = History::default();
+		for (i, name) in ["a.flac", "b.flac", "c.flac"].into_iter().enumerate() {
+			history.record(name.into(), i as u64, 100);
+		}
+		history.trim(2);
+		let paths: Vec<&Path> = history.entries().iter().map(|e| e.path.as_path()).collect();
+		assert_eq!(paths, [Path::new("c.flac"), Path::new("b.flac")]);
+	}
 
 	#[test]
 	fn newest_play_comes_first() {
