@@ -344,27 +344,68 @@ fn next_selectable(selectable: &[bool], current: Option<usize>, forward: bool) -
 		.find(|&i| selectable[i])
 }
 
-/// Shortcut text for display, e.g. `ctrl-shift-p` becomes "Ctrl+Shift+P" and a two-key chord
-/// becomes "Ctrl+K Ctrl+T".
+/// Shortcut text for display, in the style of the platform we run on: `ctrl-shift-p` becomes
+/// "Ctrl+Shift+P" on Linux, and `cmd-shift-p` becomes "⇧⌘P" on macOS. A two-key chord becomes
+/// "Ctrl+K Ctrl+T".
 pub fn shortcut_text(keystrokes: &[Keystroke]) -> String {
+	let style = if cfg!(target_os = "macos") {
+		ShortcutStyle::Mac
+	} else {
+		ShortcutStyle::Desktop
+	};
+	shortcut_text_in(keystrokes, style)
+}
+
+/// How modifier keys are written in shortcut labels.
+#[derive(Clone, Copy)]
+enum ShortcutStyle {
+	/// Words joined with "+", e.g. "Ctrl+Shift+P" (Linux and Windows).
+	Desktop,
+	/// Apple's symbols in Apple's order (⌃ ⌥ ⇧ ⌘), no separator, e.g. "⇧⌘P".
+	Mac,
+}
+
+/// [`shortcut_text`] with the style passed in, so both styles can be tested on any platform.
+fn shortcut_text_in(keystrokes: &[Keystroke], style: ShortcutStyle) -> String {
 	keystrokes
 		.iter()
 		.map(|k| {
+			let m = &k.modifiers;
 			let mut parts: Vec<String> = Vec::new();
-			if k.modifiers.control {
-				parts.push("Ctrl".into());
+			match style {
+				ShortcutStyle::Desktop => {
+					if m.control {
+						parts.push("Ctrl".into());
+					}
+					if m.alt {
+						parts.push("Alt".into());
+					}
+					if m.shift {
+						parts.push("Shift".into());
+					}
+					if m.platform {
+						parts.push("Super".into());
+					}
+					parts.push(key_name(&k.key));
+					parts.join("+")
+				}
+				ShortcutStyle::Mac => {
+					if m.control {
+						parts.push("⌃".into());
+					}
+					if m.alt {
+						parts.push("⌥".into());
+					}
+					if m.shift {
+						parts.push("⇧".into());
+					}
+					if m.platform {
+						parts.push("⌘".into());
+					}
+					parts.push(key_name(&k.key));
+					parts.concat()
+				}
 			}
-			if k.modifiers.alt {
-				parts.push("Alt".into());
-			}
-			if k.modifiers.shift {
-				parts.push("Shift".into());
-			}
-			if k.modifiers.platform {
-				parts.push("Super".into());
-			}
-			parts.push(key_name(&k.key));
-			parts.join("+")
 		})
 		.collect::<Vec<_>>()
 		.join(" ")
@@ -699,15 +740,46 @@ mod tests {
 		Keystroke::parse(s).expect("valid keystroke in test")
 	}
 
+	/// Label in the Linux/Windows style, whatever platform the test runs on.
+	fn desktop(keys: &[Keystroke]) -> String {
+		shortcut_text_in(keys, ShortcutStyle::Desktop)
+	}
+
+	/// Label in the macOS style, whatever platform the test runs on.
+	fn mac(keys: &[Keystroke]) -> String {
+		shortcut_text_in(keys, ShortcutStyle::Mac)
+	}
+
 	#[test]
 	fn shortcuts_read_like_the_desktop() {
-		assert_eq!(shortcut_text(&[parse("ctrl-shift-p")]), "Ctrl+Shift+P");
-		assert_eq!(shortcut_text(&[parse("ctrl-right")]), "Ctrl+→");
+		assert_eq!(desktop(&[parse("ctrl-shift-p")]), "Ctrl+Shift+P");
+		assert_eq!(desktop(&[parse("ctrl-right")]), "Ctrl+→");
 		assert_eq!(
-			shortcut_text(&[parse("ctrl-k"), parse("ctrl-t")]),
+			desktop(&[parse("ctrl-k"), parse("ctrl-t")]),
 			"Ctrl+K Ctrl+T"
 		);
-		assert_eq!(shortcut_text(&[parse("space")]), "Space");
-		assert_eq!(shortcut_text(&[parse("ctrl-.")]), "Ctrl+.");
+		assert_eq!(desktop(&[parse("space")]), "Space");
+		assert_eq!(desktop(&[parse("ctrl-.")]), "Ctrl+.");
+	}
+
+	#[test]
+	fn shortcuts_read_like_a_mac() {
+		assert_eq!(mac(&[parse("cmd-shift-p")]), "⇧⌘P");
+		assert_eq!(mac(&[parse("cmd-q")]), "⌘Q");
+		// Apple's fixed order is Control, Option, Shift, Command.
+		assert_eq!(mac(&[parse("cmd-alt-shift-ctrl-a")]), "⌃⌥⇧⌘A");
+		assert_eq!(mac(&[parse("alt-left")]), "⌥←");
+		assert_eq!(mac(&[parse("cmd-k"), parse("cmd-t")]), "⌘K ⌘T");
+		assert_eq!(mac(&[parse("space")]), "Space");
+	}
+
+	#[test]
+	fn secondary_means_ctrl_off_mac_and_cmd_on_mac() {
+		let label = shortcut_text(&[parse("secondary-o")]);
+		if cfg!(target_os = "macos") {
+			assert_eq!(label, "⌘O");
+		} else {
+			assert_eq!(label, "Ctrl+O");
+		}
 	}
 }

@@ -14,7 +14,7 @@ use gpui::{App, FontWeight, IntoElement, Keystroke, ParentElement, Styled, Windo
 const KEYBINDS_WIDTH: f32 = 980.0;
 
 /// One shortcut: the keys that do it, in GPUI's notation (as written in
-/// `actions::bind_keys`, e.g. `"ctrl-shift-p"`), and what pressing them does. Most actions
+/// `actions::bind_keys`, e.g. `"secondary-shift-s"`), and what pressing them does. Most actions
 /// have a WASD key and its arrow-key twin.
 struct Keybind {
 	keys: &'static [&'static str],
@@ -52,15 +52,18 @@ const PLAYBACK: Group = Group {
 const PLAYLISTS: Group = Group {
 	title: "Playlists",
 	keybinds: &[
-		kb(&["q", "ctrl-pageup"], "Previous playlist"),
-		kb(&["e", "ctrl-pagedown"], "Next playlist"),
-		kb(&["shift-q", "ctrl-shift-pageup"], "Move playlist left"),
-		kb(&["shift-e", "ctrl-shift-pagedown"], "Move playlist right"),
-		kb(&["ctrl-t"], "New playlist"),
-		kb(&["ctrl-w"], "Close playlist"),
-		kb(&["ctrl-shift-t"], "Reopen closed playlist"),
+		kb(&["q", "secondary-pageup"], "Previous playlist"),
+		kb(&["e", "secondary-pagedown"], "Next playlist"),
+		kb(&["shift-q", "secondary-shift-pageup"], "Move playlist left"),
+		kb(
+			&["shift-e", "secondary-shift-pagedown"],
+			"Move playlist right",
+		),
+		kb(&["secondary-t"], "New playlist"),
+		kb(&["secondary-w"], "Close playlist"),
+		kb(&["secondary-shift-t"], "Reopen closed playlist"),
 		kb(&["f2"], "Rename playlist"),
-		kb(&["ctrl-e"], "Find a playlist by name"),
+		kb(&["secondary-e"], "Find a playlist by name"),
 	],
 };
 
@@ -75,11 +78,11 @@ const TRACKS: Group = Group {
 		kb(&["alt-e"], "Move to next playlist"),
 		kb(&["f", "enter"], "Play the selected track"),
 		kb(&["x", "delete"], "Remove selected tracks"),
-		kb(&["ctrl-z"], "Undo removing tracks"),
-		kb(&["ctrl-shift-z"], "Redo removing tracks"),
-		kb(&["ctrl-a"], "Select all"),
+		kb(&["secondary-z"], "Undo removing tracks"),
+		kb(&["secondary-shift-z"], "Redo removing tracks"),
+		kb(&["secondary-a"], "Select all"),
 		kb(&["c"], "Scroll to the playing track"),
-		kb(&["ctrl-f"], "Find a track"),
+		kb(&["secondary-f"], "Find a track"),
 	],
 };
 
@@ -88,9 +91,9 @@ const LIBRARY: Group = Group {
 	keybinds: &[
 		kb(&["right"], "Open artist / album"),
 		kb(&["left"], "Close, or go up a level"),
-		kb(&["ctrl-right"], "Open all"),
-		kb(&["ctrl-left"], "Close all"),
-		kb(&["alt-e", "ctrl-enter"], "Add to playlist"),
+		kb(&["secondary-right"], "Open all"),
+		kb(&["secondary-left"], "Close all"),
+		kb(&["alt-e", "secondary-enter"], "Add to playlist"),
 		kb(&["alt-1"], "Show artists"),
 		kb(&["alt-2"], "Show albums"),
 		kb(&["alt-3"], "Show tracks"),
@@ -108,9 +111,9 @@ const VIEW: Group = Group {
 		kb(&["f10", "alt-f"], "Open the menus"),
 		kb(&["f1"], "Command palette"),
 		kb(&["shift-f1"], "Keyboard shortcuts"),
-		kb(&["ctrl-b"], "Show / hide library"),
-		kb(&["ctrl-shift-b"], "Show / hide now playing"),
-		kb(&["ctrl-shift-v"], "Show / hide visualizer"),
+		kb(&["secondary-b"], "Show / hide library"),
+		kb(&["secondary-shift-b"], "Show / hide now playing"),
+		kb(&["secondary-shift-v"], "Show / hide visualizer"),
 		kb(&["f11"], "Full screen"),
 		kb(&["shift-f11"], "Full-screen visualizer"),
 		kb(&["escape"], "Leave the full-screen visualizer"),
@@ -120,14 +123,14 @@ const VIEW: Group = Group {
 const APP: Group = Group {
 	title: "Popups",
 	keybinds: &[
-		kb(&["ctrl-o"], "Open files"),
-		kb(&["ctrl-shift-s"], "Settings"),
-		kb(&["ctrl-shift-e"], "Effects"),
-		kb(&["ctrl-shift-q"], "Equalizer"),
-		kb(&["ctrl-shift-g"], "ReplayGain"),
-		kb(&["ctrl-shift-d"], "Choose output device"),
-		kb(&["ctrl-shift-x"], "Exclusive output on / off"),
-		kb(&["ctrl-q"], "Quit"),
+		kb(&["secondary-o"], "Open files"),
+		kb(&["secondary-shift-s"], "Settings"),
+		kb(&["secondary-shift-e"], "Effects"),
+		kb(&["secondary-shift-q"], "Equalizer"),
+		kb(&["secondary-shift-g"], "ReplayGain"),
+		kb(&["secondary-shift-d"], "Choose output device"),
+		kb(&["secondary-shift-x"], "Exclusive output on / off"),
+		kb(&["secondary-q"], "Quit"),
 	],
 };
 
@@ -342,7 +345,11 @@ mod tests {
 		assert!(bound.len() > 50, "found too few bindings: {}", bound.len());
 		for key in bound {
 			let m = &key.modifiers;
-			assert!(!m.platform, "{key:?} uses Meta, which KDE keeps for itself");
+			// On macOS `secondary` means ⌘, the usual shortcut key there, so the Meta rule only
+			// applies where KDE runs.
+			if cfg!(target_os = "linux") {
+				assert!(!m.platform, "{key:?} uses Meta, which KDE keeps for itself");
+			}
 			assert!(
 				!(m.control && m.alt),
 				"{key:?} uses Ctrl+Alt, where KDE and its apps put global shortcuts"
@@ -377,7 +384,12 @@ mod tests {
 
 	#[test]
 	fn labels_match_the_menus() {
-		assert_eq!(key_label("ctrl-shift-p"), "Ctrl+Shift+P");
-		assert_eq!(key_label("ctrl-k ctrl-t"), "Ctrl+K Ctrl+T");
+		if cfg!(target_os = "macos") {
+			assert_eq!(key_label("ctrl-shift-p"), "⌃⇧P");
+			assert_eq!(key_label("secondary-k secondary-t"), "⌘K ⌘T");
+		} else {
+			assert_eq!(key_label("ctrl-shift-p"), "Ctrl+Shift+P");
+			assert_eq!(key_label("secondary-k secondary-t"), "Ctrl+K Ctrl+T");
+		}
 	}
 }

@@ -64,30 +64,49 @@ actions!(
 pub const INPUT_CONTEXT: &str = "AudiousInput";
 
 /// Binds the editing keys. Call once at startup.
+///
+/// `secondary` is GPUI's name for "the main shortcut key": ⌘ on macOS, Ctrl elsewhere. Moving
+/// a word at a time is the exception: macOS uses ⌥ Option for that (⌘← jumps to the start of
+/// the line), so those keys are listed twice, once per platform.
 pub fn init(cx: &mut App) {
 	let c = Some(INPUT_CONTEXT);
 	cx.bind_keys([
 		KeyBinding::new("backspace", Backspace, c),
 		KeyBinding::new("delete", Delete, c),
-		KeyBinding::new("ctrl-backspace", DeleteWordLeft, c),
 		KeyBinding::new("left", Left, c),
 		KeyBinding::new("right", Right, c),
-		KeyBinding::new("ctrl-left", WordLeft, c),
-		KeyBinding::new("ctrl-right", WordRight, c),
 		KeyBinding::new("shift-left", SelectLeft, c),
 		KeyBinding::new("shift-right", SelectRight, c),
+		#[cfg(not(target_os = "macos"))]
+		KeyBinding::new("ctrl-backspace", DeleteWordLeft, c),
+		#[cfg(not(target_os = "macos"))]
+		KeyBinding::new("ctrl-left", WordLeft, c),
+		#[cfg(not(target_os = "macos"))]
+		KeyBinding::new("ctrl-right", WordRight, c),
+		#[cfg(not(target_os = "macos"))]
 		KeyBinding::new("ctrl-shift-left", SelectWordLeft, c),
+		#[cfg(not(target_os = "macos"))]
 		KeyBinding::new("ctrl-shift-right", SelectWordRight, c),
-		KeyBinding::new("ctrl-a", SelectAll, c),
+		#[cfg(target_os = "macos")]
+		KeyBinding::new("alt-backspace", DeleteWordLeft, c),
+		#[cfg(target_os = "macos")]
+		KeyBinding::new("alt-left", WordLeft, c),
+		#[cfg(target_os = "macos")]
+		KeyBinding::new("alt-right", WordRight, c),
+		#[cfg(target_os = "macos")]
+		KeyBinding::new("alt-shift-left", SelectWordLeft, c),
+		#[cfg(target_os = "macos")]
+		KeyBinding::new("alt-shift-right", SelectWordRight, c),
+		KeyBinding::new("secondary-a", SelectAll, c),
 		KeyBinding::new("home", Home, c),
 		KeyBinding::new("end", End, c),
 		KeyBinding::new("shift-home", SelectHome, c),
 		KeyBinding::new("shift-end", SelectEnd, c),
-		KeyBinding::new("ctrl-v", Paste, c),
-		KeyBinding::new("ctrl-x", Cut, c),
-		KeyBinding::new("ctrl-c", Copy, c),
+		KeyBinding::new("secondary-v", Paste, c),
+		KeyBinding::new("secondary-x", Cut, c),
+		KeyBinding::new("secondary-c", Copy, c),
 		KeyBinding::new("enter", Enter, c),
-		KeyBinding::new("ctrl-enter", SecondaryEnter, c),
+		KeyBinding::new("secondary-enter", SecondaryEnter, c),
 		KeyBinding::new("up", MoveUp, c),
 		KeyBinding::new("down", MoveDown, c),
 		KeyBinding::new("escape", Escape, c),
