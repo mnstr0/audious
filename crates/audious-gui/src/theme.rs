@@ -24,7 +24,7 @@ use serde_json::Value;
 
 use crate::cover::{self, DynamicColours, Tone};
 use crate::system_font;
-use crate::ui::{COLOR_KEYS, mix};
+use crate::ui::{COLOR_KEYS, DEFAULT_DANGER, mix};
 
 /// A colour theme, loaded from a theme file.
 #[derive(Debug, Clone)]
@@ -359,7 +359,9 @@ impl Global for DynamicState {}
 /// (Dynamic Light) or One Dark (the other two) until a track with a cover plays.
 ///
 /// From the three cover colours, the side panels and menus get the background mixed with a
-/// little of the text colour, so they stand apart from the main area; every other colour is
+/// little of the text colour, so they stand apart from the main area. The green and orange
+/// status colours come from the cover too (see `cover::ThemeColours`); the red keeps its usual
+/// hue, made lighter or darker until it reads well on the background. Every other colour is
 /// worked out from these by `ui::Theme::from_colors`.
 pub fn dynamic_theme(cover: Option<&DynamicColours>, tone: Tone) -> ColorTheme {
 	let name = dynamic_name(tone).to_string();
@@ -375,6 +377,12 @@ pub fn dynamic_theme(cover: Option<&DynamicColours>, tone: Tone) -> ColorTheme {
 		("primary", cover.accent),
 		("sidebar", mix(cover.background, cover.text, 0.05)),
 		("popover", mix(cover.background, cover.text, 0.08)),
+		("success", cover.success),
+		("warning", cover.warning),
+		(
+			"danger",
+			cover::readable_on(DEFAULT_DANGER, cover.background),
+		),
 	];
 	ColorTheme {
 		name,
@@ -684,6 +692,8 @@ mod tests {
 			background: parse_hex(background).expect("valid hex"),
 			text: parse_hex(text).expect("valid hex"),
 			accent: parse_hex(accent).expect("valid hex"),
+			success: parse_hex("#3a7a3a").expect("valid hex"),
+			warning: parse_hex("#a05010").expect("valid hex"),
 		};
 		let cover = DynamicColours {
 			cover: colours("#f4f0e8", "#202020", "#c01010"),
@@ -698,6 +708,13 @@ mod tests {
 			assert_eq!(theme.color("window_background"), Some(expected.background));
 			assert_eq!(theme.color("foreground"), Some(expected.text));
 			assert_eq!(theme.color("primary"), Some(expected.accent));
+			assert_eq!(theme.color("success"), Some(expected.success));
+			assert_eq!(theme.color("warning"), Some(expected.warning));
+			let danger = theme.color("danger").expect("a danger colour");
+			assert!(
+				cover::contrast(danger, expected.background) >= 4.5,
+				"{name}: danger reads well on the background"
+			);
 			let sidebar = theme.color("sidebar").expect("a sidebar colour");
 			assert_ne!(
 				sidebar, expected.background,

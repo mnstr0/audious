@@ -49,7 +49,9 @@ pub use switch::Switch;
 pub use tabs::{Tab, TabBar, TabHover, TabMove};
 // Drag helpers the tab bar shares with other draggable lists (the playlist rows).
 pub(crate) use tabs::{DRAG_THRESHOLD, MAX_EDGE_SCROLL_STEP, edge_scroll_speed, scrolled_by};
-pub use theme::{ActiveTheme, COLOR_KEYS, Theme, mix};
+pub use theme::{
+	ActiveTheme, COLOR_KEYS, DEFAULT_DANGER, DEFAULT_SUCCESS, DEFAULT_WARNING, Theme, mix,
+};
 pub use title_bar::TitleBar;
 pub use tooltip::Tooltip;
 pub use units::rems_from_px;

@@ -14,6 +14,8 @@ use gpui::{Hsla, RenderImage};
 use image::imageops::{self, FilterType};
 use image::{Frame, ImageBuffer, Rgba};
 
+use crate::ui::{DEFAULT_SUCCESS, DEFAULT_WARNING};
+
 /// Stop making smaller copies once the longer side would drop below this (pixels).
 const SMALLEST_COPY: u32 = 64;
 /// The biggest box a cover is ever drawn in, in screen pixels: the now-playing dock's largest
@@ -168,6 +170,11 @@ pub struct ThemeColours {
 	pub text: Hsla,
 	/// The accent (playing track, seek bar, selected tab): the cover's boldest other colour.
 	pub accent: Hsla,
+	/// The "it worked" green, e.g. the bit-perfect signal path (see [`status_colour`]).
+	pub success: Hsla,
+	/// The "careful" orange, e.g. the signal path when ReplayGain or an effect alters the
+	/// sound (see [`status_colour`]).
+	pub warning: Hsla,
 }
 
 /// The cover's [`ColourGrid`], averaged from its smallest copy (`copies` largest first, as
@@ -285,6 +292,30 @@ const TEXT_CONTRAST: f32 = 4.5;
 /// The Dynamic theme's accent reaches at least this contrast ratio with the background: the
 /// guidelines' minimum for controls such as the seek bar.
 const ACCENT_CONTRAST: f32 = 3.0;
+/// The greens the Dynamic themes' "it worked" colour may have, as hues (0 to 1 round the colour
+/// wheel): 85° to 150°, where the hand-made themes put theirs.
+const SUCCESS_HUES: StatusHues = StatusHues {
+	from: 85.0 / 360.0,
+	to: 150.0 / 360.0,
+	min_saturation: 0.3,
+	max_saturation: 0.7,
+	fallback: DEFAULT_SUCCESS,
+};
+/// The oranges the Dynamic themes' "careful" colour may have: 20° to 45°, from deep orange to
+/// amber, clear of the reds and the yellows.
+const WARNING_HUES: StatusHues = StatusHues {
+	from: 20.0 / 360.0,
+	to: 45.0 / 360.0,
+	min_saturation: 0.6,
+	max_saturation: 0.95,
+	fallback: DEFAULT_WARNING,
+};
+/// The Dynamic themes' green and orange status colours are never darker than this...
+const STATUS_DARKEST: f32 = 0.15;
+/// ...or lighter than this, so they stay a colour rather than turning black or white. On a
+/// mid-tone background they then stop short of [`TEXT_CONTRAST`], but still reach
+/// [`ACCENT_CONTRAST`]. The hand-made themes keep theirs between about 0.24 and 0.83.
+const STATUS_LIGHTEST: f32 = 0.85;
 /// A bold Dynamic theme accent is made at least this saturated, so it looks like a colour.
 const ACCENT_SATURATION: f32 = 0.6;
 
@@ -542,7 +573,66 @@ fn theme_colours(groups: &[ColourGroup], tone: Tone) -> ThemeColours {
 		background,
 		text: with_contrast(text, background, TEXT_CONTRAST),
 		accent: with_contrast(accent, background, ACCENT_CONTRAST),
+		success: status_colour(groups, background, &SUCCESS_HUES),
+		warning: status_colour(groups, background, &WARNING_HUES),
 	}
+}
+
+/// The range of colours a Dynamic theme's status colour (green "it worked", orange "careful")
+/// must stay inside, so it keeps its meaning whatever the cover looks like.
+struct StatusHues {
+	/// The lowest hue allowed (0 to 1 round the colour wheel).
+	from: f32,
+	/// The highest hue allowed.
+	to: f32,
+	/// The least saturated it may be, so it never looks grey.
+	min_saturation: f32,
+	/// The most saturated it may be, so it never glows.
+	max_saturation: f32,
+	/// The colour used when the cover has none in the range: the other themes' default.
+	fallback: Hsla,
+}
+
+/// A status colour that belongs to the cover: of the cover's bold colours (`groups`, most
+/// common first) whose hue is inside `hues`, the most common one, so a cover with a green
+/// in it gets that green for "it worked". A cover without one gets `hues.fallback`. The
+/// saturation is then kept inside the range, and the colour made lighter or darker until it
+/// reads as well as normal text on `background` ([`TEXT_CONTRAST`]), but never past
+/// [`STATUS_DARKEST`] or [`STATUS_LIGHTEST`].
+fn status_colour(groups: &[ColourGroup], background: Hsla, hues: &StatusHues) -> Hsla {
+	let in_range = |colour: Hsla| is_bold(colour) && (hues.from..=hues.to).contains(&colour.h);
+	let colour = groups
+		.iter()
+		.map(|group| group.colour)
+		.find(|&colour| in_range(colour))
+		.unwrap_or(hues.fallback);
+	let colour = Hsla {
+		s: colour.s.clamp(hues.min_saturation, hues.max_saturation),
+		l: colour.l.clamp(STATUS_DARKEST, STATUS_LIGHTEST),
+		a: 1.0,
+		..colour
+	};
+	// Like `with_contrast`, but it stops at the lightness limits instead of ending at white or
+	// black: a slightly less crisp green still means "fine", a white one means nothing. On a
+	// mid-tone background either direction may win, so both are tried.
+	let lighter = towards_contrast(colour, background, 0.02);
+	let darker = towards_contrast(colour, background, -0.02);
+	if contrast(lighter, background) >= contrast(darker, background) {
+		lighter
+	} else {
+		darker
+	}
+}
+
+/// `colour` stepped lighter (`step` above 0) or darker (below 0) until it reaches
+/// [`TEXT_CONTRAST`] on `background` or hits [`STATUS_LIGHTEST`] / [`STATUS_DARKEST`].
+fn towards_contrast(mut colour: Hsla, background: Hsla, step: f32) -> Hsla {
+	while contrast(colour, background) < TEXT_CONTRAST
+		&& (STATUS_DARKEST..=STATUS_LIGHTEST).contains(&(colour.l + step))
+	{
+		colour.l += step;
+	}
+	colour
 }
 
 /// Whether light text reads better than dark text on `background`.
@@ -566,9 +656,15 @@ fn luminance(colour: Hsla) -> f32 {
 	0.2126 * linear(rgb.r) + 0.7152 * linear(rgb.g) + 0.0722 * linear(rgb.b)
 }
 
+/// `colour` made lighter or darker, keeping its hue, until it reads as well as normal text on
+/// `background` ([`TEXT_CONTRAST`]). The Dynamic themes use it for their "danger" red.
+pub fn readable_on(colour: Hsla, background: Hsla) -> Hsla {
+	with_contrast(colour, background, TEXT_CONTRAST)
+}
+
 /// The WCAG contrast ratio between two colours: 1 for the same brightness, up to 21 for black
 /// on white. The guidelines ask for 4.5 for normal text and 3 for buttons and other controls.
-fn contrast(a: Hsla, b: Hsla) -> f32 {
+pub fn contrast(a: Hsla, b: Hsla) -> f32 {
 	let (a, b) = (luminance(a), luminance(b));
 	(a.max(b) + 0.05) / (a.min(b) + 0.05)
 }
@@ -1238,8 +1334,75 @@ mod tests {
 					accent >= ACCENT_CONTRAST,
 					"cover {i}, {tone:?}: accent contrast {accent}"
 				);
+				for (status, hues) in [
+					(theme.success, &SUCCESS_HUES),
+					(theme.warning, &WARNING_HUES),
+				] {
+					let readable = contrast(status, theme.background);
+					assert!(
+						readable >= ACCENT_CONTRAST,
+						"cover {i}, {tone:?}: status contrast {readable}"
+					);
+					assert!(
+						(hues.from..=hues.to).contains(&status.h),
+						"cover {i}, {tone:?}: status hue {} out of range",
+						status.h
+					);
+				}
 			}
 		}
+	}
+
+	/// A cover with its own green and orange in it gives the bit-perfect and altered signal
+	/// path those hues, so they look like they belong to the artwork.
+	#[test]
+	fn dynamic_status_colours_take_the_cover_s_own_green_and_orange() {
+		let beige = rgb(0.84, 0.69, 0.53);
+		let moss = rgb(0.3, 0.55, 0.2);
+		let rust = rgb(0.8, 0.4, 0.1);
+		let theme = dynamic_colours(&cover(&[(beige, 70), (moss, 15), (rust, 15)])).cover;
+		assert!(hue_near(theme.success, moss), "got {:?}", theme.success);
+		assert!(hue_near(theme.warning, rust), "got {:?}", theme.warning);
+	}
+
+	/// On a mid-tone cover (a dusty red, neither light nor dark) no green or orange reaches
+	/// normal-text contrast, so they used to be pushed all the way to white. They must stay
+	/// recognisably green and orange instead, and still readable.
+	#[test]
+	fn dynamic_status_colours_stay_coloured_on_a_mid_tone_cover() {
+		let dusty_red = rgb(0.66, 0.41, 0.38);
+		let salmon = rgb(0.9, 0.45, 0.4);
+		let theme = dynamic_colours(&cover(&[(dusty_red, 80), (salmon, 20)])).cover;
+		for status in [theme.success, theme.warning] {
+			assert!(
+				(STATUS_DARKEST..=STATUS_LIGHTEST).contains(&status.l),
+				"not white or black, got {status:?}"
+			);
+			let readable = contrast(status, theme.background);
+			assert!(readable >= ACCENT_CONTRAST, "contrast {readable}");
+		}
+		assert!(hue_near(theme.success, DEFAULT_SUCCESS));
+		assert!(hue_near(theme.warning, DEFAULT_WARNING));
+	}
+
+	/// Colours just outside the ranges (a yellow, a teal) aren't borrowed: the status colours
+	/// fall back to the usual green and orange, so they still mean "fine" and "careful".
+	#[test]
+	fn dynamic_status_colours_ignore_cover_colours_outside_their_range() {
+		let navy = rgb(0.05, 0.1, 0.4);
+		let yellow = rgb(0.9, 0.85, 0.1);
+		let teal = rgb(0.1, 0.6, 0.6);
+		let theme = dynamic_colours(&cover(&[(navy, 60), (yellow, 20), (teal, 20)])).cover;
+		assert!(
+			hue_near(theme.success, DEFAULT_SUCCESS),
+			"got {:?}",
+			theme.success
+		);
+		assert!(
+			hue_near(theme.warning, DEFAULT_WARNING),
+			"got {:?}",
+			theme.warning
+		);
 	}
 
 	#[test]

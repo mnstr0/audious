@@ -106,6 +106,28 @@ const DEFAULT_FONT_SIZE: f32 = 16.0;
 /// accent colour. This is the look of the seek bar's unplayed part.
 const PRIMARY_TRACK_OPACITY: f32 = 0.2;
 
+/// The "it worked" colour (a soft green) for themes that don't set `success`.
+pub const DEFAULT_SUCCESS: Hsla = Hsla {
+	h: 0.25,
+	s: 0.4,
+	l: 0.55,
+	a: 1.,
+};
+/// The "careful" colour (a soft orange) for themes that don't set `warning`.
+pub const DEFAULT_WARNING: Hsla = Hsla {
+	h: 0.11,
+	s: 0.6,
+	l: 0.65,
+	a: 1.,
+};
+/// The "something went wrong" colour (a soft red) for themes that don't set `danger`.
+pub const DEFAULT_DANGER: Hsla = Hsla {
+	h: 0.0,
+	s: 0.5,
+	l: 0.6,
+	a: 1.,
+};
+
 /// GPUI's name for the desktop's normal interface font.
 const SYSTEM_UI_FONT: &str = ".SystemUIFont";
 
@@ -200,9 +222,9 @@ impl Theme {
 			popover: pick("popover", sidebar),
 			popover_foreground: pick("popover_foreground", foreground),
 			drop_target: pick("drop_target", primary.opacity(0.2)),
-			success: pick("success", hsla(0.25, 0.4, 0.55, 1.)),
-			warning: pick("warning", hsla(0.11, 0.6, 0.65, 1.)),
-			danger: pick("danger", hsla(0.0, 0.5, 0.6, 1.)),
+			success: pick("success", DEFAULT_SUCCESS),
+			warning: pick("warning", DEFAULT_WARNING),
+			danger: pick("danger", DEFAULT_DANGER),
 			font_family: SYSTEM_UI_FONT.into(),
 			mono_font_family: SYSTEM_UI_FONT.into(),
 			font_size: px(DEFAULT_FONT_SIZE),
