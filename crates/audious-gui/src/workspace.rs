@@ -8,8 +8,13 @@
 //!  seek bar    0:47 ━━━━━━━━━●──────────────────────── 2:52
 //!  status bar  format · output path · playlist info · dock toggles
 //! ```
+//!
+//! View → Full-Screen Visualizer (Shift+F11) swaps all of that for the visualizer alone,
+//! filling the screen, with a now-playing card that fades in and out (see
+//! [`crate::full_visualizer`]).
 
-use std::time::Duration;
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
 
 use crate::state_update::update_state;
 use crate::ui::IconName;
@@ -21,12 +26,12 @@ use crate::ui::{
 	v_flex,
 };
 use gpui::{
-	Animation, AnimationExt, AnyElement, AnyView, App, AppContext, Context, CursorStyle,
-	DismissEvent, DragMoveEvent, EmptyView, Entity, ExternalPaths, FocusHandle, Focusable,
-	FontWeight, Hsla, InteractiveElement, IntoElement, MouseButton, NavigationDirection,
-	ParentElement, PathPromptOptions, Render, SharedString, StatefulInteractiveElement,
-	StyleRefinement, Styled, Window, div, ease_in_out, prelude::FluentBuilder, px,
-	transparent_black,
+	Animation, AnimationExt, AnyElement, AnyView, App, AppContext, ClickEvent, Context,
+	CursorStyle, DismissEvent, DragMoveEvent, EmptyView, Entity, ExternalPaths, FocusHandle,
+	Focusable, FontWeight, Hsla, InteractiveElement, IntoElement, MouseButton, MouseMoveEvent,
+	NavigationDirection, ParentElement, PathPromptOptions, Pixels, Point, Render, SharedString,
+	StatefulInteractiveElement, StyleRefinement, Styled, Window, div, ease_in_out,
+	prelude::FluentBuilder, px, transparent_black,
 };
 
 use crate::about_dialog;
@@ -35,6 +40,7 @@ use crate::bridge;
 use crate::effects_dialog;
 use crate::equalizer_dialog;
 use crate::format;
+use crate::full_visualizer::{self, CardClock, CardDetails};
 use crate::keybinds_dialog;
 use crate::layout::{self, LayoutClass};
 use crate::library_panel::{LibraryPanel, TrackPressed};
@@ -58,6 +64,13 @@ pub const OUTPUT_MODE_TARGET: &str = "output-mode-button";
 enum DockSide {
 	Left,
 	Right,
+}
+
+/// Set while the full-screen visualizer is shown.
+struct FullScreenVisualizer {
+	/// Whether the window was already full screen before, so leaving puts it back the way it
+	/// was instead of always shrinking it.
+	window_was_full_screen: bool,
 }
 
 /// Carried by GPUI while the visualizer band's bottom edge is being dragged.
@@ -267,6 +280,18 @@ pub struct Workspace {
 	/// Whether the label right of the seek bar shows the time left (`-1:13`) instead of the
 	/// track's length. Clicking the label flips it.
 	show_remaining: bool,
+	/// `Some` while only the visualizer is shown, filling the screen.
+	full_visualizer: Option<FullScreenVisualizer>,
+	/// Keyboard focus for the full-screen visualizer, so Esc (bound in its key context) leaves
+	/// it. The playlist that normally has the keyboard isn't drawn then.
+	full_visualizer_focus: FocusHandle,
+	/// Times the full-screen visualizer's now-playing card fading in and out.
+	card: CardClock,
+	/// Where the mouse was last seen over the full-screen visualizer, so only a real move
+	/// brings the card back.
+	last_cursor: Option<Point<Pixels>>,
+	/// The track the card was last shown for, to notice when the track changes.
+	card_track: Option<PathBuf>,
 }
 
 impl Workspace {
@@ -345,6 +370,13 @@ impl Workspace {
 		cx.observe_in(&state, window, |this, state, window, cx| {
 			let s = state.read(cx);
 			let (position, duration, volume) = (s.position, s.duration, s.settings.volume * 100.0);
+			// A new track brings the full-screen visualizer's card back.
+			let playing = s.now.as_ref().map(|now| &now.info.path);
+			if this.card_track.as_ref() != playing {
+				// Copied (once per track) because the state's copy changes with the next track.
+				this.card_track = playing.cloned();
+				this.card.show(Instant::now());
+			}
 			if this.seek_preview.is_none() {
 				let value = seek_step(position, duration) as f32;
 				this.seek.update(cx, |slider, cx| {
@@ -403,6 +435,11 @@ impl Workspace {
 			layout: current_layout(window),
 			portrait_library_open: false,
 			show_remaining: false,
+			full_visualizer: None,
+			full_visualizer_focus: cx.focus_handle(),
+			card: CardClock::default(),
+			last_cursor: None,
+			card_track: None,
 		}
 	}
 
@@ -927,6 +964,12 @@ impl Workspace {
 				// Clicking here must not move keyboard focus off the playlist or library (which
 				// would hide their accent line and replay its flash when focus returns).
 				.on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+				// Double-click: show the visualizer full screen.
+				.on_click(cx.listener(|this, event: &ClickEvent, window, cx| {
+					if event.click_count() == 2 {
+						this.enter_full_visualizer(window, cx);
+					}
+				}))
 				.child(
 					AnyView::from(self.visualizer.clone())
 						.cached(StyleRefinement::default().size_full()),
@@ -938,6 +981,73 @@ impl Workspace {
 					cx,
 				)),
 		)
+	}
+
+	/// The full-screen visualizer: the visualizer alone, filling the window, and the
+	/// now-playing card over it. A double-click goes back to the normal window.
+	fn render_full_visualizer(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+		div()
+			.id("full-visualizer")
+			.track_focus(&self.full_visualizer_focus)
+			.key_context(FULL_VISUALIZER)
+			.relative()
+			.size_full()
+			.overflow_hidden()
+			.on_click(cx.listener(|this, event: &ClickEvent, window, cx| {
+				if event.click_count() == 2 {
+					this.leave_full_visualizer(window, cx);
+				}
+			}))
+			// Moving the mouse brings the now-playing card back.
+			.on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
+				this.cursor_moved(event.position, cx)
+			}))
+			.child(
+				AnyView::from(self.visualizer.clone())
+					.cached(StyleRefinement::default().size_full()),
+			)
+			.children(self.render_card(window, cx))
+	}
+
+	/// The mouse moved over the full-screen visualizer: bring the card back (see
+	/// [`CardClock::wake`]). Ignores a "move" to where the mouse already was.
+	fn cursor_moved(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
+		if self.last_cursor.replace(position) == Some(position) {
+			return;
+		}
+		self.card.wake(Instant::now());
+		cx.notify();
+	}
+
+	/// The full-screen visualizer's now-playing card, or nothing when no track is playing or
+	/// the card has faded away. While it is fading or showing, asks for the next frame so the
+	/// fade keeps moving.
+	fn render_card(&self, window: &Window, cx: &App) -> Option<impl IntoElement> {
+		let now = Instant::now();
+		if self.card.is_running(now) {
+			window.request_animation_frame();
+		}
+		let opacity = self.card.opacity(now);
+		if opacity <= 0.0 {
+			return None;
+		}
+		let s = self.state.read(cx);
+		let path = &s.now.as_ref()?.info.path;
+		let labels = s.now_labels()?;
+		// The year comes from the library (read during the scan), so drawing never touches the
+		// disk. A file outside the library just has no year.
+		let year = s.track(path).and_then(|t| t.year);
+		let box_pixels = full_visualizer::COVER_SIDE * window.scale_factor();
+		let cover = self.now_playing.read(cx).cover_image(path, box_pixels);
+		let details = CardDetails {
+			title: labels.title.unwrap_or_default(),
+			artist: labels.artist,
+			album: labels.album,
+			year,
+			cover,
+		};
+		let corner = full_visualizer::corner_for(self.layout);
+		Some(full_visualizer::card(details, corner, opacity, cx))
 	}
 
 	/// Standard and ultrawide windows: library | playlist | now playing, side by side.
@@ -1429,6 +1539,67 @@ impl Workspace {
 		}
 	}
 
+	/// Shift+F11 (or View → Full-Screen Visualizer): show the visualizer alone, filling the
+	/// screen, or go back.
+	fn toggle_full_visualizer(
+		&mut self,
+		_: &ToggleVisualizerFullScreen,
+		window: &mut Window,
+		cx: &mut Context<Self>,
+	) {
+		if self.full_visualizer.is_some() {
+			self.leave_full_visualizer(window, cx);
+		} else {
+			self.enter_full_visualizer(window, cx);
+		}
+	}
+
+	/// Make the window full screen (if it isn't already) and show only the visualizer. It is
+	/// shown even when the visualizer band is turned off.
+	fn enter_full_visualizer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+		if self.full_visualizer.is_some() {
+			return;
+		}
+		let window_was_full_screen = window.is_fullscreen();
+		if !window_was_full_screen {
+			window.toggle_fullscreen();
+		}
+		self.full_visualizer = Some(FullScreenVisualizer {
+			window_was_full_screen,
+		});
+		// Show the now-playing card again from the start.
+		self.card.show(Instant::now());
+		window.focus(&self.full_visualizer_focus);
+		cx.notify();
+	}
+
+	/// Go back to the normal window, and out of full screen if entering made it full screen.
+	fn leave_full_visualizer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+		let Some(full) = self.full_visualizer.take() else {
+			return;
+		};
+		if !full.window_was_full_screen && window.is_fullscreen() {
+			window.toggle_fullscreen();
+		}
+		window.focus(&self.playlist.focus_handle(cx));
+		cx.notify();
+	}
+
+	/// F11: while the full-screen visualizer is shown, leave it (as Esc does); otherwise make
+	/// the window full screen or put it back.
+	fn toggle_full_screen(
+		&mut self,
+		_: &ToggleFullScreen,
+		window: &mut Window,
+		cx: &mut Context<Self>,
+	) {
+		if self.full_visualizer.is_some() {
+			self.leave_full_visualizer(window, cx);
+		} else {
+			window.toggle_fullscreen();
+		}
+	}
+
 	fn seek_by(&mut self, forward: bool, cx: &mut Context<Self>) {
 		update_state(&self.state, cx, |s| {
 			if s.now.is_none() {
@@ -1472,12 +1643,26 @@ impl Focusable for Workspace {
 impl Render for Workspace {
 	fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
 		let theme = cx.theme().clone();
-		let panels = match self.layout {
-			LayoutClass::Standard | LayoutClass::Ultrawide => self.render_side_docks(window, cx),
-			LayoutClass::Portrait => self.render_stacked(window, cx),
-		};
-
-		let at_top = self.state.read(cx).settings.seek_bar_at_top;
+		let full_visualizer = self.full_visualizer.is_some();
+		// The normal window's contents; skipped while the full-screen visualizer is shown.
+		let contents = (!full_visualizer).then(|| {
+			let panels = match self.layout {
+				LayoutClass::Standard | LayoutClass::Ultrawide => {
+					self.render_side_docks(window, cx)
+				}
+				LayoutClass::Portrait => self.render_stacked(window, cx),
+			};
+			let at_top = self.state.read(cx).settings.seek_bar_at_top;
+			v_flex()
+				.size_full()
+				.child(self.render_menu_bar())
+				.child(self.render_toolbar(cx))
+				.when(at_top, |d| d.child(self.render_seek_bar(true, cx)))
+				.children(self.render_visualizer(window, cx))
+				.child(panels)
+				.when(!at_top, |d| d.child(self.render_seek_bar(false, cx)))
+				.child(self.render_status_bar(cx))
+		});
 
 		v_flex()
 			.id("workspace")
@@ -1583,7 +1768,13 @@ impl Render for Workspace {
 			.on_action(cx.listener(Self::toggle_visualizer))
 			.on_action(cx.listener(Self::toggle_visualizer_fps_limit))
 			.on_action(cx.listener(Self::change_visualizer))
-			.on_action(cx.listener(|_, _: &ToggleFullScreen, window, _| window.toggle_fullscreen()))
+			.on_action(cx.listener(Self::toggle_full_screen))
+			.on_action(cx.listener(Self::toggle_full_visualizer))
+			.on_action(
+				cx.listener(|this, _: &LeaveVisualizerFullScreen, window, cx| {
+					this.leave_full_visualizer(window, cx)
+				}),
+			)
 			.on_action(cx.listener(|this, _: &CommandPalette, window, cx| {
 				this.open_palette(Mode::Commands, window, cx)
 			}))
@@ -1635,13 +1826,10 @@ impl Render for Workspace {
 			)
 			.on_action(cx.listener(|_, _: &OpenAbout, window, cx| about_dialog::open(window, cx)))
 			.on_action(cx.listener(|_, _: &Placeholder, _, _| {}))
-			.child(self.render_menu_bar())
-			.child(self.render_toolbar(cx))
-			.when(at_top, |d| d.child(self.render_seek_bar(true, cx)))
-			.children(self.render_visualizer(window, cx))
-			.child(panels)
-			.when(!at_top, |d| d.child(self.render_seek_bar(false, cx)))
-			.child(self.render_status_bar(cx))
+			.children(contents)
+			.when(full_visualizer, |d| {
+				d.child(self.render_full_visualizer(window, cx))
+			})
 			.when_some(self.palette.clone(), |d, palette| {
 				d.child(
 					div()

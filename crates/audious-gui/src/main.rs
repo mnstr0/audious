@@ -13,6 +13,7 @@ mod earth_land;
 mod effects_dialog;
 mod equalizer_dialog;
 mod format;
+mod full_visualizer;
 mod keybinds_dialog;
 mod lava_lamp;
 mod layout;

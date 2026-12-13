@@ -1,0 +1,335 @@
+//! The full-screen visualizer's now-playing card (View → Full-Screen Visualizer, Shift+F11).
+//!
+//! While the visualizer fills the screen, a small card with the cover, title, artist, album and
+//! year fades in at the bottom right (bottom left on a portrait screen), stays for a few
+//! seconds and fades away, so it never covers the picture for long. It shows again whenever
+//! the full-screen visualizer opens, whenever the track changes, and whenever the mouse moves
+//! (see [`CardClock`]).
+
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use gpui::{
+	App, FontWeight, ImageSource, IntoElement, ObjectFit, ParentElement, RenderImage, SharedString,
+	Styled, StyledImage, div, img, prelude::FluentBuilder, px,
+};
+
+use crate::layout::LayoutClass;
+use crate::script_fonts::{ScriptFonts, text_cell};
+use crate::ui::{ActiveTheme, IconName, h_flex, v_flex};
+
+/// How long the card takes to fade in, and again to fade out.
+const FADE: Duration = Duration::from_millis(800);
+/// How long the card stays fully visible between fading in and fading out.
+const HOLD: Duration = Duration::from_secs(5);
+/// The cover's width and height on the card, in pixels.
+pub const COVER_SIDE: f32 = 112.0;
+/// Space between the card and the screen's edges, in pixels.
+const MARGIN: f32 = 40.0;
+
+/// Which bottom corner the card sits in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Corner {
+	BottomLeft,
+	BottomRight,
+}
+
+/// Bottom left on a portrait (tall) screen, bottom right on a landscape one.
+pub fn corner_for(layout: LayoutClass) -> Corner {
+	match layout {
+		LayoutClass::Portrait => Corner::BottomLeft,
+		LayoutClass::Standard | LayoutClass::Ultrawide => Corner::BottomRight,
+	}
+}
+
+/// The card's whole life: fade in, hold, fade out.
+fn lifetime() -> Duration {
+	FADE + HOLD + FADE
+}
+
+/// How visible the card is (0 = gone, 1 = fully) `elapsed` into its life.
+fn opacity_after(elapsed: Duration) -> f32 {
+	let total = lifetime().as_secs_f32();
+	let fade = FADE.as_secs_f32();
+	let at = elapsed.as_secs_f32().min(total);
+	if at < fade {
+		at / fade
+	} else if at > total - fade {
+		(total - at) / fade
+	} else {
+		1.0
+	}
+}
+
+/// Where in its life to put the card when the mouse moves, given how far into its life it is
+/// now (`None` if it has never shown). It must never blink, so:
+///
+/// - fading in: carry on fading in;
+/// - fully visible: stay so, and start the full hold again;
+/// - fading out or gone: fade in again from however visible it is now.
+fn woken(elapsed: Option<Duration>) -> Duration {
+	match elapsed {
+		None => Duration::ZERO,
+		Some(e) if e < FADE => e,
+		Some(e) if e <= FADE + HOLD => FADE,
+		Some(e) => FADE.mul_f32(opacity_after(e)),
+	}
+}
+
+/// Times the card's fade. It only remembers when the card (in effect) appeared; how visible
+/// it is follows from the time since. Every method takes the time `now`, so tests can pick it.
+#[derive(Default)]
+pub struct CardClock {
+	/// When the card started fading in; `None` until it first shows.
+	shown_at: Option<Instant>,
+}
+
+impl CardClock {
+	/// Start the card's life again from the beginning (fade in, hold, fade out): when the
+	/// full-screen visualizer opens or the track changes.
+	pub fn show(&mut self, now: Instant) {
+		self.shown_at = Some(now);
+	}
+
+	/// The mouse moved: bring the card back without making it blink (see [`woken`]).
+	pub fn wake(&mut self, now: Instant) {
+		let back = woken(self.elapsed(now));
+		// `checked_sub` gives `None` instead of crashing if `now` were too early to go back
+		// that far (which can't really happen); then the card just starts from the beginning.
+		self.shown_at = Some(now.checked_sub(back).unwrap_or(now));
+	}
+
+	/// How visible the card is at `now` (0 = gone, 1 = fully).
+	pub fn opacity(&self, now: Instant) -> f32 {
+		self.elapsed(now).map_or(0.0, opacity_after)
+	}
+
+	/// Whether the card is still fading or showing at `now`, so more frames are needed.
+	pub fn is_running(&self, now: Instant) -> bool {
+		self.elapsed(now).is_some_and(|e| e < lifetime())
+	}
+
+	fn elapsed(&self, now: Instant) -> Option<Duration> {
+		self.shown_at
+			.map(|shown_at| now.saturating_duration_since(shown_at))
+	}
+}
+
+/// What the card shows about the playing track.
+pub struct CardDetails {
+	pub title: String,
+	pub artist: Option<String>,
+	pub album: Option<String>,
+	pub year: Option<u16>,
+	/// The decoded cover, or `None` for a track without one (a music note is shown instead).
+	pub cover: Option<Arc<RenderImage>>,
+}
+
+/// The card's line under the artist: "Album · 1997", just one of them, or nothing.
+fn album_line(album: Option<&str>, year: Option<u16>) -> Option<String> {
+	match (album, year) {
+		(Some(album), Some(year)) => Some(format!("{album} · {year}")),
+		(Some(album), None) => Some(album.to_string()),
+		(None, Some(year)) => Some(year.to_string()),
+		(None, None) => None,
+	}
+}
+
+/// The card, placed in its corner, drawn `opacity` visible (from [`CardClock::opacity`]).
+pub fn card(details: CardDetails, corner: Corner, opacity: f32, cx: &App) -> impl IntoElement {
+	let theme = cx.theme();
+	// Fonts for names in scripts the UI font lacks (Japanese, Arabic, ...).
+	let fonts = ScriptFonts::current(cx);
+	let cover = div()
+		.size(px(COVER_SIDE))
+		.flex_shrink_0()
+		.flex()
+		.items_center()
+		.justify_center()
+		.rounded_md()
+		.overflow_hidden()
+		.bg(theme.muted)
+		.map(|d| match details.cover {
+			Some(image) => d.child(
+				img(ImageSource::Render(image))
+					.size_full()
+					.object_fit(ObjectFit::Contain),
+			),
+			None => d
+				.text_color(theme.muted_foreground)
+				.text_2xl()
+				.child(IconName::Music),
+		});
+	let text = v_flex()
+		.min_w_0()
+		.max_w(px(420.))
+		.gap_0p5()
+		.child(text_cell(
+			div()
+				.text_xl()
+				.font_weight(FontWeight::SEMIBOLD)
+				.text_color(theme.popover_foreground),
+			SharedString::from(details.title),
+			&fonts,
+		))
+		.when_some(details.artist, |d, artist| {
+			d.child(text_cell(
+				div().text_color(theme.popover_foreground),
+				artist,
+				&fonts,
+			))
+		})
+		.when_some(
+			album_line(details.album.as_deref(), details.year),
+			|d, line| {
+				d.child(text_cell(
+					div().text_sm().text_color(theme.muted_foreground),
+					line,
+					&fonts,
+				))
+			},
+		);
+	let card = h_flex()
+		.gap_4()
+		.p_3()
+		.rounded_lg()
+		.border_1()
+		.border_color(theme.border)
+		.bg(theme.popover.opacity(0.85))
+		.shadow_lg()
+		.child(cover)
+		.child(text)
+		.opacity(opacity);
+	div()
+		.absolute()
+		.bottom(px(MARGIN))
+		.map(|d| match corner {
+			Corner::BottomLeft => d.left(px(MARGIN)),
+			Corner::BottomRight => d.right(px(MARGIN)),
+		})
+		.child(card)
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	/// A clock whose card was shown at `start`.
+	fn shown_at(start: Instant) -> CardClock {
+		let mut clock = CardClock::default();
+		clock.show(start);
+		clock
+	}
+
+	/// Whether `a` and `b` are equal but for float rounding.
+	fn about(a: f32, b: f32) -> bool {
+		(a - b).abs() < 1e-3
+	}
+
+	#[test]
+	fn the_card_starts_and_ends_invisible() {
+		let start = Instant::now();
+		let clock = shown_at(start);
+		assert_eq!(clock.opacity(start), 0.0);
+		assert!(about(clock.opacity(start + lifetime()), 0.0));
+		assert!(!clock.is_running(start + lifetime()));
+	}
+
+	#[test]
+	fn a_card_never_shown_is_invisible_and_needs_no_frames() {
+		let clock = CardClock::default();
+		assert_eq!(clock.opacity(Instant::now()), 0.0);
+		assert!(!clock.is_running(Instant::now()));
+	}
+
+	#[test]
+	fn the_card_is_fully_visible_while_it_holds() {
+		assert!(about(opacity_after(FADE), 1.0));
+		assert_eq!(opacity_after(FADE + HOLD / 2), 1.0);
+		assert!(about(opacity_after(FADE + HOLD), 1.0));
+	}
+
+	#[test]
+	fn the_card_is_half_visible_halfway_through_each_fade() {
+		assert!(about(opacity_after(FADE / 2), 0.5));
+		assert!(about(opacity_after(FADE + HOLD + FADE / 2), 0.5));
+	}
+
+	#[test]
+	fn time_past_the_end_stays_invisible() {
+		assert!(about(opacity_after(lifetime() * 2), 0.0));
+	}
+
+	#[test]
+	fn moving_the_mouse_brings_a_gone_card_back_with_the_same_timing() {
+		let start = Instant::now();
+		let mut clock = shown_at(start);
+		let moved = start + lifetime() + Duration::from_secs(10);
+		clock.wake(moved);
+		assert_eq!(clock.opacity(moved), 0.0, "it fades in, not pops in");
+		assert!(about(clock.opacity(moved + FADE), 1.0));
+		assert!(about(clock.opacity(moved + FADE + HOLD), 1.0));
+		assert!(about(clock.opacity(moved + lifetime()), 0.0));
+	}
+
+	#[test]
+	fn moving_the_mouse_restarts_the_hold_of_a_visible_card() {
+		let start = Instant::now();
+		let mut clock = shown_at(start);
+		let moved = start + FADE + HOLD - Duration::from_millis(100);
+		clock.wake(moved);
+		assert_eq!(clock.opacity(moved), 1.0, "a visible card doesn't blink");
+		// Without the move it would have faded away by now; with it, it holds a full HOLD more.
+		assert!(about(clock.opacity(moved + HOLD), 1.0));
+		assert!(about(clock.opacity(moved + HOLD + FADE), 0.0));
+	}
+
+	#[test]
+	fn moving_the_mouse_while_fading_out_fades_back_in_from_there() {
+		let start = Instant::now();
+		let mut clock = shown_at(start);
+		let moved = start + FADE + HOLD + FADE / 2;
+		let before = clock.opacity(moved);
+		clock.wake(moved);
+		assert!(about(clock.opacity(moved), before), "no jump in visibility");
+		assert!(clock.opacity(moved + FADE / 4) > before, "fading in again");
+		assert!(about(clock.opacity(moved + FADE / 2 + HOLD), 1.0));
+	}
+
+	#[test]
+	fn moving_the_mouse_while_fading_in_carries_on() {
+		let start = Instant::now();
+		let mut clock = shown_at(start);
+		let moved = start + FADE / 4;
+		clock.wake(moved);
+		assert!(about(clock.opacity(moved), 0.25));
+		assert!(about(clock.opacity(start + FADE), 1.0));
+	}
+
+	#[test]
+	fn the_mouse_can_show_a_card_that_never_showed() {
+		let now = Instant::now();
+		let mut clock = CardClock::default();
+		clock.wake(now);
+		assert!(clock.is_running(now));
+		assert!(about(clock.opacity(now + FADE), 1.0));
+	}
+
+	#[test]
+	fn portrait_screens_get_the_bottom_left_and_landscape_the_bottom_right() {
+		assert_eq!(corner_for(LayoutClass::Portrait), Corner::BottomLeft);
+		assert_eq!(corner_for(LayoutClass::Standard), Corner::BottomRight);
+		assert_eq!(corner_for(LayoutClass::Ultrawide), Corner::BottomRight);
+	}
+
+	#[test]
+	fn the_album_line_joins_what_is_known() {
+		assert_eq!(
+			album_line(Some("Blue"), Some(1971)).as_deref(),
+			Some("Blue · 1971")
+		);
+		assert_eq!(album_line(Some("Blue"), None).as_deref(), Some("Blue"));
+		assert_eq!(album_line(None, Some(1971)).as_deref(), Some("1971"));
+		assert_eq!(album_line(None, None), None);
+	}
+}

@@ -112,6 +112,8 @@ const VIEW: Group = Group {
 		kb(&["ctrl-shift-b"], "Show / hide now playing"),
 		kb(&["ctrl-shift-v"], "Show / hide visualizer"),
 		kb(&["f11"], "Full screen"),
+		kb(&["shift-f11"], "Full-screen visualizer"),
+		kb(&["escape"], "Leave the full-screen visualizer"),
 	],
 };
 

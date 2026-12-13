@@ -141,6 +141,22 @@ impl NowPlayingPanel {
 		cover.as_ref()?.grid.clone()
 	}
 
+	/// The decoded cover of the track at `playing`, in the smallest copy that still fills a
+	/// square `box_pixels` screen pixels wide (so the graphics card never has to shrink it much,
+	/// which looks jagged). `None` if the track has no cover.
+	///
+	/// While the track's cover is still loading, the previous one is kept if it is probably the
+	/// same album (so the cover doesn't flash between tracks). Otherwise `None`, so the old
+	/// album's cover never lingers on a different album's track.
+	pub fn cover_image(&self, playing: &Path, box_pixels: f32) -> Option<Arc<RenderImage>> {
+		let still_loading = self.loading.as_deref() == Some(playing);
+		let (path, cover) = self.art.as_ref()?;
+		if path != playing && !(still_loading && likely_same_album(path, playing)) {
+			return None;
+		}
+		cover::for_box(&cover.as_ref()?.copies, box_pixels).cloned()
+	}
+
 	/// Load the cover for the playing track in the background (it may be on a network share).
 	fn load_art(&mut self, cx: &mut Context<Self>) {
 		let state = self.state.read(cx);
@@ -360,22 +376,10 @@ impl Render for NowPlayingPanel {
 		let title = labels.title.unwrap_or_default();
 		let (artist, album) = (labels.artist, labels.album);
 
-		// While the new track's cover is still loading, keep showing the previous one if it is
-		// probably the same album (so the cover doesn't flash between tracks). Otherwise show the
-		// placeholder, so the old album's cover never lingers on a different album's track.
-		let still_loading = self.loading.as_ref() == Some(&info.path);
 		let cover_side = match self.shape {
 			PanelShape::Column { cover } | PanelShape::Strip { cover } => cover,
 		};
-		// Draw the smallest copy of the cover that still fills the box on this screen, so the
-		// graphics card never has to shrink it much (which looks jagged).
-		let box_pixels = cover_side * window.scale_factor();
-		let art = self
-			.art
-			.as_ref()
-			.filter(|(p, _)| *p == info.path || (still_loading && likely_same_album(p, &info.path)))
-			.and_then(|(_, cover)| cover.as_ref())
-			.and_then(|c| cover::for_box(&c.copies, box_pixels).cloned());
+		let art = self.cover_image(&info.path, cover_side * window.scale_factor());
 		let cover = div()
 			.w(px(cover_side))
 			.h(px(cover_side))

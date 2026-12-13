@@ -401,6 +401,10 @@ fn view_menu(menu: PopupMenu, state: &Entity<AppState>, window: &Window, cx: &Ap
 		window.is_fullscreen(),
 		Box::new(ToggleFullScreen),
 	)
+	.menu(
+		"Full-Screen Visualizer",
+		Box::new(ToggleVisualizerFullScreen),
+	)
 	.separator()
 	.menu_with_check("Shuffle", s.shuffle, Box::new(ToggleShuffle))
 	.menu(repeat_label(s.repeat), Box::new(CycleRepeat))

@@ -56,6 +56,10 @@ actions!(
 		ChangeVisualizer,
 		/// Make the window fill the whole screen, or put it back.
 		ToggleFullScreen,
+		/// Show only the visualizer, filling the whole screen, or go back to the normal window.
+		ToggleVisualizerFullScreen,
+		/// Leave the full-screen visualizer (Esc).
+		LeaveVisualizerFullScreen,
 		CommandPalette,
 		FindTrack,
 		/// Open a popup to search the open playlists by name and switch to one.
@@ -138,6 +142,8 @@ pub const LIBRARY_CONTEXT: &str = "Library";
 pub const HISTORY_CONTEXT: &str = "LibraryHistory";
 /// Either of the two: for keys that work in the library and in the history view.
 const LIBRARY_OR_HISTORY: &str = "Library || LibraryHistory";
+/// The full-screen visualizer's key context, active while it is shown.
+pub const FULL_VISUALIZER: &str = "VisualizerFullScreen";
 
 /// Binds the app-wide keys. The layout is built around the left hand resting on W A S D:
 ///
@@ -234,6 +240,8 @@ pub fn bind_keys(cx: &mut App) {
 		KeyBinding::new("ctrl-shift-b", ToggleNowPlaying, Some(CONTEXT)),
 		KeyBinding::new("ctrl-shift-v", ToggleVisualizer, Some(CONTEXT)),
 		KeyBinding::new("f11", ToggleFullScreen, Some(CONTEXT)),
+		KeyBinding::new("shift-f11", ToggleVisualizerFullScreen, Some(CONTEXT)),
+		KeyBinding::new("escape", LeaveVisualizerFullScreen, Some(FULL_VISUALIZER)),
 		// Popups and app
 		KeyBinding::new("ctrl-o", OpenFiles, Some(CONTEXT)),
 		KeyBinding::new("ctrl-shift-s", OpenSettings, Some(CONTEXT)),
@@ -314,6 +322,10 @@ pub fn palette_commands() -> Vec<(&'static str, Box<dyn gpui::Action>)> {
 		),
 		("Change Visualizer…", Box::new(ChangeVisualizer)),
 		("Toggle Full Screen", Box::new(ToggleFullScreen)),
+		(
+			"Toggle Full-Screen Visualizer",
+			Box::new(ToggleVisualizerFullScreen),
+		),
 		("Toggle Mute", Box::new(ToggleMute)),
 		("Rescan Library", Box::new(RescanLibrary)),
 		("View Keybinds…", Box::new(OpenKeybinds)),
