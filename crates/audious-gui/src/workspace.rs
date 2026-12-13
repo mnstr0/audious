@@ -49,6 +49,7 @@ use crate::now_playing::{NowPlayingPanel, PanelShape, signal_path_tooltip};
 use crate::palette::{Mode, Palette, PaletteEvent};
 use crate::playlist_view::PlaylistView;
 use crate::settings_dialog;
+use crate::sound_server::exclusive_output_supported;
 use crate::state::{AppState, SEEK_STEPS, Transport, neighbour_tab, seek_step, seek_wheel_step};
 use crate::visualizer::VisualizerPanel;
 use audious_library::settings::Repeat;
@@ -907,28 +908,30 @@ impl Workspace {
 				)
 			})
 			.when_some(playlist_info, |d, t| d.child(t))
-			.child(
+			.when(exclusive_output_supported(), |d| {
 				// Wrapped so Settings' "Show me" can find it and draw a ring around it.
-				div()
-					.relative()
-					.child(
-						Button::new("toggle-exclusive")
-							.label(match &s.exclusive {
-								Some(_) => format!(
-									"Exclusive: {}",
-									s.settings.exclusive_card.clone().unwrap_or_default()
-								),
-								None => "Shared output".to_string(),
-							})
-							.ghost()
-							.xsmall()
-							.tooltip("Toggle exclusive (bit-perfect) output")
-							.on_click(cx.listener(|this, _, window, cx| {
-								this.toggle_exclusive(&ToggleExclusive, window, cx)
-							})),
-					)
-					.child(spotlight_anchor(OUTPUT_MODE_TARGET)),
-			)
+				d.child(
+					div()
+						.relative()
+						.child(
+							Button::new("toggle-exclusive")
+								.label(match &s.exclusive {
+									Some(_) => format!(
+										"Exclusive: {}",
+										s.settings.exclusive_card.clone().unwrap_or_default()
+									),
+									None => "Shared output".to_string(),
+								})
+								.ghost()
+								.xsmall()
+								.tooltip("Toggle exclusive (bit-perfect) output")
+								.on_click(cx.listener(|this, _, window, cx| {
+									this.toggle_exclusive(&ToggleExclusive, window, cx)
+								})),
+						)
+						.child(spotlight_anchor(OUTPUT_MODE_TARGET)),
+				)
+			})
 			.child(
 				Button::new("toggle-now-playing")
 					.icon(if right_visible {

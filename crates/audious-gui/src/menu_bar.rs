@@ -26,6 +26,7 @@ use gpui::{
 
 use crate::actions::*;
 use crate::layout::LayoutClass;
+use crate::sound_server::exclusive_output_supported;
 use crate::state::AppState;
 use crate::workspace::current_layout;
 use audious_library::settings::Repeat;
@@ -339,12 +340,14 @@ fn output_menu(menu: PopupMenu, state: &Entity<AppState>, cx: &App) -> PopupMenu
 		.menu("Volume Down", Box::new(VolumeDown))
 		.menu("Mute", Box::new(ToggleMute))
 		.separator()
-		.menu_with_check(
-			"Exclusive (Bit-Perfect) Output",
-			exclusive_on,
-			Box::new(ToggleExclusive),
-		)
-		.menu("Choose Exclusive Device…", Box::new(ChooseExclusiveCard))
+		.when(exclusive_output_supported(), |menu| {
+			menu.menu_with_check(
+				"Exclusive (Bit-Perfect) Output",
+				exclusive_on,
+				Box::new(ToggleExclusive),
+			)
+			.menu("Choose Exclusive Device…", Box::new(ChooseExclusiveCard))
+		})
 		.menu_with_check(
 			"Bit-Perfect (Effects and ReplayGain Off)",
 			bit_perfect_on,

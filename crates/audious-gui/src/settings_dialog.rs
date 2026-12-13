@@ -9,6 +9,7 @@ use std::cell::Cell;
 use std::path::PathBuf;
 use std::rc::Rc;
 
+use crate::sound_server::exclusive_output_supported;
 use crate::state_update::update_state;
 use crate::ui::IconName;
 use crate::ui::WindowExt;
@@ -591,21 +592,9 @@ fn audio_page(ctx: &Ctx, cx: &App) -> SettingPage {
 				.title("Output")
 				.item(output_device_item(ctx)),
 		)
-		.group(
-			SettingGroup::new()
-				.title("Exclusive (bit-perfect) output")
-				.description(
-					"Switch between shared and exclusive output with the button in the \
-					 bottom-right corner of the window. Shared plays through PipeWire, so other \
-					 apps can make sound at the same time, but your music may be resampled. \
-					 Exclusive gives the sound card to Audious alone, so the file's sample rate \
-					 and bit depth reach the DAC unchanged (bit-perfect); other apps can't play \
-					 on that card while it's on.",
-				)
-				.item(show_output_mode_item())
-				.item(exclusive_card_item(ctx))
-				.item(fixed_volume_item(ctx, cx)),
-		)
+		.when(exclusive_output_supported(), |page| {
+			page.group(exclusive_output_group(ctx, cx))
+		})
 		.group(
 			SettingGroup::new()
 				.title("ReplayGain")
@@ -799,7 +788,28 @@ fn output_device_item(ctx: &Ctx) -> SettingItem {
 			},
 		),
 	)
-	.description("Used for shared (PipeWire) output.")
+	.description(format!(
+		"Used for shared ({}) output.",
+		crate::sound_server::name()
+	))
+}
+
+/// The "Exclusive (bit-perfect) output" group of the Audio page. Only shown where exclusive
+/// output exists (see [`exclusive_output_supported`]).
+fn exclusive_output_group(ctx: &Ctx, cx: &App) -> SettingGroup {
+	SettingGroup::new()
+		.title("Exclusive (bit-perfect) output")
+		.description(
+			"Switch between shared and exclusive output with the button in the \
+			 bottom-right corner of the window. Shared plays through PipeWire, so other \
+			 apps can make sound at the same time, but your music may be resampled. \
+			 Exclusive gives the sound card to Audious alone, so the file's sample rate \
+			 and bit depth reach the DAC unchanged (bit-perfect); other apps can't play \
+			 on that card while it's on.",
+		)
+		.item(show_output_mode_item())
+		.item(exclusive_card_item(ctx))
+		.item(fixed_volume_item(ctx, cx))
 }
 
 fn exclusive_card_item(ctx: &Ctx) -> SettingItem {

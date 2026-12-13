@@ -462,13 +462,15 @@ fn apply_colours(theme: &ColorTheme, cx: &mut App) {
 	log::info!("theme: {}", theme.name);
 }
 
-/// Monospace fonts found on most Linux desktops, tried when the desktop doesn't name one.
+/// Monospace fonts found on most Linux desktops (and Menlo, which every Mac has), tried when
+/// the desktop doesn't name one.
 const COMMON_MONO_FONTS: &[&str] = &[
 	"DejaVu Sans Mono",
 	"Noto Sans Mono",
 	"Liberation Mono",
 	"Hack",
 	"Source Code Pro",
+	"Menlo",
 ];
 
 /// The first of `candidates` that is installed, without logging the ones that aren't.

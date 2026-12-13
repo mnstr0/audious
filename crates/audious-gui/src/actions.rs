@@ -2,6 +2,8 @@
 
 use gpui::{App, KeyBinding, actions};
 
+use crate::sound_server::exclusive_output_supported;
+
 actions!(
 	audious,
 	[
@@ -248,14 +250,30 @@ pub fn bind_keys(cx: &mut App) {
 		KeyBinding::new("secondary-shift-e", OpenEffects, Some(CONTEXT)),
 		KeyBinding::new("secondary-shift-q", OpenEqualizer, Some(CONTEXT)),
 		KeyBinding::new("secondary-shift-g", OpenReplayGain, Some(CONTEXT)),
-		KeyBinding::new("secondary-shift-d", ChooseExclusiveCard, Some(CONTEXT)),
-		KeyBinding::new("secondary-shift-x", ToggleExclusive, Some(CONTEXT)),
 		KeyBinding::new("secondary-q", Quit, None),
 	]);
+	if exclusive_output_supported() {
+		cx.bind_keys([
+			KeyBinding::new("secondary-shift-d", ChooseExclusiveCard, Some(CONTEXT)),
+			KeyBinding::new("secondary-shift-x", ToggleExclusive, Some(CONTEXT)),
+		]);
+	}
 }
 
-/// Entries for the command palette: label and the action it runs.
+/// Entries for the command palette: label and the action it runs. The exclusive-output
+/// commands are left out where exclusive output isn't available.
 pub fn palette_commands() -> Vec<(&'static str, Box<dyn gpui::Action>)> {
+	let mut commands = all_palette_commands();
+	if !exclusive_output_supported() {
+		commands.retain(|(_, action)| {
+			!action.partial_eq(&ToggleExclusive) && !action.partial_eq(&ChooseExclusiveCard)
+		});
+	}
+	commands
+}
+
+/// Every command the palette can offer, on any platform.
+fn all_palette_commands() -> Vec<(&'static str, Box<dyn gpui::Action>)> {
 	vec![
 		("Play / Pause", Box::new(PlayPause)),
 		("Stop", Box::new(Stop)),

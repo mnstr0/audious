@@ -3,14 +3,27 @@
 use std::path::Path;
 use std::sync::OnceLock;
 
-/// The sound server's name: `PipeWire`, `PulseAudio`, or `ALSA` if neither is running.
-/// Looked up once, since the server doesn't change while the player runs.
+/// The sound server's name: `PipeWire`, `PulseAudio`, or `ALSA` if neither is running; on
+/// macOS always `Core Audio`, the Mac's only audio system. Looked up once, since the server
+/// doesn't change while the player runs.
 pub fn name() -> &'static str {
+	// `cfg!` (unlike `#[cfg]`) still compiles the Linux code below on a Mac, it just never runs
+	// it, so the compiler checks both paths on either platform.
+	if cfg!(target_os = "macos") {
+		return "Core Audio";
+	}
 	static NAME: OnceLock<&'static str> = OnceLock::new();
 	NAME.get_or_init(|| {
 		let runtime_dir = std::env::var_os("XDG_RUNTIME_DIR").unwrap_or_default();
 		detect(Path::new(&runtime_dir))
 	})
+}
+
+/// Whether exclusive (bit-perfect) output is available here. It needs ALSA and the D-Bus
+/// device reservation, so only Linux has it; on other systems its menu entries, shortcuts,
+/// settings and status-bar button are hidden.
+pub fn exclusive_output_supported() -> bool {
+	cfg!(target_os = "linux")
 }
 
 /// Looks for the servers' sockets in `runtime_dir` (normally `/run/user/<uid>`). PipeWire is

@@ -349,6 +349,9 @@ pub struct SettingPage {
 	section: Option<SharedString>,
 }
 
+/// Lets pages be built with `.when(condition, |page| ...)`.
+impl FluentBuilder for SettingPage {}
+
 impl SettingPage {
 	/// An empty page called `title`.
 	pub fn new(title: impl Into<SharedString>) -> Self {

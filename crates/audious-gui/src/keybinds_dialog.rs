@@ -6,6 +6,7 @@
 //! still match. The "Menus and popups" group describes the keys bound in `ui/` (dialogs,
 //! settings rows, menus); the test leaves it out.
 
+use crate::sound_server::exclusive_output_supported;
 use crate::ui::menu::shortcut_text;
 use crate::ui::{ActiveTheme, WindowExt, h_flex, v_flex};
 use gpui::{App, FontWeight, IntoElement, Keystroke, ParentElement, Styled, Window, div, px};
@@ -19,6 +20,9 @@ const KEYBINDS_WIDTH: f32 = 980.0;
 struct Keybind {
 	keys: &'static [&'static str],
 	description: &'static str,
+	/// Only shown where exclusive output exists (see
+	/// [`crate::sound_server::exclusive_output_supported`]).
+	exclusive_only: bool,
 }
 
 /// A heading with the shortcuts listed under it.
@@ -29,7 +33,20 @@ struct Group {
 
 /// Short way to write a [`Keybind`] in the tables below.
 const fn kb(keys: &'static [&'static str], description: &'static str) -> Keybind {
-	Keybind { keys, description }
+	Keybind {
+		keys,
+		description,
+		exclusive_only: false,
+	}
+}
+
+/// A [`Keybind`] for exclusive output, hidden on systems that don't have it.
+const fn exclusive_kb(keys: &'static [&'static str], description: &'static str) -> Keybind {
+	Keybind {
+		keys,
+		description,
+		exclusive_only: true,
+	}
 }
 
 const PLAYBACK: Group = Group {
@@ -128,8 +145,8 @@ const APP: Group = Group {
 		kb(&["secondary-shift-e"], "Effects"),
 		kb(&["secondary-shift-q"], "Equalizer"),
 		kb(&["secondary-shift-g"], "ReplayGain"),
-		kb(&["secondary-shift-d"], "Choose output device"),
-		kb(&["secondary-shift-x"], "Exclusive output on / off"),
+		exclusive_kb(&["secondary-shift-d"], "Choose output device"),
+		exclusive_kb(&["secondary-shift-x"], "Exclusive output on / off"),
 		kb(&["secondary-q"], "Quit"),
 	],
 };
@@ -196,7 +213,13 @@ fn group_section(group: &Group, cx: &App) -> impl IntoElement {
 				.text_color(cx.theme().muted_foreground)
 				.child(group.title),
 		)
-		.children(group.keybinds.iter().map(|keybind| row(keybind, cx)))
+		.children(
+			group
+				.keybinds
+				.iter()
+				.filter(|keybind| !keybind.exclusive_only || exclusive_output_supported())
+				.map(|keybind| row(keybind, cx)),
+		)
 }
 
 /// What the shortcut does on the left, each of its keys in a small box on the right.
