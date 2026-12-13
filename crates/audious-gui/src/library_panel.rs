@@ -750,7 +750,7 @@ impl LibraryPanel {
 		};
 		update_state(&self.state, cx, |s| {
 			let p = s.active_or_new_playlist("Library");
-			let at = s.insert_tracks(p, None, vec![path]);
+			let at = s.insert_library_tracks(p, None, vec![path]);
 			s.play_playlist(p, at);
 		});
 	}
@@ -762,7 +762,7 @@ impl LibraryPanel {
 		};
 		update_state(&self.state, cx, |s| {
 			let p = s.active_or_new_playlist("Library");
-			s.insert_tracks(p, None, vec![path]);
+			s.insert_library_tracks(p, None, vec![path]);
 		});
 	}
 
@@ -1037,7 +1037,7 @@ impl LibraryPanel {
 			}
 			Row::Track(..) => {
 				let p = s.active_or_new_playlist("Library");
-				let at = s.insert_tracks(p, None, paths);
+				let at = s.insert_library_tracks(p, None, paths);
 				s.play_playlist(p, at);
 			}
 		});
@@ -1127,7 +1127,7 @@ impl LibraryPanel {
 		let paths = self.paths(row);
 		update_state(&self.state, cx, |s| {
 			let p = s.active_or_new_playlist("Library");
-			s.insert_tracks(p, None, paths);
+			s.insert_library_tracks(p, None, paths);
 		});
 	}
 

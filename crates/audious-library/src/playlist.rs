@@ -7,6 +7,7 @@
 //!   002-favourites.m3u8
 //! ```
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -15,10 +16,19 @@ use crate::error::{Error, Result, io_err};
 use crate::paths::{parse_json, read_if_exists, write_atomic};
 use crate::tags::Track;
 
+/// Comment line written before each track that was added from the library. Other players
+/// skip lines starting with `#`, so the file stays a plain M3U8 for them.
+const LIBRARY_MARK: &str = "#AUDIOUS-FROM-LIBRARY";
+
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Playlist {
 	pub name: String,
 	pub tracks: Vec<PathBuf>,
+	/// Tracks that were added from the library panel (rather than dropped in from a file
+	/// manager). These stop being playable when their music folder is removed from the
+	/// library (see [`Playlist::is_unavailable`]). It may also hold paths no longer in
+	/// `tracks`; those are harmless and are dropped the next time the playlist is saved.
+	pub from_library: BTreeSet<PathBuf>,
 }
 
 impl Playlist {
@@ -26,7 +36,18 @@ impl Playlist {
 		Self {
 			name: name.into(),
 			tracks,
+			from_library: BTreeSet::new(),
 		}
+	}
+
+	/// Whether the track at `row` can't be played because it was added from the library and
+	/// none of the library's `music_roots` contains it any more. Tracks added straight from a
+	/// file manager are always available. Out-of-range rows count as available.
+	pub fn is_unavailable(&self, row: usize, music_roots: &[PathBuf]) -> bool {
+		let Some(path) = self.tracks.get(row) else {
+			return false;
+		};
+		self.from_library.contains(path) && !music_roots.iter().any(|root| path.starts_with(root))
 	}
 
 	/// Render as extended M3U (UTF-8). `info` looks up library details for a path; known
@@ -35,6 +56,10 @@ impl Playlist {
 		let mut out = String::from("#EXTM3U\n");
 		out.push_str(&format!("#PLAYLIST:{}\n", self.name));
 		for path in &self.tracks {
+			if self.from_library.contains(path) {
+				out.push_str(LIBRARY_MARK);
+				out.push('\n');
+			}
 			if let Some(t) = info(path) {
 				out.push_str(&format!(
 					"#EXTINF:{},{} - {}\n",
@@ -54,6 +79,9 @@ impl Playlist {
 	pub fn from_m3u8(text: &str, base_dir: &Path, fallback_name: &str) -> Self {
 		let mut name = None;
 		let mut tracks = Vec::new();
+		let mut from_library = BTreeSet::new();
+		// Set by a `LIBRARY_MARK` line; applies to the next track line.
+		let mut marked = false;
 		for line in text.lines().map(str::trim) {
 			if line.is_empty() {
 				continue;
@@ -62,22 +90,31 @@ impl Playlist {
 				name = Some(n.trim().to_string());
 				continue;
 			}
+			if line == LIBRARY_MARK {
+				marked = true;
+				continue;
+			}
 			if line.starts_with('#') {
 				continue;
 			}
 			let path = if let Some(url) = line.strip_prefix("file://") {
 				PathBuf::from(percent_decode(url))
 			} else if line.contains("://") {
+				marked = false;
 				continue;
 			} else {
 				let p = PathBuf::from(line);
 				if p.is_absolute() { p } else { base_dir.join(p) }
 			};
+			if std::mem::take(&mut marked) {
+				from_library.insert(path.clone());
+			}
 			tracks.push(path);
 		}
 		Self {
 			name: name.unwrap_or_else(|| fallback_name.to_string()),
 			tracks,
+			from_library,
 		}
 	}
 
@@ -370,6 +407,57 @@ mod tests {
 		// Without a saved session, everything is written.
 		store.save(&session, None, info).unwrap();
 		assert!(!marked(&a));
+	}
+
+	#[test]
+	fn library_marks_survive_a_round_trip() {
+		let mut p = Playlist::new("Mix", vec!["/m/a.flac".into(), "/dropped/b.flac".into()]);
+		p.from_library.insert("/m/a.flac".into());
+		let text = p.to_m3u8(|_| None);
+		assert!(text.contains("#AUDIOUS-FROM-LIBRARY\n/m/a.flac\n"));
+		assert!(!text.contains("#AUDIOUS-FROM-LIBRARY\n/dropped/b.flac"));
+		assert_eq!(Playlist::from_m3u8(&text, Path::new("/"), "x"), p);
+	}
+
+	#[test]
+	fn a_library_mark_before_a_skipped_stream_marks_nothing() {
+		let text = "#AUDIOUS-FROM-LIBRARY\nhttp://radio/stream\n/m/a.flac\n";
+		let p = Playlist::from_m3u8(text, Path::new("/"), "x");
+		assert_eq!(p.tracks, [PathBuf::from("/m/a.flac")]);
+		assert!(p.from_library.is_empty());
+	}
+
+	#[test]
+	fn only_library_tracks_outside_every_music_folder_are_unavailable() {
+		let mut p = Playlist::new(
+			"Mix",
+			vec![
+				"/music/live/a.flac".into(),
+				"/music/b.flac".into(),
+				"/elsewhere/c.flac".into(),
+			],
+		);
+		p.from_library.insert("/music/live/a.flac".into());
+		p.from_library.insert("/music/b.flac".into());
+
+		// Removing the overlapping /music/live folder keeps a.flac, as /music still covers it.
+		let roots = [PathBuf::from("/music")];
+		assert!(!p.is_unavailable(0, &roots));
+		assert!(!p.is_unavailable(1, &roots));
+
+		// With /music gone, both library tracks are unavailable; the dropped-in one isn't.
+		let roots = [PathBuf::from("/other")];
+		assert!(p.is_unavailable(0, &roots));
+		assert!(p.is_unavailable(1, &roots));
+		assert!(!p.is_unavailable(2, &roots));
+		assert!(!p.is_unavailable(99, &roots), "out of range");
+	}
+
+	#[test]
+	fn a_folder_name_prefix_is_not_a_parent_folder() {
+		let mut p = Playlist::new("Mix", vec!["/music-old/a.flac".into()]);
+		p.from_library.insert("/music-old/a.flac".into());
+		assert!(p.is_unavailable(0, &[PathBuf::from("/music")]));
 	}
 
 	#[test]

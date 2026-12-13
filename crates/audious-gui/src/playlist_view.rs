@@ -873,7 +873,7 @@ impl PlaylistView {
 				DropTarget::Gap(gap) => (s.active_or_new_playlist(LIBRARY_PLAYLIST), Some(gap)),
 				DropTarget::Tab(tab) => (tab, None),
 			};
-			(to, s.insert_tracks(to, at, paths))
+			(to, s.insert_library_tracks(to, at, paths))
 		});
 		if to == self.state.read(cx).session.active {
 			self.select_range(first, count);
@@ -1714,6 +1714,10 @@ impl PlaylistView {
 					)
 					// Rows being moved fade, so the drop line stands out.
 					.when(lifted, |d| d.opacity(0.5))
+					// Library tracks whose music folder was removed are greyed out (and skipped).
+					.when(!lifted && s.row_unavailable(playlist, row), |d| {
+						d.opacity(0.35)
+					})
 					.when(line_above || line_below, |d| {
 						d.child(
 							div()

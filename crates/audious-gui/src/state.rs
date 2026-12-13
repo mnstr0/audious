@@ -239,6 +239,9 @@ fn unreachable_message(path: &Path) -> String {
 const MAX_CLOSED_PLAYLISTS: usize = 20;
 /// How many row removals [`AppState::undo_remove`] can step back through.
 const MAX_REMOVAL_HISTORY: usize = 50;
+/// Shown when the user tries to play a track whose music folder was removed from the library.
+const UNAVAILABLE_MESSAGE: &str =
+	"This track's music folder was removed from the library, so it can't be played";
 
 /// Seek slider resolution: the slider works on `0..SEEK_STEPS` of the track.
 pub const SEEK_STEPS: f32 = 1000.0;
@@ -600,7 +603,11 @@ impl AppState {
 		if row >= len {
 			return;
 		}
-		self.queue = self.play_order(len, row);
+		if self.row_unavailable(playlist, row) {
+			self.push_warning(UNAVAILABLE_MESSAGE.to_string());
+			return;
+		}
+		self.queue = self.play_order(playlist, row);
 		let start = self.queue.iter().position(|&r| r == row).unwrap_or(0);
 		let paths = self.queue_paths(playlist);
 		self.playing_playlist = Some(playlist);
@@ -619,15 +626,92 @@ impl AppState {
 		}
 	}
 
-	/// The engine queue order for a playlist of `len` rows: in order, or shuffled with `first`
-	/// at the front.
-	fn play_order(&mut self, len: usize, first: usize) -> Vec<usize> {
+	/// The engine queue order for playlist `playlist`: in order, or shuffled with `first` at
+	/// the front. Unavailable rows (see [`Self::row_unavailable`]) are left out, so playback
+	/// skips them; `first` is always kept, as it is the track being started or already playing.
+	fn play_order(&mut self, playlist: usize, first: usize) -> Vec<usize> {
+		let len = self.session.playlists[playlist].tracks.len();
+		let playable = |r: usize| r == first || !self.row_unavailable(playlist, r);
 		if !self.settings.shuffle {
-			return (0..len).collect();
+			return (0..len).filter(|&r| playable(r)).collect();
 		}
-		let mut rest: Vec<usize> = (0..len).filter(|&r| r != first).collect();
+		let mut rest: Vec<usize> = (0..len).filter(|&r| r != first && playable(r)).collect();
 		self.shuffle(&mut rest);
 		std::iter::once(first).chain(rest).collect()
+	}
+
+	/// Whether row `row` of playlist `playlist` can't be played: it was added from the library
+	/// and its music folder has since been removed. Such rows are shown greyed out and skipped.
+	pub fn row_unavailable(&self, playlist: usize, row: usize) -> bool {
+		self.session
+			.playlists
+			.get(playlist)
+			.is_some_and(|p| p.is_unavailable(row, &self.settings.music_roots))
+	}
+
+	/// Bring the engine queue up to date after the music folders changed: tracks whose folder
+	/// was removed are skipped from now on, and tracks whose folder came back are played again.
+	/// Any other playing track carries on uninterrupted, but if the playing track's own folder
+	/// was removed, playback stops at once.
+	pub fn refresh_unavailable(&mut self) {
+		let (Some(playlist), Some(row), true) = (
+			self.playing_playlist,
+			self.current_row(),
+			self.now.is_some(),
+		) else {
+			// Nothing is playing; the next queue is built from scratch when playback starts.
+			return;
+		};
+		if self.row_unavailable(playlist, row) {
+			// The engine answers with `Event::Stopped`, which clears the now-playing display.
+			// The next play builds a fresh queue without the unavailable tracks.
+			self.stop();
+			return;
+		}
+		let len = self.session.playlists[playlist].tracks.len();
+		// Every row, in the current play order, before leaving out the unavailable ones.
+		let full: Vec<usize> = if self.settings.shuffle {
+			let mut queued = vec![false; len];
+			for &r in &self.queue {
+				if let Some(flag) = queued.get_mut(r) {
+					*flag = true;
+				}
+			}
+			// Rows that were left out (their folder was missing) are shuffled in at the end.
+			let mut missing: Vec<usize> = (0..len).filter(|&r| !queued[r]).collect();
+			self.shuffle(&mut missing);
+			self.queue.iter().copied().chain(missing).collect()
+		} else {
+			(0..len).collect()
+		};
+		let playing = full.iter().position(|&r| r == row).map(PlayingIndex::At);
+		// The playing row is available (checked above), so it is kept.
+		let (queue, playing) = filter_queue(&full, playing, |r| !self.row_unavailable(playlist, r));
+		let Some(playing) = playing else {
+			return;
+		};
+		self.queue = queue;
+		let paths = self.queue_paths(playlist);
+		self.send(Command::UpdateQueue { paths, playing });
+		// Keep the highlighted row in step until the next TrackStarted.
+		if let (Some(now), PlayingIndex::At(i)) = (self.now.as_mut(), playing) {
+			now.index = i;
+		}
+	}
+
+	/// Remove every unavailable track (see [`Self::row_unavailable`]) from every playlist.
+	/// Each playlist's removal can be undone like any other. Returns how many were removed.
+	pub fn remove_unavailable_tracks(&mut self) -> usize {
+		let mut removed = 0;
+		for playlist in 0..self.session.playlists.len() {
+			let len = self.session.playlists[playlist].tracks.len();
+			let rows: Vec<usize> = (0..len)
+				.filter(|&r| self.row_unavailable(playlist, r))
+				.collect();
+			removed += rows.len();
+			self.remove_rows(playlist, &rows);
+		}
+		removed
 	}
 
 	/// The playlist's files in engine queue order.
@@ -659,8 +743,7 @@ impl AppState {
 		let (Some(playlist), Some(row)) = (self.playing_playlist, self.current_row()) else {
 			return;
 		};
-		let len = self.session.playlists[playlist].tracks.len();
-		self.queue = self.play_order(len, row);
+		self.queue = self.play_order(playlist, row);
 		let index = self.queue.iter().position(|&r| r == row).unwrap_or(0);
 		let paths = self.queue_paths(playlist);
 		self.send(Command::UpdateQueue {
@@ -860,13 +943,18 @@ impl AppState {
 		match self.transport {
 			Transport::Stopped => {
 				let playlist = self.session.active;
-				if self
+				let len = self
 					.session
 					.playlists
 					.get(playlist)
-					.is_some_and(|p| !p.tracks.is_empty())
-				{
-					self.play_playlist(playlist, 0);
+					.map_or(0, |p| p.tracks.len());
+				if len > 0 {
+					// Start at the first track that can be played. If none can, row 0 is tried
+					// anyway so the user gets the "can't be played" warning instead of silence.
+					let first = (0..len)
+						.find(|&r| !self.row_unavailable(playlist, r))
+						.unwrap_or(0);
+					self.play_playlist(playlist, first);
 				}
 			}
 			_ => self.send(Command::TogglePause),
@@ -965,6 +1053,14 @@ impl AppState {
 			&origin,
 			self.settings.shuffle,
 		);
+		// Unavailable rows stay out of the queue (the playing one excepted, so it isn't cut off).
+		let playing_row = match playing {
+			Some(PlayingIndex::At(i)) => new_queue.get(i).copied(),
+			_ => None,
+		};
+		let (new_queue, playing) = filter_queue(&new_queue, playing, |r| {
+			Some(r) == playing_row || !self.row_unavailable(playlist, r)
+		});
 		self.queue = new_queue;
 		let paths = self.queue_paths(playlist);
 		if let Some(playing) = playing {
@@ -1117,6 +1213,35 @@ impl AppState {
 		at
 	}
 
+	/// Like [`Self::insert_tracks`], for tracks added from the library panel (library, history,
+	/// search or a drag from there). Those inside a music folder are remembered as library
+	/// tracks, so they become unavailable if that folder is removed. Others (a history entry
+	/// for a file dropped in from a file manager, say) are added as ordinary tracks.
+	pub fn insert_library_tracks(
+		&mut self,
+		playlist: usize,
+		at: Option<usize>,
+		paths: Vec<PathBuf>,
+	) -> usize {
+		self.mark_from_library(playlist, &paths);
+		self.insert_tracks(playlist, at, paths)
+	}
+
+	/// Remember which of `paths` are library tracks in playlist `playlist`: those inside one
+	/// of the music folders.
+	fn mark_from_library(&mut self, playlist: usize, paths: &[PathBuf]) {
+		let roots = &self.settings.music_roots;
+		let Some(p) = self.session.playlists.get_mut(playlist) else {
+			return;
+		};
+		// Cloned because the playlist keeps each path twice: in its rows and in this set.
+		let in_library = paths
+			.iter()
+			.filter(|path| roots.iter().any(|root| path.starts_with(root)))
+			.cloned();
+		p.from_library.extend(in_library);
+	}
+
 	/// Put rows `rows` of playlist `from` into playlist `to` at row `at` (or the end), e.g.
 	/// after the user drags tracks onto another playlist. With `copy` they stay in `from` as
 	/// well; otherwise they are taken out of it. Returns the row of the first track in `to`,
@@ -1141,6 +1266,13 @@ impl AppState {
 		if paths.is_empty() {
 			return None;
 		}
+		// Tracks that came from the library still count as library tracks in their new home.
+		let from_library: Vec<PathBuf> = paths
+			.iter()
+			.filter(|path| source.from_library.contains(*path))
+			.cloned()
+			.collect();
+		self.session.playlists[to].from_library.extend(from_library);
 		// The two playlists are separate lists, so adding to one doesn't shift the rows of
 		// the other; the order of these two steps doesn't matter.
 		let first = self.insert_tracks(to, at, paths);
@@ -1162,13 +1294,19 @@ impl AppState {
 	/// becomes the active tab and is left exactly as it was (nothing is created or replaced);
 	/// otherwise a new tab holding `tracks` is added. Only the name is compared, so a tab with
 	/// the same tracks under a different name does not count. Returns the tab's index.
+	/// The tracks come from the library, so they are remembered as library tracks (see
+	/// [`Self::insert_library_tracks`]).
 	pub fn open_or_create_playlist(&mut self, name: &str, tracks: Vec<PathBuf>) -> usize {
 		match self.session.playlists.iter().position(|p| p.name == name) {
 			Some(existing) => {
 				self.session.active = existing;
 				existing
 			}
-			None => self.new_playlist(name, tracks),
+			None => {
+				let p = self.new_playlist(name, Vec::new());
+				self.insert_library_tracks(p, None, tracks);
+				p
+			}
 		}
 	}
 
@@ -1455,6 +1593,32 @@ fn remap_queue(
 					PlayingIndex::Removed { next }
 				}
 			});
+	(new_queue, playing)
+}
+
+/// Leave the rows `keep` rejects out of an engine queue, and move `playing` (where the
+/// playing track is in `queue`) to match. With `PlayingIndex::At`, the playing row must be one
+/// that `keep` accepts.
+fn filter_queue(
+	queue: &[usize],
+	playing: Option<PlayingIndex>,
+	keep: impl Fn(usize) -> bool,
+) -> (Vec<usize>, Option<PlayingIndex>) {
+	// How many kept rows come before position `i` of the old queue, which is where position
+	// `i` (or the first kept row after it) lands in the new one.
+	let kept_before = |i: usize| {
+		queue[..i.min(queue.len())]
+			.iter()
+			.filter(|&&r| keep(r))
+			.count()
+	};
+	let playing = playing.map(|p| match p {
+		PlayingIndex::At(i) => PlayingIndex::At(kept_before(i)),
+		PlayingIndex::Removed { next } => PlayingIndex::Removed {
+			next: kept_before(next),
+		},
+	});
+	let new_queue = queue.iter().copied().filter(|&r| keep(r)).collect();
 	(new_queue, playing)
 }
 
@@ -2186,6 +2350,184 @@ mod tests {
 		assert_eq!(s.warning_count, 2, "a new attempt gets its own warning");
 		let warning = s.last_warning.clone().expect("a warning was set");
 		assert!(warning.contains("\"other.flac\""), "{warning}");
+	}
+
+	#[test]
+	fn filter_queue_moves_the_playing_index() {
+		let queue = [0, 1, 2, 3, 4];
+		let keep = |r: usize| r != 1 && r != 3;
+		let (q, p) = filter_queue(&queue, Some(PlayingIndex::At(2)), keep);
+		assert_eq!((q, p), (vec![0, 2, 4], Some(PlayingIndex::At(1))));
+		let (_, p) = filter_queue(&queue, Some(PlayingIndex::Removed { next: 3 }), keep);
+		assert_eq!(p, Some(PlayingIndex::Removed { next: 2 }));
+		let (_, p) = filter_queue(&queue, None, keep);
+		assert_eq!(p, None);
+	}
+
+	/// A state whose library has one music folder, `/music`, and playlist `p` holding three
+	/// library tracks (two in `/music/gone`, one in `/music/kept`) and one dropped-in file.
+	fn library_playlist_state() -> (AppState, usize) {
+		let settings = Settings {
+			music_roots: vec!["/music/gone".into(), "/music/kept".into()],
+			..Settings::default()
+		};
+		let mut s = AppState::new(settings, Session::default(), "x".into());
+		let p = s.new_playlist("A", vec!["/dropped/x.flac".into()]);
+		s.insert_library_tracks(
+			p,
+			Some(0),
+			[
+				"/music/gone/a.flac",
+				"/music/kept/b.flac",
+				"/music/gone/c.flac",
+			]
+			.map(PathBuf::from)
+			.to_vec(),
+		);
+		(s, p)
+	}
+
+	/// Remove the `/music/gone` music folder, as the settings page does.
+	fn remove_gone_folder(s: &mut AppState) {
+		assert!(s.settings.remove_music_folder(0));
+		s.refresh_unavailable();
+	}
+
+	#[test]
+	fn only_library_tracks_inside_a_music_folder_are_marked() {
+		let (mut s, p) = library_playlist_state();
+		// A history entry for a file outside the library is an ordinary track.
+		s.insert_library_tracks(p, None, vec!["/elsewhere/d.flac".into()]);
+		let marked: Vec<&Path> = s.session.playlists[p]
+			.from_library
+			.iter()
+			.map(PathBuf::as_path)
+			.collect();
+		assert_eq!(
+			marked,
+			[
+				Path::new("/music/gone/a.flac"),
+				Path::new("/music/gone/c.flac"),
+				Path::new("/music/kept/b.flac"),
+			]
+		);
+	}
+
+	#[test]
+	fn removing_a_music_folder_greys_out_only_its_library_tracks() {
+		let (mut s, p) = library_playlist_state();
+		remove_gone_folder(&mut s);
+		let unavailable: Vec<bool> = (0..4).map(|r| s.row_unavailable(p, r)).collect();
+		assert_eq!(unavailable, [true, false, true, false]);
+
+		// Playback skips them...
+		s.start_queue(p, 1, None, false);
+		assert_eq!(s.queue, [1, 3]);
+		// ...and they can't be started.
+		let warnings = s.warning_count;
+		s.start_queue(p, 0, None, false);
+		assert_eq!(s.warning_count, warnings + 1);
+		assert_eq!(s.last_warning.as_deref(), Some(UNAVAILABLE_MESSAGE));
+		assert_eq!(s.queue, [1, 3], "the queue is untouched");
+	}
+
+	#[test]
+	fn removing_the_playing_tracks_folder_stops_it_at_once() {
+		// There's no engine in tests, so every command sent records an "audio engine" error.
+		// Counting errors tells us whether a command (here, Stop) was sent.
+		let (mut s, p) = library_playlist_state();
+		s.start_queue(p, 0, None, false);
+		s.apply_event(Event::TrackStarted {
+			index: 0,
+			info: Box::new(info("/music/gone/a.flac")),
+			output: output(),
+			path: path(),
+		});
+		let errors = s.error_count;
+		remove_gone_folder(&mut s);
+		assert_eq!(s.error_count, errors + 1, "only Stop was sent");
+	}
+
+	#[test]
+	fn removing_another_folder_skips_its_tracks_without_interrupting() {
+		let (mut s, p) = library_playlist_state();
+		s.start_queue(p, 1, None, false);
+		s.apply_event(Event::TrackStarted {
+			index: 1,
+			info: Box::new(info("/music/kept/b.flac")),
+			output: output(),
+			path: path(),
+		});
+		let errors = s.error_count;
+		remove_gone_folder(&mut s);
+		// Row 1 keeps playing (an UpdateQueue, not a Stop); rows 0 and 2 are skipped.
+		assert_eq!(s.error_count, errors + 1, "one UpdateQueue");
+		assert_eq!(s.queue, [1, 3]);
+		assert_eq!(s.playing_row(p), Some(1));
+
+		// Editing the playlist keeps unavailable rows out of the queue.
+		s.insert_tracks(p, None, vec!["/dropped/y.flac".into()]);
+		assert_eq!(s.queue, [1, 3, 4]);
+		assert_eq!(s.playing_row(p), Some(1));
+
+		// Adding the folder back brings its tracks back into the queue.
+		assert!(s.settings.add_music_folder("/music/gone".into()));
+		s.refresh_unavailable();
+		assert_eq!(s.queue, [0, 1, 2, 3, 4]);
+		assert_eq!(s.playing_row(p), Some(1));
+	}
+
+	#[test]
+	fn play_from_stopped_starts_at_the_first_playable_track() {
+		let (mut s, p) = library_playlist_state();
+		remove_gone_folder(&mut s);
+		// Row 0 is greyed out, so playback starts at row 1.
+		s.toggle_pause();
+		assert_eq!(s.playing_row(p), Some(1));
+		assert_eq!(s.queue, [1, 3]);
+	}
+
+	#[test]
+	fn play_from_stopped_warns_when_nothing_can_be_played() {
+		let settings = Settings {
+			music_roots: vec!["/music".into()],
+			..Settings::default()
+		};
+		let mut s = AppState::new(settings, Session::default(), "x".into());
+		let p = s.new_playlist("A", vec![]);
+		s.insert_library_tracks(p, None, vec!["/music/a.flac".into()]);
+		assert!(s.settings.remove_music_folder(0));
+		s.toggle_pause();
+		assert_eq!(s.last_warning.as_deref(), Some(UNAVAILABLE_MESSAGE));
+		assert_eq!(s.playing_playlist, None, "nothing started");
+	}
+
+	#[test]
+	fn copied_library_tracks_stay_library_tracks() {
+		let (mut s, p) = library_playlist_state();
+		let q = s.new_playlist("B", vec![]);
+		s.transfer_rows(p, &[0, 3], q, None, true);
+		remove_gone_folder(&mut s);
+		assert!(s.row_unavailable(q, 0), "library track from /music/gone");
+		assert!(!s.row_unavailable(q, 1), "dropped-in file");
+	}
+
+	#[test]
+	fn remove_unavailable_tracks_clears_every_playlist_and_can_be_undone() {
+		let (mut s, p) = library_playlist_state();
+		let q = s.new_playlist("B", vec![]);
+		s.transfer_rows(p, &[2], q, None, true);
+		remove_gone_folder(&mut s);
+		assert_eq!(s.remove_unavailable_tracks(), 3);
+		assert_eq!(
+			track_names(&s, p),
+			["/music/kept/b.flac", "/dropped/x.flac"]
+		);
+		assert!(s.session.playlists[q].tracks.is_empty());
+		assert_eq!(s.remove_unavailable_tracks(), 0, "nothing left to remove");
+
+		s.undo_remove();
+		assert_eq!(track_names(&s, q), ["/music/gone/c.flac"]);
 	}
 
 	/// Measured gains arriving before the engine exists are kept for it, without an error.

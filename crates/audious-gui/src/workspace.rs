@@ -199,6 +199,40 @@ fn cached_library(library: &Entity<LibraryPanel>) -> impl IntoElement {
 	AnyView::from(library.clone()).cached(StyleRefinement::default().flex_1().min_h_0().w_full())
 }
 
+/// Splits dropped paths into folders (kept) and a count of everything else (loose files).
+/// Reads the disk, so call it off the UI thread.
+fn split_folders(paths: Vec<PathBuf>) -> (Vec<PathBuf>, usize) {
+	let (folders, files): (Vec<PathBuf>, Vec<PathBuf>) =
+		paths.into_iter().partition(|path| path.is_dir());
+	(folders, files.len())
+}
+
+/// The message shown after something is dropped on the library: `added` new music folders,
+/// `already` folders that were in the library before, and `files` loose files that were skipped.
+fn library_drop_note(added: usize, already: usize, files: usize) -> Notification {
+	let folders = |n: usize| match n {
+		1 => "1 music folder".to_string(),
+		n => format!("{n} music folders"),
+	};
+	let skipped = match files {
+		1 => "skipped 1 file".to_string(),
+		n => format!("skipped {n} files"),
+	};
+	match (added, already, files) {
+		(0, 0, _) => Notification::warning("Drop a folder to add it to the library"),
+		(0, 1, 0) => Notification::info("That folder is already in the library"),
+		(0, _, 0) => Notification::info("Those folders are already in the library"),
+		(0, _, _) => Notification::warning(format!(
+			"Folders already in the library; {skipped} (only folders can be added)"
+		)),
+		(n, _, 0) => Notification::success(format!("Added {}", folders(n))),
+		(n, _, _) => Notification::warning(format!(
+			"Added {}; {skipped} (only folders can be added)",
+			folders(n)
+		)),
+	}
+}
+
 /// The now-playing panel, cached so it is only redrawn when it changes itself (not on every
 /// playback position tick that redraws the seek bar).
 fn cached_now_playing(panel: &Entity<NowPlayingPanel>) -> impl IntoElement {
@@ -930,6 +964,21 @@ impl Workspace {
 			)
 	}
 
+	/// The library panel, which also accepts folders dragged in from Dolphin (or any file
+	/// manager) and adds them as music folders.
+	fn render_library_drop(&self, cx: &mut Context<Self>) -> impl IntoElement {
+		v_flex()
+			.id("library-drop")
+			.flex_1()
+			.min_h_0()
+			.w_full()
+			.drag_over::<ExternalPaths>(|style, _, _, cx| style.bg(cx.theme().drop_target))
+			.on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
+				this.add_library_folders(paths.paths(), window, cx)
+			}))
+			.child(cached_library(&self.library))
+	}
+
 	/// The visualizer band under the toolbar, full width in every layout, if it is turned on.
 	/// Cached: it redraws itself each frame while music plays, not whenever the workspace does.
 	/// Its bottom edge can be dragged to change its height.
@@ -1077,7 +1126,7 @@ impl Workspace {
 						.w(px(left_width))
 						.border_r_1()
 						.border_color(theme.sidebar_border)
-						.child(cached_library(&self.library)),
+						.child(self.render_library_drop(cx)),
 				)
 				.child(resize_handle(DockSide::Left, cx))
 			})
@@ -1173,7 +1222,7 @@ impl Workspace {
 						// Listened for here so the event carries this strip's position (see
 						// `resize_portrait_library`).
 						.on_drag_move(cx.listener(Self::resize_portrait_library))
-						.child(cached_library(&self.library))
+						.child(self.render_library_drop(cx))
 						.child(height_resize_handle(
 							"resize-portrait-library",
 							false,
@@ -1286,6 +1335,36 @@ impl Workspace {
 				return;
 			};
 			let _ = this.update_in(cx, |this, window, cx| this.add_paths(&paths, window, cx));
+		})
+		.detach();
+	}
+
+	/// Add folders dropped on the library panel to the music library. Loose files are skipped
+	/// with a warning: only folders can be library sources.
+	fn add_library_folders(
+		&mut self,
+		paths: &[PathBuf],
+		window: &mut Window,
+		cx: &mut Context<Self>,
+	) {
+		// Checking which paths are folders reads the disk (maybe a slow network share), so do
+		// it on a background thread.
+		let paths = paths.to_vec();
+		let sort = cx
+			.background_executor()
+			.spawn(async move { split_folders(paths) });
+		cx.spawn_in(window, async move |this, cx| {
+			let (folders, files) = sort.await;
+			let _ = this.update_in(cx, |this, window, cx| {
+				let dropped = folders.len();
+				let added = if dropped > 0 {
+					settings_dialog::add_music_folders(&this.state, folders, cx)
+				} else {
+					0
+				};
+				let note = library_drop_note(added, dropped - added, files);
+				window.push_notification(note, cx);
+			});
 		})
 		.detach();
 	}
@@ -1855,5 +1934,67 @@ impl Render for Workspace {
 			})
 			// Last, so dialogs and notifications sit above everything, the palette included.
 			.child(self.overlay.clone())
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+	use crate::ui::notification::NotificationKind;
+
+	#[test]
+	fn split_folders_keeps_folders_and_counts_files() {
+		let dir = std::env::temp_dir().join(format!("audious-drop-test-{}", std::process::id()));
+		let sub = dir.join("Album");
+		std::fs::create_dir_all(&sub).expect("create test folder");
+		let file = dir.join("song.flac");
+		std::fs::write(&file, b"").expect("create test file");
+
+		let (folders, files) = split_folders(vec![sub.clone(), file]);
+		std::fs::remove_dir_all(&dir).expect("remove test folder");
+
+		assert_eq!(folders, vec![sub]);
+		assert_eq!(files, 1);
+	}
+
+	#[test]
+	fn only_files_dropped_warns_to_drop_a_folder() {
+		let note = library_drop_note(0, 0, 2);
+		assert_eq!(note.kind, NotificationKind::Warning);
+		assert_eq!(
+			note.message.as_ref(),
+			"Drop a folder to add it to the library"
+		);
+	}
+
+	#[test]
+	fn new_folders_are_counted() {
+		assert_eq!(
+			library_drop_note(1, 0, 0).message.as_ref(),
+			"Added 1 music folder"
+		);
+		let note = library_drop_note(3, 1, 0);
+		assert_eq!(note.kind, NotificationKind::Success);
+		assert_eq!(note.message.as_ref(), "Added 3 music folders");
+	}
+
+	#[test]
+	fn duplicate_folder_says_already_in_library() {
+		let note = library_drop_note(0, 1, 0);
+		assert_eq!(note.kind, NotificationKind::Info);
+		assert_eq!(
+			note.message.as_ref(),
+			"That folder is already in the library"
+		);
+	}
+
+	#[test]
+	fn folders_mixed_with_files_warns_about_skipped_files() {
+		let note = library_drop_note(1, 0, 2);
+		assert_eq!(note.kind, NotificationKind::Warning);
+		assert_eq!(
+			note.message.as_ref(),
+			"Added 1 music folder; skipped 2 files (only folders can be added)"
+		);
 	}
 }

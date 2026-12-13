@@ -13,6 +13,7 @@ use crate::state_update::update_state;
 use crate::ui::IconName;
 use crate::ui::WindowExt;
 use crate::ui::button::{Button, pressable};
+use crate::ui::notification::Notification;
 use crate::ui::rems_from_px;
 use crate::ui::setting::{
 	NumberFieldOptions, SettingField, SettingGroup, SettingItem, SettingPage, Settings,
@@ -1055,6 +1056,7 @@ fn repeat_label(repeat: Repeat) -> &'static str {
 fn library_page(ctx: &Ctx) -> SettingPage {
 	let folders = ctx.state.clone();
 	let add = ctx.state.clone();
+	let unavailable = ctx.state.clone();
 	let rescan = ctx.state.clone();
 	let replaygain = ctx.state.clone();
 	SettingPage::new("Music Library")
@@ -1080,7 +1082,27 @@ fn library_page(ctx: &Ctx) -> SettingPage {
 							.small()
 							.on_click(move |_, _, cx| pick_music_folders(state.clone(), cx))
 					}),
-				)),
+				))
+				.item(
+					SettingItem::new(
+						"Remove unavailable tracks",
+						SettingField::render(move |_, _| {
+							let state = unavailable.clone();
+							Button::new("remove-unavailable-tracks")
+								.focusable()
+								.label("Remove")
+								.outline()
+								.small()
+								.on_click(move |_, window, cx| {
+									remove_unavailable_tracks(&state, window, cx)
+								})
+						}),
+					)
+					.description(
+						"Removes the greyed-out tracks from every playlist: tracks added from \
+						 the library whose music folder has since been removed.",
+					),
+				),
 		)
 		.group(
 			SettingGroup::new()
@@ -1217,31 +1239,54 @@ fn pick_music_folders(state: Entity<AppState>, cx: &mut App) {
 	.detach();
 }
 
-/// Adds folders to the library and rescans it if anything changed.
-fn add_music_folders(state: &Entity<AppState>, folders: Vec<PathBuf>, cx: &mut App) {
+/// Adds folders to the library and rescans it if anything changed. Returns how many folders
+/// were new (folders already in the library are skipped).
+pub(crate) fn add_music_folders(
+	state: &Entity<AppState>,
+	folders: Vec<PathBuf>,
+	cx: &mut App,
+) -> usize {
 	log::info!("music folders picked: {folders:?}");
-	let mut changed = false;
+	let mut added = 0;
 	update_state(state, cx, |s| {
 		for folder in folders {
-			changed |= s.settings.add_music_folder(folder);
+			if s.settings.add_music_folder(folder) {
+				added += 1;
+			}
 		}
+		// Playlist tracks in a folder that came back can be played again.
+		s.refresh_unavailable();
 	});
 	log_music_folders(state, cx);
-	if changed {
+	if added > 0 {
 		bridge::start_library(state, cx);
 	}
+	added
 }
 
 /// Removes the folder at `index` from the library and rescans it.
 fn remove_music_folder(state: &Entity<AppState>, index: usize, cx: &mut App) {
 	let mut removed = false;
 	update_state(state, cx, |s| {
-		removed = s.settings.remove_music_folder(index)
+		removed = s.settings.remove_music_folder(index);
+		// Playlist tracks added from that folder are skipped from now on.
+		s.refresh_unavailable();
 	});
 	log_music_folders(state, cx);
 	if removed {
 		bridge::start_library(state, cx);
 	}
+}
+
+/// Removes the unavailable (greyed-out) tracks from every playlist and says how many went.
+fn remove_unavailable_tracks(state: &Entity<AppState>, window: &mut Window, cx: &mut App) {
+	let removed = update_state(state, cx, |s| s.remove_unavailable_tracks());
+	let note = match removed {
+		0 => Notification::info("No unavailable tracks to remove"),
+		1 => Notification::info("Removed 1 unavailable track"),
+		n => Notification::info(format!("Removed {n} unavailable tracks")),
+	};
+	window.push_notification(note, cx);
 }
 
 /// Logs the current folder list (see it with `RUST_LOG=info`).

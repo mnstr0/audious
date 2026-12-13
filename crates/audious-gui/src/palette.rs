@@ -356,7 +356,7 @@ impl Palette {
 						s.new_playlist("Library", Vec::new());
 					}
 					let p = s.session.active;
-					let at = s.insert_tracks(p, None, vec![path]);
+					let at = s.insert_library_tracks(p, None, vec![path]);
 					if !secondary {
 						s.play_playlist(p, at);
 					}
