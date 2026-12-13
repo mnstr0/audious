@@ -25,9 +25,9 @@ use audious_library::{AlbumNode, ArtistNode, Index, ScanPhase, ScanProgress};
 use gpui::{
 	App, AppContext, ClickEvent, Context, Corner, Entity, EventEmitter, FocusHandle, Focusable,
 	FontWeight, InteractiveElement, IntoElement, KeyDownEvent, Keystroke, MouseButton,
-	MouseDownEvent, ParentElement, Pixels, Point, Render, ScrollStrategy, SharedString,
-	StatefulInteractiveElement, Styled, UniformListScrollHandle, Window, div,
-	prelude::FluentBuilder, px, uniform_list,
+	MouseDownEvent, MouseMoveEvent, ParentElement, Pixels, Point, Render, ScrollStrategy,
+	ScrollWheelEvent, SharedString, StatefulInteractiveElement, Styled, UniformListScrollHandle,
+	Window, div, prelude::FluentBuilder, px, uniform_list,
 };
 
 use crate::actions::{
@@ -148,14 +148,22 @@ pub struct LibraryPanel {
 	/// The scan progress line last shown (`None` when not scanning). Kept so the panel only
 	/// redraws when this text actually changes, not on every playback tick.
 	scan_text: Option<String>,
-	/// The row under the mouse. Only this row builds its "+" button, which keeps drawing
-	/// (and so scrolling) cheap.
+	/// The row under the mouse, as of the last mouse move; a long name on it slides.
 	hovered: Option<usize>,
+	/// True after an arrow key moved the highlight, until the mouse moves again. Rows then show
+	/// no hover tint, "+" button or sliding name, so the row the pointer happens to rest on
+	/// (often a different one once the list has scrolled) doesn't light up. The highlighted
+	/// row shows its "+" button instead.
+	keyboard_nav: bool,
 	/// When the mouse entered the hovered row; a long name starts sliding from this moment.
 	hover_started: Instant,
 	/// When the highlight moved to the selected row; its long name slides from this moment.
 	selected_started: Instant,
 }
+
+/// Group names for the rows of the two lists, so a row's "+" button shows while it is hovered.
+const LIBRARY_ROW_GROUP: &str = "library-row";
+const HISTORY_ROW_GROUP: &str = "history-row";
 
 const ROW_HEIGHT: f32 = 26.0;
 
@@ -379,6 +387,7 @@ impl LibraryPanel {
 			scrollbar_drag: Rc::new(Cell::new(false)),
 			scan_text: None,
 			hovered: None,
+			keyboard_nav: false,
 			hover_started: Instant::now(),
 			selected_started: Instant::now(),
 		};
@@ -784,6 +793,9 @@ impl LibraryPanel {
 			.relative()
 			.flex_1()
 			.min_h_0()
+			.on_scroll_wheel(
+				cx.listener(|this, _: &ScrollWheelEvent, _, cx| this.clear_hover_on_scroll(cx)),
+			)
 			.child(
 				uniform_list(
 					"history-rows",
@@ -838,10 +850,12 @@ impl LibraryPanel {
 				.collect()
 		};
 		let scrolling = self.scrollbar_drag.get();
+		// No hover effects while dragging the scrollbar or right after arrow-key navigation.
+		let no_hover = scrolling || self.keyboard_nav;
 		rows.into_iter()
 			.map(|(i, label, stamp)| {
 				let selected = self.history_selected == Some(i);
-				let hovered = self.hovered == Some(i) && !scrolling;
+				let hovered = self.hovered == Some(i) && !no_hover;
 				// As in the library: the highlighted row slides a long name from when the
 				// highlight arrived, a hovered row from when the mouse arrived.
 				let slide_from = if selected && !scrolling {
@@ -860,7 +874,7 @@ impl LibraryPanel {
 					.text_sm()
 					.cursor_default()
 					.when(selected, |d| d.bg(list_active))
-					.when(!selected && !scrolling, |d| d.hover(|d| d.bg(list_hover)))
+					.when(!selected && !no_hover, |d| d.hover(|d| d.bg(list_hover)))
 					.child(if let Some(started) = slide_from {
 						let name = text_cell(
 							div().flex_shrink_0().whitespace_nowrap().text_color(muted),
@@ -884,22 +898,35 @@ impl LibraryPanel {
 							.text_color(muted)
 							.child(stamp),
 					)
-					// A fixed-size slot, so the text doesn't move when the button appears.
-					.child(div().size_5().flex_shrink_0().when(hovered, |d| {
-						d.child(
-							Button::new(("history-add", i))
-								.icon(IconName::Plus)
-								.ghost()
-								.xsmall()
-								.tooltip("Add to current playlist")
-								// Pressing the button shouldn't also pick up the track.
-								.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-								.on_click(cx.listener(move |this, _, _, cx| {
-									cx.stop_propagation();
-									this.append_history(i, cx);
-								})),
-						)
-					}))
+					.group(HISTORY_ROW_GROUP)
+					// A fixed-size slot, so the text doesn't move when the button appears. Shown
+					// while the mouse is over this row, or on the highlighted row while the arrow
+					// keys are in use, as in the library list.
+					.child(
+						div()
+							.size_5()
+							.flex_shrink_0()
+							.invisible()
+							.when(!no_hover, |d| {
+								d.group_hover(HISTORY_ROW_GROUP, |s| s.visible())
+							})
+							.when(self.keyboard_nav && selected, |d| d.visible())
+							.child(
+								Button::new(("history-add", i))
+									.icon(IconName::Plus)
+									.ghost()
+									.xsmall()
+									.tooltip("Add to current playlist")
+									// Pressing the button shouldn't also pick up the track.
+									.on_mouse_down(MouseButton::Left, |_, _, cx| {
+										cx.stop_propagation()
+									})
+									.on_click(cx.listener(move |this, _, _, cx| {
+										cx.stop_propagation();
+										this.append_history(i, cx);
+									})),
+							),
+					)
 					.on_hover(cx.listener(move |this, is_hovered: &bool, _, cx| {
 						this.set_hovered(i, *is_hovered, cx)
 					}))
@@ -1024,6 +1051,7 @@ impl LibraryPanel {
 
 	/// ↑/↓: move the highlight by `delta` rows and keep it in view.
 	fn move_selection(&mut self, delta: isize, cx: &mut Context<Self>) {
+		self.keyboard_nav = true;
 		if self.show_history {
 			self.move_history_selection(delta, cx);
 			return;
@@ -1054,6 +1082,25 @@ impl LibraryPanel {
 		};
 		if hovered != self.hovered {
 			self.hovered = hovered;
+			self.hover_started = Instant::now();
+			cx.notify();
+		}
+	}
+
+	/// The list scrolled under a still mouse. GPUI only reports hovering when the mouse moves,
+	/// so the remembered row has slid away from the pointer; forget it so its long name stops
+	/// sliding. The next mouse move hovers the row that is under the pointer now.
+	fn clear_hover_on_scroll(&mut self, cx: &mut Context<Self>) {
+		if self.hovered.take().is_some() {
+			cx.notify();
+		}
+	}
+
+	/// The mouse moved over the panel: hover effects come back after arrow-key navigation.
+	/// The sliding name restarts, since the hovered row may have changed meanwhile.
+	fn end_keyboard_nav(&mut self, cx: &mut Context<Self>) {
+		if self.keyboard_nav {
+			self.keyboard_nav = false;
 			self.hover_started = Instant::now();
 			cx.notify();
 		}
@@ -1172,7 +1219,8 @@ impl LibraryPanel {
 				let is_track = chevron.is_none();
 				let is_artist = matches!(row, Row::Artist(_));
 				let scrolling = self.scrollbar_drag.get();
-				let hovered = self.hovered == Some(i) && !scrolling;
+				let no_hover = scrolling || self.keyboard_nav;
+				let hovered = self.hovered == Some(i) && !no_hover;
 				// The highlighted row slides from when the highlight arrived, even if the mouse
 				// is on it too (hovering must not restart it). Another hovered row slides
 				// from when the mouse arrived.
@@ -1193,7 +1241,7 @@ impl LibraryPanel {
 					.text_sm()
 					.cursor_default()
 					.when(selected, |d| d.bg(list_active))
-					.when(!selected && !scrolling, |d| d.hover(|d| d.bg(list_hover)))
+					.when(!selected && !no_hover, |d| d.hover(|d| d.bg(list_hover)))
 					.child(
 						div()
 							.w(px(16.))
@@ -1242,22 +1290,36 @@ impl LibraryPanel {
 								.child(text),
 						)
 					})
-					// A fixed-size slot, so the text doesn't move when the button appears.
-					.child(div().size_5().flex_shrink_0().when(hovered, |d| {
-						d.child(
-							Button::new(("lib-add", i))
-								.icon(IconName::Plus)
-								.ghost()
-								.xsmall()
-								.tooltip("Add to current playlist")
-								// Pressing the button shouldn't also pick up the track.
-								.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-								.on_click(cx.listener(move |this, _, _, cx| {
-									cx.stop_propagation();
-									this.append(i, cx);
-								})),
-						)
-					}))
+					.group(LIBRARY_ROW_GROUP)
+					// A fixed-size slot, so the text doesn't move when the button appears. The
+					// button is hidden until the mouse is over this row; GPUI checks that every
+					// frame, so after scrolling it shows on the row now under the mouse. While the
+					// arrow keys are in use it shows on the highlighted row instead.
+					.child(
+						div()
+							.size_5()
+							.flex_shrink_0()
+							.invisible()
+							.when(!no_hover, |d| {
+								d.group_hover(LIBRARY_ROW_GROUP, |s| s.visible())
+							})
+							.when(self.keyboard_nav && selected, |d| d.visible())
+							.child(
+								Button::new(("lib-add", i))
+									.icon(IconName::Plus)
+									.ghost()
+									.xsmall()
+									.tooltip("Add to current playlist")
+									// Pressing the button shouldn't also pick up the track.
+									.on_mouse_down(MouseButton::Left, |_, _, cx| {
+										cx.stop_propagation()
+									})
+									.on_click(cx.listener(move |this, _, _, cx| {
+										cx.stop_propagation();
+										this.append(i, cx);
+									})),
+							),
+					)
 					.on_hover(cx.listener(move |this, is_hovered: &bool, _, cx| {
 						this.set_hovered(i, *is_hovered, cx)
 					}))
@@ -1562,6 +1624,7 @@ impl Render for LibraryPanel {
 				LIBRARY_CONTEXT
 			})
 			.on_key_down(cx.listener(Self::on_key_down))
+			.on_mouse_move(cx.listener(|this, _: &MouseMoveEvent, _, cx| this.end_keyboard_nav(cx)))
 			.on_action(cx.listener(|this, _: &ShowFocus, _, cx| {
 				this.focus_flash += 1;
 				cx.notify();
@@ -1570,13 +1633,16 @@ impl Render for LibraryPanel {
 			// list and highlights the first result.
 			.on_action(cx.listener(|this, _: &MoveDown, window, cx| this.take_focus(window, cx)))
 			.on_action(cx.listener(|this, _: &SelectUp, _, cx| this.move_selection(-1, cx)))
+			// → and ← open and close rows under a still mouse, like ↑/↓ moving the highlight.
 			.on_action(cx.listener(|this, _: &ExpandSelected, _, cx| {
 				if !this.show_history {
+					this.keyboard_nav = true;
 					this.expand_selected(cx);
 				}
 			}))
 			.on_action(cx.listener(|this, _: &CollapseSelected, _, cx| {
 				if !this.show_history {
+					this.keyboard_nav = true;
 					this.collapse_selected(cx);
 				}
 			}))
@@ -1689,6 +1755,9 @@ impl Render for LibraryPanel {
 						.relative()
 						.flex_1()
 						.min_h_0()
+						.on_scroll_wheel(cx.listener(|this, _: &ScrollWheelEvent, _, cx| {
+							this.clear_hover_on_scroll(cx)
+						}))
 						.child(
 							uniform_list(
 								"library-rows",
