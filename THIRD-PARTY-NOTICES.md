@@ -3,8 +3,8 @@
 Audious itself is licensed under either of the MIT licence ([`LICENSE-MIT`](LICENSE-MIT)) or the
 Apache Licence 2.0 ([`LICENSE-APACHE`](LICENSE-APACHE)), at your option. It also contains, or is
 built with, work from the projects below, each under its own licence. This file lists the parts
-taken from Audacious and Zed, the bundled themes and icons, the crates patched in `vendor/`, and
-the MPL-2.0 crates (whose licence asks binaries to say where their source is). Every Rust crate
+taken from Audacious and Zed, the bundled themes and icons, the crates patched in `vendor/`,
+libopus (built into the macOS app), and the MPL-2.0 crates (whose licence asks binaries to say where their source is). Every Rust crate
 built into Audious, with its licence text, is listed in
 [`THIRD-PARTY-CRATES.md`](THIRD-PARTY-CRATES.md), made by `scripts/update-crate-licences.sh`
 (run it after changing dependencies). Include both files when handing out a build.
@@ -146,6 +146,22 @@ Audious builds a copy of [xattr](https://github.com/Stebalien/xattr) 0.2.3 with 
 
 ```
 Copyright (c) 2015 Steven Allen
+```
+
+## libopus (built into the macOS app)
+
+[libopus](https://opus-codec.org), the reference Opus decoder, decodes `.opus` files. On macOS,
+Audious builds version 1.6.1 from the source the [opusic-sys](https://github.com/DoumanAsh/opusic-sys)
+crate carries and puts it inside the program (its `bundled` feature, see
+`crates/audious-core/Cargo.toml`). On Linux, Audious uses the system's own libopus (the `opus`
+package) and doesn't include it. It is under the BSD-3-Clause licence; the full text is in
+`crates/audious-gui/assets/licences/LICENSE-opus`.
+
+```
+Copyright 2001-2023 Xiph.Org, Skype Limited, Octasic,
+                    Jean-Marc Valin, Timothy B. Terriberry,
+                    CSIRO, Gregory Maxwell, Mark Borgerding,
+                    Erik de Castro Lopo, Mozilla, Amazon
 ```
 
 ## Symphonia and other MPL-2.0 crates

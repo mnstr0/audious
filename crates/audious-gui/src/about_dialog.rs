@@ -176,6 +176,14 @@ const NOTICES: &[Notice] = &[
 		licence: include_str!("../assets/licences/LICENSE-xattr"),
 	},
 	Notice {
+		name: "libopus",
+		credit: "Copyright 2001-2023 Xiph.Org, Skype Limited, Octasic, Jean-Marc Valin, \
+			Timothy B. Terriberry, CSIRO, Gregory Maxwell, Mark Borgerding, Erik de Castro Lopo, \
+			Mozilla, Amazon. Decodes Opus files. Built into the macOS app (version 1.6.1, from the \
+			opusic-sys crate); on Linux the system's own libopus is used. https://opus-codec.org",
+		licence: include_str!("../assets/licences/LICENSE-opus"),
+	},
+	Notice {
 		name: "Symphonia, mpris-server, nucleo-matcher and option-ext",
 		credit: "Symphonia: Copyright (c) 2019-2026 The Project Symphonia Developers, \
 			https://github.com/pdeljanov/Symphonia. Audious changes symphonia-format-isomp4 and \

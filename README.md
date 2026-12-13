@@ -160,10 +160,10 @@ xcodebuild -downloadComponent MetalToolchain    # the Metal shader compiler, a s
 
 Without the Metal toolchain the build stops with `cannot execute tool 'metal' due to missing Metal Toolchain`.
 
-**3. Install [Homebrew](https://brew.sh), then the Opus library** (used to decode Opus files):
+**3. Install [Homebrew](https://brew.sh), then CMake.** The build uses it to compile libopus (the Opus decoder), which goes inside the program, so the finished app doesn't need Homebrew:
 
 ```bash
-brew install opus
+brew install cmake
 ```
 
 **4. Install Rust with rustup** (not `brew install rust`; two Rust installs fight over which `cargo` you get):
@@ -174,16 +174,7 @@ curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh   # press Enter f
 rustc --version                                                    # check it worked
 ```
 
-**5. Tell the build where Homebrew put Opus.** On Linux the build finds it by itself; on macOS it needs this setting, or the build fails at the end with `ld: library 'opus' not found`:
-
-```bash
-echo 'export OPUS_LIB_DIR="$(brew --prefix opus)/lib"' >> ~/.zshrc
-source ~/.zshrc
-```
-
-The name is case-sensitive: it must be `OPUS_LIB_DIR`, in capitals.
-
-**6. Get the code, build and run:**
+**5. Get the code, build and run:**
 
 ```bash
 git clone https://github.com/mnstr0/audious.git
@@ -194,6 +185,8 @@ cargo run --bin audious -- play ~/Music/song.flac   # terminal player
 ```
 
 To update later: `git pull`, then `cargo build` again.
+
+If you followed older versions of these steps, you may have an `export OPUS_LIB_DIR=...` line in `~/.zshrc` and Homebrew's `opus` installed. Neither is needed any more; the build ignores them, and you can remove them.
 
 **Warnings you can ignore.** The build prints five `use of deprecated type alias 'libc::uint32_t'` warnings from `vendor/xattr` (a third-party crate kept here with a small fix) and a note that `block` and `proc-macro-error2` "contain code that will be rejected by a future version of Rust" (both come with GPUI). None of them stop the build.
 
@@ -206,7 +199,8 @@ macOS protects some folders, including the Apple Music library in `~/Music/Music
 - **Shortcuts:** `Ctrl` in the [Keyboard shortcuts](#keyboard-shortcuts-gui) tables is `⌘ Cmd` on a Mac (`⌘ O` opens files, `⌘ Q` quits). In text fields, jumping a word at a time uses `⌥ Option`, as in other Mac apps.
 - **Sound** goes through Core Audio. Exclusive (bit-perfect) mode is Linux-only, so its menu entries, shortcuts, settings and status-bar button are hidden.
 - **No media keys or Control Center** "Now Playing" controls yet (MPRIS, which provides them on Linux, doesn't exist on macOS).
-- **Window:** Audious still draws its own Linux-style title bar and in-window menus; Mac-style window buttons and the menu bar at the top of the screen are planned.
+- **Menus** are in the menu bar at the top of the screen, as in other Mac apps: About, Settings and Quit under **Audious**, and the playlist (tab) commands under **File**. Mac menus can't show checkmarks, so on/off entries say what they will do ("Hide Visualizer" / "Show Visualizer", "Turn Shuffle On"). `F10` and `⌥ F` don't open menus on a Mac (`⌥ F` types `ƒ`, as usual).
+- **Window:** macOS's own close, minimise and full-screen buttons (the "traffic lights") replace Audious's window buttons; full screen is the green button or **View → Enter Full Screen**.
 - **Settings and playlists** are kept in `~/Library/Application Support/audious/` and the library cache in `~/Library/Caches/audious/` (see [Configuration and data](#configuration-and-data)).
 
 ## Keyboard shortcuts (GUI)
@@ -367,7 +361,7 @@ Work from other projects stays under its own licence:
 
 | What | Licence | Where to find it |
 |---|---|---|
-| Background Music effect (from audacious-plugins), the built-in themes, GPUI, Lucide icons, and the patched crates in `vendor/` (xattr, Symphonia) | BSD-style, MIT, Apache-2.0, ISC, MPL-2.0 | [`THIRD-PARTY-NOTICES.md`](THIRD-PARTY-NOTICES.md), with the licence files next to each part ([themes](crates/audious-gui/assets/themes/README.md), [icons](crates/audious-gui/assets/icons/LICENSE-LUCIDE), [`vendor/`](vendor/README.md), [`crates/audious-gui/assets/licences/`](crates/audious-gui/assets/licences/)) |
+| Background Music effect (from audacious-plugins), the built-in themes, GPUI, Lucide icons, libopus (built into the macOS app), and the patched crates in `vendor/` (xattr, Symphonia) | BSD-style, MIT, Apache-2.0, ISC, MPL-2.0 | [`THIRD-PARTY-NOTICES.md`](THIRD-PARTY-NOTICES.md), with the licence files next to each part ([themes](crates/audious-gui/assets/themes/README.md), [icons](crates/audious-gui/assets/icons/LICENSE-LUCIDE), [`vendor/`](vendor/README.md), [`crates/audious-gui/assets/licences/`](crates/audious-gui/assets/licences/)) |
 | Every Rust crate Audious is built from | Mostly MIT or Apache-2.0 | [`THIRD-PARTY-CRATES.md`](THIRD-PARTY-CRATES.md), regenerated with `scripts/update-crate-licences.sh` after changing dependencies |
 
 The app shows the same credits and licence texts under **About → About Audious…**. If you

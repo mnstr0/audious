@@ -16,6 +16,12 @@ thiserror.workspace = true
 log.workspace = true
 opusic-sys.workspace = true
 
+[target.'cfg(target_os = "macos")'.dependencies]
+# On macOS, build libopus from the source opusic-sys carries and put it inside the program, so
+# Audious.app runs on Macs without Homebrew's opus. Needs `cmake` to build. Linux keeps using the
+# system's libopus (the `opus` package). See THIRD-PARTY-NOTICES.md for its licence.
+opusic-sys = { workspace = true, features = ["bundled"] }
+
 [target.'cfg(target_os = "linux")'.dependencies]
 # ALSA: exclusive-mode output (alsa_out.rs), the sound card's hardware volume (hw_volume.rs),
 # and silencing ALSA's stderr chatter while probing devices.
