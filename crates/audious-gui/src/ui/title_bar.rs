@@ -130,6 +130,9 @@ impl RenderOnce for TitleBar {
 						// A child (e.g. a menu title) can claim the press with prevent_default.
 						drag.should_move = !window.default_prevented();
 					}
+					// Pressing the bar (to drag or maximise) must not move keyboard focus off
+					// the playlist or library, which would hide their accent line.
+					window.prevent_default();
 				}),
 			)
 			.on_mouse_up(

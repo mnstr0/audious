@@ -501,6 +501,9 @@ impl Workspace {
 			.bg(theme.title_bar)
 			.border_b_1()
 			.border_color(theme.border)
+			// Clicking here must not move keyboard focus off the playlist or library (which
+			// would hide their accent line and replay its flash when focus returns).
+			.on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
 			.child(
 				h_flex()
 					.flex_1()
@@ -683,6 +686,9 @@ impl Workspace {
 			.text_xs()
 			.font_family(theme.mono_font_family.clone())
 			.text_color(theme.muted_foreground)
+			// Clicking here must not move keyboard focus off the playlist or library (which
+			// would hide their accent line and replay its flash when focus returns).
+			.on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
 			.child(div().w(px(48.)).text_right().child(if s.now.is_some() {
 				format::time(position)
 			} else {
@@ -761,6 +767,9 @@ impl Workspace {
 			.border_t_1()
 			.border_color(theme.status_bar_border)
 			.text_color(theme.muted_foreground)
+			// Clicking here must not move keyboard focus off the playlist or library (which
+			// would hide their accent line and replay its flash when focus returns).
+			.on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
 			.child(
 				Button::new("toggle-library")
 					.icon(if left_visible {
