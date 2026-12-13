@@ -142,6 +142,8 @@ pub struct LibraryPanel {
 	hovered: Option<usize>,
 	/// When the mouse entered the hovered row; a long name starts sliding from this moment.
 	hover_started: Instant,
+	/// When the highlight moved to the selected row; its long name slides from this moment.
+	selected_started: Instant,
 }
 
 const ROW_HEIGHT: f32 = 26.0;
@@ -360,6 +362,7 @@ impl LibraryPanel {
 			scan_text: None,
 			hovered: None,
 			hover_started: Instant::now(),
+			selected_started: Instant::now(),
 		};
 		this.apply(initial);
 		this.sync_scan_text(cx);
@@ -693,7 +696,7 @@ impl LibraryPanel {
 		if is_open(&self.rows, index) {
 			self.set_expanded(self.rows[index], false);
 		} else if let Some(parent) = parent_index(&self.rows, index) {
-			self.selected = Some(parent);
+			self.select(parent);
 			self.scroll.scroll_to_item(parent, ScrollStrategy::Top);
 		}
 		cx.notify();
@@ -703,7 +706,7 @@ impl LibraryPanel {
 		let Some(&row) = self.rows.get(index) else {
 			return;
 		};
-		self.selected = Some(index);
+		self.select(index);
 		let double = matches!(event, ClickEvent::Mouse(m) if m.down.click_count >= 2);
 		if !double {
 			self.toggle(row);
@@ -740,12 +743,18 @@ impl LibraryPanel {
 		});
 	}
 
+	/// Highlight row `index`. A long name on it starts sliding from now.
+	fn select(&mut self, index: usize) {
+		self.selected = Some(index);
+		self.selected_started = Instant::now();
+	}
+
 	/// ↑/↓: move the highlight by `delta` rows and keep it in view.
 	fn move_selection(&mut self, delta: isize, cx: &mut Context<Self>) {
 		let Some(next) = step_selection(self.selected, delta, self.rows.len()) else {
 			return;
 		};
-		self.selected = Some(next);
+		self.select(next);
 		// Only scrolls if the row is off screen: to the top edge going up, the bottom going down.
 		let strategy = if delta < 0 {
 			ScrollStrategy::Top
@@ -887,6 +896,16 @@ impl LibraryPanel {
 				let is_artist = matches!(row, Row::Artist(_));
 				let scrolling = self.scrollbar_drag.get();
 				let hovered = self.hovered == Some(i) && !scrolling;
+				// The highlighted row slides from when the highlight arrived, even if the mouse
+				// is on it too (hovering must not restart it). Another hovered row slides
+				// from when the mouse arrived.
+				let slide_from = if selected && !scrolling {
+					Some(self.selected_started)
+				} else if hovered {
+					Some(self.hover_started)
+				} else {
+					None
+				};
 				h_flex()
 					.id(("lib-row", i))
 					.w_full()
@@ -911,8 +930,8 @@ impl LibraryPanel {
 								})
 							}),
 					)
-					.child(if hovered {
-						// The hovered row slides a name that is too long to fit.
+					.child(if let Some(started) = slide_from {
+						// This row slides a name that is too long to fit.
 						let name = text_cell(
 							div()
 								.flex_shrink_0()
@@ -922,7 +941,7 @@ impl LibraryPanel {
 							label,
 							&fonts,
 						);
-						marquee(name, self.hover_started).into_any_element()
+						marquee(name, started).into_any_element()
 					} else {
 						text_cell(
 							div()
@@ -1166,7 +1185,7 @@ impl LibraryPanel {
 	pub fn take_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
 		window.focus(&self.focus);
 		if self.selected.is_none() && !self.rows.is_empty() {
-			self.selected = Some(0);
+			self.select(0);
 			self.scroll.scroll_to_item(0, ScrollStrategy::Top);
 		}
 		cx.notify();

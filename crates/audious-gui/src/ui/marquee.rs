@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 /// How fast the text slides, in pixels per second.
 const SPEED: f32 = 30.0;
-/// How long the text waits after the mouse arrives, before its first slide.
+/// How long the text waits after the row is hovered or highlighted, before its first slide.
 const FIRST_WAIT: Duration = Duration::from_millis(700);
 /// How long the text rests at each end between slides.
 const PAUSE: Duration = Duration::from_millis(1400);

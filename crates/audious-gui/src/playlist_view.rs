@@ -115,6 +115,8 @@ pub struct PlaylistView {
 	/// albums in that row slide from this moment.
 	hovered_row: Option<usize>,
 	hover_started: Instant,
+	/// When the keyboard cursor reached its row; a long name there slides from this moment.
+	cursor_started: Instant,
 	/// The playlist tab under the mouse, if any.
 	hovered_tab: Option<usize>,
 	/// Opens the hovered tab after `HOVER_SWITCH_DELAY` while tracks are dragged over it.
@@ -509,6 +511,7 @@ impl PlaylistView {
 			tabs_focused: false,
 			hovered_row: None,
 			hover_started: Instant::now(),
+			cursor_started: Instant::now(),
 			hovered_tab: None,
 			hover_switch: None,
 			renaming: None,
@@ -652,6 +655,9 @@ impl PlaylistView {
 		} else {
 			self.selection = BTreeSet::from([row]);
 			self.anchor = Some(row);
+		}
+		if self.cursor != Some(row) {
+			self.cursor_started = Instant::now();
 		}
 		self.cursor = Some(row);
 		self.tabs_focused = false;
@@ -1140,6 +1146,9 @@ impl PlaylistView {
 			self.selection = BTreeSet::from([row]);
 			self.anchor = Some(row);
 		}
+		if self.cursor != Some(row) {
+			self.cursor_started = Instant::now();
+		}
 		self.cursor = Some(row);
 		self.keyboard_nav = true;
 		self.scroll.scroll_to_item(row, follow_strategy(delta < 0));
@@ -1577,11 +1586,18 @@ impl PlaylistView {
 				// the last row has no row below it, so it goes along that row's bottom.
 				let line_above = drop_gap == Some(row);
 				let line_below = drop_gap == Some(row_count) && row + 1 == row_count;
-				let slide = (self.hovered_row == Some(row)
-					&& !dragging
-					&& !self.keyboard_nav
-					&& !self.scrollbar_drag.get())
-				.then_some(self.hover_started);
+				// The highlighted cursor row slides from when the cursor arrived, even if the
+				// mouse is on it too (hovering must not restart it). Another hovered row
+				// slides from when the mouse arrived, unless the keyboard is driving.
+				let slide = if dragging || self.scrollbar_drag.get() {
+					None
+				} else if self.cursor == Some(row) && selected {
+					Some(self.cursor_started)
+				} else if self.hovered_row == Some(row) && !self.keyboard_nav {
+					Some(self.hover_started)
+				} else {
+					None
+				};
 				track_row(row, text, playing, transport, theme, &fonts, slide)
 					.id(("row", row))
 					.relative()
