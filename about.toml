@@ -21,9 +21,11 @@ accepted = [
 	"NCSA",
 ]
 
-# Only the crates that end up in the Linux program: not Windows- or macOS-only crates, and not
-# build tools or test helpers, which aren't part of what we hand out.
-targets = ["x86_64-unknown-linux-gnu"]
+# The crates that end up in the Linux program or the macOS app (Apple Silicon): not Windows-only
+# crates, and not build tools or test helpers, which aren't part of what we hand out. Each
+# program contains only part of this list (the Mac has no ALSA or Wayland crates, Linux no
+# Apple ones); listing both keeps it to one file.
+targets = ["x86_64-unknown-linux-gnu", "aarch64-apple-darwin"]
 ignore-build-dependencies = true
 ignore-dev-dependencies = true
 
