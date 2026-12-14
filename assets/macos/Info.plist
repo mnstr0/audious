@@ -1,0 +1,84 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+	The macOS app's description of itself. scripts/bundle-macos.sh copies it into
+	Audious.app/Contents/ and replaces @VERSION@ with the version from Cargo.toml.
+-->
+<plist version="1.0">
+<dict>
+	<key>CFBundleName</key>
+	<string>Audious</string>
+	<key>CFBundleDisplayName</key>
+	<string>Audious</string>
+	<key>CFBundleIdentifier</key>
+	<string>io.github.mnstr0.audious</string>
+	<key>CFBundleExecutable</key>
+	<string>Audious</string>
+	<key>CFBundleIconFile</key>
+	<string>AppIcon</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleInfoDictionaryVersion</key>
+	<string>6.0</string>
+	<key>CFBundleShortVersionString</key>
+	<string>@VERSION@</string>
+	<key>CFBundleVersion</key>
+	<string>@VERSION@</string>
+	<key>LSMinimumSystemVersion</key>
+	<string>11.0</string>
+	<key>LSApplicationCategoryType</key>
+	<string>public.app-category.music</string>
+	<key>NSHighResolutionCapable</key>
+	<true/>
+
+	<!-- Offer Audious in Finder's "Open With" for audio files, without taking over as the default
+	     player ("Alternate"). The second entry covers formats macOS doesn't count as audio. -->
+	<key>CFBundleDocumentTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleTypeName</key>
+			<string>Audio</string>
+			<key>CFBundleTypeRole</key>
+			<string>Viewer</string>
+			<key>LSHandlerRank</key>
+			<string>Alternate</string>
+			<key>LSItemContentTypes</key>
+			<array>
+				<string>public.audio</string>
+			</array>
+		</dict>
+		<dict>
+			<key>CFBundleTypeName</key>
+			<string>Other audio</string>
+			<key>CFBundleTypeRole</key>
+			<string>Viewer</string>
+			<key>LSHandlerRank</key>
+			<string>Alternate</string>
+			<key>CFBundleTypeExtensions</key>
+			<array>
+				<string>flac</string>
+				<string>ogg</string>
+				<string>oga</string>
+				<string>opus</string>
+				<string>mka</string>
+				<string>mkv</string>
+				<string>webm</string>
+			</array>
+		</dict>
+	</array>
+
+	<!-- Shown when macOS asks the user to let Audious read a protected folder. -->
+	<key>NSAppleMusicUsageDescription</key>
+	<string>Audious reads the music files in your Music folder to show and play them.</string>
+	<key>NSDesktopFolderUsageDescription</key>
+	<string>Audious reads music files you keep on the Desktop to play them.</string>
+	<key>NSDocumentsFolderUsageDescription</key>
+	<string>Audious reads music files you keep in Documents to play them.</string>
+	<key>NSDownloadsFolderUsageDescription</key>
+	<string>Audious reads music files you keep in Downloads to play them.</string>
+	<key>NSRemovableVolumesUsageDescription</key>
+	<string>Audious reads music files on external drives to play them.</string>
+	<key>NSNetworkVolumesUsageDescription</key>
+	<string>Audious reads music files on network shares to play them.</string>
+</dict>
+</plist>

@@ -141,7 +141,7 @@ On macOS the GUI draws through Metal instead of Vulkan; nothing extra is needed.
 
 ### Building on macOS
 
-The macOS version is **early and experimental**. It builds from source and the desktop player opens, but a ready-made `Audious.app` doesn't exist yet (it's planned), and some Linux features are missing (see [What's different on macOS](#whats-different-on-macos)).
+The macOS version is **early and experimental**. It builds from source into a double-clickable `Audious.app` (there's no ready-made download yet), and some Linux features are missing (see [What's different on macOS](#whats-different-on-macos)).
 
 These steps were worked out on an Apple Silicon Mac. Run them in **Terminal** (Applications → Utilities → Terminal).
 
@@ -186,13 +186,24 @@ cargo run --bin audious -- play ~/Music/song.flac   # terminal player
 
 To update later: `git pull`, then `cargo build` again.
 
+**6. Make the app (optional).** This builds an optimised `Audious.app` with its icon, so you can start Audious from Launchpad, the Dock or Spotlight, and open audio files from Finder:
+
+```bash
+./scripts/bundle-macos.sh                          # builds target/release/Audious.app
+cp -R target/release/Audious.app /Applications/    # or drag it into Applications in Finder
+```
+
+Run the script again after `git pull` to update the app. Audious then appears in Finder's **Open With** menu for audio files, and you can drop files on its Dock icon; they replace the **Now Playing** playlist and start playing. It doesn't make itself the default player: to use it for double-clicks, pick a file, **File → Get Info → Open with: Audious → Change All…**.
+
+The app is signed "ad hoc" (without an Apple developer account), which is fine on the Mac that built it. Copied to another Mac, macOS refuses to open it at first: right-click it and choose **Open**, or allow it under **System Settings → Privacy & Security**.
+
 If you followed older versions of these steps, you may have an `export OPUS_LIB_DIR=...` line in `~/.zshrc` and Homebrew's `opus` installed. Neither is needed any more; the build ignores them, and you can remove them.
 
 **Warnings you can ignore.** The build prints five `use of deprecated type alias 'libc::uint32_t'` warnings from `vendor/xattr` (a third-party crate kept here with a small fix) and a note that `block` and `proc-macro-error2` "contain code that will be rejected by a future version of Rust" (both come with GPUI). None of them stop the build.
 
 #### Music folder permission
 
-macOS protects some folders, including the Apple Music library in `~/Music/Music`. Until you allow it, the library scan skips that folder and logs `Operation not permitted`. While you run Audious from Terminal, macOS asks on behalf of **Terminal**: allow it under **System Settings → Privacy & Security → Media & Apple Music** (on some macOS versions, **Files and Folders**), then restart Audious. Music kept in other folders or on external drives isn't affected; add those in Settings.
+macOS protects some folders, including the Apple Music library in `~/Music/Music`. Until you allow it, the library scan skips that folder and logs `Operation not permitted`. When you run Audious from Terminal, macOS asks on behalf of **Terminal**; when you run `Audious.app`, it asks for Audious. Allow it under **System Settings → Privacy & Security → Media & Apple Music** (on some macOS versions, **Files and Folders**), then restart Audious. Music kept in other folders or on external drives isn't affected; add those in Settings.
 
 #### What's different on macOS
 
@@ -201,6 +212,7 @@ macOS protects some folders, including the Apple Music library in `~/Music/Music
 - **No media keys or Control Center** "Now Playing" controls yet (MPRIS, which provides them on Linux, doesn't exist on macOS).
 - **Menus** are in the menu bar at the top of the screen, as in other Mac apps: About, Settings and Quit under **Audious**, and the playlist (tab) commands under **File**. Mac menus can't show checkmarks, so on/off entries say what they will do ("Hide Visualizer" / "Show Visualizer", "Turn Shuffle On"). `F10` and `⌥ F` don't open menus on a Mac (`⌥ F` types `ƒ`, as usual).
 - **Window:** macOS's own close, minimise and full-screen buttons (the "traffic lights") replace Audious's window buttons; full screen is the green button or **View → Enter Full Screen**.
+- **Opening files:** from Finder (Open With, or dropping files on the Dock icon) once you've made `Audious.app` (step 6). Folders don't open that way; drag them onto the playlist instead.
 - **Settings and playlists** are kept in `~/Library/Application Support/audious/` and the library cache in `~/Library/Caches/audious/` (see [Configuration and data](#configuration-and-data)).
 
 ## Keyboard shortcuts (GUI)

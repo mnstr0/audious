@@ -25,6 +25,7 @@ mod menu_bar;
 mod mpris;
 mod native_menus;
 mod now_playing;
+mod opened_files;
 mod palette;
 mod playlist_view;
 mod script_fonts;
@@ -71,127 +72,151 @@ fn main() {
 
 	// Icons (window controls, transport buttons) are SVG assets; without an asset source they
 	// render as nothing.
-	Application::new()
-		.with_assets(ui::assets::Assets)
-		.run(move |cx: &mut App| {
-			ui::init(cx);
-			actions::bind_keys(cx);
-			menu_bar::init(cx);
+	let app = Application::new().with_assets(ui::assets::Assets);
+	// Files opened from Finder (double-click, "Open With", dropped on the Dock icon) arrive as
+	// links while the app runs, not on the command line. This callback has no access to the
+	// app's state, so it passes them through a channel to a task started below. Linux never
+	// calls it.
+	let (open_tx, mut open_rx) = futures::channel::mpsc::unbounded::<Vec<String>>();
+	app.on_open_urls(move |urls| {
+		let _ = open_tx.unbounded_send(urls);
+	});
+	app.run(move |cx: &mut App| {
+		ui::init(cx);
+		actions::bind_keys(cx);
+		menu_bar::init(cx);
 
-			let themes = theme::installed_themes();
-			let chosen = theme::resolve(&themes, settings.theme.as_deref()).clone();
-			theme::apply(&chosen, cx);
-			// Find fonts for scripts the UI font lacks (in the background; see script_fonts.rs).
-			let ui_family = cx.theme().font_family.clone();
-			script_fonts::start_detection(ui_family, cx);
+		let themes = theme::installed_themes();
+		let chosen = theme::resolve(&themes, settings.theme.as_deref()).clone();
+		theme::apply(&chosen, cx);
+		// Find fonts for scripts the UI font lacks (in the background; see script_fonts.rs).
+		let ui_family = cx.theme().font_family.clone();
+		script_fonts::start_detection(ui_family, cx);
 
-			let window_size = settings.window.map_or(size(px(1280.), px(800.)), |w| {
-				size(px(w.width), px(w.height))
-			});
-			let state = cx.new(|_| {
-				let mut state = AppState::new(settings, session, chosen.name.clone());
-				state.history = history;
-				state
-			});
-			bridge::start_player(&state, cx);
-			bridge::start_library(&state, cx);
-			#[cfg(target_os = "linux")]
-			mpris::start(&state, cx);
-			if native_menus::native_menu_bar() {
-				native_menus::install(&state, cx);
-			}
-			// Files on the command line play now; otherwise pick up where the last session
-			// stopped (paused, so nothing starts playing unexpectedly).
-			update_state(&state, cx, |s| {
-				if files.is_empty() {
-					s.restore_last_session();
-				} else {
-					s.play_files(files);
-				}
-			});
-
-			// Autosave playlists and settings every 20 s when they changed.
-			let autosave_state = state.downgrade();
-			cx.spawn(async move |cx| {
-				loop {
-					cx.background_executor()
-						.timer(std::time::Duration::from_secs(20))
-						.await;
-					if autosave_state.update(cx, |s, _| s.autosave()).is_err() {
-						break;
-					}
-				}
-			})
-			.detach();
-
-			// Release the audio device (and restore PipeWire after exclusive mode) on quit.
-			let quit_state = state.clone();
-			cx.on_app_quit(move |cx| {
-				quit_state.update(cx, |s, _| {
-					// Save first: dropping the engine clears the now-playing state.
-					s.save();
-					s.set_player(None);
-				});
-				async {}
-			})
-			.detach();
-			// Quit cleanly on SIGINT/SIGTERM (Ctrl+C, logout), so the device is released and
-			// playlists are saved.
-			let (quit_tx, mut quit_rx) = futures::channel::mpsc::unbounded::<()>();
-			if let Err(e) = ctrlc::set_handler(move || {
-				let _ = quit_tx.unbounded_send(());
-			}) {
-				log::warn!("signal handler: {e}");
-			}
-			cx.spawn(async move |cx| {
-				use futures::StreamExt;
-				if quit_rx.next().await.is_some() {
-					// Fails only if the app is already shutting down, which is what we want anyway.
-					let _ = cx.update(|cx| cx.quit());
-				}
-			})
-			.detach();
-			cx.on_window_closed(|cx| {
-				if cx.windows().is_empty() {
-					cx.quit();
-				}
-			})
-			.detach();
-
-			let options = WindowOptions {
-				app_id: Some("audious".into()),
-				window_decorations: Some(WindowDecorations::Client),
-				// See-through outside the window frame, so its shadow shows.
-				window_background: WindowBackgroundAppearance::Transparent,
-				window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
-					None,
-					window_size,
-					cx,
-				))),
-				window_min_size: Some(size(px(480.), px(420.))),
-				..TitleBar::window_options()
-			};
-			let opened = cx.open_window(options, |window, cx| {
-				report_gpu(window, &state, cx);
-				let workspace = cx.new(|cx| Workspace::new(state.clone(), window, cx));
-				// The frame draws the window's border, shadow and resize edges around it.
-				cx.new(|_| WindowFrame::new(workspace))
-			});
-			match opened {
-				// macOS opens a new app's window behind the one in front (e.g. Terminal) until
-				// the app asks to come forward. Linux desktops do that by themselves (GPUI's
-				// `activate` there only logs that it isn't needed), so only ask on macOS.
-				Ok(_) => {
-					if cfg!(target_os = "macos") {
-						cx.activate(true);
-					}
-				}
-				Err(e) => {
-					eprintln!("failed to open window: {e}");
-					cx.quit();
-				}
+		let window_size = settings.window.map_or(size(px(1280.), px(800.)), |w| {
+			size(px(w.width), px(w.height))
+		});
+		let state = cx.new(|_| {
+			let mut state = AppState::new(settings, session, chosen.name.clone());
+			state.history = history;
+			state
+		});
+		bridge::start_player(&state, cx);
+		bridge::start_library(&state, cx);
+		#[cfg(target_os = "linux")]
+		mpris::start(&state, cx);
+		if native_menus::native_menu_bar() {
+			native_menus::install(&state, cx);
+		}
+		// Files on the command line play now; otherwise pick up where the last session
+		// stopped (paused, so nothing starts playing unexpectedly).
+		update_state(&state, cx, |s| {
+			if files.is_empty() {
+				s.restore_last_session();
+			} else {
+				s.play_files(files);
 			}
 		});
+
+		// Play files opened from Finder (see `on_open_urls` above).
+		let open_state = state.clone();
+		cx.spawn(async move |cx| {
+			use futures::StreamExt;
+			while let Some(urls) = open_rx.next().await {
+				let files = opened_files::paths_from_urls(&urls);
+				if files.is_empty() {
+					continue;
+				}
+				let played = cx.update(|cx| update_state(&open_state, cx, |s| s.play_files(files)));
+				if played.is_err() {
+					break;
+				}
+			}
+		})
+		.detach();
+
+		// Autosave playlists and settings every 20 s when they changed.
+		let autosave_state = state.downgrade();
+		cx.spawn(async move |cx| {
+			loop {
+				cx.background_executor()
+					.timer(std::time::Duration::from_secs(20))
+					.await;
+				if autosave_state.update(cx, |s, _| s.autosave()).is_err() {
+					break;
+				}
+			}
+		})
+		.detach();
+
+		// Release the audio device (and restore PipeWire after exclusive mode) on quit.
+		let quit_state = state.clone();
+		cx.on_app_quit(move |cx| {
+			quit_state.update(cx, |s, _| {
+				// Save first: dropping the engine clears the now-playing state.
+				s.save();
+				s.set_player(None);
+			});
+			async {}
+		})
+		.detach();
+		// Quit cleanly on SIGINT/SIGTERM (Ctrl+C, logout), so the device is released and
+		// playlists are saved.
+		let (quit_tx, mut quit_rx) = futures::channel::mpsc::unbounded::<()>();
+		if let Err(e) = ctrlc::set_handler(move || {
+			let _ = quit_tx.unbounded_send(());
+		}) {
+			log::warn!("signal handler: {e}");
+		}
+		cx.spawn(async move |cx| {
+			use futures::StreamExt;
+			if quit_rx.next().await.is_some() {
+				// Fails only if the app is already shutting down, which is what we want anyway.
+				let _ = cx.update(|cx| cx.quit());
+			}
+		})
+		.detach();
+		cx.on_window_closed(|cx| {
+			if cx.windows().is_empty() {
+				cx.quit();
+			}
+		})
+		.detach();
+
+		let options = WindowOptions {
+			app_id: Some("audious".into()),
+			window_decorations: Some(WindowDecorations::Client),
+			// See-through outside the window frame, so its shadow shows.
+			window_background: WindowBackgroundAppearance::Transparent,
+			window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+				None,
+				window_size,
+				cx,
+			))),
+			window_min_size: Some(size(px(480.), px(420.))),
+			..TitleBar::window_options()
+		};
+		let opened = cx.open_window(options, |window, cx| {
+			report_gpu(window, &state, cx);
+			let workspace = cx.new(|cx| Workspace::new(state.clone(), window, cx));
+			// The frame draws the window's border, shadow and resize edges around it.
+			cx.new(|_| WindowFrame::new(workspace))
+		});
+		match opened {
+			// macOS opens a new app's window behind the one in front (e.g. Terminal) until
+			// the app asks to come forward. Linux desktops do that by themselves (GPUI's
+			// `activate` there only logs that it isn't needed), so only ask on macOS.
+			Ok(_) => {
+				if cfg!(target_os = "macos") {
+					cx.activate(true);
+				}
+			}
+			Err(e) => {
+				eprintln!("failed to open window: {e}");
+				cx.quit();
+			}
+		}
+	});
 }
 
 /// Logs which GPU the window renders on, and warns in the UI if it is a software
