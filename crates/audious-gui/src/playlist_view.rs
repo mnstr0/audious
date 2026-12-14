@@ -17,11 +17,11 @@ use crate::ui::{
 	Theme, edge_scroll_speed, focus_line, h_flex, scrolled_by, v_flex,
 };
 use gpui::{
-	Animation, AnimationExt, App, AppContext, Bounds, ClickEvent, Context, Corner, DismissEvent,
-	DispatchPhase, ElementId, Entity, FocusHandle, Focusable, FontWeight, Hsla, InteractiveElement,
-	IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels,
-	Point, Render, ScrollStrategy, SharedString, StatefulInteractiveElement, Styled, Subscription,
-	Task, UniformListScrollHandle, Window, anchored, black, canvas, deferred, div, point,
+	App, AppContext, Bounds, ClickEvent, Context, Corner, DismissEvent, DispatchPhase, Entity,
+	FocusHandle, Focusable, FontWeight, Hsla, InteractiveElement, IntoElement, MouseButton,
+	MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, Render,
+	ScrollStrategy, SharedString, StatefulInteractiveElement, Styled, Subscription, Task,
+	UniformListScrollHandle, Window, anchored, black, canvas, deferred, div, point,
 	prelude::FluentBuilder, px, relative, uniform_list,
 };
 
@@ -127,6 +127,14 @@ pub struct PlaylistView {
 	/// Where the whole view (tabs, header and list) was last drawn, in window pixels. Tracks
 	/// dragged in from the library only drop when released inside it.
 	bounds: Rc<Cell<Bounds<Pixels>>>,
+	/// When the playing icon's pulse began; its colour is worked out from the time since.
+	pulse_started: Instant,
+	/// Set whenever a pulsing icon (playing row or tab) is drawn. The pulse timer redraws the
+	/// view only while this is set, so a pulse scrolled out of sight costs nothing.
+	pulse_drawn: Cell<bool>,
+	/// Redraws the pulse every [`PULSE_STEP`] while music plays. Setting this to `None` drops
+	/// the `Task`, which stops the timer.
+	pulse_timer: Option<Task<()>>,
 }
 
 /// A playlist name being edited in its tab.
@@ -436,25 +444,23 @@ fn pulse_color(color: Hsla, amount: f32, dark_theme: bool) -> Hsla {
 	}
 }
 
-/// Makes `element`'s text colour pulse from `color` towards white (or black on a light theme)
-/// and back, over and over. `id` must differ between pulsing elements that are drawn together.
-fn pulsing<E>(
-	element: E,
-	id: impl Into<ElementId>,
-	color: Hsla,
-	dark_theme: bool,
-) -> impl IntoElement
-where
-	E: Styled + IntoElement + 'static,
-{
-	element.with_animation(
-		id,
-		Animation::new(MARKER_PULSE_PERIOD).repeat(),
-		move |element, progress| {
-			let amount = MARKER_PULSE_PEAK * marker_pulse(progress);
-			element.text_color(pulse_color(color, amount, dark_theme))
-		},
-	)
+/// How often the pulse is redrawn while it shows (about 20 times a second). Redrawing on every
+/// screen refresh instead (up to 144 times a second) rebuilt the whole playlist each time and
+/// cost about a fifth of a CPU core while music played.
+const PULSE_STEP: Duration = Duration::from_millis(50);
+
+/// How far into a pulse cycle (0.0 up to 1.0) the icon is, `elapsed` after the pulsing began.
+fn pulse_progress(elapsed: Duration) -> f32 {
+	let period = MARKER_PULSE_PERIOD.as_secs_f32();
+	(elapsed.as_secs_f32() % period) / period
+}
+
+/// Gives `element` the pulse's text colour at `progress` (0.0 to 1.0) through a cycle: `color`
+/// moved towards white (or black on a light theme) and back. The playlist view redraws it every
+/// [`PULSE_STEP`] so it keeps moving.
+fn pulsing<E: Styled>(element: E, color: Hsla, dark_theme: bool, progress: f32) -> E {
+	let amount = MARKER_PULSE_PEAK * marker_pulse(progress);
+	element.text_color(pulse_color(color, amount, dark_theme))
 }
 
 /// The icon a playlist tab shows in front of its name: only the playing playlist has one, and
@@ -577,6 +583,9 @@ impl PlaylistView {
 			hover_switch: None,
 			renaming: None,
 			bounds: Rc::new(Cell::new(Bounds::default())),
+			pulse_started: Instant::now(),
+			pulse_drawn: Cell::new(false),
+			pulse_timer: None,
 		}
 	}
 
@@ -1022,6 +1031,32 @@ impl PlaylistView {
 		self.gap_under(press.mouse_y, cx).map(DropTarget::Gap)
 	}
 
+	/// Keeps the playing icon's pulse moving: while music plays, a timer redraws the view every
+	/// [`PULSE_STEP`], but only if a pulsing icon was drawn since its last tick. Stops the timer
+	/// when playback pauses or stops.
+	fn keep_pulsing(&mut self, cx: &mut Context<Self>) {
+		if self.state.read(cx).transport != Transport::Playing {
+			self.pulse_timer = None;
+			return;
+		}
+		if self.pulse_timer.is_some() {
+			return;
+		}
+		self.pulse_timer = Some(cx.spawn(async move |this, cx| {
+			loop {
+				cx.background_executor().timer(PULSE_STEP).await;
+				let alive = this.update(cx, |this, cx| {
+					if this.pulse_drawn.take() {
+						cx.notify();
+					}
+				});
+				if alive.is_err() {
+					break; // the view is gone
+				}
+			}
+		}));
+	}
+
 	/// While rows are dragged with the mouse near the top or bottom of the list (or past it),
 	/// scroll the list that way. Returns true if it should run again next frame.
 	fn edge_scroll(&mut self) -> bool {
@@ -1349,6 +1384,7 @@ impl PlaylistView {
 		let active = s.session.active;
 		let primary = cx.theme().primary;
 		let dark = cx.theme().dark;
+		let pulse = pulse_progress(self.pulse_started.elapsed());
 		// The tab itself lightens on hover, so the close button darkens instead; a ghost button's
 		// own hover colour is the same as the tab's and would vanish against it.
 		let close_button_colors = ButtonCustomVariant::new()
@@ -1388,7 +1424,8 @@ impl PlaylistView {
 						.text_color(primary)
 						.child(icon);
 					if pulses {
-						pulsing(marker, ("tab-marker-pulse", i), primary, dark).into_any_element()
+						self.pulse_drawn.set(true);
+						pulsing(marker, primary, dark, pulse).into_any_element()
 					} else {
 						marker.into_any_element()
 					}
@@ -1582,7 +1619,9 @@ impl PlaylistView {
 				let path = s.session.playlists.get(*playlist)?.tracks.get(*grabbed)?;
 				let text = row_text(s, path);
 				let playing = s.playing_row(*playlist) == Some(*grabbed);
-				let row = track_row(*grabbed, text, playing, s.transport, theme, &fonts, None);
+				// The see-through copy shows the playing icon steady (no pulse).
+				let pulse = playing.then_some(0.0);
+				let row = track_row(*grabbed, text, pulse, s.transport, theme, &fonts, None);
 				(row, rows.len())
 			}
 			Picked::Library(paths) => {
@@ -1667,6 +1706,7 @@ impl PlaylistView {
 		let playlist = s.session.active;
 		let playing_row = s.playing_row(playlist);
 		let transport = s.transport;
+		let pulse = pulse_progress(self.pulse_started.elapsed());
 		let paths: &[PathBuf] = s
 			.session
 			.playlists
@@ -1700,7 +1740,12 @@ impl PlaylistView {
 				} else {
 					None
 				};
-				track_row(row, text, playing, transport, theme, &fonts, slide)
+				// The playing row's icon pulses while playing; tell the pulse timer it is on screen.
+				if playing && transport == Transport::Playing {
+					self.pulse_drawn.set(true);
+				}
+				let pulse = playing.then_some(pulse);
+				track_row(row, text, pulse, transport, theme, &fonts, slide)
 					.id(("row", row))
 					.relative()
 					.when(dragging, |d| d.cursor_grabbing())
@@ -1754,18 +1799,20 @@ impl PlaylistView {
 /// track, title, artist, album and length, in the header's columns. The list rows and the
 /// see-through copy that follows the mouse during a drag are both built with this, so they
 /// always look alike. With `slide` (when the mouse entered the row), titles, artists and albums
-/// too long for their column slide to their end and back.
+/// too long for their column slide to their end and back. `pulse` is `None` for most rows; on
+/// the playing track it is how far (0.0 to 1.0) its icon is through a pulse.
 fn track_row(
 	row: usize,
 	text: RowText,
-	playing: bool,
+	pulse: Option<f32>,
 	transport: Transport,
 	theme: &Theme,
 	fonts: &ScriptFonts,
 	slide: Option<Instant>,
 ) -> gpui::Div {
+	let playing = pulse.is_some();
 	let row_number = format!("{}", row + 1);
-	let number: gpui::AnyElement = if playing {
+	let number: gpui::AnyElement = if let Some(pulse) = pulse {
 		let icon = if transport == Transport::Paused {
 			IconName::Pause
 		} else {
@@ -1785,7 +1832,7 @@ fn track_row(
 		let icon_box = if transport == Transport::Playing {
 			// While playing, the icon pulses, like the playing playlist's tab does when another
 			// playlist is shown. This row only exists while that playlist is the one shown.
-			pulsing(icon_box, "row-icon-pulse", theme.primary, theme.dark).into_any_element()
+			pulsing(icon_box, theme.primary, theme.dark, pulse).into_any_element()
 		} else {
 			icon_box.into_any_element()
 		};
@@ -1906,6 +1953,7 @@ impl Render for PlaylistView {
 		if self.edge_scroll() {
 			window.request_animation_frame();
 		}
+		self.keep_pulsing(cx);
 		let view = cx.entity();
 		let view_bounds = self.bounds.clone();
 		// The accent line shows while this list (not a text field inside it) has the keyboard.
@@ -2244,6 +2292,27 @@ mod tests {
 		assert!((marker_pulse(0.5) - 1.0).abs() < 1e-6);
 		assert!(marker_pulse(1.0).abs() < 1e-6);
 		assert!(marker_pulse(0.25) > 0.0 && marker_pulse(0.25) < 1.0);
+	}
+
+	#[test]
+	fn pulse_progress_repeats_every_period() {
+		let period = MARKER_PULSE_PERIOD;
+		assert!(pulse_progress(Duration::ZERO).abs() < 1e-6);
+		assert!((pulse_progress(period / 2) - 0.5).abs() < 1e-4);
+		// Later cycles pick up where the first one would be.
+		assert!((pulse_progress(period * 3 + period / 4) - 0.25).abs() < 1e-4);
+		// Always within one cycle, even after hours of playing.
+		let late = pulse_progress(Duration::from_secs(10 * 3600) + period / 2);
+		assert!((0.0..1.0).contains(&late));
+	}
+
+	#[test]
+	fn pulse_redraws_well_below_screen_refresh_rate() {
+		// The pulse redraws the whole playlist; at screen refresh rate (60-144 Hz) that cost
+		// about a fifth of a CPU core. Keep it to roughly 20 redraws a second or fewer.
+		assert!(PULSE_STEP >= Duration::from_millis(40));
+		// But often enough that a 1.6 s pulse still looks smooth.
+		assert!(MARKER_PULSE_PERIOD.as_millis() / PULSE_STEP.as_millis() >= 20);
 	}
 
 	#[test]
