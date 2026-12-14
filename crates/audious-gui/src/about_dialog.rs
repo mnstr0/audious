@@ -1,6 +1,7 @@
 //! The About popup (About → About Audious…): what the app is, that it's vibecoded, the two
-//! projects it's built on (Audacious and Zed), the projects that inspired visualizers
-//! (meltform, CAVA and the PlayStation 3's music visualizers), the map data of the Earth
+//! projects it's built on (Audacious and Zed), the projects that inspired features (the
+//! Audacious lyrics plugin, meltform, CAVA and the PlayStation 3's music visualizers), the map
+//! data of the Earth
 //! visualizers (Natural Earth), the built-in colour themes with their licences,
 //! plus the licence notices for code taken from other projects. "Show licence texts" opens the
 //! full licence text of every theme and of everything in [`NOTICES`].
@@ -53,6 +54,16 @@ const ZED_TEXT: &str = "Audious is built with GPUI, the GPU-powered UI toolkit m
 	panels that dock, a command palette (F1) and quick search.";
 
 const INSPIRED_HEADING: &str = "Inspired by";
+
+const LYRICS_PLUGIN_URL: &str =
+	"https://github.com/audacious-media-player/audacious-plugins/tree/master/src/lyrics-common";
+const LYRICS_PLUGIN_TITLE: &str =
+	"Lyrics plugin from audacious-plugins by Ariadne Conill and Thomas Lange";
+/// The plugin is under an ISC-style licence, but none of its code is used, so it is credited
+/// here rather than in [`NOTICES`], which holds the licences of code Audious includes.
+const LYRICS_PLUGIN_TEXT: &str = "Where Audious looks for a track's lyrics follows Audacious's \
+	lyrics plugin: first in the music file's own tags, then in a .lrc file with the same name \
+	next to it. Only the ideas are borrowed; no code was copied.";
 
 const MELTFORM_URL: &str = "https://github.com/BDesBrisay/meltform";
 const MELTFORM_TITLE: &str = "meltform by BDesBrisay (ASCII lava lamp)";
@@ -263,6 +274,15 @@ pub fn body(scroll: &ScrollHandle, window: &mut Window, cx: &mut App) -> impl In
 						.text_color(muted)
 						.child(INSPIRED_HEADING),
 				)
+				.child(project_section(
+					"lyrics-plugin-link",
+					LYRICS_PLUGIN_TITLE,
+					LYRICS_PLUGIN_TEXT,
+					LYRICS_PLUGIN_URL,
+					scroll,
+					window,
+					cx,
+				))
 				.child(project_section(
 					"meltform-link",
 					MELTFORM_TITLE,
@@ -619,6 +639,22 @@ mod tests {
 			"https://github.com/audacious-media-player/audacious"
 		);
 		assert_eq!(ZED_URL, "https://github.com/zed-industries/zed");
+	}
+
+	#[test]
+	fn credits_the_audacious_lyrics_plugin() {
+		assert_eq!(
+			LYRICS_PLUGIN_URL,
+			"https://github.com/audacious-media-player/audacious-plugins/tree/master/src/lyrics-common"
+		);
+		for author in ["Ariadne Conill", "Thomas Lange"] {
+			assert!(
+				LYRICS_PLUGIN_TITLE.contains(author),
+				"{author} is not credited"
+			);
+		}
+		assert!(LYRICS_PLUGIN_TEXT.contains("lyrics"));
+		assert!(LYRICS_PLUGIN_TEXT.contains("no code was copied"));
 	}
 
 	#[test]
