@@ -19,6 +19,7 @@ mod hw_volume;
 mod mono;
 pub mod netfs;
 pub mod output;
+mod pass_timer;
 mod preload;
 pub mod replay_gain;
 pub mod resample;

@@ -23,6 +23,7 @@ use crate::extra_stereo::{ExtraStereo, ExtraStereoSettings};
 use crate::format::{StreamSpec, remap_channels};
 use crate::mono;
 use crate::output::{self, DeviceCheck, Output, OutputFormat, Shared};
+use crate::pass_timer::SlowestPass;
 use crate::preload::Preload;
 use crate::replay_gain::{ReplayGainSettings, ReplayGainTags};
 use crate::resample::Resampler;
@@ -442,6 +443,10 @@ struct Engine {
 	last_position: Instant,
 	/// Underruns already reported in the log (see [`Engine::log_new_underruns`]).
 	underruns_logged: u64,
+	/// When the current pass of the engine loop began, and the longest recent passes. Both are
+	/// reported with an underrun, to show whether the engine stalled.
+	pass_started: Instant,
+	slowest_pass: SlowestPass,
 	/// See [`Command::SetMeasuredGains`].
 	measured_gains: Arc<HashMap<PathBuf, ReplayGainTags>>,
 	/// Background copies into memory of the current track and the one after it, so a slow disk
@@ -500,6 +505,8 @@ impl Engine {
 			next_id: 0,
 			last_position: Instant::now(),
 			underruns_logged: 0,
+			pass_started: Instant::now(),
+			slowest_pass: SlowestPass::new(Instant::now()),
 			measured_gains: Arc::default(),
 			preloads: Vec::new(),
 			fade: None,
@@ -553,7 +560,10 @@ impl Engine {
 	fn run(mut self, commands: Receiver<Command>) {
 		loop {
 			let timeout = self.wait_time();
-			match commands.recv_timeout(timeout) {
+			let received = commands.recv_timeout(timeout);
+			// The pass starts once the wait is over: waiting for a command isn't work.
+			self.pass_started = Instant::now();
+			match received {
 				Ok(cmd) => {
 					// Take everything already waiting, so a burst of seeks (an arrow key held
 					// down) is carried out as one jump instead of a backlog.
@@ -580,6 +590,9 @@ impl Engine {
 			self.pump();
 			self.tick();
 			self.keep_next_preloaded();
+			let now = Instant::now();
+			self.slowest_pass
+				.record(now.saturating_duration_since(self.pass_started), now);
 		}
 	}
 
@@ -628,15 +641,37 @@ impl Engine {
 
 	/// Diagnostic: log when the output had to play silence because the buffer ran short
 	/// (usually the decoder falling behind, e.g. a slow read). Logged here rather than in the
-	/// audio thread, which must never wait on anything.
-	fn log_new_underruns(&mut self, underruns: u64) {
-		if underruns > self.underruns_logged {
-			log::warn!(
-				"output ran short and played silence (underruns since the output opened: {underruns}; buffer {} ms)",
-				self.config.buffer_ms
-			);
-			self.underruns_logged = underruns;
+	/// audio thread, which must never wait on anything. `position` is how far into the playing
+	/// track the output is. See [`underrun_message`] for how to read the warning.
+	fn log_new_underruns(&mut self, underruns: u64, position: Duration) {
+		if underruns <= self.underruns_logged {
+			return;
 		}
+		self.underruns_logged = underruns;
+		// The pass running now counts too: it may be the one that stalled.
+		let longest_pass = self
+			.slowest_pass
+			.longest(Instant::now())
+			.max(self.pass_started.elapsed());
+		let path = self.audible.as_ref().map(|a| a.info.path.as_path());
+		let copy = path.map_or(MemoryCopy::NotStarted, |path| {
+			memory_copy_state(&self.preloads, path)
+		});
+		let file_name = path
+			.and_then(Path::file_name)
+			.map(|n| n.to_string_lossy())
+			.unwrap_or_default();
+		log::warn!(
+			"{}",
+			underrun_message(
+				underruns,
+				self.config.buffer_ms,
+				longest_pass,
+				position,
+				&file_name,
+				copy,
+			)
+		);
 	}
 
 	fn emit(&self, event: Event) {
@@ -1801,7 +1836,7 @@ impl Engine {
 			self.last_position = Instant::now();
 			self.last_sent_position = Some(position);
 			let underruns = self.shared.underruns.load(Ordering::Relaxed);
-			self.log_new_underruns(underruns);
+			self.log_new_underruns(underruns, position);
 			self.emit(Event::Position {
 				position,
 				duration: self.audible.as_ref().and_then(|a| a.info.duration),
@@ -1874,6 +1909,57 @@ fn open_at(
 /// threads to stop. Opening a track can take many seconds on a slow network share, and the
 /// engine can't clean up while it waits: without this, the copy of the track we just left would
 /// keep filling the link and slow the open down further.
+/// How far copying a track into memory has got (see [`Preload`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MemoryCopy {
+	/// No copy of this track exists: it hasn't started yet, or it was dropped.
+	NotStarted,
+	/// The copy is running; parts not yet copied are still read from the disk or network.
+	InProgress,
+	/// The copy has stopped: normally complete, but it also stops if the file is too large or a
+	/// read failed (both logged separately).
+	Finished,
+}
+
+/// How far `path` has been copied into memory, going by `preloads`.
+fn memory_copy_state(preloads: &[Preload], path: &Path) -> MemoryCopy {
+	match preloads.iter().find(|p| p.path() == path) {
+		None => MemoryCopy::NotStarted,
+		Some(p) if p.is_finished() => MemoryCopy::Finished,
+		Some(_) => MemoryCopy::InProgress,
+	}
+}
+
+/// The warning logged when the output had to play silence. Besides the count, it says what led
+/// up to it:
+/// - `longest engine pass in the last second`: a pass close to or over the buffer length means
+///   the engine itself stalled (a slow read or a slow track open) and stopped refilling the
+///   buffer. If every pass was short, look outside the engine (the output side or the system).
+/// - `... s into <file>`: an underrun in the first few seconds of a track on a network share may
+///   come from the stretch before the memory copy starts (see `preload.rs`).
+/// - `memory copy`: if `finished`, the disk or network can no longer be what held things up.
+fn underrun_message(
+	underruns: u64,
+	buffer_ms: u32,
+	longest_pass: Duration,
+	position: Duration,
+	file_name: &str,
+	copy: MemoryCopy,
+) -> String {
+	let copy = match copy {
+		MemoryCopy::NotStarted => "not started",
+		MemoryCopy::InProgress => "in progress",
+		MemoryCopy::Finished => "finished",
+	};
+	format!(
+		"output ran short and played silence (underruns since the output opened: {underruns}; \
+		 buffer {buffer_ms} ms; longest engine pass in the last second: {} ms; \
+		 {:.1} s into {file_name}; memory copy: {copy})",
+		longest_pass.as_millis(),
+		position.as_secs_f64(),
+	)
+}
+
 fn release_other_preloads(preloads: &mut Vec<Preload>, path: &Path) {
 	preloads.retain(|p| p.path() == path);
 }
@@ -2031,5 +2117,65 @@ mod tests {
 		assert_eq!(skip_run_length(&batch), 3);
 		assert_eq!(skip_run_length(&batch[3..]), 1);
 		assert_eq!(skip_run_length(&batch[4..]), 1);
+	}
+
+	#[test]
+	fn underrun_message_names_what_led_up_to_it() {
+		let message = underrun_message(
+			1,
+			500,
+			Duration::from_millis(640),
+			Duration::from_millis(400),
+			"01 Intro.flac",
+			MemoryCopy::NotStarted,
+		);
+		assert_eq!(
+			message,
+			"output ran short and played silence (underruns since the output opened: 1; \
+			 buffer 500 ms; longest engine pass in the last second: 640 ms; \
+			 0.4 s into 01 Intro.flac; memory copy: not started)"
+		);
+	}
+
+	#[test]
+	fn underrun_message_shows_each_memory_copy_state() {
+		let ending = |copy| {
+			let message = underrun_message(3, 500, Duration::ZERO, Duration::ZERO, "a.flac", copy);
+			message
+				.rsplit("; ")
+				.next()
+				.expect("the message has fields")
+				.to_owned()
+		};
+		assert_eq!(ending(MemoryCopy::NotStarted), "memory copy: not started)");
+		assert_eq!(ending(MemoryCopy::InProgress), "memory copy: in progress)");
+		assert_eq!(ending(MemoryCopy::Finished), "memory copy: finished)");
+	}
+
+	#[test]
+	fn memory_copy_state_follows_the_preload() {
+		let dir = std::env::temp_dir();
+		let path = dir.join(format!("audious-underrun-test-{}.bin", std::process::id()));
+		std::fs::write(&path, [0u8; 64]).expect("write a temporary file");
+
+		assert_eq!(memory_copy_state(&[], &path), MemoryCopy::NotStarted);
+
+		// A long start delay keeps the copy waiting, so it is still in progress.
+		let waiting = vec![Preload::start_after(&path, Duration::from_secs(60))];
+		assert_eq!(memory_copy_state(&waiting, &path), MemoryCopy::InProgress);
+		assert_eq!(
+			memory_copy_state(&waiting, Path::new("/some/other/track.flac")),
+			MemoryCopy::NotStarted
+		);
+		drop(waiting);
+
+		let copying = vec![Preload::start_after(&path, Duration::ZERO)];
+		let deadline = Instant::now() + Duration::from_secs(10);
+		while !copying[0].is_finished() && Instant::now() < deadline {
+			std::thread::sleep(Duration::from_millis(5));
+		}
+		assert_eq!(memory_copy_state(&copying, &path), MemoryCopy::Finished);
+		drop(copying);
+		std::fs::remove_file(&path).expect("remove the temporary file");
 	}
 }
