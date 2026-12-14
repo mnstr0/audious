@@ -54,6 +54,27 @@ the upstream problem is fixed.
      (222208 frames instead of 220500), upstream doesn't yet: put the patches back, carried
      forward to the new version's source.
 
+## blade-util 0.3.0 (GPU memory on Linux)
+
+- **Why:** on Linux, `gpui` 0.2.2 draws through Blade. Each frame, it uploads what it draws into
+  chunks of GPU-shared memory from `blade-util`'s `BufferBelt`. `BufferBelt::alloc` reuses a free
+  chunk only if it is big enough, otherwise it makes a new one of exactly the size asked for, and
+  chunks are never freed. While a visualizer warms up (the Lava Lamp's blobs rising), each frame
+  draws a little more than the last, so almost every frame made a new, slightly bigger chunk.
+  The app's graphics memory (`RssShmem` in `/proc/<pid>/status`) jumped by about 490 MB within
+  ten seconds of starting with the Lava Lamp showing, and never came back down.
+- **Change:** in `src/belt.rs`, `alloc` rounds a new chunk's size up to the next power of two
+  (marked with an `audious patch (memory)` comment). A slowly growing frame keeps reusing one
+  chunk until it doubles in size. Nothing else is changed. The crate is compiled on macOS too,
+  but GPUI draws through Metal there, so this changes nothing on the Mac.
+- **Licence:** MIT, see `blade-util/LICENSE` (copied from github.com/kvark/blade, because the
+  crates.io package has no licence file).
+- **Remove when:** a `gpui` upgrade no longer pulls in `blade-util` (`cargo tree -i blade-util`
+  finds nothing), or the `blade-util` it uses no longer makes exact-size chunks in
+  `BufferBelt::alloc`. To check: start `audious-gui` with the Lava Lamp showing and watch
+  `RssShmem` for ten seconds (`grep RssShmem /proc/$(pgrep -x audious-gui)/status`). A jump of
+  hundreds of MB means the patch is still needed; carry it forward to the new version's source.
+
 ## Watch list: not vendored yet
 
 Crates that will need a local fix one day. Nothing here is patched yet; this is the recipe for
