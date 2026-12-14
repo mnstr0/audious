@@ -517,7 +517,10 @@ impl Workspace {
 	/// name in the middle opens the About popup, like About > About Audious….
 	fn render_menu_bar(&self) -> impl IntoElement {
 		TitleBar::new()
-			.on_title_click(|window, cx| window.dispatch_action(Box::new(OpenAbout), cx))
+			// Opened directly rather than through the `OpenAbout` action: actions start from
+			// the focused element, so with nothing in the workspace focused (say, after a
+			// popup closed) the action never reached the workspace and the click did nothing.
+			.on_title_click(about_dialog::open)
 			// On macOS the menus are in the system's menu bar instead (see native_menus.rs).
 			.when(!native_menu_bar(), |bar| bar.child(self.menu_bar.clone()))
 	}
