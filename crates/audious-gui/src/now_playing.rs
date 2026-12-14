@@ -280,9 +280,9 @@ fn likely_same_album(a: &Path, b: &Path) -> bool {
 const COVER_RELEASE_DELAY: Duration = Duration::from_secs(1);
 
 /// Free `images` (a cover and its smaller copies) on the graphics card after
-/// [`COVER_RELEASE_DELAY`].
-fn release_cover_later(images: Vec<Arc<RenderImage>>, cx: &mut Context<NowPlayingPanel>) {
-	cx.spawn(async move |_, cx| {
+/// [`COVER_RELEASE_DELAY`]. The playlist's hover popup uses this for its cover too.
+pub fn release_cover_later(images: Vec<Arc<RenderImage>>, cx: &mut App) {
+	cx.spawn(async move |cx| {
 		cx.background_executor().timer(COVER_RELEASE_DELAY).await;
 		// Fails only if the app closed meanwhile, and then everything is freed anyway.
 		let _ = cx.update(|cx| {

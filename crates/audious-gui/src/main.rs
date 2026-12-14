@@ -37,6 +37,7 @@ mod state;
 mod state_update;
 mod system_font;
 mod theme;
+mod track_popup;
 mod ui;
 mod visualizer;
 mod workspace;

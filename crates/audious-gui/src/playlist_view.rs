@@ -29,6 +29,7 @@ use crate::actions::*;
 use crate::format;
 use crate::script_fonts::{ScriptFonts, text_cell};
 use crate::state::{AppState, Transport, index_after_move, neighbour_tab};
+use crate::track_popup::TrackPopup;
 use crate::workspace::glow;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1780,6 +1781,15 @@ impl PlaylistView {
 					.on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
 						this.set_hovered_row(row, *hovered, cx)
 					}))
+					// Resting the mouse on a row shows its cover and tags. Not while dragging,
+					// where a popup would cover the drop line.
+					.when(!dragging && !self.scrollbar_drag.get(), |d| {
+						// The closure is kept until the next frame, so it needs its own copies
+						// of the path and the state handle (cheap: a path and a pointer).
+						let path = path.clone();
+						let state = self.state.clone();
+						d.tooltip(move |window, cx| TrackPopup::build(&state, &path, window, cx))
+					})
 					.on_mouse_down(
 						MouseButton::Left,
 						cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
