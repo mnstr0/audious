@@ -8,7 +8,7 @@ A local hi-res music player for Linux (with an early, experimental macOS build; 
 
 ## Project status
 
-- **Fully vibecoded.** Every line of this app was written by an AI coding agent ([Claude Code](https://claude.ai/code)), steered by a human who describes what they want, tests the result and asks for changes. No code was hand-written. Read and use it with that in mind.
+- **Fully vibecoded.** Every line of this app was written by an AI coding agent ([Claude Code](https://claude.ai/code), [Qwen](https://qwen.ai)), steered by a human who describes what they want, tests the result and asks for changes. No code was hand-written. Read and use it with that in mind.
 - **Active development.** Audious is a work in progress. Features are added and changed often, things may be rough or broken, and settings or file formats may change between versions. Bug reports and feedback are welcome.
 
 ## Acknowledgements

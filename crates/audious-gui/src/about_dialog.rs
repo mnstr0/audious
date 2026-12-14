@@ -30,7 +30,7 @@ const ABOUT_WIDTH: f32 = 520.0;
 
 /// The big line at the top of the popup.
 const VIBECODED_TITLE: &str = "This app is vibecoded.";
-const VIBECODED_DETAIL: &str = "Every line of code was written by an AI (Claude Code), with a \
+const VIBECODED_DETAIL: &str = "Every line of code was written by an AI (Claude Code or Qwen), with a \
 	human describing what they wanted and testing the result.";
 
 const SUMMARY: &str = "A music player for Linux and macOS that plays your local audio files, \
