@@ -57,6 +57,27 @@ pub fn playlists_dir() -> PathBuf {
 	data_dir().join("playlists")
 }
 
+/// Where Audacious keeps its playlists: `$XDG_CONFIG_HOME/audacious/playlists`, or
+/// `~/.config/audacious/playlists` when that isn't set. Audacious finds its folders through
+/// GLib, which uses these on macOS too (not `~/Library`), so this deliberately doesn't use
+/// `dirs::config_dir()`. `None` if there is no home folder.
+pub fn audacious_playlists_dir() -> Option<PathBuf> {
+	audacious_playlists_dir_in(std::env::var_os("XDG_CONFIG_HOME"), dirs::home_dir())
+}
+
+/// [`audacious_playlists_dir`] for a given `$XDG_CONFIG_HOME` and home folder, so it can be
+/// tested. A relative or empty `$XDG_CONFIG_HOME` is ignored, as the XDG rules say.
+fn audacious_playlists_dir_in(
+	xdg_config_home: Option<std::ffi::OsString>,
+	home: Option<PathBuf>,
+) -> Option<PathBuf> {
+	let config = xdg_config_home
+		.map(PathBuf::from)
+		.filter(|p| p.is_absolute())
+		.or_else(|| home.map(|h| h.join(".config")))?;
+	Some(config.join("audacious").join("playlists"))
+}
+
 /// The text of the file at `path`, or `None` if there is no such file.
 pub(crate) fn read_if_exists(path: &Path) -> Result<Option<String>> {
 	match std::fs::read_to_string(path) {
@@ -117,6 +138,27 @@ mod tests {
 	use super::*;
 	use std::sync::Barrier;
 	use std::thread;
+
+	#[test]
+	fn audacious_playlists_follow_xdg_config_home() {
+		let home = Some(PathBuf::from("/home/me"));
+		assert_eq!(
+			audacious_playlists_dir_in(None, home.clone()),
+			Some(PathBuf::from("/home/me/.config/audacious/playlists"))
+		);
+		assert_eq!(
+			audacious_playlists_dir_in(Some("/cfg".into()), home.clone()),
+			Some(PathBuf::from("/cfg/audacious/playlists"))
+		);
+		// Relative or empty values are ignored.
+		for ignored in ["cfg", ""] {
+			assert_eq!(
+				audacious_playlists_dir_in(Some(ignored.into()), home.clone()),
+				Some(PathBuf::from("/home/me/.config/audacious/playlists"))
+			);
+		}
+		assert_eq!(audacious_playlists_dir_in(None, None), None);
+	}
 
 	#[test]
 	fn write_atomic_replaces_the_file() {
