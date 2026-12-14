@@ -148,8 +148,10 @@ fn playlist_menu() -> Menu {
 			MenuItem::action("Scroll to Playing Track", ScrollToPlaying),
 			MenuItem::action("Find Track…", FindTrack),
 			MenuItem::action("Remove Selected Tracks", RemoveSelected),
-			MenuItem::action("Undo Remove Tracks", UndoRemove),
-			MenuItem::action("Redo Remove Tracks", RedoRemove),
+			MenuItem::action("Undo Remove / Paste Tracks", UndoRemove),
+			MenuItem::action("Redo Remove / Paste Tracks", RedoRemove),
+			MenuItem::action("Copy Selected Tracks", CopyTracks),
+			MenuItem::action("Paste Tracks", PasteTracks),
 			MenuItem::action(
 				"Move Selected Tracks to Previous Playlist",
 				MoveToPreviousPlaylist,

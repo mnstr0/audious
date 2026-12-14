@@ -150,19 +150,45 @@ pub struct AppState {
 	/// Recently closed playlist tabs, most recent last, each with the tab position it had.
 	/// Ctrl+Shift+T reopens them. Kept only while the app runs.
 	closed_playlists: Vec<(usize, Playlist)>,
-	/// Row removals that Ctrl+Z can bring back, most recent last. Kept only while the app runs.
-	undo_removals: Vec<RemovedRows>,
-	/// Removals that were undone and Ctrl+Shift+Z can repeat. Emptied by any new removal.
-	redo_removals: Vec<RemovedRows>,
+	/// Removals and pastes that Ctrl+Z can undo, most recent last. Kept only while the app runs.
+	undo_edits: Vec<RowEdit>,
+	/// Edits that were undone and Ctrl+Shift+Z can repeat. Emptied by any new removal or paste.
+	redo_edits: Vec<RowEdit>,
+	/// Tracks copied with Ctrl+C, in playlist order, waiting for Ctrl+V. Each comes with
+	/// whether it was a library track in the playlist it was copied from. Kept only while the
+	/// app runs.
+	copied_tracks: Vec<(PathBuf, bool)>,
 }
 
-/// Tracks taken out of one playlist by a single removal, remembered so it can be undone.
+/// Tracks taken out of, or pasted into, one playlist by a single edit, remembered so it can be
+/// undone and redone.
 #[derive(Debug, Clone)]
-struct RemovedRows {
-	/// The playlist (tab index) the rows were removed from.
+struct RowEdit {
+	/// Whether the tracks were removed or pasted.
+	kind: EditKind,
+	/// The playlist (tab index) the edit changed.
 	playlist: usize,
-	/// Each removed track with the row it had, in ascending row order.
+	/// Each track with its row (the row it had before a removal, or got from a paste), in
+	/// ascending row order.
 	rows: Vec<(usize, PathBuf)>,
+}
+
+/// What a [`RowEdit`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EditKind {
+	/// X, Delete or a move to another playlist took the tracks out.
+	Removed,
+	/// Ctrl+V added the tracks.
+	Pasted,
+}
+
+/// What an undo or redo did to the playlist, so the view can select the right rows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RowsChanged {
+	/// Tracks came (back) into `playlist` at `rows`.
+	Added { playlist: usize, rows: Vec<usize> },
+	/// Tracks left `playlist`; `first` is the row the first of them had.
+	Removed { playlist: usize, first: usize },
 }
 
 const MAX_ERRORS: usize = 20;
@@ -237,8 +263,8 @@ fn unreachable_message(path: &Path) -> String {
 }
 /// How many closed tabs [`AppState::reopen_closed_playlist`] can bring back.
 const MAX_CLOSED_PLAYLISTS: usize = 20;
-/// How many row removals [`AppState::undo_remove`] can step back through.
-const MAX_REMOVAL_HISTORY: usize = 50;
+/// How many removals and pastes [`AppState::undo_edit`] can step back through.
+const MAX_EDIT_HISTORY: usize = 50;
 /// Shown when the user tries to play a track whose music folder was removed from the library.
 const UNAVAILABLE_MESSAGE: &str =
 	"This track's music folder was removed from the library, so it can't be played";
@@ -337,8 +363,9 @@ impl AppState {
 			edits: 0,
 			duration_cache: RefCell::new(HashMap::new()),
 			closed_playlists: Vec::new(),
-			undo_removals: Vec::new(),
-			redo_removals: Vec::new(),
+			undo_edits: Vec::new(),
+			redo_edits: Vec::new(),
+			copied_tracks: Vec::new(),
 		}
 	}
 
@@ -1087,7 +1114,7 @@ impl AppState {
 		self.apply_edit(playlist, tracks, origin);
 	}
 
-	/// Remove rows from a playlist. The removal is remembered so [`Self::undo_remove`] can bring
+	/// Remove rows from a playlist. The removal is remembered so [`Self::undo_edit`] can bring
 	/// the tracks back.
 	pub fn remove_rows(&mut self, playlist: usize, rows: &[usize]) {
 		let Some(removed) = self.removed_rows(playlist, rows) else {
@@ -1095,17 +1122,22 @@ impl AppState {
 		};
 		let rows: Vec<usize> = removed.rows.iter().map(|(row, _)| *row).collect();
 		self.remove_rows_untracked(playlist, &rows);
-		self.undo_removals.push(removed);
-		if self.undo_removals.len() > MAX_REMOVAL_HISTORY {
-			self.undo_removals.remove(0);
+		self.remember_edit(removed);
+	}
+
+	/// Add an edit to the undo history.
+	fn remember_edit(&mut self, edit: RowEdit) {
+		self.undo_edits.push(edit);
+		if self.undo_edits.len() > MAX_EDIT_HISTORY {
+			self.undo_edits.remove(0);
 		}
-		// A new removal starts a new history, so the old "redo" no longer makes sense.
-		self.redo_removals.clear();
+		// A new edit starts a new history, so the old "redo" no longer makes sense.
+		self.redo_edits.clear();
 	}
 
 	/// The tracks at `rows` in a playlist, sorted by row with duplicates and out-of-range rows
 	/// dropped. `None` if there is nothing to remove.
-	fn removed_rows(&self, playlist: usize, rows: &[usize]) -> Option<RemovedRows> {
+	fn removed_rows(&self, playlist: usize, rows: &[usize]) -> Option<RowEdit> {
 		let p = self.session.playlists.get(playlist)?;
 		let mut rows: Vec<usize> = rows
 			.iter()
@@ -1118,7 +1150,11 @@ impl AppState {
 			return None;
 		}
 		let rows = rows.into_iter().map(|r| (r, p.tracks[r].clone())).collect();
-		Some(RemovedRows { playlist, rows })
+		Some(RowEdit {
+			kind: EditKind::Removed,
+			playlist,
+			rows,
+		})
 	}
 
 	/// The removal itself, without touching the undo history.
@@ -1146,47 +1182,72 @@ impl AppState {
 		}
 	}
 
-	/// Undo the latest row removal: the tracks return to the rows they had (or the end of the
-	/// list if it has shrunk since). Playback is not resumed. Returns the playlist and the rows
-	/// that were restored, or `None` if there is nothing to undo.
-	pub fn undo_remove(&mut self) -> Option<(usize, Vec<usize>)> {
-		let removed = self.undo_removals.pop()?;
-		let playlist = removed.playlist;
+	/// Ctrl+Z: undo the latest removal or paste. Removed tracks return to the rows they had
+	/// (or the end of the list if it has shrunk since); pasted tracks are taken out again.
+	/// Playback is not resumed. Returns what changed, or `None` if there is nothing to undo.
+	pub fn undo_edit(&mut self) -> Option<RowsChanged> {
+		let edit = self.undo_edits.pop()?;
+		let changed = match edit.kind {
+			EditKind::Removed => self.put_rows_back(&edit),
+			EditKind::Pasted => self.take_rows_out(&edit),
+		}?;
+		self.redo_edits.push(edit);
+		Some(changed)
+	}
+
+	/// Ctrl+Shift+Z: repeat the edit that [`Self::undo_edit`] undid. Returns what changed, or
+	/// `None` if there is nothing to redo.
+	pub fn redo_edit(&mut self) -> Option<RowsChanged> {
+		let edit = self.redo_edits.pop()?;
+		let changed = match edit.kind {
+			EditKind::Removed => self.take_rows_out(&edit),
+			EditKind::Pasted => self.put_rows_back(&edit),
+		}?;
+		self.undo_edits.push(edit);
+		Some(changed)
+	}
+
+	/// Insert the tracks of `edit` at their rows (or the end, if the list is shorter now).
+	fn put_rows_back(&mut self, edit: &RowEdit) -> Option<RowsChanged> {
+		let playlist = edit.playlist;
 		let p = self.session.playlists.get(playlist)?;
 		let old_len = p.tracks.len();
 		let mut tracks = p.tracks.clone();
-		// `origin[new_row]` = the row the track had before, `None` for the restored ones.
+		// `origin[new_row]` = the row the track had before, `None` for the added ones.
 		let mut origin: Vec<Option<usize>> = (0..old_len).map(Some).collect();
-		let mut restored = Vec::with_capacity(removed.rows.len());
+		let mut rows = Vec::with_capacity(edit.rows.len());
 		// Ascending order, so each insert lands after the ones before it and rows stay right.
-		for (row, path) in &removed.rows {
+		for (row, path) in &edit.rows {
 			let at = (*row).min(tracks.len());
 			tracks.insert(at, path.clone());
 			origin.insert(at, None);
-			restored.push(at);
+			rows.push(at);
 		}
 		self.apply_edit(playlist, tracks, origin);
-		self.redo_removals.push(removed);
-		Some((playlist, restored))
+		Some(RowsChanged::Added { playlist, rows })
 	}
 
-	/// Repeat the removal that [`Self::undo_remove`] undid. Returns the playlist and the row
-	/// the first removed track had, or `None` if there is nothing to redo.
-	pub fn redo_remove(&mut self) -> Option<(usize, usize)> {
-		let removed = self.redo_removals.pop()?;
-		let playlist = removed.playlist;
-		let rows: Vec<usize> = removed.rows.iter().map(|(row, _)| *row).collect();
+	/// Remove the tracks of `edit` from their rows. Rows that now hold a different track (the
+	/// list was rearranged since) are left alone, so undo never removes the wrong track.
+	fn take_rows_out(&mut self, edit: &RowEdit) -> Option<RowsChanged> {
+		let playlist = edit.playlist;
+		let p = self.session.playlists.get(playlist)?;
+		let rows: Vec<usize> = edit
+			.rows
+			.iter()
+			.filter(|(row, path)| p.tracks.get(*row) == Some(path))
+			.map(|(row, _)| *row)
+			.collect();
 		let first = rows.first().copied()?;
 		self.remove_rows_untracked(playlist, &rows);
-		self.undo_removals.push(removed);
-		Some((playlist, first))
+		Some(RowsChanged::Removed { playlist, first })
 	}
 
-	/// Forget the removal history. Called when tab positions change, because the history
+	/// Forget the undo history. Called when tab positions change, because the history
 	/// refers to playlists by position.
-	fn clear_removal_history(&mut self) {
-		self.undo_removals.clear();
-		self.redo_removals.clear();
+	fn clear_edit_history(&mut self) {
+		self.undo_edits.clear();
+		self.redo_edits.clear();
 	}
 
 	/// Insert tracks at `at` (or the end). Returns the row of the first inserted track.
@@ -1282,6 +1343,62 @@ impl AppState {
 		Some(first)
 	}
 
+	/// Ctrl+C: remember the tracks at `rows` of `playlist` (in playlist order, out-of-range
+	/// rows skipped) so [`Self::paste_tracks`] can add them to any playlist. Returns how many
+	/// were copied. If none of the rows exist, the earlier copy is kept.
+	pub fn copy_rows(&mut self, playlist: usize, rows: &[usize]) -> usize {
+		let Some(p) = self.session.playlists.get(playlist) else {
+			return 0;
+		};
+		let mut rows = rows.to_vec();
+		rows.sort_unstable();
+		rows.dedup();
+		let copied: Vec<(PathBuf, bool)> = rows
+			.iter()
+			.filter_map(|&row| p.tracks.get(row))
+			.map(|path| (path.clone(), p.from_library.contains(path)))
+			.collect();
+		if copied.is_empty() {
+			return 0;
+		}
+		self.copied_tracks = copied;
+		self.copied_tracks.len()
+	}
+
+	/// Ctrl+V: insert the tracks copied with [`Self::copy_rows`] into `playlist` at row `at`
+	/// (or the end). They can be pasted any number of times, into any playlist, including the
+	/// one they came from. Each paste can be undone with [`Self::undo_edit`]. Returns the row of the first pasted track and how many were pasted,
+	/// or `None` if nothing has been copied or the playlist doesn't exist.
+	pub fn paste_tracks(&mut self, playlist: usize, at: Option<usize>) -> Option<(usize, usize)> {
+		if self.copied_tracks.is_empty() || playlist >= self.session.playlists.len() {
+			return None;
+		}
+		// Library tracks stay library tracks in their new playlist, as with a drag.
+		let from_library = self
+			.copied_tracks
+			.iter()
+			.filter(|(_, library)| *library)
+			.map(|(path, _)| path.clone());
+		self.session.playlists[playlist]
+			.from_library
+			.extend(from_library);
+		// Cloned because the copy stays available for the next paste.
+		let paths: Vec<PathBuf> = self
+			.copied_tracks
+			.iter()
+			.map(|(path, _)| path.clone())
+			.collect();
+		let count = paths.len();
+		let first = self.insert_tracks(playlist, at, paths.clone());
+		// Remembered so Ctrl+Z can take the pasted tracks out again.
+		self.remember_edit(RowEdit {
+			kind: EditKind::Pasted,
+			playlist,
+			rows: (first..).zip(paths).collect(),
+		});
+		Some((first, count))
+	}
+
 	/// Add a new playlist tab and make it active. Returns its index.
 	pub fn new_playlist(&mut self, name: impl Into<String>, tracks: Vec<PathBuf>) -> usize {
 		self.session.playlists.push(Playlist::new(name, tracks));
@@ -1337,7 +1454,7 @@ impl AppState {
 		}
 		let closed = self.session.playlists.remove(playlist);
 		self.remember_closed(playlist, closed);
-		self.clear_removal_history();
+		self.clear_edit_history();
 		self.edits += 1;
 		self.playing_playlist = match self.playing_playlist {
 			Some(p) if p == playlist => None,
@@ -1363,7 +1480,7 @@ impl AppState {
 		}
 		let playlist = self.session.playlists.remove(from);
 		self.session.playlists.insert(to, playlist);
-		self.clear_removal_history();
+		self.clear_edit_history();
 		// Tab positions changed, so caches keyed by position must recompute.
 		self.edits += 1;
 		self.session.active = index_after_move(self.session.active, from, to);
@@ -1385,7 +1502,7 @@ impl AppState {
 		// Other tabs may have closed since, so the old position might be past the end.
 		let index = position.min(self.session.playlists.len());
 		self.session.playlists.insert(index, playlist);
-		self.clear_removal_history();
+		self.clear_edit_history();
 		self.edits += 1;
 		// The playing tab moves right if the reopened tab lands before it.
 		if let Some(p) = self.playing_playlist
@@ -2526,7 +2643,7 @@ mod tests {
 		assert!(s.session.playlists[q].tracks.is_empty());
 		assert_eq!(s.remove_unavailable_tracks(), 0, "nothing left to remove");
 
-		s.undo_remove();
+		s.undo_edit();
 		assert_eq!(track_names(&s, q), ["/music/gone/c.flac"]);
 	}
 
@@ -2757,30 +2874,155 @@ mod tests {
 	}
 
 	#[test]
+	fn pasting_puts_copied_tracks_in_order_at_the_given_row() {
+		let (mut s, p) = five_track_state();
+		assert_eq!(s.copy_rows(p, &[3, 1, 3, 99]), 2);
+		assert_eq!(s.paste_tracks(p, Some(1)), Some((1, 2)));
+		assert_eq!(
+			track_names(&s, p),
+			["/a", "/b", "/d", "/b", "/c", "/d", "/e"]
+		);
+		// The copy stays, so it can be pasted again (here at the end).
+		assert_eq!(s.paste_tracks(p, None), Some((7, 2)));
+		assert_eq!(track_names(&s, p).len(), 9);
+	}
+
+	#[test]
+	fn pasting_into_another_playlist_keeps_library_tracks_and_the_source() {
+		let (mut s, p) = five_track_state();
+		s.session.playlists[p]
+			.from_library
+			.insert(PathBuf::from("/c"));
+		let other = s.new_playlist("B", vec![PathBuf::from("/x")]);
+		s.copy_rows(p, &[1, 2]);
+		assert_eq!(s.paste_tracks(other, Some(0)), Some((0, 2)));
+		assert_eq!(track_names(&s, other), ["/b", "/c", "/x"]);
+		assert_eq!(track_names(&s, p).len(), 5);
+		let library = &s.session.playlists[other].from_library;
+		assert!(library.contains(Path::new("/c")));
+		assert!(!library.contains(Path::new("/b")));
+	}
+
+	#[test]
+	fn nothing_to_paste_until_something_is_copied() {
+		let (mut s, p) = five_track_state();
+		assert_eq!(s.paste_tracks(p, None), None);
+		// Copying only missing rows doesn't count (and keeps an earlier copy).
+		assert_eq!(s.copy_rows(p, &[42]), 0);
+		assert_eq!(s.paste_tracks(p, None), None);
+		s.copy_rows(p, &[0]);
+		assert_eq!(s.copy_rows(p, &[42]), 0);
+		assert_eq!(s.paste_tracks(p, None), Some((5, 1)));
+		assert_eq!(s.paste_tracks(99, None), None);
+	}
+
+	#[test]
+	fn undo_takes_pasted_tracks_out_and_redo_puts_them_back() {
+		let (mut s, p) = five_track_state();
+		s.copy_rows(p, &[0, 1]);
+		s.paste_tracks(p, Some(3));
+		assert_eq!(
+			track_names(&s, p),
+			["/a", "/b", "/c", "/a", "/b", "/d", "/e"]
+		);
+
+		assert_eq!(
+			s.undo_edit(),
+			Some(RowsChanged::Removed {
+				playlist: p,
+				first: 3
+			})
+		);
+		assert_eq!(track_names(&s, p), ["/a", "/b", "/c", "/d", "/e"]);
+
+		assert_eq!(
+			s.redo_edit(),
+			Some(RowsChanged::Added {
+				playlist: p,
+				rows: vec![3, 4]
+			})
+		);
+		assert_eq!(
+			track_names(&s, p),
+			["/a", "/b", "/c", "/a", "/b", "/d", "/e"]
+		);
+	}
+
+	#[test]
+	fn undo_steps_back_through_pastes_and_removals_in_order() {
+		let (mut s, p) = five_track_state();
+		let other = s.new_playlist("B", Vec::new());
+		s.copy_rows(p, &[4]);
+		s.remove_rows(p, &[0]);
+		s.paste_tracks(other, None);
+		assert_eq!(track_names(&s, other), ["/e"]);
+
+		// The paste into the other playlist is undone first, then the removal.
+		s.undo_edit();
+		assert!(track_names(&s, other).is_empty());
+		s.undo_edit();
+		assert_eq!(track_names(&s, p), ["/a", "/b", "/c", "/d", "/e"]);
+		assert_eq!(s.undo_edit(), None);
+	}
+
+	#[test]
+	fn a_paste_clears_the_redo_history() {
+		let (mut s, p) = five_track_state();
+		s.remove_rows(p, &[0]);
+		s.undo_edit();
+		s.copy_rows(p, &[0]);
+		s.paste_tracks(p, None);
+		assert_eq!(s.redo_edit(), None);
+	}
+
+	#[test]
+	fn undoing_a_paste_leaves_rows_that_now_hold_other_tracks() {
+		let (mut s, p) = five_track_state();
+		s.copy_rows(p, &[0]);
+		s.paste_tracks(p, None);
+		// Move the pasted "/a" (row 5) to the top by some other edit; row 5 is now "/e".
+		s.rearrange(p, &[5, 0, 1, 2, 3, 4]);
+		assert_eq!(s.undo_edit(), None);
+		assert_eq!(track_names(&s, p).len(), 6);
+	}
+
+	#[test]
 	fn undo_puts_removed_rows_back_where_they_were() {
 		let (mut s, p) = five_track_state();
 		s.remove_rows(p, &[4, 0, 2, 2]);
 		assert_eq!(track_names(&s, p), ["/b", "/d"]);
 
-		assert_eq!(s.undo_remove(), Some((p, vec![0, 2, 4])));
+		assert_eq!(
+			s.undo_edit(),
+			Some(RowsChanged::Added {
+				playlist: p,
+				rows: vec![0, 2, 4]
+			})
+		);
 		assert_eq!(track_names(&s, p), ["/a", "/b", "/c", "/d", "/e"]);
-		assert_eq!(s.undo_remove(), None);
+		assert_eq!(s.undo_edit(), None);
 	}
 
 	#[test]
 	fn redo_removes_the_rows_again_and_a_new_removal_clears_it() {
 		let (mut s, p) = five_track_state();
 		s.remove_rows(p, &[1, 3]);
-		s.undo_remove();
+		s.undo_edit();
 
-		assert_eq!(s.redo_remove(), Some((p, 1)));
+		assert_eq!(
+			s.redo_edit(),
+			Some(RowsChanged::Removed {
+				playlist: p,
+				first: 1
+			})
+		);
 		assert_eq!(track_names(&s, p), ["/a", "/c", "/e"]);
 		// Undo and redo can go back and forth.
-		s.undo_remove();
+		s.undo_edit();
 		assert_eq!(track_names(&s, p).len(), 5);
 
 		s.remove_rows(p, &[0]);
-		assert_eq!(s.redo_remove(), None);
+		assert_eq!(s.redo_edit(), None);
 	}
 
 	#[test]
@@ -2789,9 +3031,9 @@ mod tests {
 		s.remove_rows(p, &[0]);
 		s.remove_rows(p, &[0]);
 		assert_eq!(track_names(&s, p), ["/c", "/d", "/e"]);
-		s.undo_remove();
+		s.undo_edit();
 		assert_eq!(track_names(&s, p), ["/b", "/c", "/d", "/e"]);
-		s.undo_remove();
+		s.undo_edit();
 		assert_eq!(track_names(&s, p), ["/a", "/b", "/c", "/d", "/e"]);
 	}
 
@@ -2801,7 +3043,7 @@ mod tests {
 		s.remove_rows(p, &[3, 4]);
 		// Cut the list down to one track by some other edit, so rows 3 and 4 no longer exist.
 		s.rearrange(p, &[0]);
-		assert!(s.undo_remove().is_some());
+		assert!(s.undo_edit().is_some());
 		assert_eq!(track_names(&s, p), ["/a", "/d", "/e"]);
 	}
 
@@ -2819,7 +3061,7 @@ mod tests {
 		// With no engine attached, play the engine's answer to the Stop command by hand.
 		s.apply_event(Event::Stopped);
 		assert_eq!(s.playing_row(p), None);
-		s.undo_remove();
+		s.undo_edit();
 		assert_eq!(track_names(&s, p), ["/a", "/b", "/c", "/d", "/e"]);
 		assert_eq!(s.playing_row(p), None, "undo does not resume playback");
 	}
@@ -2829,7 +3071,7 @@ mod tests {
 		let (mut s, p) = five_track_state();
 		s.remove_rows(p, &[]);
 		s.remove_rows(p, &[99]);
-		assert_eq!(s.undo_remove(), None);
+		assert_eq!(s.undo_edit(), None);
 	}
 
 	#[test]
@@ -2838,12 +3080,12 @@ mod tests {
 		let q = s.new_playlist("B", vec![PathBuf::from("/z")]);
 		s.remove_rows(p, &[0]);
 		s.close_playlist(q);
-		assert_eq!(s.undo_remove(), None);
+		assert_eq!(s.undo_edit(), None);
 
 		s.remove_rows(p, &[0]);
 		s.new_playlist("C", Vec::new());
 		s.move_playlist(0, 1);
-		assert_eq!(s.undo_remove(), None);
+		assert_eq!(s.undo_edit(), None);
 	}
 
 	#[test]

@@ -316,8 +316,10 @@ fn playlist_menu(menu: PopupMenu) -> PopupMenu {
 		.menu("Scroll to Playing Track", Box::new(ScrollToPlaying))
 		.menu("Find Track…", Box::new(FindTrack))
 		.menu("Remove Selected Tracks", Box::new(RemoveSelected))
-		.menu("Undo Remove Tracks", Box::new(UndoRemove))
-		.menu("Redo Remove Tracks", Box::new(RedoRemove))
+		.menu("Undo Remove / Paste Tracks", Box::new(UndoRemove))
+		.menu("Redo Remove / Paste Tracks", Box::new(RedoRemove))
+		.menu("Copy Selected Tracks", Box::new(CopyTracks))
+		.menu("Paste Tracks", Box::new(PasteTracks))
 		.menu(
 			"Move Selected Tracks to Previous Playlist",
 			Box::new(MoveToPreviousPlaylist),

@@ -11,10 +11,11 @@ use crate::ui::IconName;
 use crate::ui::button::{Button, ButtonCustomVariant};
 use crate::ui::marquee::marquee;
 use crate::ui::menu::{PopupMenu, PopupMenuItem, open_menu};
+use crate::ui::notification::Notification;
 use crate::ui::text_input::{Input, InputEvent, InputState};
 use crate::ui::{
 	ActiveTheme, DRAG_THRESHOLD, MAX_EDGE_SCROLL_STEP, Scrollbar, Tab, TabBar, TabHover, TabMove,
-	Theme, edge_scroll_speed, focus_line, h_flex, scrolled_by, v_flex,
+	Theme, WindowExt, edge_scroll_speed, focus_line, h_flex, scrolled_by, v_flex,
 };
 use gpui::{
 	App, AppContext, Bounds, ClickEvent, Context, Corner, DismissEvent, DispatchPhase, Entity,
@@ -28,7 +29,7 @@ use gpui::{
 use crate::actions::*;
 use crate::format;
 use crate::script_fonts::{ScriptFonts, text_cell};
-use crate::state::{AppState, Transport, index_after_move, neighbour_tab};
+use crate::state::{AppState, RowsChanged, Transport, index_after_move, neighbour_tab};
 use crate::track_popup::TrackPopup;
 use crate::workspace::glow;
 
@@ -1311,33 +1312,78 @@ impl PlaylistView {
 		self.anchor = self.cursor;
 	}
 
-	/// Ctrl+Z: bring back the tracks the last removal took out, and select them.
-	fn undo_remove(&mut self, _: &UndoRemove, _: &mut Window, cx: &mut Context<Self>) {
-		let Some((playlist, rows)) = update_state(&self.state, cx, |s| s.undo_remove()) else {
+	/// Ctrl+Z: undo the last removal or paste.
+	fn undo_edit(&mut self, _: &UndoRemove, _: &mut Window, cx: &mut Context<Self>) {
+		let changed = update_state(&self.state, cx, |s| s.undo_edit());
+		self.show_rows_changed(changed, cx);
+	}
+
+	/// Ctrl+Shift+Z: redo the last undone removal or paste.
+	fn redo_edit(&mut self, _: &RedoRemove, _: &mut Window, cx: &mut Context<Self>) {
+		let changed = update_state(&self.state, cx, |s| s.redo_edit());
+		self.show_rows_changed(changed, cx);
+	}
+
+	/// After an undo or redo: open the playlist it changed (it may be another tab), then select
+	/// the tracks that came back, or put the cursor where the removed ones were.
+	fn show_rows_changed(&mut self, changed: Option<RowsChanged>, cx: &mut Context<Self>) {
+		let Some(changed) = changed else {
 			return;
 		};
-		// The removal may have been in another tab; show it.
+		let playlist = match &changed {
+			RowsChanged::Added { playlist, .. } | RowsChanged::Removed { playlist, .. } => {
+				*playlist
+			}
+		};
 		update_state(&self.state, cx, |s| s.session.active = playlist);
-		self.selection = rows.iter().copied().collect();
-		self.cursor = rows.first().copied();
+		match changed {
+			RowsChanged::Added { rows, .. } => {
+				self.selection = rows.iter().copied().collect();
+				self.cursor = rows.first().copied();
+			}
+			RowsChanged::Removed { first, .. } => {
+				// Same cursor rule as a normal removal.
+				let len = self.len(cx);
+				self.selection = if len > 0 {
+					BTreeSet::from([first.min(len - 1)])
+				} else {
+					BTreeSet::new()
+				};
+				self.cursor = self.selection.first().copied();
+			}
+		}
 		self.anchor = self.cursor;
 	}
 
-	/// Ctrl+Shift+Z: remove the tracks again after an undo.
-	fn redo_remove(&mut self, _: &RedoRemove, _: &mut Window, cx: &mut Context<Self>) {
-		let Some((playlist, first)) = update_state(&self.state, cx, |s| s.redo_remove()) else {
+	/// Ctrl+C: remember the selected tracks, for Ctrl+V in this or another playlist, and say
+	/// how many were copied in a notification (the list itself doesn't change).
+	fn copy_tracks(&mut self, _: &CopyTracks, window: &mut Window, cx: &mut Context<Self>) {
+		if self.selection.is_empty() {
+			return;
+		}
+		let rows: Vec<usize> = self.selection.iter().copied().collect();
+		let playlist = self.state.read(cx).session.active;
+		// Nothing on screen changes, so there's no need to redraw.
+		let count = self.state.update(cx, |s, _| s.copy_rows(playlist, &rows));
+		if count > 0 {
+			window.push_notification(Notification::info(copied_note(count)), cx);
+		}
+	}
+
+	/// Ctrl+V: add the copied tracks just below the selection (at the end if nothing is
+	/// selected), then select them.
+	fn paste_tracks(&mut self, _: &PasteTracks, _: &mut Window, cx: &mut Context<Self>) {
+		let at = self.selection.last().map(|&row| row + 1);
+		let playlist = self.state.read(cx).session.active;
+		let Some((first, count)) = update_state(&self.state, cx, |s| s.paste_tracks(playlist, at))
+		else {
 			return;
 		};
-		update_state(&self.state, cx, |s| s.session.active = playlist);
-		// Same cursor rule as a normal removal.
-		let len = self.len(cx);
-		self.selection = if len > 0 {
-			BTreeSet::from([first.min(len - 1)])
-		} else {
-			BTreeSet::new()
-		};
-		self.cursor = self.selection.first().copied();
-		self.anchor = self.cursor;
+		// Rows added by hand break the sorted order, as moving them does.
+		self.forget_sort();
+		self.select_range(first, count);
+		self.keyboard_nav = true;
+		self.scroll.scroll_to_item(first, follow_strategy(false));
 	}
 
 	fn select_all(&mut self, _: &SelectAll, _: &mut Window, cx: &mut Context<Self>) {
@@ -2030,8 +2076,10 @@ impl Render for PlaylistView {
 			.on_action(cx.listener(|this, _: &SeekBackward, _, cx| this.step_tab(false, cx)))
 			.on_action(cx.listener(Self::play_selected))
 			.on_action(cx.listener(Self::remove_selected))
-			.on_action(cx.listener(Self::undo_remove))
-			.on_action(cx.listener(Self::redo_remove))
+			.on_action(cx.listener(Self::undo_edit))
+			.on_action(cx.listener(Self::redo_edit))
+			.on_action(cx.listener(Self::copy_tracks))
+			.on_action(cx.listener(Self::paste_tracks))
 			.on_action(cx.listener(Self::select_all))
 			.on_action(cx.listener(|this, _: &SelectUp, _, cx| this.move_cursor(-1, false, cx)))
 			.on_action(cx.listener(|this, _: &SelectDown, _, cx| this.move_cursor(1, false, cx)))
@@ -2105,6 +2153,15 @@ fn follow_mouse(view: &Entity<PlaylistView>, window: &mut Window) {
 /// How to scroll so a row the keyboard moved to stays in view. GPUI only scrolls when the row
 /// is off screen; then moving up puts it at the top edge and moving down at the bottom edge,
 /// so the list moves one row at a time instead of jumping.
+/// The notification text after Ctrl+C copied `count` tracks.
+fn copied_note(count: usize) -> String {
+	if count == 1 {
+		"Copied 1 track".to_string()
+	} else {
+		format!("Copied {count} tracks")
+	}
+}
+
 fn follow_strategy(moving_up: bool) -> ScrollStrategy {
 	if moving_up {
 		ScrollStrategy::Top
@@ -2118,6 +2175,12 @@ mod tests {
 	use super::*;
 	use audious_library::{Index, Session, Settings, Track};
 	use std::sync::Arc;
+
+	#[test]
+	fn copied_note_counts_the_tracks() {
+		assert_eq!(copied_note(1), "Copied 1 track");
+		assert_eq!(copied_note(3), "Copied 3 tracks");
+	}
 
 	#[test]
 	fn rows_alternate_between_plain_and_striped() {

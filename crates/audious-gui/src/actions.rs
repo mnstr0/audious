@@ -93,10 +93,14 @@ actions!(
 		/// Library: show every track in one flat list.
 		ShowTracks,
 		RemoveSelected,
-		/// Playlist: bring back the tracks the last removal took out.
+		/// Playlist: undo the last removal (the tracks come back) or paste (they go again).
 		UndoRemove,
-		/// Playlist: remove the tracks again after an undo.
+		/// Playlist: redo the removal or paste that the last undo undid.
 		RedoRemove,
+		/// Playlist: remember the selected tracks so they can be pasted into any playlist.
+		CopyTracks,
+		/// Playlist: add the copied tracks below the selection (or at the end).
+		PasteTracks,
 		SelectAll,
 		MoveSelectionUp,
 		MoveSelectionDown,
@@ -202,6 +206,8 @@ pub fn bind_keys(cx: &mut App) {
 		KeyBinding::new("delete", RemoveSelected, Some(NOT_TYPING)),
 		KeyBinding::new("secondary-z", UndoRemove, Some(NOT_TYPING)),
 		KeyBinding::new("secondary-shift-z", RedoRemove, Some(NOT_TYPING)),
+		KeyBinding::new("secondary-c", CopyTracks, Some(NOT_TYPING)),
+		KeyBinding::new("secondary-v", PasteTracks, Some(NOT_TYPING)),
 		KeyBinding::new("secondary-a", SelectAll, Some(NOT_TYPING)),
 		KeyBinding::new("c", ScrollToPlaying, Some(NOT_TYPING_OR_LIBRARY)),
 		KeyBinding::new("secondary-f", FindTrack, Some(CONTEXT)),
@@ -331,8 +337,10 @@ fn all_palette_commands() -> Vec<(&'static str, Box<dyn gpui::Action>)> {
 		),
 		("Sort…", Box::new(SortMenu)),
 		("Remove Selected Tracks", Box::new(RemoveSelected)),
-		("Undo Remove Tracks", Box::new(UndoRemove)),
-		("Redo Remove Tracks", Box::new(RedoRemove)),
+		("Undo Remove / Paste Tracks", Box::new(UndoRemove)),
+		("Redo Remove / Paste Tracks", Box::new(RedoRemove)),
+		("Copy Selected Tracks", Box::new(CopyTracks)),
+		("Paste Tracks", Box::new(PasteTracks)),
 		("Toggle Library Panel", Box::new(ToggleLibrary)),
 		(
 			"Switch Focus: Playlist / Library",
