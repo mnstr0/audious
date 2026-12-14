@@ -126,7 +126,7 @@ const CITY_SPREAD: f32 = 0.9;
 const CITY_GLOW: f32 = 0.6;
 const CITY_GLOW_SIZE: f32 = 7.0;
 /// How many stars there are, and their smallest and largest size (pixels).
-const STARS: usize = 260;
+const STARS: usize = 1000;
 const STAR_SIZE: (f32, f32) = (0.6, 1.8);
 /// How strongly a tinted star shows its tint (see [`star_tint`]).
 const STAR_TINT: f32 = 0.45;
