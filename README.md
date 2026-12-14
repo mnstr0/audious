@@ -29,6 +29,7 @@ It also includes work from:
 And takes inspiration from:
 
 - **[meltform](https://github.com/BDesBrisay/meltform)** by BDesBrisay, an ASCII-art lava lamp for the browser. The Lava Lamp visualizer's movement (oval blobs that breathe and melt together, a heat-haze ripple) its lettering (a bold character ramp from `.` to `@` with shimmering edges) and the Dynamic Lava Lamp's colouring (wax shaded along a colour ramp, from a cool rim to a glowing core) are inspired by it. Only the ideas are borrowed; no code was copied.
+- **The lyrics plugin from [audacious-plugins](https://github.com/audacious-media-player/audacious-plugins/tree/master/src/lyrics-common)** by Ariadne Conill and Thomas Lange. Where Audious looks for a track's lyrics follows it: first in the music file's own tags, then in a `.lrc` file with the same name next to it. Only the ideas are borrowed; no code was copied.
 - **[CAVA](https://github.com/karlstav/cava)** by Karl Stavestrand, the Console-based Audio Visualizer for ALSA. The Spectrum visualizer's smooth bar movement (bars that glide towards each reading and fall with gravity) and its finishing touches (autosens, which turns the picture up for quiet music and down for loud; more bars in a wider band; and Monstercat smoothing, which turns spikes into hills) follow CAVA. Only the ideas are borrowed; no code was copied.
 - **The PlayStation 3's music visualizers** by Sony, from the system software's music player and the menu's background wave. The Lines and Ribbons visualizers (glowing ribbons of lines over a sky that follows the time of day, with bloom and drifting particles), Canyon (a flight down a winding canyon that opens into a valley, its land shaped by the music) and Earth (the planet seen from orbit, with clouds, a glinting sea and a slowly circling camera) are inspired by them, as are their Theme and Dynamic versions. Only the ideas are borrowed; no code, shaders, settings or images were copied, and every scene is drawn from scratch. PlayStation is a trademark of Sony Interactive Entertainment; Audious is not affiliated with or endorsed by Sony.
 
@@ -58,6 +59,7 @@ Thank you to everyone who builds and maintains them. Audious also stands on many
 
 - GPUI window, Wayland-native, with client-side decorations
 - Library tree (artist, album, tracks) and a now-playing panel with album art
+- Lyrics: when a track has them, click its cover in the now-playing panel (or press `L`) to read them in its place, over a blurred copy of the cover, in the serif version of your desktop's font. They come from the file's tags (`LYRICS` / `USLT`) or a `Song.lrc` / `Song.txt` next to `Song.flac`. Synced (timestamped) `.lrc` lyrics highlight the line being sung and scroll along with the song
 - A wide range of music visualizers, all drawn on the GPU: scopes, spectrum analysers, ASCII art and more, many of them able to take their colours from the playing track's album art
 - Playlist tabs with drag-to-reorder, find and search
 - Theming: built-in Catppuccin, Dracula, Nightfox, Tokyo Night, One Dark (the default) and One Light themes, plus your own theme files in `~/.config/audious/themes/` (format: [`crates/audious-gui/assets/themes/README.md`](crates/audious-gui/assets/themes/README.md))
@@ -217,6 +219,7 @@ macOS protects some folders, including the Apple Music library in `~/Music/Music
 - **Menus** are in the menu bar at the top of the screen, as in other Mac apps: About, Settings and Quit under **Audious**, and the playlist (tab) commands under **File**. Mac menus can't show checkmarks, so on/off entries say what they will do ("Hide Visualizer" / "Show Visualizer", "Turn Shuffle On"). `F10` and `⌥ F` don't open menus on a Mac (`⌥ F` types `ƒ`, as usual).
 - **Window:** macOS's own close, minimise and full-screen buttons (the "traffic lights") replace Audious's window buttons; full screen is the green button or **View → Enter Full Screen**.
 - **Opening files:** from Finder (Open With, or dropping files on the Dock icon) once you've made `Audious.app` (step 6). Folders don't open that way; drag them onto the playlist instead.
+- **Lyrics** use New York, the serif sister of the Mac's system font (or Georgia if New York can't be found), instead of the serif version of a Linux desktop's font.
 - **Settings and playlists** are kept in `~/Library/Application Support/audious/` and the library cache in `~/Library/Caches/audious/` (see [Configuration and data](#configuration-and-data)).
 
 ## Keyboard shortcuts (GUI)
@@ -296,6 +299,7 @@ Typing a letter in the library starts a search, so the library uses the arrow ke
 | `Ctrl + Shift + B` | Show / hide the now-playing panel |
 | `Ctrl + Shift + V` | Show / hide the visualizer |
 | `F11` | Full screen |
+| `L` | Show the lyrics in place of the cover, or the cover again (when the track has lyrics) |
 | `Ctrl + O` | Open files |
 | `Ctrl + Shift + S` | Settings |
 | `Ctrl + Shift + E` | Effects |

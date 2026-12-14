@@ -239,6 +239,11 @@ written from scratch, so no licence terms apply. They are listed for credit:
 - ReplayGain rules (`replay_gain.rs`), after Audacious's `output.cc`.
 - Silence removal threshold (`silence.rs`), after the Silence Removal plugin.
 - Extra Stereo (`extra_stereo.rs`), after the Extra Stereo plugin.
+- Where lyrics are looked for (`audious-library/src/lyrics.rs`): the file's tags, then a
+  `.lrc` file next to it, after the lyrics plugin in audacious-plugins (`src/lyrics-common`,
+  Copyright 2010-2019 Ariadne Conill, 2024-2025 Thomas Lange, under an ISC-style licence).
+  The LRC reader, the lyrics view and the blurred backdrop are Audious's own; none of the
+  plugin's code is used.
 - Blur Scope visualizer (`visualizer.rs`), after the Blur Scope plugin. Audacious's Blur Scope
   is under the GPL; none of its code is used.
 - Spectrum visualizer (`spectrum.rs`): its smoothing, gravity fall, autosens, bar count and
