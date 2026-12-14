@@ -195,7 +195,11 @@ cp -R target/release/Audious.app /Applications/    # or drag it into Application
 
 Run the script again after `git pull` to update the app. Audious then appears in Finder's **Open With** menu for audio files, and you can drop files on its Dock icon; they replace the **Now Playing** playlist and start playing. It doesn't make itself the default player: to use it for double-clicks, pick a file, **File → Get Info → Open with: Audious → Change All…**.
 
-The app is signed "ad hoc" (without an Apple developer account), which is fine on the Mac that built it. Copied to another Mac, macOS refuses to open it at first: right-click it and choose **Open**, or allow it under **System Settings → Privacy & Security**.
+The app is signed "ad hoc" (without an Apple developer account), which is fine on the Mac that built it. Downloaded or copied to another Mac, it is blocked the first time ("Apple could not verify…"). Try to open it once and close the warning, then go to **System Settings → Privacy & Security**, scroll down to the message about Audious and press **Open Anyway**; after that it opens normally. (The older trick of right-clicking the app and choosing **Open** no longer works from macOS 15 Sequoia on.) Or, in Terminal, remove the "downloaded from the internet" mark:
+
+```bash
+xattr -dr com.apple.quarantine /Applications/Audious.app
+```
 
 If you followed older versions of these steps, you may have an `export OPUS_LIB_DIR=...` line in `~/.zshrc` and Homebrew's `opus` installed. Neither is needed any more; the build ignores them, and you can remove them.
 
