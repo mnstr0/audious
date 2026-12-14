@@ -124,6 +124,13 @@ fn file_menu() -> Menu {
 		"File",
 		vec![
 			MenuItem::action("Open Files…", OpenFiles),
+			MenuItem::action("Import Playlist…", ImportPlaylist),
+			MenuItem::action(
+				"Import Audacious Playlists and Library",
+				ImportFromAudacious,
+			),
+			MenuItem::action("Export Playlist…", ExportPlaylist),
+			MenuItem::action("Export All Playlists…", ExportAllPlaylists),
 			MenuItem::separator(),
 			MenuItem::action("New Playlist", NewPlaylist),
 			MenuItem::action("Close Playlist", ClosePlaylist),

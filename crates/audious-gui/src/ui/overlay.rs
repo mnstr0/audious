@@ -8,6 +8,7 @@
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::time::Duration;
 
 use gpui::{
 	AnchoredPositionMode, Animation, AnimationExt, AnyElement, App, BoxShadow, Context, Entity,
@@ -213,10 +214,35 @@ impl Overlay {
 		cx.notify();
 	}
 
-	/// Show a notification and remove it again after its lifetime.
-	fn push_notification(&mut self, note: Notification, cx: &mut Context<Self>) {
+	/// Show a notification and remove it again after its lifetime. Returns its id.
+	fn push_notification(&mut self, note: Notification, cx: &mut Context<Self>) -> u64 {
 		let lifetime = note.lifetime();
 		let id = self.notifications.push(note);
+		self.dismiss_after(id, lifetime, cx);
+		cx.notify();
+		id
+	}
+
+	/// Show `note` in place of the notification `old` (or as a new one if `old` is gone),
+	/// then remove it after its lifetime. Returns its id.
+	fn replace_notification(
+		&mut self,
+		old: u64,
+		note: Notification,
+		cx: &mut Context<Self>,
+	) -> u64 {
+		let lifetime = note.lifetime();
+		let id = self.notifications.replace(old, note);
+		self.dismiss_after(id, lifetime, cx);
+		cx.notify();
+		id
+	}
+
+	/// Remove notification `id` after `lifetime`; with `None` it stays until replaced or closed.
+	fn dismiss_after(&self, id: u64, lifetime: Option<Duration>, cx: &mut Context<Self>) {
+		let Some(lifetime) = lifetime else {
+			return;
+		};
 		// `spawn` runs this in the background without blocking the UI; `this` is a weak handle,
 		// so a closed window doesn't keep the overlay alive just for a timer.
 		cx.spawn(async move |this, cx| {
@@ -224,7 +250,6 @@ impl Overlay {
 			let _ = this.update(cx, |overlay, cx| overlay.dismiss(id, cx));
 		})
 		.detach();
-		cx.notify();
 	}
 
 	/// Remove one notification (its timer ran out, or its × was clicked).
@@ -387,6 +412,7 @@ fn kind_color(kind: NotificationKind, theme: &Theme) -> gpui::Hsla {
 		NotificationKind::Success => theme.success,
 		NotificationKind::Warning => theme.warning,
 		NotificationKind::Error => theme.danger,
+		NotificationKind::Busy => theme.muted_foreground,
 	}
 }
 
@@ -454,8 +480,14 @@ pub trait WindowExt {
 		build: impl Fn(Dialog, &mut Window, &mut App) -> Dialog + 'static,
 	);
 
-	/// Show a notification in the top-right corner.
-	fn push_notification(&mut self, note: Notification, cx: &mut App);
+	/// Show a notification in the top-right corner. Returns its id (for
+	/// [`Self::replace_notification`]), or `None` if the window has no overlay.
+	fn push_notification(&mut self, note: Notification, cx: &mut App) -> Option<u64>;
+
+	/// Show `note` in place of the notification `old` (typically a
+	/// [`Notification::busy`] one), keeping its spot in the stack. If `old` is `None` or no
+	/// longer on screen, `note` is shown as a new notification.
+	fn replace_notification(&mut self, old: Option<u64>, note: Notification, cx: &mut App);
 
 	/// Point out the control marked with `spotlight_anchor(name)` by drawing a glowing ring
 	/// around it for a moment, above any open dialog.
@@ -476,9 +508,29 @@ impl WindowExt for Window {
 		}
 	}
 
-	fn push_notification(&mut self, note: Notification, cx: &mut App) {
+	fn push_notification(&mut self, note: Notification, cx: &mut App) -> Option<u64> {
 		match overlay_for(self, cx) {
-			Some(overlay) => overlay.update(cx, |overlay, cx| overlay.push_notification(note, cx)),
+			Some(overlay) => {
+				Some(overlay.update(cx, |overlay, cx| overlay.push_notification(note, cx)))
+			}
+			None => {
+				log::warn!("no overlay registered for this window: {}", note.message);
+				None
+			}
+		}
+	}
+
+	fn replace_notification(&mut self, old: Option<u64>, note: Notification, cx: &mut App) {
+		let Some(old) = old else {
+			self.push_notification(note, cx);
+			return;
+		};
+		match overlay_for(self, cx) {
+			Some(overlay) => {
+				overlay.update(cx, |overlay, cx| {
+					overlay.replace_notification(old, note, cx)
+				});
+			}
 			None => log::warn!("no overlay registered for this window: {}", note.message),
 		}
 	}

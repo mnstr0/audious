@@ -107,6 +107,15 @@ actions!(
 		SelectUp,
 		SelectDown,
 		OpenFiles,
+		/// Open playlist files from other players (Audacious, M3U, PLS, XSPF, ASX, WPL) as new tabs.
+		ImportPlaylist,
+		/// Open the playlists Audacious has saved as new tabs (in its tab order) and add its
+		/// library folder to the music folders.
+		ImportFromAudacious,
+		/// Save the current playlist as a file for other players (M3U, PLS, XSPF, ASX, Audacious).
+		ExportPlaylist,
+		/// Save every open playlist tab as an M3U8 file in a chosen folder.
+		ExportAllPlaylists,
 		ToggleShuffle,
 		CycleRepeat,
 		SelectTheme,
@@ -309,6 +318,13 @@ fn all_palette_commands() -> Vec<(&'static str, Box<dyn gpui::Action>)> {
 		("Find Track…", Box::new(FindTrack)),
 		("Find Playlist…", Box::new(FindPlaylist)),
 		("Open Files…", Box::new(OpenFiles)),
+		("Import Playlist…", Box::new(ImportPlaylist)),
+		(
+			"Import Audacious Playlists and Library",
+			Box::new(ImportFromAudacious),
+		),
+		("Export Playlist…", Box::new(ExportPlaylist)),
+		("Export All Playlists…", Box::new(ExportAllPlaylists)),
 		("Toggle Exclusive Output", Box::new(ToggleExclusive)),
 		(
 			"Toggle Bit-Perfect (Effects and ReplayGain Off)",

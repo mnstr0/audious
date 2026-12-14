@@ -53,6 +53,8 @@ use crate::settings_dialog;
 use crate::sound_server::exclusive_output_supported;
 use crate::state::{AppState, SEEK_STEPS, Transport, neighbour_tab, seek_step, seek_wheel_step};
 use crate::visualizer::VisualizerPanel;
+use audious_library::export;
+use audious_library::import::{self, ImportedPlaylist};
 use audious_library::settings::Repeat;
 
 const SEEK_JUMP: Duration = Duration::from_secs(5);
@@ -232,6 +234,249 @@ fn library_drop_note(added: usize, already: usize, files: usize) -> Notification
 			"Added {}; {skipped} (only folders can be added)",
 			folders(n)
 		)),
+	}
+}
+
+/// Read playlist `files` and find their moved tracks in `library` (see
+/// [`import::relink_missing`]). Reads the disk (maybe a slow network share), so call it off the
+/// UI thread.
+fn read_playlists(
+	files: &[PathBuf],
+	library: &audious_library::Index,
+) -> Vec<audious_library::Result<ImportedPlaylist>> {
+	files
+		.iter()
+		.map(|file| {
+			let mut imported = import::read_playlist_file(file)?;
+			let library_paths = library.tracks.iter().map(|t| t.path.as_path());
+			import::relink_missing(&mut imported, library_paths, |p| p.is_file());
+			Ok(imported)
+		})
+		.collect()
+}
+
+/// The message shown after exporting the playlist `name` with `tracks` tracks to `file`.
+fn export_note(
+	name: &str,
+	format: export::ExportFormat,
+	tracks: usize,
+	file: &std::path::Path,
+) -> String {
+	let tracks = match tracks {
+		1 => "1 track".to_string(),
+		n => format!("{n} tracks"),
+	};
+	let file_name = file
+		.file_name()
+		.unwrap_or(file.as_os_str())
+		.to_string_lossy();
+	format!(
+		"Exported \u{201c}{name}\u{201d} as {}: {tracks} \u{2192} {file_name}",
+		format.name()
+	)
+}
+
+/// The message shown after exporting every tab: `written` files in `folder`, `failed` that
+/// couldn't be written and `empty` tabs that were skipped.
+fn export_all_note(
+	written: usize,
+	failed: usize,
+	empty: usize,
+	folder: &std::path::Path,
+) -> Notification {
+	let count = |n: usize, one: &str, many: &str| match n {
+		1 => format!("1 {one}"),
+		n => format!("{n} {many}"),
+	};
+	let folder_name = folder
+		.file_name()
+		.unwrap_or(folder.as_os_str())
+		.to_string_lossy();
+	let mut message = format!(
+		"Exported {} as M3U to \u{201c}{folder_name}\u{201d}",
+		count(written, "playlist", "playlists")
+	);
+	if empty > 0 {
+		message.push_str(&format!(
+			" \u{b7} {} skipped",
+			count(empty, "empty tab", "empty tabs")
+		));
+	}
+	if failed > 0 {
+		message.push_str(&format!(" \u{b7} {failed} couldn't be written"));
+		Notification::warning(message)
+	} else {
+		Notification::success(message)
+	}
+}
+
+/// The busy notification shown while playlist `files` are read: the file's name for one,
+/// how many for more.
+fn importing_message(files: &[PathBuf]) -> String {
+	match files {
+		[file] => {
+			let name = file
+				.file_name()
+				.unwrap_or(file.as_os_str())
+				.to_string_lossy();
+			format!("Importing \u{201c}{name}\u{201d}\u{2026}")
+		}
+		_ => format!("Importing {} playlists\u{2026}", files.len()),
+	}
+}
+
+/// What happened to Audacious's library folder during an import from Audacious.
+#[derive(Debug, Default, PartialEq)]
+enum LibraryImport {
+	/// Audacious has no library folder set.
+	#[default]
+	NotSet,
+	/// It was added to the music folders (and is being scanned).
+	Added,
+	/// It's one of the music folders already, or inside one.
+	AlreadyImported,
+	/// The folder Audacious names doesn't exist (any more).
+	FolderMissing(PathBuf),
+}
+
+/// What happened when importing from Audacious, for one notification.
+#[derive(Debug, Default)]
+struct BulkImport {
+	/// Playlists added as new tabs.
+	added: usize,
+	/// Their tracks, and how many of those were found in the library, missing or streams.
+	tracks: usize,
+	relinked: usize,
+	missing: usize,
+	streams_skipped: usize,
+	/// Playlists left out because a tab with the same name and tracks is already open.
+	already_open: usize,
+	/// Playlist files that couldn't be read.
+	failed: usize,
+	/// Whether Audacious's "Library" playlist was there (and left out).
+	library_playlist_skipped: bool,
+	library: LibraryImport,
+}
+
+impl BulkImport {
+	/// Count one playlist that was added.
+	fn add(&mut self, imported: &ImportedPlaylist) {
+		self.added += 1;
+		self.tracks += imported.playlist.tracks.len();
+		self.relinked += imported.relinked;
+		self.missing += imported.missing;
+		self.streams_skipped += imported.streams_skipped;
+	}
+}
+
+/// The message shown after importing from Audacious: the playlists first, then the library.
+fn audacious_import_note(summary: &BulkImport) -> Notification {
+	let count = |n: usize, one: &str, many: &str| match n {
+		1 => format!("1 {one}"),
+		n => format!("{n} {many}"),
+	};
+	let mut parts = Vec::new();
+	if summary.added > 0 {
+		parts.push(count(summary.tracks, "track", "tracks"));
+		if summary.relinked > 0 {
+			parts.push(format!("{} found in library", summary.relinked));
+		}
+		if summary.missing > 0 {
+			parts.push(format!("{} missing", summary.missing));
+		}
+		if summary.streams_skipped > 0 {
+			parts.push(count(
+				summary.streams_skipped,
+				"stream skipped",
+				"streams skipped",
+			));
+		}
+		if summary.already_open > 0 {
+			parts.push(format!("{} already open", summary.already_open));
+		}
+	}
+	if summary.failed > 0 {
+		parts.push(format!("{} couldn't be read", summary.failed));
+	}
+	match &summary.library {
+		LibraryImport::Added => parts.push("library folder added".to_string()),
+		LibraryImport::AlreadyImported => {
+			parts.push("library skipped: already imported".to_string())
+		}
+		LibraryImport::FolderMissing(folder) => {
+			parts.push(format!("library folder not found: {}", folder.display()))
+		}
+		LibraryImport::NotSet if summary.library_playlist_skipped => {
+			parts.push("Library playlist skipped".to_string())
+		}
+		LibraryImport::NotSet => {}
+	}
+
+	let message = if summary.added > 0 {
+		let playlists = count(summary.added, "playlist", "playlists");
+		format!(
+			"Imported {playlists} from Audacious: {}",
+			parts.join(" \u{b7} ")
+		)
+	} else {
+		let headline = if summary.already_open > 0 {
+			"Audacious's playlists are already open"
+		} else if parts.is_empty() {
+			return Notification::warning("No Audacious playlists found");
+		} else {
+			"No new playlists from Audacious"
+		};
+		std::iter::once(headline.to_string())
+			.chain(parts)
+			.collect::<Vec<_>>()
+			.join(" \u{b7} ")
+	};
+	let problem = summary.missing > 0
+		|| summary.failed > 0
+		|| matches!(summary.library, LibraryImport::FolderMissing(_));
+	if problem {
+		Notification::warning(message)
+	} else if summary.added > 0 || summary.library == LibraryImport::Added {
+		Notification::success(message)
+	} else {
+		Notification::info(message)
+	}
+}
+
+/// The message shown after importing a playlist: how many tracks it got, and how many were
+/// found in the library, couldn't be found, or were internet streams that were skipped.
+fn import_note(imported: &ImportedPlaylist) -> Notification {
+	let name = &imported.playlist.name;
+	let count = |n: usize, one: &str, many: &str| match n {
+		1 => format!("1 {one}"),
+		n => format!("{n} {many}"),
+	};
+	let tracks = imported.playlist.tracks.len();
+	let mut parts = vec![count(tracks, "track", "tracks")];
+	if imported.relinked > 0 {
+		parts.push(format!("{} found in library", imported.relinked));
+	}
+	if imported.missing > 0 {
+		parts.push(format!("{} missing", imported.missing));
+	}
+	if imported.streams_skipped > 0 {
+		parts.push(count(
+			imported.streams_skipped,
+			"stream skipped",
+			"streams skipped",
+		));
+	}
+	let message = format!("Imported \u{201c}{name}\u{201d}: {}", parts.join(" · "));
+	if tracks == 0 && imported.streams_skipped > 0 {
+		Notification::warning(format!(
+			"\u{201c}{name}\u{201d} only has internet streams, which can't be added"
+		))
+	} else if tracks == 0 {
+		Notification::warning(format!("\u{201c}{name}\u{201d} has no tracks to import"))
+	} else if imported.missing > 0 {
+		Notification::warning(message)
+	} else {
+		Notification::success(message)
 	}
 }
 
@@ -1361,6 +1606,339 @@ impl Workspace {
 		.detach();
 	}
 
+	/// Save the current playlist as a file for other players. The Save dialog suggests
+	/// `<name>.m3u8`; the extension typed decides the format (see [`export::export_target`]).
+	fn export_playlist(&mut self, _: &ExportPlaylist, window: &mut Window, cx: &mut Context<Self>) {
+		let state = self.state.read(cx);
+		let Some(playlist) = state.session.playlists.get(state.session.active) else {
+			window.push_notification(Notification::warning("No playlist to export"), cx);
+			return;
+		};
+		if playlist.tracks.is_empty() {
+			let note = format!("\u{201c}{}\u{201d} has no tracks to export", playlist.name);
+			window.push_notification(Notification::warning(note), cx);
+			return;
+		}
+		// A copy of the playlist as it is now: the Save dialog stays open while the user picks
+		// a name, and tabs may change meanwhile, so we can't look it up again afterwards.
+		let playlist = playlist.clone();
+		let folder = dirs::audio_dir()
+			.or_else(dirs::home_dir)
+			.unwrap_or_else(|| PathBuf::from("/"));
+		let suggested = export::suggested_file_name(&playlist.name);
+		let picked = cx.prompt_for_new_path(&folder, Some(&suggested));
+		cx.spawn_in(window, async move |this, cx| {
+			let Ok(Ok(Some(path))) = picked.await else {
+				return;
+			};
+			let _ = this.update_in(cx, |this, window, cx| {
+				this.save_playlist_as(&playlist, &path, window, cx)
+			});
+		})
+		.detach();
+	}
+
+	/// Save every open playlist tab as `<name>.m3u8` in a folder the user picks. Only the tabs
+	/// are exported (the library panel isn't a tab); empty ones are skipped, and existing files
+	/// are never replaced (see [`export::unique_file_names`]).
+	fn export_all_playlists(
+		&mut self,
+		_: &ExportAllPlaylists,
+		window: &mut Window,
+		cx: &mut Context<Self>,
+	) {
+		if self.state.read(cx).session.playlists.is_empty() {
+			window.push_notification(Notification::warning("No playlists to export"), cx);
+			return;
+		}
+		let picked = cx.prompt_for_paths(PathPromptOptions {
+			files: false,
+			directories: true,
+			multiple: false,
+			prompt: Some("Export playlists here".into()),
+		});
+		cx.spawn_in(window, async move |this, cx| {
+			let Ok(Ok(Some(paths))) = picked.await else {
+				return;
+			};
+			let Some(folder) = paths.into_iter().next() else {
+				return;
+			};
+			let _ = this.update_in(cx, |this, window, cx| {
+				this.save_all_playlists_in(folder, window, cx)
+			});
+		})
+		.detach();
+	}
+
+	/// Write every non-empty tab to `folder` as M3U8, saying how it went.
+	fn save_all_playlists_in(
+		&mut self,
+		folder: PathBuf,
+		window: &mut Window,
+		cx: &mut Context<Self>,
+	) {
+		// The tabs as they are now, rendered here because the library details live in the UI
+		// state; only the disk work happens in the background.
+		let state = self.state.read(cx);
+		let mut names = Vec::new();
+		let mut texts = Vec::new();
+		let mut empty = 0;
+		for playlist in &state.session.playlists {
+			if playlist.tracks.is_empty() {
+				empty += 1;
+				continue;
+			}
+			names.push(export::suggested_file_name(&playlist.name));
+			texts.push(export::render_playlist(
+				playlist,
+				export::ExportFormat::M3u,
+				&folder,
+				|p| state.track(p),
+			));
+		}
+		if texts.is_empty() {
+			window.push_notification(Notification::warning("Every playlist is empty"), cx);
+			return;
+		}
+		let busy = window.push_notification(
+			Notification::busy(format!("Exporting {} playlists\u{2026}", texts.len())),
+			cx,
+		);
+		let write = cx.background_executor().spawn({
+			let folder = folder.clone();
+			async move {
+				let files = export::unique_file_names(&names, |n| folder.join(n).exists());
+				let mut failed = 0;
+				for (file, text) in files.iter().zip(&texts) {
+					if let Err(err) = export::write_playlist_file(&folder.join(file), text) {
+						log::warn!("exporting playlist: {err}");
+						failed += 1;
+					}
+				}
+				(files.len() - failed, failed)
+			}
+		});
+		cx.spawn_in(window, async move |_, cx| {
+			let (written, failed) = write.await;
+			let _ = cx.update(|window, cx| {
+				let note = export_all_note(written, failed, empty, &folder);
+				window.replace_notification(busy, note, cx);
+			});
+		})
+		.detach();
+	}
+
+	/// Write `playlist` to the file `picked` in the Save dialog, saying how it went.
+	fn save_playlist_as(
+		&mut self,
+		playlist: &audious_library::Playlist,
+		picked: &std::path::Path,
+		window: &mut Window,
+		cx: &mut Context<Self>,
+	) {
+		let (target, format) = export::export_target(picked);
+		// The Save dialog only asked about replacing `picked`, so never replace a different
+		// file because `.m3u8` was added to the name.
+		let added_extension = target != picked;
+		let dir = target.parent().unwrap_or(std::path::Path::new("/"));
+		let state = self.state.read(cx);
+		let text = export::render_playlist(playlist, format, dir, |p| state.track(p));
+		let tracks = playlist.tracks.len();
+		let name = playlist.name.clone();
+		let busy = window.push_notification(
+			Notification::busy(format!("Exporting \u{201c}{name}\u{201d}\u{2026}")),
+			cx,
+		);
+		// Writing reads and writes the disk (maybe a slow network share): off the UI thread.
+		let write = cx.background_executor().spawn({
+			let target = target.clone();
+			async move {
+				if added_extension && target.exists() {
+					return Err(format!(
+						"{} already exists; type a name ending in .m3u8 to replace it",
+						target.display()
+					));
+				}
+				export::write_playlist_file(&target, &text).map_err(|e| e.to_string())
+			}
+		});
+		cx.spawn_in(window, async move |_, cx| {
+			let result = write.await;
+			let _ = cx.update(|window, cx| {
+				let note = match result {
+					Ok(()) => Notification::success(export_note(&name, format, tracks, &target)),
+					Err(err) => Notification::error(format!("Couldn't export playlist: {err}")),
+				};
+				window.replace_notification(busy, note, cx);
+			});
+		})
+		.detach();
+	}
+
+	/// Ask for playlist files written by other players and open each as a new playlist tab.
+	fn import_playlist(&mut self, _: &ImportPlaylist, window: &mut Window, cx: &mut Context<Self>) {
+		let picked = cx.prompt_for_paths(PathPromptOptions {
+			files: true,
+			directories: false,
+			multiple: true,
+			prompt: Some("Import playlist".into()),
+		});
+		cx.spawn_in(window, async move |this, cx| {
+			let Ok(Ok(Some(paths))) = picked.await else {
+				return;
+			};
+			let _ = this.update_in(cx, |this, window, cx| {
+				this.import_playlists(paths, window, cx)
+			});
+		})
+		.detach();
+	}
+
+	/// Import from Audacious: its saved playlists become new tabs in Audacious's order, and its
+	/// library folder (see [`import::audacious_library_folder`]) becomes a music folder.
+	/// Audacious's "Library" playlist is skipped: it's a copy of that folder, which the library
+	/// panel shows. Playlists already open with the same name and tracks (say, from importing
+	/// before) and empty ones are left out. One notification sums it up.
+	fn import_from_audacious(
+		&mut self,
+		_: &ImportFromAudacious,
+		window: &mut Window,
+		cx: &mut Context<Self>,
+	) {
+		let Some(dir) = audious_library::paths::audacious_playlists_dir() else {
+			window.push_notification(Notification::warning("No Audacious playlists found"), cx);
+			return;
+		};
+		let library = self.state.read(cx).library.clone();
+		// Stays on screen until the result replaces it, so it's clear the import is running.
+		let busy = window.push_notification(
+			Notification::busy("Importing Audacious playlists and library\u{2026}"),
+			cx,
+		);
+		let read = cx.background_executor().spawn(async move {
+			let files = import::audacious_playlist_files(&dir)?;
+			// The folder and whether it's still there (`is_dir` reads the disk).
+			let folder = import::audacious_library_folder(&dir).map(|f| {
+				let exists = f.is_dir();
+				(f, exists)
+			});
+			Ok::<_, audious_library::Error>((read_playlists(&files, &library), folder))
+		});
+		cx.spawn_in(window, async move |this, cx| {
+			let results = read.await;
+			let _ = this.update_in(cx, |this, window, cx| {
+				let (results, folder) = match results {
+					Ok(read) => read,
+					Err(err) => {
+						let note = format!("Couldn't read Audacious's playlists: {err}");
+						window.replace_notification(busy, Notification::error(note), cx);
+						return;
+					}
+				};
+				let mut summary = BulkImport::default();
+				for result in results {
+					let imported = match result {
+						Ok(imported) => imported,
+						Err(err) => {
+							log::warn!("Audacious playlist: {err}");
+							summary.failed += 1;
+							continue;
+						}
+					};
+					if imported.playlist.name == import::AUDACIOUS_LIBRARY_PLAYLIST {
+						summary.library_playlist_skipped = true;
+						continue;
+					}
+					if imported.playlist.tracks.is_empty() {
+						continue;
+					}
+					let already_open = this.state.read(cx).session.playlists.iter().any(|p| {
+						p.name == imported.playlist.name && p.tracks == imported.playlist.tracks
+					});
+					if already_open {
+						summary.already_open += 1;
+						continue;
+					}
+					summary.add(&imported);
+					// Moved, not copied: `imported` isn't needed after this.
+					let ImportedPlaylist { playlist, .. } = imported;
+					update_state(&this.state, cx, |s| {
+						s.new_playlist(playlist.name, playlist.tracks)
+					});
+				}
+				summary.library = this.import_audacious_library(folder, cx);
+				window.replace_notification(busy, audacious_import_note(&summary), cx);
+			});
+		})
+		.detach();
+	}
+
+	/// Add Audacious's library `folder` (with whether it exists) to the music folders, unless
+	/// one of them already covers it.
+	fn import_audacious_library(
+		&mut self,
+		folder: Option<(PathBuf, bool)>,
+		cx: &mut Context<Self>,
+	) -> LibraryImport {
+		let Some((folder, exists)) = folder else {
+			return LibraryImport::NotSet;
+		};
+		if !exists {
+			return LibraryImport::FolderMissing(folder);
+		}
+		let roots = &self.state.read(cx).settings.music_roots;
+		if roots.iter().any(|root| folder.starts_with(root)) {
+			return LibraryImport::AlreadyImported;
+		}
+		settings_dialog::add_music_folders(&self.state, vec![folder], cx);
+		LibraryImport::Added
+	}
+
+	/// Read playlist `files` (see [`import::read_playlist_file`]), find tracks that have moved
+	/// in the music library, and add each playlist as a new tab, saying what happened.
+	fn import_playlists(
+		&mut self,
+		files: Vec<PathBuf>,
+		window: &mut Window,
+		cx: &mut Context<Self>,
+	) {
+		// Cloning the `Arc` only copies a pointer: the background thread shares the library
+		// index with the UI instead of copying every track.
+		let library = self.state.read(cx).library.clone();
+		// Stays on screen until the first result replaces it, so it's clear the import is running.
+		let busy = window.push_notification(Notification::busy(importing_message(&files)), cx);
+		// Reading the files and checking which tracks exist touches the disk (maybe a slow
+		// network share), so do it on a background thread.
+		let read = cx
+			.background_executor()
+			.spawn(async move { read_playlists(&files, &library) });
+		cx.spawn_in(window, async move |this, cx| {
+			let results = read.await;
+			let _ = this.update_in(cx, |this, window, cx| {
+				// The first result takes the busy notification's place; any others follow it.
+				let mut busy = busy;
+				for result in results {
+					let note = match result {
+						Ok(imported) => {
+							let note = import_note(&imported);
+							if !imported.playlist.tracks.is_empty() {
+								let ImportedPlaylist { playlist, .. } = imported;
+								update_state(&this.state, cx, |s| {
+									s.new_playlist(playlist.name, playlist.tracks)
+								});
+							}
+							note
+						}
+						Err(err) => Notification::error(format!("Couldn't import playlist: {err}")),
+					};
+					window.replace_notification(busy.take(), note, cx);
+				}
+			});
+		})
+		.detach();
+	}
+
 	/// Add folders dropped on the library panel to the music library. Loose files are skipped
 	/// with a warning: only folders can be library sources.
 	fn add_library_folders(
@@ -1398,9 +1976,19 @@ impl Workspace {
 		window: &mut Window,
 		cx: &mut Context<Self>,
 	) {
+		// Playlist files from other players open as tabs of their own.
+		let (playlists, paths): (Vec<PathBuf>, Vec<PathBuf>) = paths
+			.iter()
+			.cloned()
+			.partition(|p| import::is_playlist_file(p));
+		if !playlists.is_empty() {
+			self.import_playlists(playlists, window, cx);
+			if paths.is_empty() {
+				return;
+			}
+		}
 		// Searching folders for audio files reads the disk (maybe a slow network share), so do
 		// it on a background thread and add the tracks when it's done.
-		let paths = paths.to_vec();
 		let collect = cx
 			.background_executor()
 			.spawn(async move { audious_library::collect_audio_files(&paths) });
@@ -1923,6 +2511,10 @@ impl Render for Workspace {
 			)
 			.on_action(cx.listener(|_, _: &Quit, _, cx| cx.quit()))
 			.on_action(cx.listener(Self::open_files))
+			.on_action(cx.listener(Self::import_playlist))
+			.on_action(cx.listener(Self::export_playlist))
+			.on_action(cx.listener(Self::export_all_playlists))
+			.on_action(cx.listener(Self::import_from_audacious))
 			.on_action(cx.listener(|this, _: &ToggleShuffle, _, cx| {
 				update_state(&this.state, cx, |s| s.set_shuffle(!s.settings.shuffle))
 			}))
@@ -1993,6 +2585,180 @@ impl Render for Workspace {
 #[cfg(test)]
 mod tests {
 	use super::*;
+
+	fn imported(
+		tracks: usize,
+		relinked: usize,
+		missing: usize,
+		streams: usize,
+	) -> ImportedPlaylist {
+		let paths = (0..tracks)
+			.map(|i| PathBuf::from(format!("/m/{i}.flac")))
+			.collect();
+		ImportedPlaylist {
+			playlist: audious_library::Playlist::new("Mix", paths),
+			format: import::PlaylistFormat::M3u,
+			streams_skipped: streams,
+			relinked,
+			missing,
+		}
+	}
+
+	#[test]
+	fn import_note_says_what_happened_to_the_tracks() {
+		let note = import_note(&imported(12, 0, 0, 0));
+		assert_eq!(note, Notification::success("Imported “Mix”: 12 tracks"));
+		let note = import_note(&imported(12, 3, 0, 1));
+		assert_eq!(
+			note,
+			Notification::success(
+				"Imported “Mix”: 12 tracks · 3 found in library · 1 stream skipped"
+			)
+		);
+		let note = import_note(&imported(1, 0, 1, 2));
+		assert_eq!(
+			note,
+			Notification::warning("Imported “Mix”: 1 track · 1 missing · 2 streams skipped")
+		);
+	}
+
+	#[test]
+	fn audacious_import_note_sums_up_every_playlist() {
+		let mut summary = BulkImport::default();
+		summary.add(&imported(10, 1, 0, 0));
+		summary.add(&imported(5, 0, 0, 0));
+		assert_eq!(
+			audacious_import_note(&summary),
+			Notification::success(
+				"Imported 2 playlists from Audacious: 15 tracks · 1 found in library"
+			)
+		);
+		summary.already_open = 3;
+		summary.failed = 1;
+		summary.add(&imported(1, 0, 1, 2));
+		assert_eq!(
+			audacious_import_note(&summary),
+			Notification::warning(
+				"Imported 3 playlists from Audacious: 16 tracks · 1 found in library · 1 missing · \
+				 2 streams skipped · 3 already open · 1 couldn't be read"
+			)
+		);
+	}
+
+	#[test]
+	fn audacious_import_note_says_what_happened_to_the_library() {
+		let mut summary = BulkImport {
+			library_playlist_skipped: true,
+			library: LibraryImport::AlreadyImported,
+			..BulkImport::default()
+		};
+		summary.add(&imported(5, 0, 0, 0));
+		assert_eq!(
+			audacious_import_note(&summary),
+			Notification::success(
+				"Imported 1 playlist from Audacious: 5 tracks · library skipped: already imported"
+			)
+		);
+		summary.library = LibraryImport::Added;
+		assert_eq!(
+			audacious_import_note(&summary),
+			Notification::success(
+				"Imported 1 playlist from Audacious: 5 tracks · library folder added"
+			)
+		);
+		summary.library = LibraryImport::FolderMissing("/gone/Music".into());
+		assert_eq!(
+			audacious_import_note(&summary),
+			Notification::warning(
+				"Imported 1 playlist from Audacious: 5 tracks · library folder not found: /gone/Music"
+			)
+		);
+		// No library folder set: the skipped "Library" playlist is mentioned instead.
+		summary.library = LibraryImport::NotSet;
+		assert_eq!(
+			audacious_import_note(&summary),
+			Notification::success(
+				"Imported 1 playlist from Audacious: 5 tracks · Library playlist skipped"
+			)
+		);
+	}
+
+	#[test]
+	fn audacious_import_note_when_no_playlists_were_added() {
+		assert_eq!(
+			audacious_import_note(&BulkImport::default()),
+			Notification::warning("No Audacious playlists found")
+		);
+		let summary = BulkImport {
+			already_open: 4,
+			library_playlist_skipped: true,
+			library: LibraryImport::AlreadyImported,
+			..BulkImport::default()
+		};
+		assert_eq!(
+			audacious_import_note(&summary),
+			Notification::info(
+				"Audacious's playlists are already open · library skipped: already imported"
+			)
+		);
+		let summary = BulkImport {
+			library: LibraryImport::Added,
+			..BulkImport::default()
+		};
+		assert_eq!(
+			audacious_import_note(&summary),
+			Notification::success("No new playlists from Audacious · library folder added")
+		);
+	}
+
+	#[test]
+	fn export_all_note_counts_files_and_skipped_tabs() {
+		let folder = PathBuf::from("/home/me/Backup");
+		assert_eq!(
+			export_all_note(12, 0, 0, &folder),
+			Notification::success("Exported 12 playlists as M3U to “Backup”")
+		);
+		assert_eq!(
+			export_all_note(1, 2, 1, &folder),
+			Notification::warning(
+				"Exported 1 playlist as M3U to “Backup” · 1 empty tab skipped · 2 couldn't be written"
+			)
+		);
+	}
+
+	#[test]
+	fn export_note_names_the_format_and_file() {
+		let file = PathBuf::from("/home/me/Music/Mix.xspf");
+		assert_eq!(
+			export_note("Mix", export::ExportFormat::Xspf, 42, &file),
+			"Exported “Mix” as XSPF: 42 tracks → Mix.xspf"
+		);
+		let file = PathBuf::from("/m/Mix.audpl");
+		assert_eq!(
+			export_note("Mix", export::ExportFormat::Audpl, 1, &file),
+			"Exported “Mix” as Audacious playlist: 1 track → Mix.audpl"
+		);
+	}
+
+	#[test]
+	fn importing_message_names_one_file_or_counts_several() {
+		let one = [PathBuf::from("/lists/Summer Mix.m3u")];
+		assert_eq!(importing_message(&one), "Importing “Summer Mix.m3u”…");
+		let three = [one[0].clone(), "/b.pls".into(), "/c.xspf".into()];
+		assert_eq!(importing_message(&three), "Importing 3 playlists…");
+	}
+
+	#[test]
+	fn import_note_for_a_playlist_with_nothing_to_add() {
+		assert_eq!(
+			import_note(&imported(0, 0, 0, 0)),
+			Notification::warning("“Mix” has no tracks to import")
+		);
+		assert_eq!(
+			import_note(&imported(0, 0, 0, 4)),
+			Notification::warning("“Mix” only has internet streams, which can't be added")
+		);
+	}
 	use crate::ui::notification::NotificationKind;
 
 	#[test]

@@ -292,8 +292,15 @@ fn placeholder(menu: PopupMenu, label: &'static str) -> PopupMenu {
 fn file_menu(menu: PopupMenu) -> PopupMenu {
 	let menu = menu.menu("Open Files…", Box::new(OpenFiles));
 	let menu = placeholder(menu, "Open URL…");
-	let menu = placeholder(menu, "Import Playlist…");
-	let menu = placeholder(menu, "Export Playlist…");
+	let menu = menu
+		.menu("Import Playlist…", Box::new(ImportPlaylist))
+		.menu(
+			"Import Audacious Playlists and Library",
+			Box::new(ImportFromAudacious),
+		);
+	let menu = menu
+		.menu("Export Playlist…", Box::new(ExportPlaylist))
+		.menu("Export All Playlists…", Box::new(ExportAllPlaylists));
 	menu.separator()
 		.menu("Settings…", Box::new(OpenSettings))
 		.separator()

@@ -2,6 +2,9 @@
 //!
 //! Show one with `window.push_notification(Notification::info("..."), cx)`; see
 //! [`super::overlay`] for where they are drawn.
+//!
+//! For work that takes a while, show a [`Notification::busy`] one first. It stays until
+//! `window.replace_notification(id, result, cx)` swaps it for the result.
 
 use std::time::Duration;
 
@@ -14,6 +17,8 @@ pub enum NotificationKind {
 	Success,
 	Warning,
 	Error,
+	/// Something is still being worked on ("Importing playlists…"). Stays until replaced.
+	Busy,
 }
 
 /// One message to show.
@@ -51,11 +56,19 @@ impl Notification {
 		Self::new(NotificationKind::Error, message)
 	}
 
+	/// Work in progress, e.g. "Importing playlists…". It has no timer: replace it with the
+	/// result when the work is done (see `WindowExt::replace_notification`).
+	pub fn busy(message: impl Into<SharedString>) -> Self {
+		Self::new(NotificationKind::Busy, message)
+	}
+
 	/// How long it stays on screen. Problems stay longer, so there is time to read them.
-	pub fn lifetime(&self) -> Duration {
+	/// `None` for busy notifications, which stay until replaced (or closed with their ×).
+	pub fn lifetime(&self) -> Option<Duration> {
 		match self.kind {
-			NotificationKind::Info | NotificationKind::Success => Duration::from_secs(4),
-			NotificationKind::Warning | NotificationKind::Error => Duration::from_secs(8),
+			NotificationKind::Info | NotificationKind::Success => Some(Duration::from_secs(4)),
+			NotificationKind::Warning | NotificationKind::Error => Some(Duration::from_secs(8)),
+			NotificationKind::Busy => None,
 		}
 	}
 }
@@ -79,6 +92,19 @@ impl NotificationQueue {
 		if self.items.len() > MAX_VISIBLE {
 			self.items.remove(0);
 		}
+		id
+	}
+
+	/// Put `note` where the notification `old` is, under a new id (so a timer started for
+	/// `old` can't remove it), and return that id. If `old` is gone (closed, or pushed out by
+	/// newer ones), `note` is added at the end like [`Self::push`].
+	pub fn replace(&mut self, old: u64, note: Notification) -> u64 {
+		let Some(index) = self.items.iter().position(|(id, _)| *id == old) else {
+			return self.push(note);
+		};
+		let id = self.next_id;
+		self.next_id += 1;
+		self.items[index] = (id, note);
 		id
 	}
 
@@ -126,6 +152,37 @@ mod tests {
 		}
 		assert_eq!(queue.items().len(), MAX_VISIBLE);
 		assert_eq!(queue.items()[0].1.message.as_ref(), "2");
+	}
+
+	#[test]
+	fn replacing_keeps_the_place_and_gives_a_new_id() {
+		let mut queue = NotificationQueue::default();
+		let busy = queue.push(Notification::busy("Importing…"));
+		queue.push(Notification::info("later"));
+		let done = queue.replace(busy, Notification::success("Imported"));
+		assert_ne!(
+			done, busy,
+			"a timer for the old id mustn't remove the result"
+		);
+		assert!(!queue.dismiss(busy));
+		assert_eq!(queue.items()[0], (done, Notification::success("Imported")));
+		assert_eq!(queue.items().len(), 2);
+	}
+
+	#[test]
+	fn replacing_a_closed_notification_adds_the_result() {
+		let mut queue = NotificationQueue::default();
+		let busy = queue.push(Notification::busy("Importing…"));
+		queue.push(Notification::info("other"));
+		queue.dismiss(busy);
+		let done = queue.replace(busy, Notification::success("Imported"));
+		assert_eq!(queue.items()[1], (done, Notification::success("Imported")));
+	}
+
+	#[test]
+	fn busy_notifications_stay_until_replaced() {
+		assert_eq!(Notification::busy("x").lifetime(), None);
+		assert!(Notification::info("x").lifetime().is_some());
 	}
 
 	#[test]
