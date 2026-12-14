@@ -4,7 +4,8 @@
 //! year fades in at the bottom right (bottom left on a portrait screen), stays for a few
 //! seconds and fades away, so it never covers the picture for long. It shows again whenever
 //! the full-screen visualizer opens, whenever the track changes, and whenever the mouse moves
-//! (see [`CardClock`]).
+//! (see [`CardClock`]). With Settings → Customization → Visualizer → "Keep track info on
+//! screen" on, it fades in and then stays (every method's `stays` argument).
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -47,13 +48,16 @@ fn lifetime() -> Duration {
 	FADE + HOLD + FADE
 }
 
-/// How visible the card is (0 = gone, 1 = fully) `elapsed` into its life.
-fn opacity_after(elapsed: Duration) -> f32 {
+/// How visible the card is (0 = gone, 1 = fully) `elapsed` into its life. A card that
+/// `stays` fades in and then never fades out.
+fn opacity_after(elapsed: Duration, stays: bool) -> f32 {
 	let total = lifetime().as_secs_f32();
 	let fade = FADE.as_secs_f32();
 	let at = elapsed.as_secs_f32().min(total);
 	if at < fade {
 		at / fade
+	} else if stays {
+		1.0
 	} else if at > total - fade {
 		(total - at) / fade
 	} else {
@@ -67,12 +71,16 @@ fn opacity_after(elapsed: Duration) -> f32 {
 /// - fading in: carry on fading in;
 /// - fully visible: stay so, and start the full hold again;
 /// - fading out or gone: fade in again from however visible it is now.
-fn woken(elapsed: Option<Duration>) -> Duration {
+///
+/// A card that `stays` is never fading out or gone once it has faded in, so it stays fully
+/// visible.
+fn woken(elapsed: Option<Duration>, stays: bool) -> Duration {
 	match elapsed {
 		None => Duration::ZERO,
 		Some(e) if e < FADE => e,
+		Some(_) if stays => FADE,
 		Some(e) if e <= FADE + HOLD => FADE,
-		Some(e) => FADE.mul_f32(opacity_after(e)),
+		Some(e) => FADE.mul_f32(opacity_after(e, false)),
 	}
 }
 
@@ -91,22 +99,35 @@ impl CardClock {
 		self.shown_at = Some(now);
 	}
 
+	/// A new track started. A card that fades starts its life again (see [`CardClock::show`]);
+	/// one that `stays` just carries on, so it doesn't blink at every track.
+	pub fn track_changed(&mut self, now: Instant, stays: bool) {
+		if stays {
+			self.wake(now, true);
+		} else {
+			self.show(now);
+		}
+	}
+
 	/// The mouse moved: bring the card back without making it blink (see [`woken`]).
-	pub fn wake(&mut self, now: Instant) {
-		let back = woken(self.elapsed(now));
+	pub fn wake(&mut self, now: Instant, stays: bool) {
+		let back = woken(self.elapsed(now), stays);
 		// `checked_sub` gives `None` instead of crashing if `now` were too early to go back
 		// that far (which can't really happen); then the card just starts from the beginning.
 		self.shown_at = Some(now.checked_sub(back).unwrap_or(now));
 	}
 
 	/// How visible the card is at `now` (0 = gone, 1 = fully).
-	pub fn opacity(&self, now: Instant) -> f32 {
-		self.elapsed(now).map_or(0.0, opacity_after)
+	pub fn opacity(&self, now: Instant, stays: bool) -> f32 {
+		self.elapsed(now)
+			.map_or(0.0, |elapsed| opacity_after(elapsed, stays))
 	}
 
-	/// Whether the card is still fading or showing at `now`, so more frames are needed.
-	pub fn is_running(&self, now: Instant) -> bool {
-		self.elapsed(now).is_some_and(|e| e < lifetime())
+	/// Whether the card is still changing at `now`, so more frames are needed: while it
+	/// fades or shows, or for a card that `stays`, only while it fades in.
+	pub fn is_running(&self, now: Instant, stays: bool) -> bool {
+		let end = if stays { FADE } else { lifetime() };
+		self.elapsed(now).is_some_and(|e| e < end)
 	}
 
 	fn elapsed(&self, now: Instant) -> Option<Duration> {
@@ -230,34 +251,34 @@ mod tests {
 	fn the_card_starts_and_ends_invisible() {
 		let start = Instant::now();
 		let clock = shown_at(start);
-		assert_eq!(clock.opacity(start), 0.0);
-		assert!(about(clock.opacity(start + lifetime()), 0.0));
-		assert!(!clock.is_running(start + lifetime()));
+		assert_eq!(clock.opacity(start, false), 0.0);
+		assert!(about(clock.opacity(start + lifetime(), false), 0.0));
+		assert!(!clock.is_running(start + lifetime(), false));
 	}
 
 	#[test]
 	fn a_card_never_shown_is_invisible_and_needs_no_frames() {
 		let clock = CardClock::default();
-		assert_eq!(clock.opacity(Instant::now()), 0.0);
-		assert!(!clock.is_running(Instant::now()));
+		assert_eq!(clock.opacity(Instant::now(), false), 0.0);
+		assert!(!clock.is_running(Instant::now(), false));
 	}
 
 	#[test]
 	fn the_card_is_fully_visible_while_it_holds() {
-		assert!(about(opacity_after(FADE), 1.0));
-		assert_eq!(opacity_after(FADE + HOLD / 2), 1.0);
-		assert!(about(opacity_after(FADE + HOLD), 1.0));
+		assert!(about(opacity_after(FADE, false), 1.0));
+		assert_eq!(opacity_after(FADE + HOLD / 2, false), 1.0);
+		assert!(about(opacity_after(FADE + HOLD, false), 1.0));
 	}
 
 	#[test]
 	fn the_card_is_half_visible_halfway_through_each_fade() {
-		assert!(about(opacity_after(FADE / 2), 0.5));
-		assert!(about(opacity_after(FADE + HOLD + FADE / 2), 0.5));
+		assert!(about(opacity_after(FADE / 2, false), 0.5));
+		assert!(about(opacity_after(FADE + HOLD + FADE / 2, false), 0.5));
 	}
 
 	#[test]
 	fn time_past_the_end_stays_invisible() {
-		assert!(about(opacity_after(lifetime() * 2), 0.0));
+		assert!(about(opacity_after(lifetime() * 2, false), 0.0));
 	}
 
 	#[test]
@@ -265,11 +286,11 @@ mod tests {
 		let start = Instant::now();
 		let mut clock = shown_at(start);
 		let moved = start + lifetime() + Duration::from_secs(10);
-		clock.wake(moved);
-		assert_eq!(clock.opacity(moved), 0.0, "it fades in, not pops in");
-		assert!(about(clock.opacity(moved + FADE), 1.0));
-		assert!(about(clock.opacity(moved + FADE + HOLD), 1.0));
-		assert!(about(clock.opacity(moved + lifetime()), 0.0));
+		clock.wake(moved, false);
+		assert_eq!(clock.opacity(moved, false), 0.0, "it fades in, not pops in");
+		assert!(about(clock.opacity(moved + FADE, false), 1.0));
+		assert!(about(clock.opacity(moved + FADE + HOLD, false), 1.0));
+		assert!(about(clock.opacity(moved + lifetime(), false), 0.0));
 	}
 
 	#[test]
@@ -277,11 +298,15 @@ mod tests {
 		let start = Instant::now();
 		let mut clock = shown_at(start);
 		let moved = start + FADE + HOLD - Duration::from_millis(100);
-		clock.wake(moved);
-		assert_eq!(clock.opacity(moved), 1.0, "a visible card doesn't blink");
+		clock.wake(moved, false);
+		assert_eq!(
+			clock.opacity(moved, false),
+			1.0,
+			"a visible card doesn't blink"
+		);
 		// Without the move it would have faded away by now; with it, it holds a full HOLD more.
-		assert!(about(clock.opacity(moved + HOLD), 1.0));
-		assert!(about(clock.opacity(moved + HOLD + FADE), 0.0));
+		assert!(about(clock.opacity(moved + HOLD, false), 1.0));
+		assert!(about(clock.opacity(moved + HOLD + FADE, false), 0.0));
 	}
 
 	#[test]
@@ -289,11 +314,17 @@ mod tests {
 		let start = Instant::now();
 		let mut clock = shown_at(start);
 		let moved = start + FADE + HOLD + FADE / 2;
-		let before = clock.opacity(moved);
-		clock.wake(moved);
-		assert!(about(clock.opacity(moved), before), "no jump in visibility");
-		assert!(clock.opacity(moved + FADE / 4) > before, "fading in again");
-		assert!(about(clock.opacity(moved + FADE / 2 + HOLD), 1.0));
+		let before = clock.opacity(moved, false);
+		clock.wake(moved, false);
+		assert!(
+			about(clock.opacity(moved, false), before),
+			"no jump in visibility"
+		);
+		assert!(
+			clock.opacity(moved + FADE / 4, false) > before,
+			"fading in again"
+		);
+		assert!(about(clock.opacity(moved + FADE / 2 + HOLD, false), 1.0));
 	}
 
 	#[test]
@@ -301,18 +332,69 @@ mod tests {
 		let start = Instant::now();
 		let mut clock = shown_at(start);
 		let moved = start + FADE / 4;
-		clock.wake(moved);
-		assert!(about(clock.opacity(moved), 0.25));
-		assert!(about(clock.opacity(start + FADE), 1.0));
+		clock.wake(moved, false);
+		assert!(about(clock.opacity(moved, false), 0.25));
+		assert!(about(clock.opacity(start + FADE, false), 1.0));
 	}
 
 	#[test]
 	fn the_mouse_can_show_a_card_that_never_showed() {
 		let now = Instant::now();
 		let mut clock = CardClock::default();
-		clock.wake(now);
-		assert!(clock.is_running(now));
-		assert!(about(clock.opacity(now + FADE), 1.0));
+		clock.wake(now, false);
+		assert!(clock.is_running(now, false));
+		assert!(about(clock.opacity(now + FADE, false), 1.0));
+	}
+
+	#[test]
+	fn a_card_that_stays_fades_in_and_never_fades_out() {
+		let start = Instant::now();
+		let clock = shown_at(start);
+		assert_eq!(clock.opacity(start, true), 0.0, "it still fades in");
+		assert!(about(clock.opacity(start + FADE / 2, true), 0.5));
+		assert!(about(clock.opacity(start + FADE, true), 1.0));
+		assert_eq!(clock.opacity(start + lifetime(), true), 1.0);
+		assert_eq!(clock.opacity(start + lifetime() * 100, true), 1.0);
+	}
+
+	#[test]
+	fn a_card_that_stays_needs_frames_only_while_fading_in() {
+		let start = Instant::now();
+		let clock = shown_at(start);
+		assert!(clock.is_running(start + FADE / 2, true));
+		assert!(!clock.is_running(start + FADE, true));
+		assert!(!clock.is_running(start + HOLD, true));
+	}
+
+	#[test]
+	fn a_new_track_doesnt_make_a_card_that_stays_blink() {
+		let start = Instant::now();
+		let mut clock = shown_at(start);
+		let later = start + lifetime() * 3;
+		clock.track_changed(later, true);
+		assert_eq!(clock.opacity(later, true), 1.0);
+		assert_eq!(clock.opacity(later + lifetime(), true), 1.0);
+	}
+
+	#[test]
+	fn a_new_track_shows_a_card_that_fades_from_the_start() {
+		let start = Instant::now();
+		let mut clock = shown_at(start);
+		let later = start + lifetime() * 3;
+		clock.track_changed(later, false);
+		assert_eq!(clock.opacity(later, false), 0.0);
+		assert!(about(clock.opacity(later + FADE, false), 1.0));
+		assert!(about(clock.opacity(later + lifetime(), false), 0.0));
+	}
+
+	#[test]
+	fn the_mouse_doesnt_disturb_a_card_that_stays() {
+		let start = Instant::now();
+		let mut clock = shown_at(start);
+		let moved = start + lifetime() * 2;
+		clock.wake(moved, true);
+		assert_eq!(clock.opacity(moved, true), 1.0);
+		assert!(!clock.is_running(moved, true));
 	}
 
 	#[test]

@@ -438,6 +438,12 @@ const CUSTOMIZATION: &str = "Customization";
 fn visualizer_page(ctx: &Ctx) -> SettingPage {
 	SettingPage::new("Visualizer")
 		.in_section(CUSTOMIZATION)
+		.group(
+			SettingGroup::new()
+				.title("General")
+				.description("Options for every visualizer.")
+				.item(keep_full_screen_info_item(ctx)),
+		)
 		.group(lines_options_group(
 			ctx,
 			LinesKind::Lines,
@@ -448,6 +454,22 @@ fn visualizer_page(ctx: &Ctx) -> SettingPage {
 			LinesKind::Ribbons,
 			"Ribbons, Theme Ribbons and Dynamic Ribbons.",
 		))
+}
+
+/// The switch that keeps the full-screen visualizer's track info card on screen.
+fn keep_full_screen_info_item(ctx: &Ctx) -> SettingItem {
+	let (read, write) = (ctx.state.clone(), ctx.state.clone());
+	SettingItem::new(
+		"Keep track info on screen",
+		SettingField::switch(
+			move |cx| read.read(cx).settings.keep_full_screen_info,
+			move |on, cx| update_state(&write, cx, |s| s.settings.keep_full_screen_info = on),
+		),
+	)
+	.description(
+		"In the full-screen visualizer, the cover, title, artist and album stay in the corner \
+		 instead of fading away after a few seconds.",
+	)
 }
 
 /// Customization → Library: options for the library panel.

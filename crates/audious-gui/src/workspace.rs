@@ -422,7 +422,8 @@ impl Workspace {
 			if this.card_track.as_ref() != playing {
 				// Copied (once per track) because the state's copy changes with the next track.
 				this.card_track = playing.cloned();
-				this.card.show(Instant::now());
+				this.card
+					.track_changed(Instant::now(), s.settings.keep_full_screen_info);
 			}
 			if this.seek_preview.is_none() {
 				let value = seek_step(position, duration) as f32;
@@ -1083,23 +1084,25 @@ impl Workspace {
 		if self.last_cursor.replace(position) == Some(position) {
 			return;
 		}
-		self.card.wake(Instant::now());
+		let stays = self.state.read(cx).settings.keep_full_screen_info;
+		self.card.wake(Instant::now(), stays);
 		cx.notify();
 	}
 
 	/// The full-screen visualizer's now-playing card, or nothing when no track is playing or
 	/// the card has faded away. While it is fading or showing, asks for the next frame so the
-	/// fade keeps moving.
+	/// fade keeps moving. With "Keep track info on screen" on, it never fades away.
 	fn render_card(&self, window: &Window, cx: &App) -> Option<impl IntoElement> {
+		let s = self.state.read(cx);
+		let stays = s.settings.keep_full_screen_info;
 		let now = Instant::now();
-		if self.card.is_running(now) {
+		if self.card.is_running(now, stays) {
 			window.request_animation_frame();
 		}
-		let opacity = self.card.opacity(now);
+		let opacity = self.card.opacity(now, stays);
 		if opacity <= 0.0 {
 			return None;
 		}
-		let s = self.state.read(cx);
 		let path = &s.now.as_ref()?.info.path;
 		let labels = s.now_labels()?;
 		// The year comes from the library (read during the scan), so drawing never touches the

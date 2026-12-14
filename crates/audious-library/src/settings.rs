@@ -85,6 +85,9 @@ pub struct Settings {
 	pub lines: LinesOptions,
 	/// Options for the Ribbons visualizers (Ribbons, Theme Ribbons, Dynamic Ribbons).
 	pub ribbons: LinesOptions,
+	/// Full-screen visualizer: keep the now-playing card (cover, title, artist, album) on
+	/// screen instead of letting it fade away after a few seconds. Off by default.
+	pub keep_full_screen_info: bool,
 	/// Portrait windows only: show the now-playing strip above the seek bar instead of at
 	/// the top.
 	pub now_playing_at_bottom: bool,
@@ -385,6 +388,7 @@ impl Default for Settings {
 			visualizer_60fps: true,
 			lines: LinesOptions::default(),
 			ribbons: LinesOptions::default(),
+			keep_full_screen_info: false,
 			now_playing_at_bottom: false,
 			now_playing_strip_height: None,
 			portrait_library_height: None,
@@ -541,6 +545,15 @@ mod tests {
 		let partial: Settings = serde_json::from_str(r#"{"ribbons": {"glitter": false}}"#).unwrap();
 		assert!(!partial.ribbons.glitter);
 		assert!(partial.ribbons.music_pulse);
+	}
+
+	#[test]
+	fn full_screen_info_fades_by_default_and_in_older_files() {
+		assert!(!Settings::default().keep_full_screen_info);
+		let older: Settings = serde_json::from_str(r#"{"shuffle": true}"#).unwrap();
+		assert!(!older.keep_full_screen_info);
+		let kept: Settings = serde_json::from_str(r#"{"keep_full_screen_info": true}"#).unwrap();
+		assert!(kept.keep_full_screen_info);
 	}
 
 	#[test]
