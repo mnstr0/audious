@@ -226,6 +226,7 @@ fn view_menu(state: MenuState) -> Menu {
 			),
 			MenuItem::separator(),
 			MenuItem::action("Full-Screen Visualizer", ToggleVisualizerFullScreen),
+			MenuItem::action("Lyrics", ToggleLyrics),
 			MenuItem::separator(),
 			MenuItem::action(
 				show_hide(state.shuffle, "Turn Shuffle Off", "Turn Shuffle On"),

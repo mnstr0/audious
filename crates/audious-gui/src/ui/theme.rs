@@ -77,6 +77,9 @@ pub struct Theme {
 	pub font_family: SharedString,
 	/// Font for numbers and technical details (sample rates, formats).
 	pub mono_font_family: SharedString,
+	/// Serif font for reading longer text (lyrics): the UI font's serif sister when one is
+	/// installed, else a common serif font, else the UI font.
+	pub serif_font_family: SharedString,
 	/// Normal text size.
 	pub font_size: Pixels,
 }
@@ -227,6 +230,7 @@ impl Theme {
 			danger: pick("danger", DEFAULT_DANGER),
 			font_family: SYSTEM_UI_FONT.into(),
 			mono_font_family: SYSTEM_UI_FONT.into(),
+			serif_font_family: SYSTEM_UI_FONT.into(),
 			font_size: px(DEFAULT_FONT_SIZE),
 		}
 	}

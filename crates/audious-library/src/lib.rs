@@ -7,6 +7,7 @@ pub mod error;
 pub mod history;
 pub mod index;
 pub mod loudness;
+pub mod lyrics;
 pub mod measured;
 pub mod paths;
 pub mod playlist;

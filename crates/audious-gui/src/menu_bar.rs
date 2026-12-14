@@ -408,6 +408,7 @@ fn view_menu(menu: PopupMenu, state: &Entity<AppState>, window: &Window, cx: &Ap
 		"Full-Screen Visualizer",
 		Box::new(ToggleVisualizerFullScreen),
 	)
+	.menu("Lyrics", Box::new(ToggleLyrics))
 	.separator()
 	.menu_with_check("Shuffle", s.shuffle, Box::new(ToggleShuffle))
 	.menu(repeat_label(s.repeat), Box::new(CycleRepeat))

@@ -159,6 +159,7 @@ const VIEW: Group = Group {
 		kb(&["f11"], "Full screen"),
 		kb(&["shift-f11"], "Full-screen visualizer"),
 		kb(&["escape"], "Leave the full-screen visualizer"),
+		kb(&["l"], "Show / hide lyrics"),
 	],
 };
 

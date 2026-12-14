@@ -96,6 +96,45 @@ fn index_for_box(longest_sides: &[u32], box_pixels: f32) -> usize {
 		.unwrap_or(0)
 }
 
+/// Longest side of the blurred copy of a cover drawn behind the lyrics, in pixels. Small on
+/// purpose: the graphics card stretches it to fill the cover's square, and stretching a small
+/// image smooths it further.
+const BACKDROP_SIDE: u32 = 192;
+/// How strongly the backdrop is blurred: the spread (sigma) of the blur, in pixels of the
+/// [`BACKDROP_SIDE`]-pixel copy.
+const BACKDROP_BLUR: f32 = 6.0;
+
+/// A small, heavily blurred copy of a cover, to draw behind the lyrics. GPUI can't blur what
+/// it draws, so this is done once per cover, on the background thread that loads it, from the
+/// smallest of `copies` that is still at least [`BACKDROP_SIDE`] (frame 0 of an animated
+/// cover). `None` if the image is empty.
+pub fn blurred_backdrop(copies: &[Arc<RenderImage>]) -> Option<Arc<RenderImage>> {
+	let smallest = for_box(copies, BACKDROP_SIDE as f32)?;
+	let size = smallest.size(0);
+	let (width, height) = (u32::from(size.width), u32::from(size.height));
+	if width == 0 || height == 0 {
+		return None;
+	}
+	// Blue, green, red, alpha, called "RGBA" here as in `half_size`: the blur treats every
+	// channel alike, so the order comes out unchanged.
+	let pixels = ImageBuffer::<Rgba<u8>, &[u8]>::from_raw(width, height, smallest.as_bytes(0)?)?;
+	let (small_w, small_h) = backdrop_size(width, height);
+	let small = imageops::resize(&pixels, small_w, small_h, FilterType::Triangle);
+	let blurred = imageops::blur(&small, BACKDROP_BLUR);
+	Some(Arc::new(RenderImage::new(vec![Frame::new(blurred)])))
+}
+
+/// The size of the backdrop for a `width` × `height` cover: the same shape, with its longer
+/// side [`BACKDROP_SIDE`] (or the cover's own size, if that is smaller). Never zero.
+fn backdrop_size(width: u32, height: u32) -> (u32, u32) {
+	let longest = width.max(height);
+	if longest <= BACKDROP_SIDE {
+		return (width.max(1), height.max(1));
+	}
+	let scale = |side: u32| ((side as u64 * BACKDROP_SIDE as u64) / longest as u64).max(1) as u32;
+	(scale(width), scale(height))
+}
+
 /// How many colours across and down a cover is boiled down to for the Album Art visualizer.
 pub const COLOUR_GRID: usize = 16;
 
@@ -830,6 +869,47 @@ fn complementary(colour: Hsla) -> Hsla {
 
 #[cfg(test)]
 mod tests {
+	#[test]
+	fn backdrop_keeps_the_shape_and_shrinks_to_its_size() {
+		assert_eq!(super::backdrop_size(3000, 3000), (192, 192));
+		assert_eq!(super::backdrop_size(1200, 600), (192, 96));
+		assert_eq!(super::backdrop_size(600, 1200), (96, 192));
+		assert_eq!(super::backdrop_size(150, 100), (150, 100));
+		assert_eq!(super::backdrop_size(50000, 10), (192, 1));
+	}
+
+	#[test]
+	fn backdrop_softens_a_sharp_edge() {
+		use std::sync::Arc;
+
+		use gpui::RenderImage;
+		use image::{Frame, ImageBuffer, Rgba};
+
+		// Left half black, right half white, with a hard edge in the middle.
+		let sharp = ImageBuffer::from_fn(384, 384, |x, _| {
+			let v = if x < 192 { 0 } else { 255 };
+			Rgba([v, v, v, 255])
+		});
+		let cover = Arc::new(RenderImage::new(vec![Frame::new(sharp)]));
+		let backdrop = super::blurred_backdrop(&[cover]).expect("a backdrop");
+		let size = backdrop.size(0);
+		assert_eq!((u32::from(size.width), u32::from(size.height)), (192, 192));
+		let bytes = backdrop.as_bytes(0).expect("pixels");
+		let grey_at = |x: usize| bytes[(96 * 192 + x) * 4];
+		// Far from the edge the halves keep their colour; next to it they blend into grey.
+		assert!(grey_at(2) < 20, "left side stays dark: {}", grey_at(2));
+		assert!(
+			grey_at(189) > 235,
+			"right side stays light: {}",
+			grey_at(189)
+		);
+		assert!(
+			(60..200).contains(&grey_at(95)),
+			"the edge is blurred: {}",
+			grey_at(95)
+		);
+	}
+
 	use super::*;
 
 	fn solid_image(width: u32, height: u32) -> Arc<RenderImage> {

@@ -61,6 +61,8 @@ actions!(
 		ToggleFullScreen,
 		/// Show only the visualizer, filling the whole screen, or go back to the normal window.
 		ToggleVisualizerFullScreen,
+		/// Show the playing track's lyrics in place of the now-playing cover, or the cover again.
+		ToggleLyrics,
 		/// Leave the full-screen visualizer (Esc).
 		LeaveVisualizerFullScreen,
 		CommandPalette,
@@ -247,6 +249,7 @@ pub fn bind_keys(cx: &mut App) {
 		KeyBinding::new("f11", ToggleFullScreen, Some(CONTEXT)),
 		KeyBinding::new("shift-f11", ToggleVisualizerFullScreen, Some(CONTEXT)),
 		KeyBinding::new("escape", LeaveVisualizerFullScreen, Some(FULL_VISUALIZER)),
+		KeyBinding::new("l", ToggleLyrics, Some(NOT_TYPING_OR_LIBRARY)),
 		// Popups and app
 		KeyBinding::new("secondary-o", OpenFiles, Some(CONTEXT)),
 		KeyBinding::new("secondary-shift-s", OpenSettings, Some(CONTEXT)),
@@ -355,6 +358,7 @@ fn all_palette_commands() -> Vec<(&'static str, Box<dyn gpui::Action>)> {
 			"Toggle Full-Screen Visualizer",
 			Box::new(ToggleVisualizerFullScreen),
 		),
+		("Show / Hide Lyrics", Box::new(ToggleLyrics)),
 		("Toggle Mute", Box::new(ToggleMute)),
 		("Rescan Library", Box::new(RescanLibrary)),
 		("View Keybinds…", Box::new(OpenKeybinds)),

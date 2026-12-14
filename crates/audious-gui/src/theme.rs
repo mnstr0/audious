@@ -19,7 +19,7 @@ use std::sync::OnceLock;
 
 use audious_library::paths;
 
-use gpui::{App, Global, Hsla, Rgba};
+use gpui::{App, Global, Hsla, Rgba, SharedString};
 use serde_json::Value;
 
 use crate::cover::{self, DynamicColours, Tone};
@@ -458,6 +458,9 @@ fn apply_colours(theme: &ColorTheme, cx: &mut App) {
 	if let Some(f) = mono {
 		ours.mono_font_family = f.into();
 	}
+	ours.serif_font_family = serif_font(&ours.font_family, installed)
+		.map(SharedString::from)
+		.unwrap_or_else(|| ours.font_family.clone());
 	cx.set_global(ours);
 	log::info!("theme: {}", theme.name);
 }
@@ -472,6 +475,41 @@ const COMMON_MONO_FONTS: &[&str] = &[
 	"Source Code Pro",
 	"Menlo",
 ];
+
+/// Serif fonts found on most Linux desktops, then ones every Mac has, tried when the UI font
+/// has no serif sister installed.
+const COMMON_SERIF_FONTS: &[&str] = &[
+	"Noto Serif",
+	"DejaVu Serif",
+	"Liberation Serif",
+	"Source Serif 4",
+	"New York",
+	"Georgia",
+	"Times New Roman",
+];
+
+/// The serif font for the UI font `ui`, picked once (the UI font and the installed fonts don't
+/// change while the app runs, but themes are applied often). See [`choose_serif`].
+fn serif_font(ui: &str, installed: &[String]) -> Option<&'static str> {
+	static SERIF: OnceLock<Option<String>> = OnceLock::new();
+	SERIF
+		.get_or_init(|| {
+			let serif = choose_serif(ui, system_font::fontconfig_serif(), installed);
+			log::info!("serif font for {ui:?}: {serif:?}");
+			serif
+		})
+		.as_deref()
+}
+
+/// The serif font to use with the UI font `ui`, if any is installed: its serif sister (Noto
+/// Sans → Noto Serif), else fontconfig's `serif` (`fontconfig`), else a common serif font.
+fn choose_serif(ui: &str, fontconfig: Option<&str>, installed: &[String]) -> Option<String> {
+	let sisters = system_font::serif_candidates(ui);
+	let sisters: Vec<&str> = sisters.iter().map(String::as_str).collect();
+	first_installed(&sisters, installed)
+		.or_else(|| fontconfig.and_then(|family| first_installed(&[family], installed)))
+		.or_else(|| first_installed(COMMON_SERIF_FONTS, installed))
+}
 
 /// The first of `candidates` that is installed, without logging the ones that aren't.
 fn first_installed(candidates: &[&str], installed: &[String]) -> Option<String> {
@@ -576,6 +614,35 @@ mod tests {
 		assert!((parse_hex("#00000080").unwrap().a - 0.502).abs() < 1e-2);
 		assert_eq!(parse_hex("red"), None);
 		assert_eq!(parse_hex("#12345"), None);
+	}
+
+	#[test]
+	fn serif_prefers_the_ui_fonts_sister_then_fontconfig_then_common_fonts() {
+		let installed: Vec<String> = ["IBM Plex Sans", "IBM Plex Serif", "Noto Serif", "Georgia"]
+			.map(String::from)
+			.to_vec();
+		// The sister wins over everything else.
+		assert_eq!(
+			choose_serif("IBM Plex Sans", Some("Noto Serif"), &installed).as_deref(),
+			Some("IBM Plex Serif")
+		);
+		// No sister installed: fontconfig's choice.
+		assert_eq!(
+			choose_serif("Cantarell", Some("Georgia"), &installed).as_deref(),
+			Some("Georgia")
+		);
+		// fontconfig's choice not installed (or no fontconfig, as on a Mac): the common list.
+		assert_eq!(
+			choose_serif("Cantarell", Some("Missing Serif"), &installed).as_deref(),
+			Some("Noto Serif")
+		);
+		assert_eq!(
+			choose_serif(".SystemUIFont", None, &installed).as_deref(),
+			Some("Noto Serif")
+		);
+		// No serif font at all: none (the caller then uses the UI font).
+		let sans_only = vec!["Cantarell".to_string()];
+		assert_eq!(choose_serif("Cantarell", None, &sans_only), None);
 	}
 
 	#[test]

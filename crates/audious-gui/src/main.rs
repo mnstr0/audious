@@ -19,6 +19,7 @@ mod lava_lamp;
 mod layout;
 mod library_panel;
 mod lines;
+mod lyrics_view;
 mod menu_bar;
 // MPRIS (media keys, Plasma's media controls) talks D-Bus, which only Linux has.
 #[cfg(target_os = "linux")]

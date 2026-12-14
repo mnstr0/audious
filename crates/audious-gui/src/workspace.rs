@@ -1687,6 +1687,32 @@ impl Workspace {
 		cx.notify();
 	}
 
+	/// Clicking the cover, L or View → Lyrics: show the lyrics in place of the now-playing
+	/// cover, or the cover again. If the now-playing panel is hidden, it is shown, with the
+	/// lyrics up. When the track has no lyrics, a notification says so instead.
+	fn toggle_lyrics(&mut self, _: &ToggleLyrics, window: &mut Window, cx: &mut Context<Self>) {
+		if !self.now_playing.read(cx).has_lyrics(cx) {
+			let note = if self.state.read(cx).now.is_some() {
+				"No lyrics for this track"
+			} else {
+				"Nothing is playing"
+			};
+			window.push_notification(Notification::info(note), cx);
+			return;
+		}
+		let panel_hidden = !self.state.read(cx).settings.right_dock.visible;
+		if panel_hidden {
+			update_state(&self.state, cx, |s| s.settings.right_dock.visible = true);
+		}
+		self.now_playing.update(cx, |panel, cx| {
+			if panel_hidden {
+				panel.show_lyrics(cx);
+			} else {
+				panel.toggle_lyrics(cx);
+			}
+		});
+	}
+
 	/// F11: while the full-screen visualizer is shown, leave it (as Esc does); otherwise make
 	/// the window full screen or put it back.
 	fn toggle_full_screen(
@@ -1872,6 +1898,7 @@ impl Render for Workspace {
 			.on_action(cx.listener(Self::change_visualizer))
 			.on_action(cx.listener(Self::toggle_full_screen))
 			.on_action(cx.listener(Self::toggle_full_visualizer))
+			.on_action(cx.listener(Self::toggle_lyrics))
 			.on_action(
 				cx.listener(|this, _: &LeaveVisualizerFullScreen, window, cx| {
 					this.leave_full_visualizer(window, cx)

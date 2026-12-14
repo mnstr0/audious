@@ -5,13 +5,13 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::actions::ScrollToPlaying;
+use crate::actions::{CONTEXT, ScrollToPlaying, ToggleLyrics};
 use crate::ui::IconName;
 use crate::ui::tooltip::Tooltip;
 use crate::ui::{ActiveTheme, h_flex, v_flex};
 use gpui::{
-	AnyView, App, Context, Entity, FontWeight, Image, ImageFormat, ImageSource, InteractiveElement,
-	IntoElement, ObjectFit, ParentElement, Render, RenderImage, SharedString,
+	AnyView, App, AppContext, Context, Entity, FontWeight, Image, ImageFormat, ImageSource,
+	InteractiveElement, IntoElement, ObjectFit, ParentElement, Render, RenderImage, SharedString,
 	StatefulInteractiveElement, Styled, StyledImage, Window, div, img, prelude::FluentBuilder, px,
 };
 
@@ -21,6 +21,7 @@ use audious_library::CoverCache;
 
 use crate::cover::{self, ColourGrid};
 use crate::format;
+use crate::lyrics_view::LyricsView;
 use crate::script_fonts::{ScriptFonts, text_cell};
 use crate::state::AppState;
 use crate::theme;
@@ -44,6 +45,13 @@ pub struct NowPlayingPanel {
 	/// What the panel last drew from the app state; used to skip redraws when only the playback
 	/// position changed (about ten times a second while playing).
 	drawn: NowDrawn,
+	/// The playing track's lyrics (looked up when the track changes).
+	lyrics: Entity<LyricsView>,
+	/// Whether the playing track's lyrics were found, as last drawn (see the observer in `new`).
+	lyrics_offered: bool,
+	/// Whether the lyrics are shown in place of the cover. They only are while the track has
+	/// some, so a track without lyrics always shows its cover.
+	showing_lyrics: bool,
 }
 
 /// A decoded cover, ready for the GPU.
@@ -60,9 +68,18 @@ struct Cover {
 	copies: Vec<Arc<RenderImage>>,
 	/// The cover boiled down to a grid of colours, for the Album Art visualizer.
 	grid: Option<Arc<ColourGrid>>,
+	/// A small blurred copy, drawn behind the lyrics (see [`cover::blurred_backdrop`]).
+	backdrop: Option<Arc<RenderImage>>,
 }
 
 impl Cover {
+	/// Every image of this cover on the graphics card: the copies and the backdrop.
+	fn into_images(self) -> Vec<Arc<RenderImage>> {
+		let mut images = self.copies;
+		images.extend(self.backdrop);
+		images
+	}
+
 	/// True if both are the very same decoded image (shared, not just equal).
 	fn same_as(&self, other: &Cover) -> bool {
 		match (self.copies.first(), other.copies.first()) {
@@ -112,13 +129,44 @@ impl NowPlayingPanel {
 			}
 		})
 		.detach();
+		let lyrics = cx.new(|cx| LyricsView::new(state.clone(), cx));
+		// Redraw when the lyrics arrive or go, so the cover starts (or stops) offering them.
+		// (Not when only the highlighted line moves: the lyrics redraw themselves for that.)
+		cx.observe(&lyrics, |this, lyrics, cx| {
+			let offered = lyrics.read(cx).has_lyrics();
+			if offered != this.lyrics_offered {
+				this.lyrics_offered = offered;
+				cx.notify();
+			}
+		})
+		.detach();
 		Self {
 			drawn: NowDrawn::of(state.read(cx)),
 			state,
 			shape: PanelShape::Column { cover: 260.0 },
 			art: None,
 			loading: None,
+			lyrics,
+			lyrics_offered: false,
+			showing_lyrics: false,
 		}
+	}
+
+	/// True when the playing track has lyrics to show.
+	pub fn has_lyrics(&self, cx: &App) -> bool {
+		self.lyrics.read(cx).has_lyrics()
+	}
+
+	/// Show the lyrics in place of the cover, or the cover again.
+	pub fn toggle_lyrics(&mut self, cx: &mut Context<Self>) {
+		self.showing_lyrics = !self.showing_lyrics;
+		cx.notify();
+	}
+
+	/// Show the lyrics in place of the cover (if they aren't already).
+	pub fn show_lyrics(&mut self, cx: &mut Context<Self>) {
+		self.showing_lyrics = true;
+		cx.notify();
 	}
 
 	/// Change the arrangement (the workspace calls this when the window or dock size changes).
@@ -149,12 +197,23 @@ impl NowPlayingPanel {
 	/// same album (so the cover doesn't flash between tracks). Otherwise `None`, so the old
 	/// album's cover never lingers on a different album's track.
 	pub fn cover_image(&self, playing: &Path, box_pixels: f32) -> Option<Arc<RenderImage>> {
+		cover::for_box(&self.cover_for(playing)?.copies, box_pixels).cloned()
+	}
+
+	/// The blurred copy of the playing track's cover, drawn behind its lyrics. Follows the same
+	/// rules as [`Self::cover_image`].
+	fn backdrop_image(&self, playing: &Path) -> Option<Arc<RenderImage>> {
+		self.cover_for(playing)?.backdrop.clone()
+	}
+
+	/// The cover to show for the track at `playing` (see [`Self::cover_image`]).
+	fn cover_for(&self, playing: &Path) -> Option<&Cover> {
 		let still_loading = self.loading.as_deref() == Some(playing);
 		let (path, cover) = self.art.as_ref()?;
 		if path != playing && !(still_loading && likely_same_album(path, playing)) {
 			return None;
 		}
-		cover::for_box(&cover.as_ref()?.copies, box_pixels).cloned()
+		cover.as_ref()
 	}
 
 	/// Load the cover for the playing track in the background (it may be on a network share).
@@ -197,7 +256,7 @@ impl NowPlayingPanel {
 				if let Some(old) = old
 					&& !cover.as_ref().is_some_and(|new| new.same_as(&old))
 				{
-					release_cover_later(old.copies, cx);
+					release_cover_later(old.into_images(), cx);
 				}
 				cx.notify();
 			});
@@ -256,7 +315,13 @@ fn load_cover(
 		Ok(image) => {
 			let copies = cover::with_smaller_copies(image);
 			let grid = cover::colour_grid_of(&copies).map(Arc::new);
-			Some(Cover { hash, copies, grid })
+			let backdrop = cover::blurred_backdrop(&copies);
+			Some(Cover {
+				hash,
+				copies,
+				grid,
+				backdrop,
+			})
 		}
 		Err(e) => {
 			log::warn!("cover art for {}: {e}", path.display());
@@ -379,8 +444,35 @@ impl Render for NowPlayingPanel {
 		let cover_side = match self.shape {
 			PanelShape::Column { cover } | PanelShape::Strip { cover } => cover,
 		};
-		let art = self.cover_image(&info.path, cover_side * window.scale_factor());
+		// When the track has lyrics, clicking the cover shows them in its place and clicking
+		// them shows the cover again. The tooltip is only on the cover, so it doesn't pop up
+		// over lyrics being read. Without lyrics the cover is just a picture.
+		let has_lyrics = self.lyrics.read(cx).has_lyrics();
+		let showing_lyrics = has_lyrics && self.showing_lyrics;
+		// Behind the lyrics, a blurred copy of the cover fills the square.
+		let art = if showing_lyrics {
+			self.backdrop_image(&info.path)
+		} else {
+			self.cover_image(&info.path, cover_side * window.scale_factor())
+		};
+		let fit = if showing_lyrics {
+			ObjectFit::Cover
+		} else {
+			ObjectFit::Contain
+		};
 		let cover = div()
+			.id("now-playing-cover")
+			.relative()
+			.when(has_lyrics && !showing_lyrics, |d| {
+				d.tooltip(|window, cx| {
+					Tooltip::for_action("Show lyrics", &ToggleLyrics, CONTEXT).build(window, cx)
+				})
+			})
+			// The hand cursor shows the cover can be clicked, so only while it can.
+			.when(has_lyrics, |d| {
+				d.cursor_pointer()
+					.on_click(|_, window, cx| window.dispatch_action(Box::new(ToggleLyrics), cx))
+			})
 			.w(px(cover_side))
 			.h(px(cover_side))
 			.flex_shrink_0()
@@ -391,16 +483,16 @@ impl Render for NowPlayingPanel {
 			.overflow_hidden()
 			.bg(theme.muted)
 			.map(|d| match art {
-				Some(image) => d.child(
-					img(ImageSource::Render(image))
-						.size_full()
-						.object_fit(ObjectFit::Contain),
-				),
+				Some(image) => d.child(img(ImageSource::Render(image)).size_full().object_fit(fit)),
+				// No cover: a music note, except behind lyrics, where it would get in the way.
+				None if showing_lyrics => d,
 				None => d
 					.text_color(theme.muted_foreground)
 					.text_2xl()
 					.child(IconName::Music),
-			});
+			})
+			// Laid over the cover, filling its square.
+			.when(showing_lyrics, |d| d.child(self.lyrics.clone()));
 
 		let path_color = if now.path.is_unaltered() {
 			theme.success

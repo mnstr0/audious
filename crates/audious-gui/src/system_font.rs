@@ -49,6 +49,59 @@ pub fn detect() -> &'static SystemFonts {
 	})
 }
 
+/// What fontconfig picks for the generic `serif` name (e.g. "Noto Serif"), worked out once.
+/// `None` where fontconfig isn't installed (usually macOS). Desktops don't have a serif setting
+/// of their own, so this is the only place to ask.
+pub fn fontconfig_serif() -> Option<&'static str> {
+	static SERIF: OnceLock<Option<String>> = OnceLock::new();
+	SERIF
+		.get_or_init(|| {
+			run(&["fc-match", "-f", "%{family[0]}", "serif"])
+				.map(|out| out.trim().to_string())
+				.filter(|family| !family.is_empty())
+		})
+		.as_deref()
+}
+
+/// Sans-serif families whose serif sister has a name the general rules in [`serif_candidates`]
+/// can't guess.
+const SERIF_SISTERS: &[(&str, &str)] = &[
+	// GPUI's name for the system font; on macOS that is San Francisco, whose serif sister is
+	// New York.
+	(".SystemUIFont", "New York"),
+	("SF Pro", "New York"),
+	("SF Pro Text", "New York"),
+	("SF Pro Display", "New York"),
+	("Source Sans 3", "Source Serif 4"),
+	("Roboto Flex", "Roboto Serif"),
+	("Merriweather Sans", "Merriweather"),
+	("Alegreya Sans", "Alegreya"),
+];
+
+/// Serif families that belong to the same family as the UI font `ui_family`, most likely
+/// first. Most font families name their serif version by swapping the word "Sans" for "Serif"
+/// (Noto Sans → Noto Serif, IBM Plex Sans → IBM Plex Serif); others just add it (Roboto →
+/// Roboto Serif). The names may not be installed; the caller picks the first one that is.
+pub fn serif_candidates(ui_family: &str) -> Vec<String> {
+	let family = ui_family.trim();
+	let mut candidates = Vec::new();
+	if let Some((_, sister)) = SERIF_SISTERS.iter().find(|(sans, _)| *sans == family) {
+		candidates.push(sister.to_string());
+	}
+	let words: Vec<&str> = family.split_whitespace().collect();
+	if words.contains(&"Sans") {
+		let swapped: Vec<&str> = words
+			.iter()
+			.map(|&word| if word == "Sans" { "Serif" } else { word })
+			.collect();
+		candidates.push(swapped.join(" "));
+	} else if !family.is_empty() && !family.starts_with('.') {
+		candidates.push(format!("{family} Serif"));
+	}
+	candidates.dedup();
+	candidates
+}
+
 /// True when `XDG_CURRENT_DESKTOP` (e.g. `"KDE"` or `"ubuntu:GNOME"`) names `desktop`.
 fn desktop_is(desktop: &str) -> bool {
 	std::env::var("XDG_CURRENT_DESKTOP")
@@ -264,6 +317,32 @@ fixed=Also Wrong,10
 		assert!(!desktop_matches("ubuntu:GNOME", "KDE"));
 		assert!(!desktop_matches("X-Cinnamon", "KDE"));
 		assert!(!desktop_matches("", "KDE"));
+	}
+
+	#[test]
+	fn serif_sisters_of_common_ui_fonts() {
+		assert_eq!(serif_candidates("Noto Sans"), ["Noto Serif"]);
+		assert_eq!(serif_candidates("IBM Plex Sans"), ["IBM Plex Serif"]);
+		assert_eq!(serif_candidates("DejaVu Sans"), ["DejaVu Serif"]);
+		assert_eq!(
+			serif_candidates("Noto Sans Display"),
+			["Noto Serif Display"]
+		);
+		assert_eq!(serif_candidates("Roboto"), ["Roboto Serif"]);
+		assert_eq!(serif_candidates("Cantarell"), ["Cantarell Serif"]);
+		assert_eq!(
+			serif_candidates("Source Sans 3"),
+			["Source Serif 4", "Source Serif 3"]
+		);
+		assert_eq!(
+			serif_candidates("Merriweather Sans"),
+			["Merriweather", "Merriweather Serif"]
+		);
+		assert_eq!(serif_candidates(".SystemUIFont"), ["New York"]);
+		assert_eq!(serif_candidates("SF Pro"), ["New York", "SF Pro Serif"]);
+		// "Sans" only counts as a whole word.
+		assert_eq!(serif_candidates("Sansation"), ["Sansation Serif"]);
+		assert!(serif_candidates("").is_empty());
 	}
 
 	#[test]
