@@ -1859,8 +1859,8 @@ fn track_row(
 		let cell = match slide {
 			// The text keeps its natural width inside a sliding cell that clips it.
 			Some(started) => {
-				let name = text_cell(div().flex_shrink_0().whitespace_nowrap(), text, fonts);
-				cell.flex().child(marquee(name, started))
+				let label = text_cell(div().flex_shrink_0().whitespace_nowrap(), text, fonts);
+				cell.flex().child(marquee(name, label, started))
 			}
 			None => text_cell(cell, text, fonts),
 		};

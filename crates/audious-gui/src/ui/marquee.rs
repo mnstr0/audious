@@ -13,11 +13,17 @@ const SPEED: f32 = 30.0;
 const FIRST_WAIT: Duration = Duration::from_millis(700);
 /// How long the text rests at each end between slides.
 const PAUSE: Duration = Duration::from_millis(1400);
+/// How often the text is redrawn while it moves (about 30 times a second: one pixel a step at
+/// [`SPEED`]). Redrawing on every screen refresh instead rebuilt the whole list each time and
+/// cost about half a CPU core for as long as a long name was highlighted.
+const MOVE_STEP: Duration = Duration::from_millis(33);
 
 /// Wraps `child` (the text, which must not wrap or shrink) in a cell that takes the free space
-/// of its row and clips what doesn't fit. `started` is when the sliding began.
-pub fn marquee(child: impl IntoElement, started: Instant) -> Marquee {
+/// of its row and clips what doesn't fit. `started` is when the sliding began. `id` must differ
+/// between the sliding cells of one row.
+pub fn marquee(id: impl Into<ElementId>, child: impl IntoElement, started: Instant) -> Marquee {
 	Marquee {
+		id: id.into(),
 		child: child.into_any_element(),
 		started,
 	}
@@ -25,6 +31,8 @@ pub fn marquee(child: impl IntoElement, started: Instant) -> Marquee {
 
 /// See [`marquee`].
 pub struct Marquee {
+	/// Names the cell, so it can remember when its next redraw is due between frames.
+	id: ElementId,
 	child: AnyElement,
 	started: Instant,
 }
@@ -43,7 +51,7 @@ impl Element for Marquee {
 	type PrepaintState = ();
 
 	fn id(&self) -> Option<ElementId> {
-		None
+		Some(self.id.clone())
 	}
 
 	fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
@@ -71,7 +79,7 @@ impl Element for Marquee {
 
 	fn prepaint(
 		&mut self,
-		_: Option<&GlobalElementId>,
+		id: Option<&GlobalElementId>,
 		_: Option<&InspectorElementId>,
 		bounds: Bounds<Pixels>,
 		child: &mut LayoutId,
@@ -81,8 +89,11 @@ impl Element for Marquee {
 		let overflow = window.layout_bounds(*child).size.width - bounds.size.width;
 		let shift = if overflow > px(0.) {
 			// Keep drawing, so the text keeps moving while the mouse is still.
-			window.request_animation_frame();
-			slide(self.started.elapsed(), f32::from(overflow))
+			let elapsed = self.started.elapsed();
+			if let Some(id) = id {
+				redraw_in(id, next_redraw(elapsed, f32::from(overflow)), window, cx);
+			}
+			slide(elapsed, f32::from(overflow))
 		} else {
 			0.0
 		};
@@ -104,6 +115,54 @@ impl Element for Marquee {
 		window.with_content_mask(Some(ContentMask { bounds }), |window| {
 			self.child.paint(window, cx)
 		});
+	}
+}
+
+/// Asks for the view to be drawn again after `wait`, unless a timer that fires no later than that
+/// is already waiting for this cell (`id`). Without that check, every redraw for another reason
+/// would start one more timer, and each timer would keep its own chain of redraws going.
+fn redraw_in(id: &GlobalElementId, wait: Duration, window: &mut Window, cx: &mut App) {
+	let due = Instant::now() + wait;
+	window.with_element_state(id, |pending: Option<Instant>, window| {
+		if let Some(pending) = pending
+			&& pending > Instant::now()
+			&& pending <= due
+		{
+			return ((), pending);
+		}
+		let view = window.current_view();
+		window
+			.spawn(cx, async move |cx| {
+				cx.background_executor().timer(wait).await;
+				cx.update(|_, cx| cx.notify(view)).ok();
+			})
+			.detach();
+		((), due)
+	});
+}
+
+/// How long until the text, `elapsed` after sliding began and `overflow` pixels wider than its
+/// cell, needs drawing again: the next [`MOVE_STEP`] beat while it moves, or the end of the
+/// current rest while it waits at either end, so a resting name costs nothing.
+///
+/// The beats are counted from when the sliding began, which all sliding cells of one row
+/// share. So their timers go off together and the row is redrawn once per beat, not once per
+/// cell, and each step moves the text the same distance.
+fn next_redraw(elapsed: Duration, overflow: f32) -> Duration {
+	let Some(moving) = elapsed.checked_sub(FIRST_WAIT) else {
+		return FIRST_WAIT - elapsed;
+	};
+	let travel = Duration::from_secs_f32(overflow / SPEED);
+	let cycle = (travel + PAUSE) * 2;
+	let t = Duration::from_secs_f64(moving.as_secs_f64() % cycle.as_secs_f64());
+	if t < travel || (t >= travel + PAUSE && t < travel * 2 + PAUSE) {
+		let into_beat = moving.as_nanos() % MOVE_STEP.as_nanos();
+		// `into_beat` is below one beat, which fits in a u64 many times over.
+		MOVE_STEP - Duration::from_nanos(into_beat as u64)
+	} else if t < travel + PAUSE {
+		travel + PAUSE - t
+	} else {
+		cycle - t
 	}
 }
 
@@ -160,5 +219,36 @@ mod tests {
 		);
 		let moving_again = FIRST_WAIT + round + Duration::from_secs(1);
 		assert!((slide(moving_again, OVERFLOW) - SPEED).abs() < 0.1);
+	}
+
+	#[test]
+	fn resting_text_sleeps_until_it_moves_again() {
+		let ms = Duration::from_millis;
+		// Before the first slide: one wake-up, when it starts.
+		assert_eq!(next_redraw(ms(200), OVERFLOW), FIRST_WAIT - ms(200));
+		// Resting at the end (travel is 2 s): until the rest is over.
+		let at_end = FIRST_WAIT + ms(2000) + ms(400);
+		assert_eq!(next_redraw(at_end, OVERFLOW), PAUSE - ms(400));
+		// Resting back at the start: until the next round begins.
+		let round = (ms(2000) + PAUSE) * 2;
+		let at_start = FIRST_WAIT + round - ms(300);
+		let wait = next_redraw(at_start, OVERFLOW);
+		assert!(wait > ms(299) && wait <= ms(300), "{wait:?}");
+	}
+
+	#[test]
+	fn moving_text_redraws_about_30_times_a_second() {
+		let ms = Duration::from_millis;
+		// Sliding out, and sliding back: the wake-up lands on the next beat counted from the
+		// start of the sliding, never more than one beat away.
+		for moving in [ms(1000), ms(2000) + PAUSE + ms(1000), MOVE_STEP * 7] {
+			let wait = next_redraw(FIRST_WAIT + moving, OVERFLOW);
+			assert!(wait > Duration::ZERO && wait <= MOVE_STEP, "{wait:?}");
+			let landing = (moving + wait).as_nanos();
+			assert_eq!(landing % MOVE_STEP.as_nanos(), 0, "off the beat: {wait:?}");
+		}
+		// Well below screen refresh rates, yet about a pixel a step so it still looks smooth.
+		assert!(MOVE_STEP >= ms(30));
+		assert!(SPEED * MOVE_STEP.as_secs_f32() <= 1.5);
 	}
 }

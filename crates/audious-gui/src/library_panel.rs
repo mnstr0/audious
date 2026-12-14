@@ -881,7 +881,7 @@ impl LibraryPanel {
 							label,
 							&fonts,
 						);
-						marquee(name, started).into_any_element()
+						marquee("marquee", name, started).into_any_element()
 					} else {
 						text_cell(
 							div().flex_1().min_w_0().truncate().text_color(muted),
@@ -1266,7 +1266,7 @@ impl LibraryPanel {
 							label,
 							&fonts,
 						);
-						marquee(name, started).into_any_element()
+						marquee("marquee", name, started).into_any_element()
 					} else {
 						text_cell(
 							div()
