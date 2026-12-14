@@ -81,6 +81,9 @@ actions!(
 		ExpandAll,
 		/// Library: close every artist and album.
 		CollapseAll,
+		/// Library: move the keyboard to the Add / New Playlist bar shown while several rows are
+		/// picked.
+		FocusSelectionBar,
 		/// Library: show the Artist → Album → Track tree.
 		ShowArtists,
 		/// Library: show the list of albums.
@@ -206,6 +209,7 @@ pub fn bind_keys(cx: &mut App) {
 		KeyBinding::new("left", CollapseSelected, Some(LIBRARY_CONTEXT)),
 		KeyBinding::new("secondary-right", ExpandAll, Some(LIBRARY_CONTEXT)),
 		KeyBinding::new("secondary-left", CollapseAll, Some(LIBRARY_CONTEXT)),
+		KeyBinding::new("secondary-down", FocusSelectionBar, Some(LIBRARY_CONTEXT)),
 		KeyBinding::new("alt-e", AppendSelected, Some(LIBRARY_OR_HISTORY)),
 		KeyBinding::new("secondary-enter", AppendSelected, Some(LIBRARY_OR_HISTORY)),
 		KeyBinding::new("alt-1", ShowArtists, Some(LIBRARY_CONTEXT)),

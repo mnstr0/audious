@@ -4,6 +4,10 @@
 //! play it; double-click a track to add it to the current playlist and play it. The `+` button
 //! on hover appends to the current playlist without playing. A track can also be dragged
 //! into the playlist, or onto one of its tabs.
+//!
+//! Ctrl+click (⌘-click on macOS) and Shift+click pick several rows, and Ctrl+A picks every row
+//! shown (only the matching ones while filtering). A bar under the list then adds them all to
+//! the current playlist or to a new one, and dragging any picked row drags them all.
 
 use std::cell::Cell;
 use std::cmp::Ordering;
@@ -31,15 +35,15 @@ use gpui::{
 };
 
 use crate::actions::{
-	AppendSelected, CollapseAll, CollapseSelected, ExpandAll, ExpandSelected, HISTORY_CONTEXT,
-	LIBRARY_CONTEXT, PlaySelected, SelectDown, SelectUp, ShowAlbums, ShowArtists, ShowFocus,
-	ShowTracks, SortMenu,
+	AppendSelected, CollapseAll, CollapseSelected, ExpandAll, ExpandSelected, FocusSelectionBar,
+	HISTORY_CONTEXT, LIBRARY_CONTEXT, PlaySelected, SelectAll, SelectDown, SelectUp, ShowAlbums,
+	ShowArtists, ShowFocus, ShowTracks, SortMenu,
 };
 use crate::format;
 use crate::script_fonts::{ScriptFonts, text_cell};
 use crate::state::{AppState, replaygain_scan_text};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum Row {
 	Artist(usize),
 	Album(usize, usize),
@@ -131,7 +135,20 @@ pub struct LibraryPanel {
 	expanded_artists: HashSet<String>,
 	expanded_albums: ExpandedAlbums,
 	rows: Vec<Row>,
+	/// The keyboard cursor: the row ↑/↓, →/← and Enter act on, and whose long name slides.
 	selected: Option<usize>,
+	/// The highlighted rows. Usually just the cursor's row; Ctrl+click, Shift+click and Ctrl+A
+	/// pick more. Kept as rows rather than row numbers, so opening or closing an artist above
+	/// doesn't move the highlight onto other rows.
+	selection: HashSet<Row>,
+	/// Where a Shift+click range starts: the row last clicked without Shift.
+	anchor: Option<Row>,
+	/// How many tracks the highlighted rows hold, for the bar under the list. Counted when the
+	/// selection changes, not on every redraw. Only kept up to date for two or more rows.
+	selection_tracks: usize,
+	/// Which button of the bar under the list has the keyboard, if any (see
+	/// `enter_selection_bar`). `None` while the keyboard is on the rows.
+	bar_focus: Option<BarButton>,
 	scroll: UniformListScrollHandle,
 	/// True while the history button is on: the panel shows recently played tracks instead
 	/// of the library.
@@ -161,6 +178,15 @@ pub struct LibraryPanel {
 	selected_started: Instant,
 }
 
+/// The buttons of the bar shown under the list while several rows are picked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BarButton {
+	/// Add the picked tracks to the current playlist.
+	Add,
+	/// Put the picked tracks in a new playlist.
+	NewPlaylist,
+}
+
 /// Group names for the rows of the two lists, so a row's "+" button shows while it is hovered.
 const LIBRARY_ROW_GROUP: &str = "library-row";
 const HISTORY_ROW_GROUP: &str = "history-row";
@@ -177,6 +203,15 @@ pub struct TrackPressed {
 }
 
 impl EventEmitter<TrackPressed> for LibraryPanel {}
+
+/// Sent after the selected rows were put into a new playlist, so its tab can offer to be
+/// renamed straight away.
+pub struct PlaylistCreated {
+	/// The new playlist's index.
+	pub playlist: usize,
+}
+
+impl EventEmitter<PlaylistCreated> for LibraryPanel {}
 
 /// The expanded albums: artist name → titles of that artist's open albums. Kept by name so
 /// albums stay open when the tree is rebuilt, and nested so a lookup can use the names as they
@@ -335,7 +370,7 @@ impl LibraryPanel {
 					InputEvent::Change => {
 						this.query = input.read(cx).value().trim().to_lowercase();
 						this.rebuild_rows();
-						this.selected = None;
+						this.clear_selection();
 						cx.notify();
 					}
 					// Esc leaves the filter but keeps its text; the library list gets the keyboard
@@ -379,6 +414,10 @@ impl LibraryPanel {
 			expanded_albums: ExpandedAlbums::new(),
 			rows: Vec::new(),
 			selected: None,
+			selection: HashSet::new(),
+			anchor: None,
+			selection_tracks: 0,
+			bar_focus: None,
 			scroll: UniformListScrollHandle::new(),
 			show_history: false,
 			scroll_history: UniformListScrollHandle::new(),
@@ -438,7 +477,7 @@ impl LibraryPanel {
 		self.lower = data.lower;
 		self.sorted = data.sorted;
 		self.built_from = Some(data.index);
-		self.selected = None;
+		self.clear_selection();
 		self.rebuild_rows();
 	}
 
@@ -484,6 +523,21 @@ impl LibraryPanel {
 				rows_tracks(&self.tree, &self.lower, q, self.sorted.tracks(self.sort))
 			}
 		};
+		self.forget_hidden_rows();
+	}
+
+	/// Drop highlighted rows that are no longer shown (e.g. the tracks of an album that was
+	/// just closed), so actions on the selection never include rows you can't see.
+	fn forget_hidden_rows(&mut self) {
+		if self.selection.is_empty() {
+			return;
+		}
+		let shown: HashSet<Row> = self.rows.iter().copied().collect();
+		self.selection.retain(|row| shown.contains(row));
+		if self.anchor.is_some_and(|row| !shown.contains(&row)) {
+			self.anchor = None;
+		}
+		self.count_selection();
 	}
 
 	/// Switch between the artist tree, the flat album list and the flat track list.
@@ -492,7 +546,7 @@ impl LibraryPanel {
 			return;
 		}
 		self.level = level;
-		self.selected = None;
+		self.clear_selection();
 		self.rebuild_rows();
 		self.scroll.scroll_to_item(0, ScrollStrategy::Top);
 		cx.notify();
@@ -504,7 +558,7 @@ impl LibraryPanel {
 			return;
 		}
 		self.sort = sort;
-		self.selected = None;
+		self.clear_selection();
 		self.rebuild_rows();
 		self.scroll.scroll_to_item(0, ScrollStrategy::Top);
 		cx.notify();
@@ -667,7 +721,7 @@ impl LibraryPanel {
 	/// After many rows opened or closed at once: the highlighted row number no longer points
 	/// at the same row, so drop the highlight and go back to the top.
 	fn after_bulk_toggle(&mut self, cx: &mut Context<Self>) {
-		self.selected = None;
+		self.clear_selection();
 		self.rebuild_rows();
 		self.scroll.scroll_to_item(0, ScrollStrategy::Top);
 		cx.notify();
@@ -1006,6 +1060,14 @@ impl LibraryPanel {
 		let Some(&row) = self.rows.get(index) else {
 			return;
 		};
+		// Shift and Ctrl (⌘ on macOS) clicks only change which rows are picked; they don't
+		// open, close or play anything.
+		let modifiers = event.modifiers();
+		if modifiers.shift || modifiers.secondary() {
+			self.pick(index, modifiers.shift, modifiers.secondary());
+			cx.notify();
+			return;
+		}
 		self.select(index);
 		let double = matches!(event, ClickEvent::Mouse(m) if m.down.click_count >= 2);
 		if !double {
@@ -1043,10 +1105,231 @@ impl LibraryPanel {
 		});
 	}
 
-	/// Highlight row `index`. A long name on it starts sliding from now.
+	/// Highlight row `index` on its own (any other highlighted rows are let go), and start
+	/// Shift+click ranges from it. A long name on it starts sliding from now.
 	fn select(&mut self, index: usize) {
+		self.move_cursor(index);
+		self.selection.clear();
+		self.bar_focus = None;
+		if let Some(&row) = self.rows.get(index) {
+			self.selection.insert(row);
+			self.anchor = Some(row);
+		}
+		self.selection_tracks = 0;
+	}
+
+	/// Put the keyboard cursor on row `index` without changing which rows are highlighted.
+	fn move_cursor(&mut self, index: usize) {
+		if self.selected != Some(index) {
+			self.selected_started = Instant::now();
+		}
 		self.selected = Some(index);
-		self.selected_started = Instant::now();
+	}
+
+	/// No cursor and no highlighted rows.
+	fn clear_selection(&mut self) {
+		self.selected = None;
+		self.selection.clear();
+		self.anchor = None;
+		self.selection_tracks = 0;
+		self.bar_focus = None;
+	}
+
+	/// A Shift+click (`range`) and/or Ctrl+click (`keep`) on row `index`. Shift picks every row
+	/// from the anchor to this one; with Ctrl as well they are added to the rows already
+	/// picked. Ctrl alone adds or removes just this row.
+	fn pick(&mut self, index: usize, range: bool, keep: bool) {
+		let Some(&row) = self.rows.get(index) else {
+			return;
+		};
+		// A click puts the keyboard back on the rows.
+		self.bar_focus = None;
+		let anchor = self
+			.anchor
+			.and_then(|anchor| self.rows.iter().position(|&r| r == anchor));
+		match (range, anchor) {
+			(true, Some(anchor)) => {
+				if !keep {
+					self.selection.clear();
+				}
+				let (first, last) = (anchor.min(index), anchor.max(index));
+				self.selection.extend(&self.rows[first..=last]);
+			}
+			// Shift+click with nothing to start from picks just this row.
+			(true, None) => {
+				self.select(index);
+				return;
+			}
+			(false, _) => {
+				if !self.selection.remove(&row) {
+					self.selection.insert(row);
+				}
+				self.anchor = Some(row);
+			}
+		}
+		self.move_cursor(index);
+		self.count_selection();
+	}
+
+	/// Ctrl+A: highlight every row shown. While filtering that is only the matching rows.
+	fn select_all(&mut self, cx: &mut Context<Self>) {
+		if self.show_history || self.rows.is_empty() {
+			return;
+		}
+		self.selection = self.rows.iter().copied().collect();
+		self.anchor = self.rows.first().copied();
+		if self.selected.is_none() {
+			self.move_cursor(0);
+		}
+		self.count_selection();
+		cx.notify();
+	}
+
+	/// Whether several rows are highlighted, so actions work on all of them.
+	fn has_multiple(&self) -> bool {
+		self.selection.len() > 1
+	}
+
+	/// Recount the tracks the highlighted rows hold (see `selection_tracks`).
+	fn count_selection(&mut self) {
+		self.selection_tracks = if self.has_multiple() {
+			selection_leaves(&self.rows, &self.selection)
+				.into_iter()
+				.map(|row| self.track_count(row))
+				.sum()
+		} else {
+			// The bar is gone, so its buttons can't have the keyboard.
+			self.bar_focus = None;
+			0
+		};
+	}
+
+	/// How many tracks are inside a row: all of an artist's or album's, or 1 for a track.
+	fn track_count(&self, row: Row) -> usize {
+		match row {
+			Row::Artist(ai) => self.tree[ai].albums.iter().map(|b| b.tracks.len()).sum(),
+			Row::Album(ai, bi) => self.tree[ai].albums[bi].tracks.len(),
+			Row::Track(..) => 1,
+		}
+	}
+
+	/// The files of every highlighted row, in list order and without repeats (see
+	/// [`selection_leaves`]).
+	fn selection_paths(&self) -> Vec<PathBuf> {
+		selection_leaves(&self.rows, &self.selection)
+			.into_iter()
+			.flat_map(|row| self.paths(row))
+			.collect()
+	}
+
+	/// Put the highlighted rows' tracks into a new playlist ("Playlist N"), show it, and
+	/// (with `play`) start playing it. Its tab then offers to be renamed.
+	fn new_playlist_from_selection(&mut self, play: bool, cx: &mut Context<Self>) {
+		let paths = self.selection_paths();
+		if paths.is_empty() {
+			return;
+		}
+		let playlist = update_state(&self.state, cx, |s| {
+			let p = s.new_numbered_playlist();
+			s.insert_library_tracks(p, None, paths);
+			if play {
+				s.play_playlist(p, 0);
+			}
+			p
+		});
+		cx.emit(PlaylistCreated { playlist });
+	}
+
+	/// Add the highlighted rows' tracks to the end of the current playlist.
+	fn append_selection(&mut self, cx: &mut Context<Self>) {
+		let paths = self.selection_paths();
+		if paths.is_empty() {
+			return;
+		}
+		update_state(&self.state, cx, |s| {
+			let p = s.active_or_new_playlist("Library");
+			s.insert_library_tracks(p, None, paths);
+		});
+	}
+
+	/// Ctrl+↓, or ↓ on the last row: move the keyboard from the rows to the bar's first
+	/// button. Only while several rows are picked (otherwise there is no bar).
+	fn enter_selection_bar(&mut self, cx: &mut Context<Self>) {
+		if self.show_history || !self.has_multiple() {
+			return;
+		}
+		self.keyboard_nav = true;
+		self.bar_focus = Some(BarButton::Add);
+		cx.notify();
+	}
+
+	/// ↑ or Esc in the bar: the keyboard goes back to the rows. The picked rows stay picked.
+	fn leave_selection_bar(&mut self, cx: &mut Context<Self>) {
+		self.bar_focus = None;
+		cx.notify();
+	}
+
+	/// ← / → in the bar: highlight that button.
+	fn focus_bar_button(&mut self, button: BarButton, cx: &mut Context<Self>) {
+		self.bar_focus = Some(button);
+		cx.notify();
+	}
+
+	/// Enter in the bar: press the highlighted button. The keyboard stays on it.
+	fn press_bar_button(&mut self, button: BarButton, cx: &mut Context<Self>) {
+		match button {
+			BarButton::Add => self.append_selection(cx),
+			BarButton::NewPlaylist => self.new_playlist_from_selection(false, cx),
+		}
+	}
+
+	/// The bar under the list while several rows are highlighted: how many tracks they hold,
+	/// and buttons to add them to the current playlist or to a new one.
+	fn selection_bar(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+		if !self.has_multiple() {
+			return None;
+		}
+		let theme = cx.theme();
+		let count = self.selection_tracks;
+		let noun = if count == 1 { "track" } else { "tracks" };
+		Some(
+			h_flex()
+				.px_2()
+				.py_1()
+				.gap_1()
+				.items_center()
+				.border_t_1()
+				.border_color(theme.border)
+				.child(
+					div()
+						.flex_1()
+						.min_w_0()
+						.truncate()
+						.text_xs()
+						.text_color(theme.muted_foreground)
+						.child(format!("{count} {noun} selected")),
+				)
+				.child(
+					Button::new("lib-selection-add")
+						.label("Add")
+						.ghost()
+						.xsmall()
+						.selected(self.bar_focus == Some(BarButton::Add))
+						.tooltip("Add to the current playlist")
+						.on_click(cx.listener(|this, _, _, cx| this.append_selection(cx))),
+				)
+				.child(
+					Button::new("lib-selection-new")
+						.label("New Playlist")
+						.outline()
+						.xsmall()
+						.selected(self.bar_focus == Some(BarButton::NewPlaylist))
+						.tooltip("Put them in a new playlist")
+						.on_click(cx.listener(|this, _, _, cx| {
+							this.new_playlist_from_selection(false, cx)
+						})),
+				),
+		)
 	}
 
 	/// ↑/↓: move the highlight by `delta` rows and keep it in view.
@@ -1106,18 +1389,28 @@ impl LibraryPanel {
 		}
 	}
 
-	/// The left button went down on row `index`. If it is a track, tell the playlist, which
-	/// turns the press into a drag once the mouse moves far enough.
+	/// The left button went down on row `index`. If it is one of several highlighted rows, or
+	/// a track, tell the playlist, which turns the press into a drag once the mouse moves far
+	/// enough. A press on a highlighted row picks up every highlighted row.
 	fn press(&mut self, index: usize, event: &MouseDownEvent, cx: &mut Context<Self>) {
 		let Some(&row) = self.rows.get(index) else {
 			return;
 		};
-		if matches!(row, Row::Track(..)) {
-			cx.emit(TrackPressed {
-				paths: self.paths(row),
-				position: event.position,
-			});
+		// Shift and Ctrl clicks change the selection; they never pick rows up.
+		if event.modifiers.shift || event.modifiers.secondary() {
+			return;
 		}
+		let paths = if self.has_multiple() && self.selection.contains(&row) {
+			self.selection_paths()
+		} else if matches!(row, Row::Track(..)) {
+			self.paths(row)
+		} else {
+			return;
+		};
+		cx.emit(TrackPressed {
+			paths,
+			position: event.position,
+		});
 	}
 
 	fn append(&mut self, index: usize, cx: &mut Context<Self>) {
@@ -1150,6 +1443,7 @@ impl LibraryPanel {
 			.filter_map(|i| self.rows.get(i).map(|&row| (i, row)))
 			.map(|(i, row)| {
 				let selected = self.selected == Some(i);
+				let highlighted = self.selection.contains(&row);
 				let (indent, chevron, label, detail): (
 					f32,
 					Option<bool>,
@@ -1240,8 +1534,8 @@ impl LibraryPanel {
 					.gap_1()
 					.text_sm()
 					.cursor_default()
-					.when(selected, |d| d.bg(list_active))
-					.when(!selected && !no_hover, |d| d.hover(|d| d.bg(list_hover)))
+					.when(highlighted, |d| d.bg(list_active))
+					.when(!highlighted && !no_hover, |d| d.hover(|d| d.bg(list_hover)))
 					.child(
 						div()
 							.w(px(16.))
@@ -1323,15 +1617,12 @@ impl LibraryPanel {
 					.on_hover(cx.listener(move |this, is_hovered: &bool, _, cx| {
 						this.set_hovered(i, *is_hovered, cx)
 					}))
-					// A press on a track may become a drag into the playlist.
-					.when(is_track, |d| {
-						d.on_mouse_down(
-							MouseButton::Left,
-							cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
-								this.press(i, ev, cx)
-							}),
-						)
-					})
+					// A press on a track, or on one of several highlighted rows, may become a
+					// drag into the playlist (`press` decides).
+					.on_mouse_down(
+						MouseButton::Left,
+						cx.listener(move |this, ev: &MouseDownEvent, _, cx| this.press(i, ev, cx)),
+					)
 					.on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
 						window.focus(&this.focus);
 						this.click(i, ev, cx)
@@ -1578,6 +1869,11 @@ impl LibraryPanel {
 		if self.show_history || self.filter.focus_handle(cx).is_focused(window) {
 			return;
 		}
+		if self.bar_focus.is_some() && event.keystroke.key == "escape" {
+			self.leave_selection_bar(cx);
+			cx.stop_propagation();
+			return;
+		}
 		match type_ahead(&event.keystroke) {
 			TypeAhead::Insert(text) => {
 				self.filter.update(cx, |filter, cx| {
@@ -1632,16 +1928,26 @@ impl Render for LibraryPanel {
 			// ↓ in the filter box (it reports MoveDown, which bubbles up to here) moves into the
 			// list and highlights the first result.
 			.on_action(cx.listener(|this, _: &MoveDown, window, cx| this.take_focus(window, cx)))
-			.on_action(cx.listener(|this, _: &SelectUp, _, cx| this.move_selection(-1, cx)))
+			.on_action(cx.listener(|this, _: &SelectUp, _, cx| {
+				if this.bar_focus.is_some() {
+					this.leave_selection_bar(cx);
+				} else {
+					this.move_selection(-1, cx);
+				}
+			}))
 			// → and ← open and close rows under a still mouse, like ↑/↓ moving the highlight.
 			.on_action(cx.listener(|this, _: &ExpandSelected, _, cx| {
-				if !this.show_history {
+				if this.bar_focus.is_some() {
+					this.focus_bar_button(BarButton::NewPlaylist, cx);
+				} else if !this.show_history {
 					this.keyboard_nav = true;
 					this.expand_selected(cx);
 				}
 			}))
 			.on_action(cx.listener(|this, _: &CollapseSelected, _, cx| {
-				if !this.show_history {
+				if this.bar_focus.is_some() {
+					this.focus_bar_button(BarButton::Add, cx);
+				} else if !this.show_history {
 					this.keyboard_nav = true;
 					this.collapse_selected(cx);
 				}
@@ -1672,12 +1978,29 @@ impl Render for LibraryPanel {
 				this.open_sort_menu.set(true);
 				cx.notify();
 			}))
-			.on_action(cx.listener(|this, _: &SelectDown, _, cx| this.move_selection(1, cx)))
+			// ↓ on the last row carries on into the bar, when there is one.
+			.on_action(cx.listener(|this, _: &SelectDown, _, cx| {
+				let on_last_row = this.selected.is_some_and(|i| i + 1 == this.rows.len());
+				if this.bar_focus.is_some() {
+					// Already at the bottom.
+				} else if !this.show_history && on_last_row && this.has_multiple() {
+					this.enter_selection_bar(cx);
+				} else {
+					this.move_selection(1, cx);
+				}
+			}))
+			.on_action(
+				cx.listener(|this, _: &FocusSelectionBar, _, cx| this.enter_selection_bar(cx)),
+			)
 			.on_action(cx.listener(|this, _: &PlaySelected, _, cx| {
-				if this.show_history {
+				if let Some(button) = this.bar_focus {
+					this.press_bar_button(button, cx);
+				} else if this.show_history {
 					if let Some(index) = this.history_selected {
 						this.activate_history(index, cx);
 					}
+				} else if this.has_multiple() {
+					this.new_playlist_from_selection(true, cx);
 				} else if let Some(index) = this.selected {
 					this.activate(index, cx);
 				}
@@ -1687,10 +2010,13 @@ impl Render for LibraryPanel {
 					if let Some(index) = this.history_selected {
 						this.append_history(index, cx);
 					}
+				} else if this.has_multiple() {
+					this.append_selection(cx);
 				} else if let Some(index) = this.selected {
 					this.append(index, cx);
 				}
 			}))
+			.on_action(cx.listener(|this, _: &SelectAll, _, cx| this.select_all(cx)))
 			.child(
 				h_flex()
 					.items_center()
@@ -1776,6 +2102,7 @@ impl Render for LibraryPanel {
 						))
 						.into_any_element()
 				})
+				.children(self.selection_bar(cx))
 			})
 			.when(self.show_history, |d| d.child(self.history_list(cx)))
 			.when(focused, |d| d.child(focus_line(self.focus_flash, cx)))
@@ -1790,6 +2117,31 @@ fn is_child_of(child: Row, parent: Row) -> bool {
 		(Row::Album(a, b), Row::Track(x, y, _)) => a == x && b == y,
 		_ => false,
 	}
+}
+
+/// Whether `row` is highlighted, or sits inside a highlighted artist or album.
+fn is_covered(row: Row, selection: &HashSet<Row>) -> bool {
+	selection.contains(&row)
+		|| match row {
+			Row::Artist(_) => false,
+			Row::Album(ai, _) => selection.contains(&Row::Artist(ai)),
+			Row::Track(ai, bi, _) => {
+				selection.contains(&Row::Album(ai, bi)) || selection.contains(&Row::Artist(ai))
+			}
+		}
+}
+
+/// The rows whose tracks the highlighted rows stand for, in list order. Each highlighted row
+/// counts as what it shows: an open artist or album as the rows shown under it (so with a
+/// filter, only the matching albums and tracks), a closed one as everything inside it. Only
+/// rows with nothing open beneath them are returned, so no track is listed twice even if an
+/// album and some of its tracks are both highlighted.
+fn selection_leaves(rows: &[Row], selection: &HashSet<Row>) -> Vec<Row> {
+	rows.iter()
+		.enumerate()
+		.filter(|&(i, &row)| is_covered(row, selection) && !is_open(rows, i))
+		.map(|(_, &row)| row)
+		.collect()
 }
 
 /// Whether row `index` is shown open: the row right after it is one of its children.
@@ -1956,6 +2308,87 @@ mod tests {
 		assert!(!is_open(&rows, 2), "a track never opens");
 		assert!(!is_open(&rows, 3), "album (0, 1) is closed");
 		assert!(!is_open(&rows, 4), "the last row has nothing after it");
+	}
+
+	fn picked(rows: &[Row]) -> HashSet<Row> {
+		rows.iter().copied().collect()
+	}
+
+	#[test]
+	fn a_closed_row_stands_for_everything_inside_it() {
+		let rows = [Row::Artist(0), Row::Artist(1)];
+		assert_eq!(
+			selection_leaves(&rows, &picked(&[Row::Artist(1)])),
+			[Row::Artist(1)]
+		);
+	}
+
+	#[test]
+	fn select_all_while_filtering_takes_only_the_matching_tracks() {
+		let (tree, lower) = sample();
+		// "wind" matches one track of Akeboshi's album, which is shown opened to just that track.
+		let rows = rows_artists(
+			&tree,
+			&lower,
+			"wind",
+			&HashSet::new(),
+			&ExpandedAlbums::new(),
+			SortOrder::Library,
+		);
+		assert_eq!(
+			rows,
+			[Row::Artist(1), Row::Album(1, 0), Row::Track(1, 0, 0)]
+		);
+		// Not the whole artist or album: "rain" (track 1) isn't shown, so it isn't included.
+		assert_eq!(
+			selection_leaves(&rows, &picked(&rows)),
+			[Row::Track(1, 0, 0)]
+		);
+	}
+
+	#[test]
+	fn an_album_and_its_own_track_dont_list_the_track_twice() {
+		let rows = [
+			Row::Artist(0),
+			Row::Album(0, 0),
+			Row::Track(0, 0, 0),
+			Row::Track(0, 0, 1),
+			Row::Album(0, 1),
+		];
+		let selection = picked(&[Row::Album(0, 0), Row::Track(0, 0, 1)]);
+		assert_eq!(
+			selection_leaves(&rows, &selection),
+			[Row::Track(0, 0, 0), Row::Track(0, 0, 1)]
+		);
+	}
+
+	#[test]
+	fn an_open_artist_includes_its_closed_and_open_albums_in_list_order() {
+		let rows = [
+			Row::Artist(0),
+			Row::Album(0, 0),
+			Row::Track(0, 0, 0),
+			Row::Track(0, 0, 1),
+			Row::Album(0, 1),
+			Row::Artist(1),
+		];
+		assert_eq!(
+			selection_leaves(&rows, &picked(&[Row::Artist(0)])),
+			[Row::Track(0, 0, 0), Row::Track(0, 0, 1), Row::Album(0, 1)]
+		);
+	}
+
+	#[test]
+	fn rows_outside_the_selection_are_left_out() {
+		let rows = [
+			Row::Track(0, 0, 0),
+			Row::Track(0, 0, 1),
+			Row::Track(1, 0, 0),
+		];
+		assert_eq!(
+			selection_leaves(&rows, &picked(&[Row::Track(0, 0, 0), Row::Track(1, 0, 0)])),
+			[Row::Track(0, 0, 0), Row::Track(1, 0, 0)]
+		);
 	}
 
 	#[test]

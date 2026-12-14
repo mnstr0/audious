@@ -43,7 +43,7 @@ use crate::format;
 use crate::full_visualizer::{self, CardClock, CardDetails};
 use crate::keybinds_dialog;
 use crate::layout::{self, LayoutClass};
-use crate::library_panel::{LibraryPanel, TrackPressed};
+use crate::library_panel::{LibraryPanel, PlaylistCreated, TrackPressed};
 use crate::menu_bar::MenuBar;
 use crate::native_menus::native_menu_bar;
 use crate::now_playing::{NowPlayingPanel, PanelShape, signal_path_tooltip};
@@ -343,6 +343,17 @@ impl Workspace {
 				playlist.press_library_tracks(paths, event.position)
 			});
 		})
+		.detach();
+		// Selected library rows were put into a new playlist: let its name be typed straight away.
+		cx.subscribe_in(
+			&library,
+			window,
+			|this, _, event: &PlaylistCreated, window, cx| {
+				this.playlist.update(cx, |playlist, cx| {
+					playlist.start_rename(event.playlist, window, cx)
+				});
+			},
+		)
 		.detach();
 		let now_playing = cx.new(|cx| NowPlayingPanel::new(state.clone(), cx));
 		let visualizer = cx.new(|cx| VisualizerPanel::new(state.clone(), now_playing.clone(), cx));
