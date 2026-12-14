@@ -244,6 +244,32 @@ written from scratch, so no licence terms apply. They are listed for credit:
   Copyright 2010-2019 Ariadne Conill, 2024-2025 Thomas Lange, under an ISC-style licence).
   The LRC reader, the lyrics view and the blurred backdrop are Audious's own; none of the
   plugin's code is used.
+- Playlist import and export (`audious-library/src/import.rs`, `export.rs`): the formats read
+  and written, and how each is read, follow Audacious's playlist plugins in audacious-plugins
+  (export writes the formats Audacious can save):
+  - `src/m3u`: Copyright 2006-2010 William Pitcock, Tony Vroon, George Averill, Giacomo
+    Lozito, Derek Pomery and Yoshiki Yazawa, and John Lindgren (GPL, version 2 or later).
+  - `src/pls`: Copyright 2006 William Pitcock, Tony Vroon, George Averill, Giacomo Lozito,
+    Derek Pomery and Yoshiki Yazawa; 2011-2013 John Lindgren (GPL, version 2 or later).
+  - `src/xspf`: Copyright 2006 William Pitcock, Tony Vroon, George Averill, Giacomo Lozito,
+    Derek Pomery, Yoshiki Yazawa and Matti Hämäläinen; 2011 John Lindgren (GPL, version 2 or
+    later).
+  - `src/asx` (the older, INI-style ASX): Copyright 2010-2013 William Pitcock and John Lindgren
+    (BSD-style licence).
+  - `src/asx3` (XML ASX): Copyright 2013 Martin Steiger and John Lindgren (BSD-style licence).
+  - `src/audpl` (Audacious's own `.audpl` format): Copyright 2011-2016 John Lindgren
+    (BSD-style licence).
+
+  None of the plugins' code is used. The format detection from a file's contents, the
+  encoding fallbacks, the Windows-path handling, the WPL reader and finding moved tracks in the
+  library are Audious's own.
+- Importing from Audacious (`import.rs`, `paths.rs`, `workspace.rs`): leaving out the
+  "Library" playlist and bringing over its music folder instead, from `path=` in the
+  `[search-tool]` section of Audacious's `config`, follow the Search Tool plugin in
+  audacious-plugins (`src/search-tool-qt`, Copyright 2011-2019 John Lindgren, Ariadne Conill
+  and René J.V. Bertin, BSD-style licence), which keeps that playlist as a copy of the folder.
+  Audious only reads Audacious's files and never changes them; none of the plugin's code is
+  used.
 - Blur Scope visualizer (`visualizer.rs`), after the Blur Scope plugin. Audacious's Blur Scope
   is under the GPL; none of its code is used.
 - Spectrum visualizer (`spectrum.rs`): its smoothing, gravity fall, autosens, bar count and

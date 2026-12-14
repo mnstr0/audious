@@ -30,6 +30,7 @@ And takes inspiration from:
 
 - **[meltform](https://github.com/BDesBrisay/meltform)** by BDesBrisay, an ASCII-art lava lamp for the browser. The Lava Lamp visualizer's movement (oval blobs that breathe and melt together, a heat-haze ripple) its lettering (a bold character ramp from `.` to `@` with shimmering edges) and the Dynamic Lava Lamp's colouring (wax shaded along a colour ramp, from a cool rim to a glowing core) are inspired by it. Only the ideas are borrowed; no code was copied.
 - **The lyrics plugin from [audacious-plugins](https://github.com/audacious-media-player/audacious-plugins/tree/master/src/lyrics-common)** by Ariadne Conill and Thomas Lange. Where Audious looks for a track's lyrics follows it: first in the music file's own tags, then in a `.lrc` file with the same name next to it. Only the ideas are borrowed; no code was copied.
+- **The playlist plugins and the Search Tool from [audacious-plugins](https://github.com/audacious-media-player/audacious-plugins/tree/master/src)** by John Lindgren, William Pitcock and the other Audacious developers (full credits in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)). Playlist import reads the same formats as Audacious's playlist plugins (M3U, PLS, XSPF, both kinds of ASX and Audacious's own `.audpl`) the same way, export writes the ones Audacious can save, and importing from Audacious leaves out the Search Tool's "Library" playlist and brings over its music folder instead, as the Search Tool keeps that playlist as a copy of the folder. Only the ideas are borrowed; no code was copied.
 - **[CAVA](https://github.com/karlstav/cava)** by Karl Stavestrand, the Console-based Audio Visualizer for ALSA. The Spectrum visualizer's smooth bar movement (bars that glide towards each reading and fall with gravity) and its finishing touches (autosens, which turns the picture up for quiet music and down for loud; more bars in a wider band; and Monstercat smoothing, which turns spikes into hills) follow CAVA. Only the ideas are borrowed; no code was copied.
 - **The PlayStation 3's music visualizers** by Sony, from the system software's music player and the menu's background wave. The Lines and Ribbons visualizers (glowing ribbons of lines over a sky that follows the time of day, with bloom and drifting particles), Canyon (a flight down a winding canyon that opens into a valley, its land shaped by the music) and Earth (the planet seen from orbit, with clouds, a glinting sea and a slowly circling camera) are inspired by them, as are their Theme and Dynamic versions. Only the ideas are borrowed; no code, shaders, settings or images were copied, and every scene is drawn from scratch. PlayStation is a trademark of Sony Interactive Entertainment; Audious is not affiliated with or endorsed by Sony.
 
@@ -54,6 +55,10 @@ Thank you to everyone who builds and maintains them. Audious also stands on many
 
 - Multiple playlist tabs, restored between sessions
 - Saved as M3U8 (extended M3U), so other players can read them
+- Import playlists from other players (**File → Import Playlist…**, or drop the file on the playlist): M3U/M3U8, PLS, XSPF, ASX (the XML version and the older `[Reference]` one) and WPL, plus Audacious's `.audpl`. Each becomes a new tab. The format is recognised from the file's contents, so a misnamed file still works; files from Windows (`C:\Music\…` paths, Windows-1252 or UTF-16 text) work too. Tracks that aren't where the playlist says are looked for in your library by the end of their path (`…/Album/01 Song.flac`), and a notification says how many tracks were imported, found in the library, missing or skipped (internet streams can't be added yet). A notification stays on screen while it works
+- Export a playlist for other players (**File → Export Playlist…**): the current tab is saved in the format of the extension you type (`.m3u8`, `.m3u`, `.pls`, `.xspf`, `.asx` or `.audpl`, the formats Audacious can save; `.m3u8` if you leave it out), with titles, artists and lengths from your library. M3U and PLS store tracks inside the playlist's folder by relative path, so the playlist keeps working if the whole folder moves
+- Export every open tab at once (**File → Export All Playlists…**): pick a folder and each tab is saved there as `<tab name>.m3u8`. Only your playlist tabs are exported, not the library; empty tabs are skipped, and existing files are never replaced (a second `Mix` becomes `Mix (2).m3u8`)
+- Import everything from Audacious (**File → Import Audacious Playlists and Library**): its saved playlists open as tabs in Audacious's tab order, and the music folder of its Search Tool becomes one of your music folders, unless it's in your library already. Audacious's "Library" playlist is left out, since the library panel shows the same tracks (only the English name is recognised). Playlists already open with the same tracks aren't added twice
 
 **Desktop GUI**
 
@@ -219,6 +224,7 @@ macOS protects some folders, including the Apple Music library in `~/Music/Music
 - **Menus** are in the menu bar at the top of the screen, as in other Mac apps: About, Settings and Quit under **Audious**, and the playlist (tab) commands under **File**. Mac menus can't show checkmarks, so on/off entries say what they will do ("Hide Visualizer" / "Show Visualizer", "Turn Shuffle On"). `F10` and `⌥ F` don't open menus on a Mac (`⌥ F` types `ƒ`, as usual).
 - **Window:** macOS's own close, minimise and full-screen buttons (the "traffic lights") replace Audious's window buttons; full screen is the green button or **View → Enter Full Screen**.
 - **Opening files:** from Finder (Open With, or dropping files on the Dock icon) once you've made `Audious.app` (step 6). Folders don't open that way; drag them onto the playlist instead.
+- **Importing from Audacious** looks in `~/.config/audacious/` on a Mac too, as Audacious keeps its playlists and settings there on every system (not in `~/Library`).
 - **Lyrics** use New York, the serif sister of the Mac's system font (or Georgia if New York can't be found), instead of the serif version of a Linux desktop's font.
 - **Settings and playlists** are kept in `~/Library/Application Support/audious/` and the library cache in `~/Library/Caches/audious/` (see [Configuration and data](#configuration-and-data)).
 
@@ -334,6 +340,8 @@ The bindings live in [`crates/audious-gui/src/actions.rs`](crates/audious-gui/sr
 
 On macOS, `~/.config/audious/` and `~/.local/share/audious/` are both `~/Library/Application Support/audious/` (so the themes folder is `~/Library/Application Support/audious/themes/`).
 
+**File → Import Audacious Playlists and Library** reads Audacious's playlists (`~/.config/audacious/playlists/`, or under `$XDG_CONFIG_HOME` if set) and its `config` file next to them. It only reads them; Audacious's files are never changed.
+
 The settings file and playlists folder are created on first use; the themes folder only if you make it. A corrupt settings file is saved as `settings.json.bad` so it can be recovered.
 
 ## Project layout
@@ -343,7 +351,7 @@ A Cargo workspace of four crates:
 | Crate | Purpose |
 |---|---|
 | `audious-core` | Decoding and playback engine |
-| `audious-library` | Library scanning, tags, search, playlists, settings |
+| `audious-library` | Library scanning, tags, search, playlists, playlist import and export, settings |
 | `audious-gui` | Desktop player, with our own widget kit in `src/ui/` |
 | `audious-cli` | Terminal player |
 

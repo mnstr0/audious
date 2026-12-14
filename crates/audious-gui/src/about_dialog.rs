@@ -1,6 +1,7 @@
 //! The About popup (About → About Audious…): what the app is, that it's vibecoded, the two
 //! projects it's built on (Audacious and Zed), the projects that inspired features (the
-//! Audacious lyrics plugin, meltform, CAVA and the PlayStation 3's music visualizers), the map
+//! Audacious lyrics plugin, its playlist plugins and Search Tool, meltform, CAVA and the
+//! PlayStation 3's music visualizers), the map
 //! data of the Earth
 //! visualizers (Natural Earth), the built-in colour themes with their licences,
 //! plus the licence notices for code taken from other projects. "Show licence texts" opens the
@@ -64,6 +65,19 @@ const LYRICS_PLUGIN_TITLE: &str =
 const LYRICS_PLUGIN_TEXT: &str = "Where Audious looks for a track's lyrics follows Audacious's \
 	lyrics plugin: first in the music file's own tags, then in a .lrc file with the same name \
 	next to it. Only the ideas are borrowed; no code was copied.";
+
+const PLAYLIST_PLUGINS_URL: &str =
+	"https://github.com/audacious-media-player/audacious-plugins/tree/master/src";
+const PLAYLIST_PLUGINS_TITLE: &str = "Playlist plugins and Search Tool from audacious-plugins \
+	by John Lindgren, William Pitcock and others";
+/// The plugins are under the GPL or a BSD-style licence, but none of their code is used, so they
+/// are credited here rather than in [`NOTICES`] (their authors are listed in
+/// THIRD-PARTY-NOTICES.md).
+const PLAYLIST_PLUGINS_TEXT: &str = "Importing and exporting playlists follows Audacious's \
+	playlist plugins: the same formats (M3U, PLS, XSPF, ASX and Audacious's own .audpl), read \
+	the same way, and export writes the ones Audacious can save. \
+	Importing from Audacious follows its Search Tool: the Library playlist is left out and its \
+	music folder is brought over instead. Only the ideas are borrowed; no code was copied.";
 
 const MELTFORM_URL: &str = "https://github.com/BDesBrisay/meltform";
 const MELTFORM_TITLE: &str = "meltform by BDesBrisay (ASCII lava lamp)";
@@ -279,6 +293,15 @@ pub fn body(scroll: &ScrollHandle, window: &mut Window, cx: &mut App) -> impl In
 					LYRICS_PLUGIN_TITLE,
 					LYRICS_PLUGIN_TEXT,
 					LYRICS_PLUGIN_URL,
+					scroll,
+					window,
+					cx,
+				))
+				.child(project_section(
+					"playlist-plugins-link",
+					PLAYLIST_PLUGINS_TITLE,
+					PLAYLIST_PLUGINS_TEXT,
+					PLAYLIST_PLUGINS_URL,
 					scroll,
 					window,
 					cx,
@@ -655,6 +678,28 @@ mod tests {
 		}
 		assert!(LYRICS_PLUGIN_TEXT.contains("lyrics"));
 		assert!(LYRICS_PLUGIN_TEXT.contains("no code was copied"));
+	}
+
+	#[test]
+	fn credits_the_audacious_playlist_plugins() {
+		assert_eq!(
+			PLAYLIST_PLUGINS_URL,
+			"https://github.com/audacious-media-player/audacious-plugins/tree/master/src"
+		);
+		for author in ["John Lindgren", "William Pitcock"] {
+			assert!(
+				PLAYLIST_PLUGINS_TITLE.contains(author),
+				"{author} is not credited"
+			);
+		}
+		for format in ["M3U", "PLS", "XSPF", "ASX", ".audpl"] {
+			assert!(
+				PLAYLIST_PLUGINS_TEXT.contains(format),
+				"{format} is missing"
+			);
+		}
+		assert!(PLAYLIST_PLUGINS_TEXT.contains("Search Tool"));
+		assert!(PLAYLIST_PLUGINS_TEXT.contains("no code was copied"));
 	}
 
 	#[test]
