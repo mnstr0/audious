@@ -31,8 +31,9 @@ const VIBECODED_TITLE: &str = "This app is vibecoded.";
 const VIBECODED_DETAIL: &str = "Every line of code was written by an AI (Claude Code), with a \
 	human describing what they wanted and testing the result.";
 
-const SUMMARY: &str = "A music player for Linux that plays your local audio files, shows track \
-	info and album art, and works with KDE's media controls.";
+const SUMMARY: &str = "A music player for Linux and macOS that plays your local audio files, \
+	shows track info and album art, and fits into each desktop: the media controls on Linux, the \
+	menu bar on macOS.";
 
 /// Audious's own copyright line, shown under its name. Must match `LICENSE-MIT`.
 const COPYRIGHT: &str = "Copyright (c) 2026 mnstr0";
