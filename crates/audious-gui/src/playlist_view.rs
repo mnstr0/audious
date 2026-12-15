@@ -1510,9 +1510,18 @@ impl PlaylistView {
 				let index = *index;
 				update_state(&this.state, cx, |s| s.session.active = index);
 			}))
-			// Double-clicking a tab edits its name in place.
+			// Double-clicking a tab's name edits it in place.
 			.on_double_click(cx.listener(|this, index: &usize, window, cx| {
 				this.start_rename(*index, window, cx);
+			}))
+			// Double-clicking the empty space around the name opens the tab and plays it from
+			// the top.
+			.on_double_click_blank(cx.listener(|this, index: &usize, _, cx| {
+				let index = *index;
+				update_state(&this.state, cx, |s| {
+					s.session.active = index;
+					s.play_playlist_from_start(index);
+				});
 			}))
 			// Dragging a tab moves the playlist to where it was dropped.
 			.on_reorder(cx.listener(|this, tab_move: &TabMove, _, cx| {

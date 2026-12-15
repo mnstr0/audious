@@ -6,6 +6,7 @@
 //! .children(names.iter().map(|name| Tab::new().label(name.clone())))
 //! .on_click(|index, _window, cx| { /* switch to tab `index` */ })
 //! .on_double_click(|index, _window, cx| { /* rename tab `index` */ })
+//! .on_double_click_blank(|index, _window, cx| { /* play tab `index` */ })
 //! .on_middle_click(|index, _window, cx| { /* close tab `index` */ })
 //! .on_reorder(|tab_move, _window, cx| { /* move tab `from` to `to` */ })
 //! .on_hover(|hover, _window, cx| { /* the mouse entered or left tab `index` */ })
@@ -23,9 +24,9 @@ use std::time::Instant;
 
 use gpui::{
 	AnyElement, App, ClickEvent, DispatchPhase, ElementId, Entity, Hsla, InteractiveElement,
-	IntoElement, MouseButton, MouseMoveEvent, MouseUpEvent, ParentElement, RenderOnce,
-	ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Window, canvas, div, point,
-	prelude::FluentBuilder, px, transparent_black,
+	IntoElement, MouseButton, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point,
+	RenderOnce, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Window, canvas,
+	div, point, prelude::FluentBuilder, px, transparent_black,
 };
 
 use super::{ActiveTheme, Theme, h_flex, rems_from_px};
@@ -124,6 +125,7 @@ pub struct TabBar {
 	selected: Option<usize>,
 	on_click: Option<TabClickHandler>,
 	on_double_click: Option<TabClickHandler>,
+	on_double_click_blank: Option<TabClickHandler>,
 	on_middle_click: Option<TabClickHandler>,
 	on_reorder: Option<TabMoveHandler>,
 	on_hover: Option<TabHoverHandler>,
@@ -143,6 +145,7 @@ impl TabBar {
 			selected: None,
 			on_click: None,
 			on_double_click: None,
+			on_double_click_blank: None,
 			on_middle_click: None,
 			on_reorder: None,
 			on_hover: None,
@@ -170,13 +173,25 @@ impl TabBar {
 		self
 	}
 
-	/// Run `handler` with a tab's position when it is double-clicked. The first click of the
-	/// pair still runs the `on_click` handler, so the tab is selected before this runs.
+	/// Run `handler` with a tab's position when it is double-clicked (only on its label if
+	/// `on_double_click_blank` is set too). The first click of the pair still runs the
+	/// `on_click` handler, so the tab is selected before this runs.
 	pub fn on_double_click(
 		mut self,
 		handler: impl Fn(&usize, &mut Window, &mut App) + 'static,
 	) -> Self {
 		self.on_double_click = Some(Rc::new(handler));
+		self
+	}
+
+	/// Run `handler` with a tab's position when it is double-clicked away from its label: on
+	/// the empty space around the text or on its prefix. Double-clicks on the label still go
+	/// to `on_double_click`.
+	pub fn on_double_click_blank(
+		mut self,
+		handler: impl Fn(&usize, &mut Window, &mut App) + 'static,
+	) -> Self {
+		self.on_double_click_blank = Some(Rc::new(handler));
 		self
 	}
 
@@ -285,6 +300,9 @@ struct TabBarState {
 	last_edge_scroll: Option<Instant>,
 	/// The tab that was selected last frame, to notice when the selection moves.
 	last_selected: Option<usize>,
+	/// Where the left button last went down on a tab's label, to tell a click on the text from
+	/// a click on the empty space around it.
+	label_press: Option<Point<Pixels>>,
 }
 
 impl TabBarState {
@@ -552,11 +570,30 @@ impl RenderOnce for TabBar {
 				};
 				let on_click = self.on_click.clone();
 				let on_double_click = self.on_double_click.clone();
-				let has_click_handler = on_click.is_some() || on_double_click.is_some();
+				let on_double_click_blank = self.on_double_click_blank.clone();
+				let has_click_handler = on_click.is_some()
+					|| on_double_click.is_some()
+					|| on_double_click_blank.is_some();
 				let on_middle_click = self.on_middle_click.clone();
 				let on_hover = self.on_hover.clone();
 				let is_drop_target = self.drop_target == Some(index) || (self.focused && selected);
 				let press_state = state.clone();
+				let click_state = state.clone();
+				let label_state = state.clone();
+				// With a separate handler for double-clicks off the label, the label notes
+				// where it was pressed so the click can tell which part was hit.
+				let label = match (tab.label, on_double_click_blank.is_some()) {
+					(Some(label), true) => Some(
+						div()
+							.on_mouse_down(MouseButton::Left, move |event, _, cx| {
+								let at = event.position;
+								label_state.update(cx, |s, _| s.label_press = Some(at));
+							})
+							.child(label)
+							.into_any_element(),
+					),
+					(label, _) => label,
+				};
 				h_flex()
 					.id(("tab", index))
 					.relative()
@@ -589,9 +626,22 @@ impl RenderOnce for TabBar {
 								return;
 							}
 							// The second click of a double-click goes to `on_double_click`
-							// (if set); every other click goes to `on_click`.
+							// (if set), or to `on_double_click_blank` if it missed the label;
+							// every other click goes to `on_click`.
 							let handler = if event.click_count() == 2 {
-								on_double_click.as_ref().or(on_click.as_ref())
+								let on_label = match event {
+									ClickEvent::Mouse(click) => {
+										click_state.read(cx).label_press
+											== Some(click.down.position)
+									}
+									ClickEvent::Keyboard(_) => true,
+								};
+								let double = if on_label {
+									on_double_click.as_ref()
+								} else {
+									on_double_click_blank.as_ref().or(on_double_click.as_ref())
+								};
+								double.or(on_click.as_ref())
 							} else {
 								on_click.as_ref()
 							};
@@ -629,7 +679,7 @@ impl RenderOnce for TabBar {
 						)
 					})
 					.children(tab.prefix)
-					.children(tab.label)
+					.children(label)
 					.children(tab.suffix)
 					.into_any_element()
 			})

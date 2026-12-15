@@ -1020,23 +1020,26 @@ impl AppState {
 
 	pub fn toggle_pause(&mut self) {
 		match self.transport {
-			Transport::Stopped => {
-				let playlist = self.session.active;
-				let len = self
-					.session
-					.playlists
-					.get(playlist)
-					.map_or(0, |p| p.tracks.len());
-				if len > 0 {
-					// Start at the first track that can be played. If none can, row 0 is tried
-					// anyway so the user gets the "can't be played" warning instead of silence.
-					let first = (0..len)
-						.find(|&r| !self.row_unavailable(playlist, r))
-						.unwrap_or(0);
-					self.play_playlist(playlist, first);
-				}
-			}
+			Transport::Stopped => self.play_playlist_from_start(self.session.active),
 			_ => self.send(Command::TogglePause),
+		}
+	}
+
+	/// Play playlist `playlist` from its first track that can be played. Does nothing for an
+	/// empty playlist.
+	pub fn play_playlist_from_start(&mut self, playlist: usize) {
+		let len = self
+			.session
+			.playlists
+			.get(playlist)
+			.map_or(0, |p| p.tracks.len());
+		if len > 0 {
+			// Start at the first track that can be played. If none can, row 0 is tried
+			// anyway so the user gets the "can't be played" warning instead of silence.
+			let first = (0..len)
+				.find(|&r| !self.row_unavailable(playlist, r))
+				.unwrap_or(0);
+			self.play_playlist(playlist, first);
 		}
 	}
 
@@ -2767,6 +2770,19 @@ mod tests {
 		s.toggle_pause();
 		assert_eq!(s.playing_row(p), Some(1));
 		assert_eq!(s.queue, [1, 3]);
+	}
+
+	#[test]
+	fn play_playlist_from_start_switches_away_from_the_playing_playlist() {
+		let (mut s, p) = library_playlist_state();
+		remove_gone_folder(&mut s);
+		let other = s.new_playlist("B", vec!["/b/1.flac".into(), "/b/2.flac".into()]);
+		s.play_playlist(other, 1);
+		assert_eq!(s.playing_playlist, Some(other));
+		// Row 0 of `p` is greyed out, so it starts at row 1.
+		s.play_playlist_from_start(p);
+		assert_eq!(s.playing_playlist, Some(p));
+		assert_eq!(s.playing_row(p), Some(1));
 	}
 
 	#[test]
