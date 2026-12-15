@@ -13,7 +13,7 @@ use std::time::Duration;
 use gpui::{
 	AnchoredPositionMode, Animation, AnimationExt, AnyElement, App, BoxShadow, Context, Entity,
 	FocusHandle, FontWeight, Global, Hsla, InteractiveElement, IntoElement, KeyBinding,
-	MouseButton, ParentElement, Render, ScrollHandle, StatefulInteractiveElement, Styled,
+	MouseButton, ParentElement, Pixels, Render, ScrollHandle, StatefulInteractiveElement, Styled,
 	WeakEntity, Window, WindowId, actions, anchored, div, hsla, point, prelude::FluentBuilder, px,
 	relative,
 };
@@ -52,7 +52,8 @@ actions!(audious_ui, [CloseDialog, FocusNext, FocusPrevious]);
 /// can't clash with another library's "Dialog" bindings.
 const DIALOG_CONTEXT: &str = "AudiousDialog";
 
-/// Space between the notifications and the window's top and right edges.
+/// Space between the notifications and the window's right edge, and between them and the
+/// top bars (see [`Overlay::notification_top`]).
 const NOTIFICATION_MARGIN: f32 = 16.0;
 /// Width of a notification.
 const NOTIFICATION_WIDTH: f32 = 340.0;
@@ -101,6 +102,10 @@ pub struct Overlay {
 	body_scroll: ScrollHandle,
 	/// Whether the dialog's scrollbar thumb is being dragged (see [`Scrollbar::new`]).
 	body_dragging: Rc<Cell<bool>>,
+	/// How far down the window's top bars reach (window buttons, toolbar); notifications
+	/// start below them so they never cover those controls. Measured by whoever draws the
+	/// bars, through the handle from [`Self::notification_top`].
+	notification_top: Rc<Cell<Pixels>>,
 }
 
 impl Overlay {
@@ -116,7 +121,14 @@ impl Overlay {
 			spotlights_shown: 0,
 			body_scroll: ScrollHandle::new(),
 			body_dragging: Rc::new(Cell::new(false)),
+			notification_top: Rc::new(Cell::new(px(0.))),
 		}
+	}
+
+	/// A shared handle for telling the overlay how far down the window's top bars reach.
+	/// Setting it moves the notifications below them; leave it at zero to use the very top.
+	pub fn notification_top(&self) -> Rc<Cell<Pixels>> {
+		self.notification_top.clone()
 	}
 
 	/// Point out the control marked `spotlight_anchor(name)` with a glowing ring for a moment.
@@ -370,11 +382,12 @@ impl Overlay {
 			)
 	}
 
-	/// The notification stack in the top-right corner, newest at the bottom.
+	/// The notification stack in the top-right corner, below the top bars, newest at the bottom.
 	fn render_notifications(&self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
 		v_flex()
 			.absolute()
-			.top(rems_from_px(NOTIFICATION_MARGIN))
+			.top(self.notification_top.get())
+			.mt(rems_from_px(NOTIFICATION_MARGIN))
 			.right(rems_from_px(NOTIFICATION_MARGIN))
 			.w(rems_from_px(NOTIFICATION_WIDTH))
 			.gap_2()

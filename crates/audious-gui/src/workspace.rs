@@ -13,7 +13,9 @@
 //! filling the screen, with a now-playing card that fades in and out (see
 //! [`crate::full_visualizer`]).
 
+use std::cell::Cell;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use crate::state_update::update_state;
@@ -31,7 +33,7 @@ use gpui::{
 	Focusable, FontWeight, HighlightStyle, Hsla, InteractiveElement, IntoElement, MouseButton,
 	MouseMoveEvent, NavigationDirection, ParentElement, PathPromptOptions, Pixels, Point, Render,
 	SharedString, StatefulInteractiveElement, StyleRefinement, Styled, StyledText, Task, Window,
-	div, ease_in_out, prelude::FluentBuilder, px, transparent_black,
+	canvas, div, ease_in_out, prelude::FluentBuilder, px, transparent_black,
 };
 
 use crate::about_dialog;
@@ -579,6 +581,9 @@ pub struct Workspace {
 	palette: Option<Entity<Palette>>,
 	/// Dialogs and notifications, drawn on top of everything else.
 	overlay: Entity<Overlay>,
+	/// The height of the top bars (menus, toolbar, a seek bar at the top), measured as they are
+	/// drawn and shared with the overlay so notifications appear below them.
+	top_bars_height: Rc<Cell<Pixels>>,
 	seek: Entity<SliderState>,
 	/// While the seek slider is dragged: the previewed position.
 	seek_preview: Option<Duration>,
@@ -776,6 +781,7 @@ impl Workspace {
 			now_playing,
 			visualizer,
 			palette: None,
+			top_bars_height: overlay.read(cx).notification_top(),
 			overlay,
 			seek,
 			seek_preview: None,
@@ -2495,6 +2501,10 @@ impl Render for Workspace {
 	fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
 		let theme = cx.theme().clone();
 		let full_visualizer = self.full_visualizer.is_some();
+		if full_visualizer {
+			// Full screen has no top bars, so notifications go back to the top corner.
+			self.top_bars_height.set(px(0.));
+		}
 		// The normal window's contents; skipped while the full-screen visualizer is shown.
 		let contents = (!full_visualizer).then(|| {
 			let panels = match self.layout {
@@ -2504,11 +2514,27 @@ impl Render for Workspace {
 				LayoutClass::Portrait => self.render_stacked(window, cx),
 			};
 			let at_top = self.state.read(cx).settings.seek_bar_at_top;
+			let top_bars_height = self.top_bars_height.clone();
 			v_flex()
 				.size_full()
-				.child(self.render_menu_bar())
-				.child(self.render_toolbar(cx))
-				.when(at_top, |d| d.child(self.render_seek_bar(true, cx)))
+				.child(
+					v_flex()
+						.relative()
+						.flex_shrink_0()
+						.child(self.render_menu_bar())
+						.child(self.render_toolbar(cx))
+						.when(at_top, |d| d.child(self.render_seek_bar(true, cx)))
+						// Measures the bars above, so notifications start below the window
+						// buttons and the volume slider instead of covering them.
+						.child(
+							canvas(
+								move |bounds, _, _| top_bars_height.set(bounds.size.height),
+								|_, _, _, _| {},
+							)
+							.absolute()
+							.size_full(),
+						),
+				)
 				.children(self.render_visualizer(window, cx))
 				.child(panels)
 				.when(!at_top, |d| d.child(self.render_seek_bar(false, cx)))
