@@ -76,7 +76,9 @@ pub struct Settings {
 	/// Visualizer band height in pixels, once the user has dragged it. `None` uses the
 	/// layout's default height.
 	pub visualizer_height: Option<f32>,
-	/// Which visualizer the band draws.
+	/// Which visualizer the band draws. A name this version doesn't know (a visualizer that
+	/// was removed) loads as the default instead of making the whole file unreadable.
+	#[serde(deserialize_with = "preset_or_default")]
 	pub visualizer_preset: VisualizerPreset,
 	/// Limit the visualizer to 60 frames per second instead of the monitor's refresh rate.
 	/// On by default.
@@ -168,6 +170,30 @@ pub struct BitPerfectRestore {
 	pub background_music: bool,
 	pub soft_clipping: bool,
 	pub crossfade: bool,
+}
+
+/// Read a saved visualizer name, falling back to the default visualizer if this version
+/// doesn't have one by that name.
+///
+/// Without this, one removed visualizer (such as the old `"theme-pool"`) made `Settings::load`
+/// treat the whole file as corrupt and start from defaults, losing the music folders too.
+/// The name is read as plain text first, so a failure to recognise it can be caught here.
+fn preset_or_default<'de, D>(deserializer: D) -> std::result::Result<VisualizerPreset, D::Error>
+where
+	D: serde::Deserializer<'de>,
+{
+	use serde::de::IntoDeserializer;
+
+	let name = String::deserialize(deserializer)?;
+	let as_preset: serde::de::value::StrDeserializer<serde::de::value::Error> =
+		name.as_str().into_deserializer();
+	match VisualizerPreset::deserialize(as_preset) {
+		Ok(preset) => Ok(preset),
+		Err(_) => {
+			log::warn!("unknown visualizer {name:?} in settings; using the default visualizer");
+			Ok(VisualizerPreset::default())
+		}
+	}
 }
 
 /// A visualizer the band can draw, saved as e.g. `"blur-scope"`.
@@ -780,6 +806,31 @@ mod tests {
 		assert!(!s.remove_music_folder(5));
 		assert!(s.remove_music_folder(0));
 		assert_eq!(s.music_roots, vec![PathBuf::from("/b")]);
+	}
+
+	#[test]
+	fn removed_visualizer_keeps_the_rest_of_the_settings() {
+		let dir = tempfile::tempdir().unwrap();
+		let path = dir.path().join("settings.json");
+		std::fs::write(
+			&path,
+			r#"{"music_roots": ["/music"], "visualizer_preset": "theme-pool"}"#,
+		)
+		.unwrap();
+		let loaded = Settings::load(&path);
+		assert_eq!(loaded.music_roots, vec![PathBuf::from("/music")]);
+		assert_eq!(loaded.visualizer_preset, VisualizerPreset::default());
+		assert!(path.exists());
+		assert!(!path.with_extension("json.bad").exists());
+	}
+
+	#[test]
+	fn known_and_old_visualizer_names_still_load() {
+		let lava: Settings = serde_json::from_str(r#"{"visualizer_preset": "lava-lamp"}"#).unwrap();
+		assert_eq!(lava.visualizer_preset, VisualizerPreset::LavaLamp);
+		let old: Settings =
+			serde_json::from_str(r#"{"visualizer_preset": "oscilloscope"}"#).unwrap();
+		assert_eq!(old.visualizer_preset, VisualizerPreset::AlbumArt);
 	}
 
 	#[test]
