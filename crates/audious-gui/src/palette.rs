@@ -253,10 +253,16 @@ impl Palette {
 					.filter_map(|preset| {
 						let label = preset.label();
 						let highlights = subsequence(&label.to_lowercase(), &q)?;
+						let description = preset.description();
+						let detail = if preset == current {
+							format!("current · {description}")
+						} else {
+							description.to_string()
+						};
 						Some(Item {
 							label: label.into(),
 							highlights,
-							detail: (preset == current).then(|| "current".into()),
+							detail: Some(detail.into()),
 							kind: ItemKind::Preset(preset),
 						})
 					})

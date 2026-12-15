@@ -300,6 +300,33 @@ impl VisualizerPreset {
 			VisualizerPreset::DynamicEarth => "Dynamic Earth",
 		}
 	}
+
+	/// A one-sentence description shown beside the name in the picker. Kept short (see the
+	/// test `visualizer_descriptions_are_short_sentences`) so it fits next to the name.
+	pub fn description(self) -> &'static str {
+		match self {
+			VisualizerPreset::BlurScope => "A waveform that smears and fades as it goes.",
+			VisualizerPreset::DynamicBlurScope => "Blur Scope in colours from the album art.",
+			VisualizerPreset::AlbumArt => "The cover, blurred, spinning like a record.",
+			VisualizerPreset::LavaLamp => "ASCII-art wax drifting in the theme's colour.",
+			VisualizerPreset::DynamicLavaLamp => "Lava Lamp in colours from the album art.",
+			VisualizerPreset::Spectrum => "Classic green-to-red bars with falling caps.",
+			VisualizerPreset::ThemeSpectrum => "Spectrum in the theme's colours.",
+			VisualizerPreset::DynamicSpectrum => "Spectrum in colours from the album art.",
+			VisualizerPreset::Lines => "One glowing ribbon sweeping through 3D space.",
+			VisualizerPreset::ThemeLines => "Lines in the theme's colours.",
+			VisualizerPreset::DynamicLines => "Lines in colours from the album art.",
+			VisualizerPreset::Ribbons => "Three ribbons waving at different depths.",
+			VisualizerPreset::ThemeRibbons => "Ribbons in the theme's colours.",
+			VisualizerPreset::DynamicRibbons => "Ribbons in colours from the album art.",
+			VisualizerPreset::Canyon => "A flight down a canyon shaped by the music.",
+			VisualizerPreset::ThemeCanyon => "Canyon in the theme's colours.",
+			VisualizerPreset::DynamicCanyon => "Canyon in colours from the album art.",
+			VisualizerPreset::Earth => "The planet seen from orbit, turning slowly.",
+			VisualizerPreset::ThemeEarth => "Earth in the theme's colours.",
+			VisualizerPreset::DynamicEarth => "Earth in colours from the album art.",
+		}
+	}
 }
 
 /// Options for the Lines and Ribbons visualizers, set in Settings → Customization.
@@ -732,6 +759,16 @@ mod tests {
 		assert!(!s.add_music_folder("/mnt/nas/music".into()));
 		assert!(!s.add_music_folder("/mnt/nas/music/".into()));
 		assert_eq!(s.music_roots.len(), 4);
+	}
+
+	#[test]
+	fn visualizer_descriptions_are_short_sentences() {
+		for preset in VisualizerPreset::ALL {
+			let text = preset.description();
+			assert!(text.ends_with('.'), "{text:?} should be a sentence");
+			// Longer text pushes the name aside in the 600-px-wide picker.
+			assert!(text.chars().count() <= 50, "{text:?} is too long");
+		}
 	}
 
 	#[test]
