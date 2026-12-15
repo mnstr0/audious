@@ -1,4 +1,4 @@
-# Audious <sub><i>(ah-dee-OHS)</i></sub>
+# Audious <small><i>(ah-dee-OHS)</i></small>
 
 A local hi-res music player for Linux (with an early, experimental macOS build; see [Building on macOS](#building-on-macos)), written in Rust. It offers bit-perfect output, an exclusive mode for direct DAC access, a library scanner, playlist management, a range of GPU-drawn music visualizers, a window that recolours itself to match each album's cover ([Dynamic theme](#dynamic-theme)) and a Wayland-native desktop GUI that is fully navigable from the keyboard: one hand on `W A S D` reaches playback, the library, the menus and the settings.
 
