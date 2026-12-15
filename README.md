@@ -288,7 +288,7 @@ Typing a letter in the library starts a search, so the library uses the arrow ke
 | `Ctrl + →` / `Ctrl + ←` | Open / close all of them |
 | `Enter` | Play |
 | `Alt + E` or `Ctrl + Enter` | Add to the current playlist |
-| `Alt + 1` / `2` / `3` | Show artists / albums / tracks |
+| `Alt + 1` / `2` / `3` | Show artists / releases / tracks |
 | `Alt + O` | Sort menu: library order, A–Z or Z–A |
 | `Esc` | Leave the search box |
 

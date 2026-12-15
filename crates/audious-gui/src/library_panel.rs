@@ -2051,13 +2051,13 @@ impl Render for LibraryPanel {
 								.into_any_element(),
 							None => h_flex()
 								.gap_1()
+								.child(self.level_button(ViewLevel::Albums, albums, "releases", cx))
 								.child(self.level_button(
 									ViewLevel::Artists,
 									artists,
 									"artists",
 									cx,
 								))
-								.child(self.level_button(ViewLevel::Albums, albums, "albums", cx))
 								.child(self.level_button(ViewLevel::Tracks, tracks, "tracks", cx))
 								// Empty space that pushes the sort button to the right edge.
 								.child(div().flex_1())
