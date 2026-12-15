@@ -231,8 +231,8 @@ pub fn bind_keys(cx: &mut App) {
 		KeyBinding::new("secondary-down", FocusSelectionBar, Some(LIBRARY_CONTEXT)),
 		KeyBinding::new("alt-e", AppendSelected, Some(LIBRARY_OR_HISTORY)),
 		KeyBinding::new("secondary-enter", AppendSelected, Some(LIBRARY_OR_HISTORY)),
-		KeyBinding::new("alt-1", ShowArtists, Some(LIBRARY_CONTEXT)),
-		KeyBinding::new("alt-2", ShowAlbums, Some(LIBRARY_CONTEXT)),
+		KeyBinding::new("alt-1", ShowAlbums, Some(LIBRARY_CONTEXT)),
+		KeyBinding::new("alt-2", ShowArtists, Some(LIBRARY_CONTEXT)),
 		KeyBinding::new("alt-3", ShowTracks, Some(LIBRARY_CONTEXT)),
 		// Playlists
 		KeyBinding::new("q", PreviousPlaylist, Some(NOT_TYPING_OR_LIBRARY)),

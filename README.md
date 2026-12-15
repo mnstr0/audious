@@ -306,7 +306,7 @@ Typing a letter in the library starts a search, so the library uses the arrow ke
 | `Enter` | Play |
 | `Alt + E` or `Ctrl + Enter` | Add to the current playlist |
 | `Ctrl + ↓` | Go to the Add / New Playlist bar (when several rows are picked) |
-| `Alt + 1` / `2` / `3` | Show artists / releases / tracks |
+| `Alt + 1` / `2` / `3` | Show releases / artists / tracks |
 | `Alt + O` | Sort menu: library order, A–Z or Z–A |
 | `Esc` | Leave the search box |
 

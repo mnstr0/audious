@@ -141,8 +141,8 @@ const LIBRARY: Group = Group {
 			&["secondary-down"],
 			"Go to Add / New Playlist (several picked)",
 		),
-		kb(&["alt-1"], "Show artists"),
-		kb(&["alt-2"], "Show releases"),
+		kb(&["alt-1"], "Show releases"),
+		kb(&["alt-2"], "Show artists"),
 		kb(&["alt-3"], "Show tracks"),
 	],
 };

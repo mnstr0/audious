@@ -597,7 +597,7 @@ impl LibraryPanel {
 			.open_request(self.open_sort_menu.clone())
 	}
 
-	/// A rounded "N artists" / "N albums" / "N tracks" button that switches to `level`.
+	/// A rounded "N releases" / "N artists" / "N tracks" button that switches to `level`.
 	fn level_button(
 		&self,
 		level: ViewLevel,
@@ -1964,7 +1964,7 @@ impl Render for LibraryPanel {
 					this.collapse_all(cx);
 				}
 			}))
-			// Alt+1/2/3: the "N artists / albums / tracks" buttons.
+			// Alt+1/2/3: the "N releases / artists / tracks" buttons, in the order they are shown.
 			.on_action(
 				cx.listener(|this, _: &ShowArtists, _, cx| this.set_level(ViewLevel::Artists, cx)),
 			)
