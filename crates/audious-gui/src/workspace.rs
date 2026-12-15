@@ -2506,7 +2506,7 @@ impl Render for Workspace {
 			}))
 			.on_action(
 				cx.listener(|this, _: &RescanLibrary, _, cx| {
-					bridge::start_library(&this.state, cx)
+					bridge::rescan_library(&this.state, cx)
 				}),
 			)
 			.on_action(cx.listener(|_, _: &Quit, _, cx| cx.quit()))

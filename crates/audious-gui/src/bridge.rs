@@ -20,6 +20,7 @@ use gpui::{App, Entity};
 use crate::state::{
 	AppState, LoadedLibrary, ReplayGainScan, ReplayGainSummary, can_start_replaygain_scan,
 	engine_crossfade, engine_equalizer, engine_extra_stereo, engine_replay_gain,
+	replaygain_scan_blocked, rescan_blocked,
 };
 use crate::state_update::update_state;
 
@@ -132,8 +133,24 @@ fn load_measured_gains(index: &Index) -> Result<MeasuredMap, String> {
 	Ok(Arc::new(measured::engine_gains(index, &gains)))
 }
 
+/// What the user's "Rescan Library" does: [`start_library`], unless a library or ReplayGain
+/// scan is running (see [`rescan_blocked`]). Then it shows a warning saying why instead, as
+/// the macOS menu and the command palette can't grey the entry out.
+pub fn rescan_library(state: &Entity<AppState>, cx: &mut App) {
+	if let Some(reason) = rescan_blocked(state.read(cx)) {
+		update_state(state, cx, |s| {
+			s.push_warning(format!(
+				"{reason}. Rescan is available again once it has finished."
+			));
+		});
+		return;
+	}
+	start_library(state, cx);
+}
+
 /// Load the cached library immediately, then rescan the music folders in the background and
-/// save the result.
+/// save the result. Also used when the music folders change: a scan already running is
+/// stopped and replaced.
 pub fn start_library(state: &Entity<AppState>, cx: &mut App) {
 	let roots: Vec<PathBuf> = state.read(cx).settings.music_roots.clone();
 	// Shared with the scan thread: setting it stops the scan. `Arc` lets both sides own it.
@@ -150,6 +167,12 @@ pub fn start_library(state: &Entity<AppState>, cx: &mut App) {
 			done: 0,
 			total: 0,
 		});
+		s.library_fully_scanned = false;
+		// The ReplayGain scan measures the library as it was; stop it until this scan is done.
+		// Albums it already finished stay saved.
+		if let Some(replaygain) = &s.replaygain_scan {
+			replaygain.cancel.store(true, Ordering::Relaxed);
+		}
 	});
 	let scan_cancel = cancel.clone();
 	let rx = forward("audious-library", move |tx| {
@@ -224,6 +247,7 @@ pub fn start_library(state: &Entity<AppState>, cx: &mut App) {
 				}
 				s.set_library(library);
 				s.scan = None;
+				s.library_fully_scanned = stats.unreachable.is_empty();
 				s.library_scan_cancel = None;
 			}
 			LibraryMsg::MeasuredGains(map) => {
@@ -249,13 +273,21 @@ enum ReplayGainMsg {
 }
 
 /// Measure the loudness of library files that have no ReplayGain tags, in the background, and
-/// save the results (see `audious_library::measured`). Does nothing unless
-/// [`can_start_replaygain_scan`] allows it.
+/// save the results (see `audious_library::measured`). If it can't start yet (see
+/// [`replaygain_scan_blocked`]), shows a warning saying why instead; if one is already
+/// running, does nothing.
 ///
-/// Runs on a single thread and handles one album at a time, so it only ever keeps one CPU
-/// core busy: the audio engine and the window keep the rest. Results are saved after every
-/// album, so cancelling or quitting loses at most the album in progress.
+/// Measures several albums at once, one per thread, on half as many threads as a library scan
+/// (see `measured::replaygain_workers`): the audio engine and the window keep the rest of the
+/// CPU. Results are saved after every album, so cancelling or quitting loses at most the
+/// albums in progress (one per thread).
 pub fn start_replaygain_scan(state: &Entity<AppState>, cx: &mut App) {
+	if let Some(reason) = replaygain_scan_blocked(state.read(cx)) {
+		update_state(state, cx, |s| {
+			s.push_warning(format!("Can't start the ReplayGain scan yet. {reason}."));
+		});
+		return;
+	}
 	if !can_start_replaygain_scan(state.read(cx)) {
 		return;
 	}
@@ -283,7 +315,11 @@ pub fn start_replaygain_scan(state: &Entity<AppState>, cx: &mut App) {
 		};
 		let jobs = measured::plan_jobs(&index, &gains);
 		let total: usize = jobs.iter().map(|j| j.files_to_decode().len()).sum();
-		log::info!("ReplayGain scan: {total} files in {} albums", jobs.len());
+		let workers = measured::replaygain_workers(&index.roots);
+		log::info!(
+			"ReplayGain scan: {total} files in {} albums, {workers} threads",
+			jobs.len()
+		);
 		send(ReplayGainMsg::Progress { done: 0, total });
 
 		let mut summary = ReplayGainSummary {
@@ -293,38 +329,46 @@ pub fn start_replaygain_scan(state: &Entity<AppState>, cx: &mut App) {
 		};
 		let mut done = 0;
 		let mut last_sent: Option<Instant> = None;
-		for job in &jobs {
-			let on_file = || {
+		let mut save_error = None;
+		let cancelled = measured::run_jobs(&jobs, workers, &cancel, |event| match event {
+			measured::JobEvent::FileDone => {
 				done += 1;
 				// Each progress message redraws the window, so send at most a few per second.
 				if last_sent.is_none_or(|t| t.elapsed() >= PROGRESS_INTERVAL) {
 					last_sent = Some(Instant::now());
 					send(ReplayGainMsg::Progress { done, total });
 				}
-			};
-			let Some(results) = measured::run_job(job, &cancel, on_file) else {
-				summary.cancelled = true;
-				break;
-			};
-			for result in results {
-				match result.gain {
-					Ok(gain) => {
-						let t = result.track;
-						gains.insert(t.path, t.mtime_ns, t.size, gain);
-						summary.measured += 1;
-					}
-					Err(e) => {
-						log::warn!("ReplayGain: {e}");
-						summary.failed += 1;
+			}
+			measured::JobEvent::AlbumDone(results) => {
+				for result in results {
+					match result.gain {
+						Ok(gain) => {
+							let t = result.track;
+							gains.insert(t.path, t.mtime_ns, t.size, gain);
+							summary.measured += 1;
+						}
+						Err(e) => {
+							log::warn!("ReplayGain: {e}");
+							summary.failed += 1;
+						}
 					}
 				}
+				// Save after every album, so stopping loses only the albums in progress.
+				if save_error.is_none()
+					&& let Err(e) = gains.save(&file)
+				{
+					save_error = Some(e);
+					// Stop the other threads: their results couldn't be saved either.
+					cancel.store(true, Ordering::Relaxed);
+				}
 			}
-			if let Err(e) = gains.save(&file) {
-				return send(ReplayGainMsg::Failed(format!(
-					"saving ReplayGain results: {e}"
-				)));
-			}
+		});
+		if let Some(e) = save_error {
+			return send(ReplayGainMsg::Failed(format!(
+				"saving ReplayGain results: {e}"
+			)));
 		}
+		summary.cancelled = cancelled;
 		log::info!(
 			"ReplayGain scan: {} measured, {} unreadable{}",
 			summary.measured,

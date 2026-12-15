@@ -10,7 +10,8 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::mpsc;
 
 use serde::{Deserialize, Serialize};
 
@@ -18,6 +19,7 @@ use crate::error::Result;
 use crate::index::{CacheHeader, Index};
 use crate::loudness;
 use crate::paths::{parse_json, read_if_exists, write_json};
+use crate::scan;
 use crate::tags::{Track, TrackReplayGain};
 use audious_core::ReplayGainTags;
 
@@ -241,6 +243,71 @@ pub fn run_job(
 		})
 		.collect();
 	Some(results)
+}
+
+/// How many threads the ReplayGain scan of `roots` uses: half as many as a library scan
+/// (see [`scan::library_scan_workers`]), so playback and the window keep most of the CPU.
+pub fn replaygain_workers(roots: &[PathBuf]) -> usize {
+	replaygain_workers_from(scan::library_scan_workers(roots))
+}
+
+/// Half of `library_workers`, rounded down, and at least 1.
+fn replaygain_workers_from(library_workers: usize) -> usize {
+	(library_workers / 2).max(1)
+}
+
+/// Something that happened while [`run_jobs`] was working.
+pub enum JobEvent {
+	/// One more file has been decoded, for progress.
+	FileDone,
+	/// One album has finished, with its results (see [`run_job`]).
+	AlbumDone(Vec<JobResult>),
+}
+
+/// Run `jobs` on up to `workers` threads at once, one album per thread at a time. Albums can
+/// finish in any order. `on_event` is called on the calling thread for each [`JobEvent`].
+/// Returns `true` if `cancel` was set (albums still in progress then send no results).
+pub fn run_jobs(
+	jobs: &[AlbumJob],
+	workers: usize,
+	cancel: &AtomicBool,
+	mut on_event: impl FnMut(JobEvent),
+) -> bool {
+	// Each thread takes the next unclaimed album from this counter.
+	let next = AtomicUsize::new(0);
+	let threads = workers.min(jobs.len()).max(1);
+	let (tx, rx) = mpsc::channel();
+	std::thread::scope(|s| {
+		for _ in 0..threads {
+			let tx = tx.clone();
+			let next = &next;
+			s.spawn(move || {
+				loop {
+					if cancel.load(Ordering::Relaxed) {
+						break;
+					}
+					let Some(job) = jobs.get(next.fetch_add(1, Ordering::Relaxed)) else {
+						break;
+					};
+					let on_file = || {
+						let _ = tx.send(JobEvent::FileDone);
+					};
+					let Some(results) = run_job(job, cancel, on_file) else {
+						break;
+					};
+					if tx.send(JobEvent::AlbumDone(results)).is_err() {
+						break;
+					}
+				}
+			});
+		}
+		// Only the threads hold senders now, so the loop below ends when they all have.
+		drop(tx);
+		for event in rx {
+			on_event(event);
+		}
+	});
+	cancel.load(Ordering::Relaxed)
 }
 
 #[cfg(test)]
@@ -468,5 +535,76 @@ mod tests {
 		assert!(gain.track_gain_db.is_some_and(|g| (g - 5.0).abs() < 0.1));
 		assert_eq!(gain.album_gain_db, Some(-4.0));
 		assert_eq!(gain.album_peak, Some(0.95));
+	}
+
+	#[test]
+	fn replaygain_uses_half_the_library_scan_threads() {
+		assert_eq!(replaygain_workers_from(12), 6, "24 logical cores");
+		assert_eq!(replaygain_workers_from(4), 2, "network share cap");
+		assert_eq!(replaygain_workers_from(3), 1, "1.5 rounds down");
+		assert_eq!(replaygain_workers_from(2), 1);
+		assert_eq!(replaygain_workers_from(1), 1, "never below one");
+	}
+
+	/// `count` one-file albums with tones of different loudness.
+	fn one_file_albums(dir: &Path, count: usize) -> Vec<AlbumJob> {
+		(0..count)
+			.map(|i| {
+				let path = dir.join(format!("{i}.wav"));
+				write_tone(&path, Some(-20.0 - i as f64), 1);
+				AlbumJob {
+					title: format!("Album {i}"),
+					tracks: vec![JobTrack {
+						path,
+						mtime_ns: 0,
+						size: 0,
+						needs_values: true,
+					}],
+					tagged_album: None,
+				}
+			})
+			.collect()
+	}
+
+	#[test]
+	fn run_jobs_on_several_threads_matches_one_at_a_time() {
+		let dir = tempfile::tempdir().expect("temp dir");
+		let jobs = one_file_albums(dir.path(), 5);
+		let cancel = AtomicBool::new(false);
+
+		let mut files_done = 0;
+		let mut parallel: HashMap<PathBuf, Option<f32>> = HashMap::new();
+		let cancelled = run_jobs(&jobs, 3, &cancel, |event| match event {
+			JobEvent::FileDone => files_done += 1,
+			JobEvent::AlbumDone(results) => {
+				for r in results {
+					let gain = r.gain.expect("measured").track_gain_db;
+					parallel.insert(r.track.path, gain);
+				}
+			}
+		});
+		assert!(!cancelled);
+		assert_eq!(files_done, 5, "one progress event per file");
+		assert_eq!(parallel.len(), 5, "every album sent its result");
+
+		for job in &jobs {
+			let one = run_job(job, &cancel, || {}).expect("not cancelled");
+			let gain = one[0].gain.as_ref().expect("measured").track_gain_db;
+			assert_eq!(parallel[&job.tracks[0].path], gain, "{}", job.title);
+		}
+	}
+
+	#[test]
+	fn run_jobs_stops_when_cancelled() {
+		let dir = tempfile::tempdir().expect("temp dir");
+		let jobs = one_file_albums(dir.path(), 3);
+		let mut albums_done = 0;
+		let cancelled = run_jobs(&jobs, 2, &AtomicBool::new(true), |event| {
+			if let JobEvent::AlbumDone(_) = event {
+				albums_done += 1;
+			}
+		});
+		assert!(cancelled);
+		assert_eq!(albums_done, 0);
 	}
 }

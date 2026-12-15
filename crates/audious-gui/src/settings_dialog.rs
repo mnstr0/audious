@@ -29,7 +29,7 @@ use gpui::{
 
 use crate::about_dialog;
 use crate::bridge;
-use crate::state::{AppState, can_start_replaygain_scan, replaygain_scan_text};
+use crate::state::{AppState, replaygain_scan_blocked, replaygain_status_line, rescan_blocked};
 use crate::theme::{self, ColorTheme};
 use crate::workspace::{OUTPUT_MODE_TARGET, Workspace};
 use audious_library::settings::{LinesOptions, Repeat, ReplayGain, Settings as AppSettings};
@@ -1141,15 +1141,7 @@ fn library_page(ctx: &Ctx) -> SettingPage {
 				.title("Scanning")
 				.item(SettingItem::new(
 					"Rescan music library",
-					SettingField::render(move |_, _| {
-						let state = rescan.clone();
-						Button::new("rescan-library")
-							.focusable()
-							.label("Rescan")
-							.outline()
-							.small()
-							.on_click(move |_, _, cx| bridge::start_library(&state, cx))
-					}),
+					SettingField::render(move |_, cx| rescan_field(&rescan, cx)),
 				))
 				.item(
 					SettingItem::new(
@@ -1158,20 +1150,45 @@ fn library_page(ctx: &Ctx) -> SettingPage {
 					)
 					.description(
 						"Works out ReplayGain values for tracks whose tags don't have them. \
-						 Your music files are not changed. Uses one CPU core, so playback \
-						 stays smooth while it runs.",
+						 Your music files are not changed. Available once the library scan \
+						 has reached every music folder. Uses half as many threads as the \
+						 library scan, so playback stays smooth while it runs.",
 					),
 				),
 		)
 }
 
+/// The "Rescan" button, greyed out with the reason beside it while a library or ReplayGain
+/// scan runs.
+fn rescan_field(state: &Entity<AppState>, cx: &App) -> gpui::Div {
+	let theme = cx.theme().clone();
+	let blocked = rescan_blocked(state.read(cx));
+	let state = state.clone();
+	let button = Button::new("rescan-library")
+		.focusable()
+		.label("Rescan")
+		.disabled(blocked.is_some())
+		.on_click(move |_, _, cx| bridge::rescan_library(&state, cx));
+	h_flex()
+		.gap_2()
+		.when_some(blocked, |row, reason| {
+			row.child(
+				div()
+					.text_sm()
+					.text_color(theme.muted_foreground)
+					.child(reason),
+			)
+		})
+		.child(button.outline().small())
+}
+
 /// The ReplayGain scan's status line and its button: "Scan ReplayGain", or "Cancel" while it
-/// runs.
+/// runs. While the button is off, the status line says why.
 fn replaygain_scan_field(state: &Entity<AppState>, cx: &App) -> gpui::Div {
 	let theme = cx.theme().clone();
 	let s = state.read(cx);
 	let running = s.replaygain_scan.is_some();
-	let text = replaygain_scan_text(s.replaygain_scan.as_ref(), s.last_replaygain_scan.as_ref());
+	let text = replaygain_status_line(s);
 	let button = if running {
 		let state = state.clone();
 		Button::new("replaygain-scan")
@@ -1180,14 +1197,10 @@ fn replaygain_scan_field(state: &Entity<AppState>, cx: &App) -> gpui::Div {
 			.on_click(move |_, _, cx| bridge::cancel_replaygain_scan(&state, cx))
 	} else {
 		let state = state.clone();
-		let waiting = !can_start_replaygain_scan(s);
 		Button::new("replaygain-scan")
 			.focusable()
 			.label("Scan ReplayGain")
-			.disabled(waiting)
-			.when(waiting, |b| {
-				b.tooltip("Available once the library scan has finished")
-			})
+			.disabled(replaygain_scan_blocked(s).is_some())
 			.on_click(move |_, _, cx| bridge::start_replaygain_scan(&state, cx))
 	};
 	h_flex()

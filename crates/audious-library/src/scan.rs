@@ -89,6 +89,15 @@ fn scan_workers(cores: Option<usize>, on_network: bool) -> usize {
 	}
 }
 
+/// How many threads a library scan of `roots` uses on this machine: half its logical cores,
+/// at most [`NETWORK_SCAN_CAP`] when any of `roots` is on a network share.
+pub fn library_scan_workers(roots: &[PathBuf]) -> usize {
+	let on_network = roots
+		.iter()
+		.any(|root| audious_core::netfs::is_on_network_share(root));
+	scan_workers(logical_cores(), on_network)
+}
+
 /// The machine's logical core count, or `None` if the system can't say.
 fn logical_cores() -> Option<usize> {
 	std::thread::available_parallelism()

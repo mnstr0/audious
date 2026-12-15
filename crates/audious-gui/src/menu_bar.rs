@@ -27,7 +27,7 @@ use gpui::{
 use crate::actions::*;
 use crate::layout::LayoutClass;
 use crate::sound_server::exclusive_output_supported;
-use crate::state::AppState;
+use crate::state::{AppState, rescan_blocked};
 use crate::workspace::current_layout;
 use audious_library::settings::Repeat;
 
@@ -276,7 +276,7 @@ fn build_menu(
 ) -> PopupMenu {
 	match kind {
 		MenuKind::File => file_menu(menu),
-		MenuKind::Playlist => playlist_menu(menu),
+		MenuKind::Playlist => playlist_menu(menu, state, cx),
 		MenuKind::Output => output_menu(menu, state, cx),
 		MenuKind::View => view_menu(menu, state, window, cx),
 		MenuKind::About => about_menu(menu),
@@ -307,7 +307,7 @@ fn file_menu(menu: PopupMenu) -> PopupMenu {
 		.menu("Quit", Box::new(Quit))
 }
 
-fn playlist_menu(menu: PopupMenu) -> PopupMenu {
+fn playlist_menu(menu: PopupMenu, state: &Entity<AppState>, cx: &App) -> PopupMenu {
 	let menu = menu
 		.menu("New Playlist", Box::new(NewPlaylist))
 		.menu("Rename Playlist…", Box::new(RenamePlaylist))
@@ -338,8 +338,12 @@ fn playlist_menu(menu: PopupMenu) -> PopupMenu {
 		.separator()
 		.menu("Sort…", Box::new(SortMenu));
 	let menu = placeholder(menu, "Remove Duplicates");
-	menu.separator()
-		.menu("Rescan Library", Box::new(RescanLibrary))
+	// Greyed out while a library or ReplayGain scan runs (see `rescan_blocked`).
+	menu.separator().menu_with_disabled(
+		"Rescan Library",
+		Box::new(RescanLibrary),
+		rescan_blocked(state.read(cx)).is_some(),
+	)
 }
 
 fn output_menu(menu: PopupMenu, state: &Entity<AppState>, cx: &App) -> PopupMenu {

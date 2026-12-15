@@ -99,6 +99,10 @@ pub struct AppState {
 	pub scan: Option<ScanProgress>,
 	/// Stops the running library scan. Set when a newer scan replaces it.
 	pub library_scan_cancel: Option<Arc<AtomicBool>>,
+	/// Whether the last library scan finished and reached every music folder. `false` while a
+	/// scan runs, and after one where a folder couldn't be reached (its tracks were kept from
+	/// an earlier scan, not checked). The ReplayGain scan waits for this.
+	pub library_fully_scanned: bool,
 	/// The ReplayGain scan, while it runs.
 	pub replaygain_scan: Option<ReplayGainScan>,
 	/// How the last ReplayGain scan ended, shown under its button.
@@ -193,10 +197,57 @@ pub enum RowsChanged {
 
 const MAX_ERRORS: usize = 20;
 
-/// Whether a ReplayGain scan can start: the library scan has finished (the scan measures what
-/// it found), there is a library to measure, and no ReplayGain scan is running already.
+/// Whether a ReplayGain scan can start: nothing in [`replaygain_scan_blocked`] stops it, and no
+/// ReplayGain scan is running already.
 pub fn can_start_replaygain_scan(state: &AppState) -> bool {
-	state.scan.is_none() && state.replaygain_scan.is_none() && !state.library.tracks.is_empty()
+	state.replaygain_scan.is_none() && replaygain_scan_blocked(state).is_none()
+}
+
+/// Why "Rescan Library" isn't available right now, shown beside its button and in its
+/// notification, or `None` if it is. A rescan waits for a running library scan (it would only
+/// start the same scan again) and for a running ReplayGain scan (which measures the library
+/// as it is).
+pub fn rescan_blocked(state: &AppState) -> Option<&'static str> {
+	if state.scan.is_some() {
+		Some("Library scan in progress")
+	} else if state.replaygain_scan.is_some() {
+		Some("ReplayGain scan in progress")
+	} else {
+		None
+	}
+}
+
+/// The line shown beside the ReplayGain scan button: its progress while it runs, why it can't
+/// start yet (see [`replaygain_scan_blocked`]), or else how the last scan ended.
+pub fn replaygain_status_line(state: &AppState) -> Option<String> {
+	if state.replaygain_scan.is_none()
+		&& let Some(reason) = replaygain_scan_blocked(state)
+	{
+		return Some(reason.to_string());
+	}
+	replaygain_scan_text(
+		state.replaygain_scan.as_ref(),
+		state.last_replaygain_scan.as_ref(),
+	)
+}
+
+/// Why the ReplayGain scan can't start yet, shown beside its button, or `None` if it can.
+/// It measures what the library scan found, so it waits until a library scan has finished
+/// and reached every music folder.
+pub fn replaygain_scan_blocked(state: &AppState) -> Option<&'static str> {
+	if state.settings.music_roots.is_empty() {
+		Some("Add a music folder first")
+	} else if state.scan.is_some() {
+		Some("Available once the library scan has finished")
+	} else if !state.library_fully_scanned {
+		Some(
+			"Available once every music folder has been scanned; rescan when they can all be reached",
+		)
+	} else if state.library.tracks.is_empty() {
+		Some("No tracks in the library")
+	} else {
+		None
+	}
 }
 
 /// The line shown beside the ReplayGain scan button: progress while it runs, otherwise how
@@ -341,6 +392,7 @@ impl AppState {
 			searcher: Searcher::new(&Index::default()),
 			scan: None,
 			library_scan_cancel: None,
+			library_fully_scanned: false,
 			replaygain_scan: None,
 			last_replaygain_scan: None,
 			measured_gains: Arc::default(),
@@ -477,7 +529,7 @@ impl AppState {
 	}
 
 	/// Show `message` as a warning notification.
-	fn push_warning(&mut self, message: String) {
+	pub fn push_warning(&mut self, message: String) {
 		log::warn!("{message}");
 		self.last_warning = Some(message);
 		self.warning_count += 1;
@@ -1856,8 +1908,15 @@ mod tests {
 	#[test]
 	fn replaygain_scan_waits_for_the_library_scan() {
 		let mut s = AppState::new(Settings::default(), Session::default(), "x".into());
-		assert!(!can_start_replaygain_scan(&s), "empty library");
+		// The default settings may already hold the system's Music folder.
+		s.settings.music_roots.clear();
+		assert!(!can_start_replaygain_scan(&s), "no music folder");
+		assert_eq!(
+			replaygain_scan_blocked(&s),
+			Some("Add a music folder first")
+		);
 
+		s.settings.music_roots = vec!["/m".into()];
 		s.set_library(LoadedLibrary::new(one_track_library()));
 		s.scan = Some(ScanProgress {
 			phase: ScanPhase::Reading,
@@ -1867,10 +1926,83 @@ mod tests {
 		assert!(!can_start_replaygain_scan(&s), "library scan still running");
 
 		s.scan = None;
+		assert!(
+			!can_start_replaygain_scan(&s),
+			"scan ended but a folder couldn't be reached"
+		);
+
+		s.library_fully_scanned = true;
 		assert!(can_start_replaygain_scan(&s), "library scanned");
+		assert_eq!(replaygain_scan_blocked(&s), None);
+
+		s.set_library(LoadedLibrary::new(Arc::new(Index::default())));
+		assert_eq!(
+			replaygain_scan_blocked(&s),
+			Some("No tracks in the library"),
+			"folders scanned but no music in them"
+		);
+		s.set_library(LoadedLibrary::new(one_track_library()));
 
 		s.replaygain_scan = Some(running(0, 0));
 		assert!(!can_start_replaygain_scan(&s), "already running");
+	}
+
+	#[test]
+	fn rescan_waits_for_both_scans() {
+		let mut s = AppState::new(Settings::default(), Session::default(), "x".into());
+		assert_eq!(rescan_blocked(&s), None);
+
+		s.scan = Some(ScanProgress {
+			phase: ScanPhase::Walking,
+			done: 0,
+			total: 0,
+		});
+		assert_eq!(rescan_blocked(&s), Some("Library scan in progress"));
+
+		s.scan = None;
+		s.replaygain_scan = Some(running(2, 10));
+		assert_eq!(rescan_blocked(&s), Some("ReplayGain scan in progress"));
+
+		s.replaygain_scan = None;
+		assert_eq!(rescan_blocked(&s), None);
+	}
+
+	#[test]
+	fn replaygain_status_line_says_why_the_scan_is_off() {
+		let mut s = AppState::new(Settings::default(), Session::default(), "x".into());
+		s.settings.music_roots = vec!["/m".into()];
+		s.set_library(LoadedLibrary::new(one_track_library()));
+		let summary = ReplayGainSummary {
+			measured: 3,
+			failed: 0,
+			cancelled: false,
+		};
+		s.last_replaygain_scan = Some(summary);
+
+		// A folder was just added: its library scan is running.
+		s.scan = Some(ScanProgress {
+			phase: ScanPhase::Walking,
+			done: 0,
+			total: 0,
+		});
+		assert_eq!(
+			replaygain_status_line(&s).as_deref(),
+			Some("Available once the library scan has finished")
+		);
+
+		// Scanned everything: back to how the last ReplayGain scan ended.
+		s.scan = None;
+		s.library_fully_scanned = true;
+		assert_eq!(
+			replaygain_status_line(&s),
+			replaygain_scan_text(None, Some(&summary))
+		);
+
+		// While it runs, the line shows its progress.
+		let scan = running(2, 10);
+		let progress = replaygain_scan_text(Some(&scan), Some(&summary));
+		s.replaygain_scan = Some(scan);
+		assert_eq!(replaygain_status_line(&s), progress);
 	}
 
 	#[test]
