@@ -150,7 +150,8 @@ const LICENCES_TEXT: &str = "Audious is licensed under MIT or Apache-2.0. It inc
 	Background Music effect from audacious-plugins (Copyright 2023 Michel Fleur, BSD-style \
 	licence), the built-in themes listed above (MIT), GPUI (Copyright 2022 - 2025 Zed \
 	Industries, Inc., Apache-2.0), Lucide icons (ISC), a patched copy of xattr (Copyright \
-	(c) 2015 Steven Allen, MIT) and Symphonia, mpris-server, nucleo-matcher and option-ext \
+	(c) 2015 Steven Allen, MIT), libopus in the macOS app (Copyright 2001-2023 Xiph.Org and \
+	others, BSD-3-Clause) and Symphonia, mpris-server, nucleo-matcher and option-ext \
 	(MPL-2.0; their source, with Audious's changes to two Symphonia crates, is linked in the \
 	licence texts). Full notices:";
 
@@ -765,6 +766,23 @@ mod tests {
 	fn licences_name_the_copied_work_and_link_to_the_notices() {
 		assert!(LICENCES_TEXT.contains("Copyright 2023 Michel Fleur"));
 		assert!(LICENCES_TEXT.contains("built-in themes"));
+		// The summary names everything whose licence text "Show licence texts" lists.
+		for name in [
+			"Background Music",
+			"GPUI",
+			"Lucide",
+			"xattr",
+			"libopus",
+			"Symphonia",
+			"mpris-server",
+			"nucleo-matcher",
+			"option-ext",
+		] {
+			assert!(
+				LICENCES_TEXT.contains(name),
+				"{name} is missing from the summary"
+			);
+		}
 		assert!(LICENCES_URL.ends_with("/THIRD-PARTY-NOTICES.md"));
 		assert!(CRATES_URL.ends_with("/THIRD-PARTY-CRATES.md"));
 	}

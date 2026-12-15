@@ -231,7 +231,7 @@ fn appearance_page(ctx: &Ctx) -> SettingPage {
 			SettingGroup::new()
 				.title("Theme")
 				.description(
-					"Zed themes installed on this computer. Hover over a theme or move to it with \
+					"The themes built into Audious, plus your own from its themes folder. Hover over a theme or move to it with \
 					 W/S or the arrow keys to preview it; click it or press F to use it.",
 				)
 				.item(theme_item(ctx)),
