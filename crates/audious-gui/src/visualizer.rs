@@ -9,10 +9,14 @@
 //!   each waveform is drawn as one vertical run per column, from the previous sample's height to
 //!   this one. Each run is a plain rectangle (a GPUI quad), which the GPU draws far more cheaply
 //!   than an anti-aliased line (a path). Only the idea is borrowed: this code is written from
-//!   scratch and contains none of Audacious's Blur Scope code, which is under the GPL.
+//!   scratch and contains none of Audacious's Blur Scope code, which is under the GPL. Drawn on
+//!   black, in the colour picked in Settings → Customization → Visualizer (see
+//!   [`visualizer_colour`]).
+//! - **Theme Blur Scope**: Blur Scope in the theme's accent colour, on the band's theme
+//!   background.
 //! - **Dynamic Blur Scope**: Blur Scope in colours taken from the playing track's cover (picked
 //!   once per track, in the background, see [`ColourGrid`]). Tracks without a cover use the
-//!   normal Blur Scope colours.
+//!   Theme Blur Scope colours.
 //! - **Album Art**: the playing track's cover, blurred, turning like a record at 33⅓ rpm. GPUI
 //!   can't blur or rotate an image, so the cover is boiled down once per track (in the
 //!   background) to a small grid of colours. Each frame those colours are drawn as soft, blurred
@@ -72,10 +76,11 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crate::ui::ActiveTheme;
-use audious_library::settings::{LinesOptions, Settings, VisualizerPreset};
+use audious_library::settings::{LinesOptions, Settings, VisualizerColour, VisualizerPreset};
 use gpui::{
 	AnyElement, App, Bounds, BoxShadow, ContentMask, Context, Corners, Entity, Hsla, IntoElement,
-	ParentElement, Pixels, Render, Styled, Task, Window, black, canvas, div, fill, point, px, size,
+	ParentElement, Pixels, Render, Styled, Task, Window, black, canvas, div, fill, point, px, rgb,
+	size,
 };
 
 use crate::canyon::{CANYON_BANDS, CanyonColours, CanyonScene, paint_canyon};
@@ -160,7 +165,42 @@ struct ScopeColours {
 	background: Option<Hsla>,
 }
 
-/// The normal Blur Scope colours, from the theme.
+/// The Blur Scope colours: the waveform in the colour picked in Settings, on the black the
+/// band is painted with for this preset (see `render`).
+fn chosen_scope_colours(settings: &Settings) -> ScopeColours {
+	ScopeColours {
+		wave: rgb(blur_scope_rgb(settings)).into(),
+		trail: None,
+		background: None,
+	}
+}
+
+/// The Blur Scope waveform colour chosen in `settings`, as `0xRRGGBB`.
+pub fn blur_scope_rgb(settings: &Settings) -> u32 {
+	visualizer_rgb(settings.blur_scope_colour, settings.blur_scope_custom_rgb)
+}
+
+/// The shade drawn for each colour offered in Settings → Customization → Visualizer, as
+/// `0xRRGGBB`. The presets are all bright, so they stand out on the black Blur Scope
+/// background. `Custom` uses `custom_rgb` (the picked colour), or Green if there is none.
+pub fn visualizer_rgb(colour: VisualizerColour, custom_rgb: Option<u32>) -> u32 {
+	const GREEN: u32 = 0x30d158;
+	match colour {
+		VisualizerColour::Red => 0xff3b30,
+		VisualizerColour::Orange => 0xff9500,
+		VisualizerColour::Yellow => 0xffd60a,
+		VisualizerColour::Green => GREEN,
+		VisualizerColour::Teal => 0x2dd4bf,
+		VisualizerColour::Cyan => 0x32d2ff,
+		VisualizerColour::Blue => 0x0a84ff,
+		VisualizerColour::Purple => 0xbf5af2,
+		VisualizerColour::Pink => 0xff375f,
+		VisualizerColour::White => 0xffffff,
+		VisualizerColour::Custom => custom_rgb.unwrap_or(GREEN),
+	}
+}
+
+/// The Theme Blur Scope colours, from the theme.
 fn theme_scope_colours(cx: &App) -> ScopeColours {
 	ScopeColours {
 		wave: cx.theme().primary,
@@ -927,6 +967,11 @@ impl Render for VisualizerPanel {
 		let content = match preset {
 			VisualizerPreset::BlurScope => {
 				self.shown = None;
+				let colours = chosen_scope_colours(&self.state.read(cx).settings);
+				self.render_blur_scope(colours, window, cx)
+			}
+			VisualizerPreset::ThemeBlurScope => {
+				self.shown = None;
 				let colours = theme_scope_colours(cx);
 				self.render_blur_scope(colours, window, cx)
 			}
@@ -1004,9 +1049,10 @@ impl Render for VisualizerPanel {
 		};
 		// Album Art paints its own background (from the cover); black shows when there's none.
 		// The dynamic presets paint the cover's colour over the theme's. Spectrum is always on
-		// black; Theme and Dynamic Spectrum paint their own background.
+		// black; Theme and Dynamic Spectrum paint their own background. Blur Scope (in the
+		// colour picked in Settings) is always on black too.
 		let background = match preset {
-			VisualizerPreset::BlurScope
+			VisualizerPreset::ThemeBlurScope
 			| VisualizerPreset::DynamicBlurScope
 			| VisualizerPreset::LavaLamp
 			| VisualizerPreset::DynamicLavaLamp
@@ -1020,7 +1066,8 @@ impl Render for VisualizerPanel {
 			| VisualizerPreset::DynamicCanyon
 			| VisualizerPreset::ThemeEarth
 			| VisualizerPreset::DynamicEarth => cx.theme().sidebar,
-			VisualizerPreset::AlbumArt
+			VisualizerPreset::BlurScope
+			| VisualizerPreset::AlbumArt
 			| VisualizerPreset::Spectrum
 			| VisualizerPreset::Lines
 			| VisualizerPreset::Ribbons

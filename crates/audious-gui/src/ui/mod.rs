@@ -19,6 +19,7 @@ mod scrollbar;
 pub mod setting;
 pub mod slider;
 mod spotlight;
+mod swatches;
 mod switch;
 mod tabs;
 mod text_edit;
@@ -45,6 +46,7 @@ pub use icon::{Icon, IconName};
 pub use overlay::{Overlay, WindowExt};
 pub use scrollbar::Scrollbar;
 pub use spotlight::spotlight_anchor;
+pub use swatches::Swatches;
 pub use switch::Switch;
 pub use tabs::{Tab, TabBar, TabHover, TabMove};
 // Drag helpers the tab bar shares with other draggable lists (the playlist rows).

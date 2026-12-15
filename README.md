@@ -105,7 +105,7 @@ sudo pacman -S --needed rustup pkgconf alsa-lib opus libxkbcommon-x11
 rustup default stable
 ```
 
-The GUI draws on the GPU through Vulkan, so you also need a Vulkan driver for your graphics card: `vulkan-radeon`, `vulkan-intel` or `nvidia-utils`. For sound through PipeWire, install `pipewire-alsa`. The file dialog needs `xdg-desktop-portal-kde`.
+The GUI draws on the GPU through Vulkan, so you also need a Vulkan driver for your graphics card: `vulkan-radeon`, `vulkan-intel` or `nvidia-utils`. For sound through PipeWire, install `pipewire-alsa`. The file dialog needs `xdg-desktop-portal-kde`. The eyedropper button for the Blur Scope colour (Settings → Customization → Visualizer) opens KDE's colour picker, from `kcolorchooser` (optional).
 
 On macOS, see [Building on macOS](#building-on-macos) instead.
 
@@ -240,6 +240,7 @@ macOS protects some folders, including the Apple Music library in `~/Music/Music
 - **Window:** macOS's own close, minimise and full-screen buttons (the "traffic lights") replace Audious's window buttons; full screen is the green button or **View → Enter Full Screen**.
 - **Opening files:** from Finder (Open With, or dropping files on the Dock icon) once you've made `Audious.app` (step 6). Folders don't open that way; drag them onto the playlist instead.
 - **Importing from Audacious** looks in `~/.config/audacious/` on a Mac too, as Audacious keeps its playlists and settings there on every system (not in `~/Library`).
+- **Colour picker:** the eyedropper button for the Blur Scope colour (Settings → Customization → Visualizer) opens Apple's standard colour panel instead of KDE's colour picker.
 - **Lyrics** use New York, the serif sister of the Mac's system font (or Georgia if New York can't be found), instead of the serif version of a Linux desktop's font.
 - **Settings and playlists** are kept in `~/Library/Application Support/audious/` and the library cache in `~/Library/Caches/audious/` (see [Configuration and data](#configuration-and-data)).
 

@@ -7,6 +7,7 @@ mod actions;
 mod bridge;
 mod canyon;
 mod clock;
+mod colour_picker;
 mod cover;
 mod earth;
 mod earth_land;

@@ -83,6 +83,12 @@ pub struct Settings {
 	/// Limit the visualizer to 60 frames per second instead of the monitor's refresh rate.
 	/// On by default.
 	pub visualizer_60fps: bool,
+	/// The waveform colour of the Blur Scope visualizer (not Theme or Dynamic Blur Scope).
+	pub blur_scope_colour: VisualizerColour,
+	/// The last colour picked for Blur Scope with the desktop's colour picker, as `0xRRGGBB`.
+	/// Kept when a preset colour is chosen afterwards, so it stays one click away. `None`
+	/// until a colour has been picked.
+	pub blur_scope_custom_rgb: Option<u32>,
 	/// Options for the Lines visualizers (Lines, Theme Lines, Dynamic Lines).
 	pub lines: LinesOptions,
 	/// Options for the Ribbons visualizers (Ribbons, Theme Ribbons, Dynamic Ribbons).
@@ -196,16 +202,25 @@ where
 	}
 }
 
-/// A visualizer the band can draw, saved as e.g. `"blur-scope"`.
+/// A visualizer the band can draw, saved as e.g. `"dynamic-blur-scope"`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum VisualizerPreset {
-	/// The waveform with a fading, smeared trail behind it (like Audacious's Blur Scope).
-	#[default]
+	/// The waveform with a fading, smeared trail behind it (like Audacious's Blur Scope), in
+	/// the colour picked in Settings → Customization → Visualizer, always on black.
+	///
+	/// Saved as `"colour-blur-scope"`: the name `"blur-scope"` belongs to [`Self::ThemeBlurScope`],
+	/// which was called Blur Scope before this one existed, so older settings keep their look.
+	#[serde(rename = "colour-blur-scope")]
 	BlurScope,
+	/// Blur Scope in the theme's colours: its accent colour for the waveform, on the band's
+	/// theme background. Older settings files saved it as `"blur-scope"`.
+	#[default]
+	#[serde(alias = "blur-scope")]
+	ThemeBlurScope,
 	/// Blur Scope coloured from the playing track's album art: the waveform takes the cover's
 	/// most colourful shade and the background a dark shade of its average colour. Tracks
-	/// without art use the normal Blur Scope colours.
+	/// without art use the Theme Blur Scope colours.
 	DynamicBlurScope,
 	/// The playing track's album art, blurred and turning like a record at 33⅓ rpm.
 	/// Replaced the old plain oscilloscope, so a saved `"oscilloscope"` loads as this.
@@ -278,8 +293,9 @@ pub enum VisualizerPreset {
 
 impl VisualizerPreset {
 	/// Every preset, in the order they are listed in the picker.
-	pub const ALL: [VisualizerPreset; 20] = [
+	pub const ALL: [VisualizerPreset; 21] = [
 		VisualizerPreset::BlurScope,
+		VisualizerPreset::ThemeBlurScope,
 		VisualizerPreset::DynamicBlurScope,
 		VisualizerPreset::AlbumArt,
 		VisualizerPreset::LavaLamp,
@@ -305,6 +321,7 @@ impl VisualizerPreset {
 	pub fn label(self) -> &'static str {
 		match self {
 			VisualizerPreset::BlurScope => "Blur Scope",
+			VisualizerPreset::ThemeBlurScope => "Theme Blur Scope",
 			VisualizerPreset::DynamicBlurScope => "Dynamic Blur Scope",
 			VisualizerPreset::AlbumArt => "Album Art",
 			VisualizerPreset::LavaLamp => "Lava Lamp",
@@ -331,7 +348,8 @@ impl VisualizerPreset {
 	/// test `visualizer_descriptions_are_short_sentences`) so it fits next to the name.
 	pub fn description(self) -> &'static str {
 		match self {
-			VisualizerPreset::BlurScope => "A waveform that smears and fades as it goes.",
+			VisualizerPreset::BlurScope => "A smearing waveform in your colour, on black.",
+			VisualizerPreset::ThemeBlurScope => "Blur Scope in the theme's colours.",
 			VisualizerPreset::DynamicBlurScope => "Blur Scope in colours from the album art.",
 			VisualizerPreset::AlbumArt => "The cover, blurred, spinning like a record.",
 			VisualizerPreset::LavaLamp => "ASCII-art wax drifting in the theme's colour.",
@@ -370,6 +388,63 @@ impl Default for LinesOptions {
 		Self {
 			glitter: true,
 			music_pulse: true,
+		}
+	}
+}
+
+/// The colours offered for the Blur Scope visualizer's waveform, in Settings → Customization →
+/// Visualizer, saved as e.g. `"green"`. Only the choice is stored here; the GUI decides the
+/// exact shade of each preset. [`Self::Custom`] is the colour picked with the eyedropper
+/// button, kept in [`Settings::blur_scope_custom_rgb`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum VisualizerColour {
+	Red,
+	Orange,
+	Yellow,
+	/// Like an old oscilloscope's screen.
+	#[default]
+	Green,
+	Teal,
+	Cyan,
+	Blue,
+	Purple,
+	Pink,
+	White,
+	/// The colour picked with the desktop's colour picker (not in [`Self::ALL`]).
+	Custom,
+}
+
+impl VisualizerColour {
+	/// Every preset colour, in the order its swatches are shown. [`Self::Custom`] comes after
+	/// them, once a colour has been picked.
+	pub const ALL: [VisualizerColour; 10] = [
+		VisualizerColour::Red,
+		VisualizerColour::Orange,
+		VisualizerColour::Yellow,
+		VisualizerColour::Green,
+		VisualizerColour::Teal,
+		VisualizerColour::Cyan,
+		VisualizerColour::Blue,
+		VisualizerColour::Purple,
+		VisualizerColour::Pink,
+		VisualizerColour::White,
+	];
+
+	/// The name shown in the swatch's tooltip.
+	pub fn label(self) -> &'static str {
+		match self {
+			VisualizerColour::Red => "Red",
+			VisualizerColour::Orange => "Orange",
+			VisualizerColour::Yellow => "Yellow",
+			VisualizerColour::Green => "Green",
+			VisualizerColour::Teal => "Teal",
+			VisualizerColour::Cyan => "Cyan",
+			VisualizerColour::Blue => "Blue",
+			VisualizerColour::Purple => "Purple",
+			VisualizerColour::Pink => "Pink",
+			VisualizerColour::White => "White",
+			VisualizerColour::Custom => "Custom",
 		}
 	}
 }
@@ -437,8 +512,10 @@ impl Default for Settings {
 			},
 			visualizer: false,
 			visualizer_height: None,
-			visualizer_preset: VisualizerPreset::BlurScope,
+			visualizer_preset: VisualizerPreset::ThemeBlurScope,
 			visualizer_60fps: true,
+			blur_scope_colour: VisualizerColour::default(),
+			blur_scope_custom_rgb: None,
 			lines: LinesOptions::default(),
 			ribbons: LinesOptions::default(),
 			keep_full_screen_info: false,
@@ -454,6 +531,40 @@ impl Default for Settings {
 }
 
 impl Settings {
+	/// The colours the Blur Scope swatch row offers: the presets, then the picked colour once
+	/// there is one.
+	pub fn blur_scope_choices(&self) -> Vec<VisualizerColour> {
+		let mut choices = VisualizerColour::ALL.to_vec();
+		if self.blur_scope_custom_rgb.is_some() {
+			choices.push(VisualizerColour::Custom);
+		}
+		choices
+	}
+
+	/// Choose the Blur Scope colour after the current one (`forward`) or before it, wrapping
+	/// around at the ends. Used by the Left and Right keys on the swatch row.
+	pub fn step_blur_scope_colour(&mut self, forward: bool) {
+		let choices = self.blur_scope_choices();
+		let count = choices.len();
+		// A "Custom" choice without a picked colour (a hand-edited file) starts from the first.
+		let index = choices
+			.iter()
+			.position(|&colour| colour == self.blur_scope_colour)
+			.unwrap_or(0);
+		let next = if forward {
+			(index + 1) % count
+		} else {
+			(index + count - 1) % count
+		};
+		self.blur_scope_colour = choices[next];
+	}
+
+	/// Use `rgb` (`0xRRGGBB`, from the colour picker) as the Blur Scope colour.
+	pub fn set_blur_scope_custom_colour(&mut self, rgb: u32) {
+		self.blur_scope_custom_rgb = Some(rgb & 0xff_ffff);
+		self.blur_scope_colour = VisualizerColour::Custom;
+	}
+
 	/// Load settings. A missing file gives defaults. A corrupt file is moved aside (to
 	/// `settings.json.bad`) and defaults are used, so a typo doesn't lose the next save.
 	pub fn load(path: &Path) -> Self {
@@ -655,8 +766,8 @@ mod tests {
 		assert!(s.visualizer_60fps, "limited to 60 FPS unless turned off");
 		assert_eq!(
 			s.visualizer_preset,
-			VisualizerPreset::BlurScope,
-			"blur scope unless another preset was chosen"
+			VisualizerPreset::ThemeBlurScope,
+			"theme blur scope unless another preset was chosen"
 		);
 		assert!(!s.now_playing_at_bottom, "now playing starts at the top");
 		assert!(!s.seek_bar_at_top, "the seek bar starts at the bottom");
@@ -717,6 +828,95 @@ mod tests {
 			"saved as {saved}"
 		);
 		assert_eq!(Settings::load(&path), s);
+	}
+
+	#[test]
+	fn a_saved_blur_scope_from_before_the_rename_loads_as_theme_blur_scope() {
+		// "blur-scope" was the theme-coloured one; it must not turn into the new Blur Scope.
+		let old: Settings =
+			serde_json::from_str(r#"{ "visualizer_preset": "blur-scope" }"#).unwrap();
+		assert_eq!(old.visualizer_preset, VisualizerPreset::ThemeBlurScope);
+	}
+
+	#[test]
+	fn both_blur_scopes_and_the_colour_are_saved_and_loaded() {
+		let dir = tempfile::tempdir().unwrap();
+		let path = dir.path().join("settings.json");
+		for preset in [
+			VisualizerPreset::BlurScope,
+			VisualizerPreset::ThemeBlurScope,
+		] {
+			let s = Settings {
+				visualizer_preset: preset,
+				blur_scope_colour: VisualizerColour::Purple,
+				..Default::default()
+			};
+			s.save(&path).unwrap();
+			let saved = std::fs::read_to_string(&path).unwrap();
+			assert!(saved.contains(r#""purple""#), "saved as {saved}");
+			assert_eq!(Settings::load(&path), s);
+		}
+	}
+
+	#[test]
+	fn blur_scope_colour_is_green_by_default_and_in_older_files() {
+		assert_eq!(
+			Settings::default().blur_scope_colour,
+			VisualizerColour::Green
+		);
+		let older: Settings = serde_json::from_str(r#"{"shuffle": true}"#).unwrap();
+		assert_eq!(older.blur_scope_colour, VisualizerColour::Green);
+	}
+
+	#[test]
+	fn blur_scope_colour_steps_wrap_around() {
+		let mut s = Settings {
+			blur_scope_colour: VisualizerColour::Red,
+			..Default::default()
+		};
+		s.step_blur_scope_colour(true);
+		assert_eq!(s.blur_scope_colour, VisualizerColour::Orange);
+		s.step_blur_scope_colour(false);
+		s.step_blur_scope_colour(false);
+		assert_eq!(
+			s.blur_scope_colour,
+			VisualizerColour::White,
+			"no picked colour yet, so White is last"
+		);
+		s.step_blur_scope_colour(true);
+		assert_eq!(s.blur_scope_colour, VisualizerColour::Red);
+	}
+
+	#[test]
+	fn a_picked_colour_is_chosen_and_kept_as_the_last_choice() {
+		let mut s = Settings::default();
+		s.set_blur_scope_custom_colour(0x12_34_56);
+		assert_eq!(s.blur_scope_colour, VisualizerColour::Custom);
+		assert_eq!(s.blur_scope_custom_rgb, Some(0x12_34_56));
+
+		// Choosing a preset keeps the picked colour around as the last swatch.
+		s.blur_scope_colour = VisualizerColour::White;
+		s.step_blur_scope_colour(true);
+		assert_eq!(s.blur_scope_colour, VisualizerColour::Custom);
+		s.step_blur_scope_colour(true);
+		assert_eq!(s.blur_scope_colour, VisualizerColour::Red);
+
+		// Saved and loaded back.
+		let dir = tempfile::tempdir().unwrap();
+		let path = dir.path().join("settings.json");
+		s.set_blur_scope_custom_colour(0xab_cd_ef);
+		s.save(&path).unwrap();
+		assert_eq!(Settings::load(&path), s);
+	}
+
+	#[test]
+	fn custom_without_a_picked_colour_steps_from_the_first_preset() {
+		let mut s = Settings {
+			blur_scope_colour: VisualizerColour::Custom,
+			..Default::default()
+		};
+		s.step_blur_scope_colour(true);
+		assert_eq!(s.blur_scope_colour, VisualizerColour::Orange);
 	}
 
 	#[test]

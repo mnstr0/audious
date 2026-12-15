@@ -20,7 +20,7 @@ use crate::ui::rems_from_px;
 use crate::ui::setting::{
 	NumberFieldOptions, SettingField, SettingGroup, SettingItem, SettingPage, Settings,
 };
-use crate::ui::{ActiveTheme, Icon, h_flex, v_flex};
+use crate::ui::{ActiveTheme, Icon, Swatches, h_flex, v_flex};
 use gpui::{
 	AnyElement, AnyWindowHandle, App, AppContext, Context, Div, Entity, FocusHandle,
 	InteractiveElement, IntoElement, ParentElement, PathPromptOptions, ScrollHandle, SharedString,
@@ -30,13 +30,17 @@ use gpui::{
 
 use crate::about_dialog;
 use crate::bridge;
+use crate::colour_picker::{self, PickError, PickerStyle};
 use crate::state::{
 	AppState, replaygain_already_measured, replaygain_scan_blocked, replaygain_status_line,
 	rescan_blocked,
 };
 use crate::theme::{self, ColorTheme};
+use crate::visualizer::{blur_scope_rgb, visualizer_rgb};
 use crate::workspace::{OUTPUT_MODE_TARGET, Workspace};
-use audious_library::settings::{LinesOptions, Repeat, ReplayGain, Settings as AppSettings};
+use audious_library::settings::{
+	LinesOptions, Repeat, ReplayGain, Settings as AppSettings, VisualizerColour,
+};
 
 /// Fraction of the window the popup covers, in each direction. Using the same fraction for
 /// width and height gives the popup the window's aspect ratio.
@@ -490,6 +494,14 @@ fn visualizer_page(ctx: &Ctx) -> SettingPage {
 				.description("Options for every visualizer.")
 				.item(keep_full_screen_info_item(ctx)),
 		)
+		.group(
+			SettingGroup::new()
+				.title("Blur Scope")
+				.description(
+					"Blur Scope only; Theme and Dynamic Blur Scope pick their own colours.",
+				)
+				.item(blur_scope_colour_item(ctx)),
+		)
 		.group(lines_options_group(
 			ctx,
 			LinesKind::Lines,
@@ -516,6 +528,109 @@ fn keep_full_screen_info_item(ctx: &Ctx) -> SettingItem {
 		"In the full-screen visualizer, the cover, title, artist and album stay in the corner \
 		 instead of fading away after a few seconds.",
 	)
+}
+
+/// The row of swatches that picks the Blur Scope visualizer's colour, ending with a button
+/// that opens the desktop's colour picker.
+fn blur_scope_colour_item(ctx: &Ctx) -> SettingItem {
+	let (read, step) = (ctx.state.clone(), ctx.state.clone());
+	SettingItem::new(
+		"Colour",
+		SettingField::render(move |_, cx| {
+			let settings = &read.read(cx).settings;
+			let chosen = BLUR_SCOPE_SWATCHES
+				.iter()
+				.position(|&colour| colour == settings.blur_scope_colour);
+			let has_custom = settings.blur_scope_custom_rgb.is_some();
+			let (select, pick) = (read.clone(), read.clone());
+			Swatches::new(blur_scope_swatch_colours(settings))
+				.when_some(chosen, |swatches, index| swatches.selected(index))
+				.on_select(move |index, window, cx| {
+					let colour = BLUR_SCOPE_SWATCHES[index];
+					// The empty Custom square has no colour to choose yet: open the picker.
+					if colour == VisualizerColour::Custom && !has_custom {
+						pick_blur_scope_colour(select.clone(), window, cx);
+					} else {
+						update_state(&select, cx, |s| s.settings.blur_scope_colour = colour);
+					}
+				})
+				.end(
+					Button::new("pick-blur-scope-colour")
+						.icon(IconName::Pipette)
+						.ghost()
+						.xsmall()
+						.tooltip("Pick any colour")
+						.on_click(move |_, window, cx| {
+							pick_blur_scope_colour(pick.clone(), window, cx)
+						}),
+				)
+		}),
+	)
+	.description("The waveform's colour. The background is always black.")
+	// Left and Right pick the previous or next colour when the row has keyboard focus.
+	.on_step(move |forward, cx| {
+		update_state(&step, cx, |s| s.settings.step_blur_scope_colour(forward))
+	})
+}
+
+/// The Blur Scope swatches, in order: every preset, then Custom. Custom is always there (empty
+/// until a colour is picked) so the row doesn't grow and shift when the first one is picked.
+const BLUR_SCOPE_SWATCHES: [VisualizerColour; VisualizerColour::ALL.len() + 1] = {
+	let mut swatches = [VisualizerColour::Custom; VisualizerColour::ALL.len() + 1];
+	let mut i = 0;
+	while i < VisualizerColour::ALL.len() {
+		swatches[i] = VisualizerColour::ALL[i];
+		i += 1;
+	}
+	swatches
+};
+
+/// Each Blur Scope swatch's colour and tooltip. The Custom square is transparent (it shows the
+/// settings window behind it, inside its thin edge) until a colour has been picked.
+fn blur_scope_swatch_colours(settings: &AppSettings) -> Vec<(gpui::Hsla, SharedString)> {
+	BLUR_SCOPE_SWATCHES
+		.iter()
+		.map(|&colour| match (colour, settings.blur_scope_custom_rgb) {
+			(VisualizerColour::Custom, None) => (
+				gpui::transparent_black(),
+				"Custom: pick a colour with the eyedropper".into(),
+			),
+			_ => {
+				let rgb = visualizer_rgb(colour, settings.blur_scope_custom_rgb);
+				(gpui::rgb(rgb).into(), colour.label().into())
+			}
+		})
+		.collect()
+}
+
+/// Opens the desktop's colour picker on the current Blur Scope colour, and uses the colour
+/// chosen there. Tells the user if the picker isn't installed or fails.
+fn pick_blur_scope_colour(state: Entity<AppState>, window: &mut Window, cx: &mut App) {
+	let start = blur_scope_rgb(&state.read(cx).settings);
+	window
+		.spawn(cx, async move |cx| {
+			let result = colour_picker::pick_colour(start).await;
+			// Fails only if the window closed while the picker was open; nothing to update then.
+			let _ = cx.update(|window, cx| {
+				let note = match result {
+					Ok(Some(rgb)) => {
+						update_state(&state, cx, |s| s.settings.set_blur_scope_custom_colour(rgb));
+						None
+					}
+					Ok(None) => None,
+					Err(PickError::NotInstalled) => Some(Notification::warning(
+						colour_picker::not_installed_message(PickerStyle::current()),
+					)),
+					Err(PickError::Failed(reason)) => Some(Notification::error(format!(
+						"The colour picker failed: {reason}"
+					))),
+				};
+				if let Some(note) = note {
+					window.push_notification(note, cx);
+				}
+			});
+		})
+		.detach();
 }
 
 /// Customization → Library: options for the library panel.
@@ -1575,6 +1690,29 @@ fn about_page() -> SettingPage {
 #[cfg(test)]
 mod tests {
 	use super::*;
+
+	#[test]
+	fn the_custom_swatch_is_always_there_and_empty_until_a_colour_is_picked() {
+		let mut settings = AppSettings::default();
+		let empty = blur_scope_swatch_colours(&settings);
+		let picked_colour = 0x12_34_56;
+		settings.set_blur_scope_custom_colour(picked_colour);
+		let picked = blur_scope_swatch_colours(&settings);
+
+		assert_eq!(empty.len(), picked.len(), "the row keeps its length");
+		assert_eq!(empty.len(), VisualizerColour::ALL.len() + 1);
+		assert_eq!(BLUR_SCOPE_SWATCHES.last(), Some(&VisualizerColour::Custom));
+		assert_eq!(
+			BLUR_SCOPE_SWATCHES[..VisualizerColour::ALL.len()],
+			VisualizerColour::ALL
+		);
+
+		let (empty_custom, _) = empty.last().expect("a custom swatch");
+		assert_eq!(empty_custom.a, 0.0, "transparent before a colour is picked");
+		let (picked_custom, label) = picked.last().expect("a custom swatch");
+		assert_eq!(*picked_custom, gpui::Hsla::from(gpui::rgb(picked_colour)));
+		assert_eq!(label.as_ref(), "Custom");
+	}
 
 	#[test]
 	fn dialog_keeps_window_shape() {

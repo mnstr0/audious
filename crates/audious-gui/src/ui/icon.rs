@@ -70,6 +70,8 @@ icons! {
 	PanelRightClose => "panel-right-close.svg",
 	PanelRightOpen => "panel-right-open.svg",
 	Pause => "pause.svg",
+	/// An eyedropper, for picking a colour.
+	Pipette => "pipette.svg",
 	Play => "play.svg",
 	Plus => "plus.svg",
 	Repeat => "repeat.svg",
