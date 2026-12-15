@@ -388,6 +388,7 @@ fn text_sort_key(s: &AppState, path: &std::path::Path, column: Column) -> (Strin
 fn number_cell(width: f32, text: SharedString, theme: &Theme) -> gpui::Div {
 	div()
 		.w(px(width))
+		.flex_shrink_0()
 		.text_right()
 		.text_sm()
 		.font_family(theme.mono_font_family.clone())
@@ -1606,21 +1607,27 @@ impl PlaylistView {
 			.child(
 				header("h-num", "#", Column::Number, cx)
 					.w(px(40.))
+					.flex_shrink_0()
 					.justify_end(),
 			)
 			.child(
 				header("h-disc", "DISC", Column::Disc, cx)
 					.w(px(DISC_WIDTH))
+					.flex_shrink_0()
 					.justify_end(),
 			)
 			.child(
 				header("h-track", "TRACK", Column::Track, cx)
 					.w(px(TRACK_WIDTH))
+					.flex_shrink_0()
 					.justify_end(),
 			)
 			.child(
+				// Title starts as wide as artist and album and takes any spare room; when the list
+				// is too narrow, the three shrink alike, so the title never vanishes.
 				header("h-title", "TITLE", Column::Title, cx)
-					.flex_1()
+					.flex_basis(relative(0.24))
+					.flex_grow()
 					.min_w_0(),
 			)
 			.child(
@@ -1636,6 +1643,7 @@ impl PlaylistView {
 			.child(
 				header("h-len", "LENGTH", Column::Length, cx)
 					.w(px(64.))
+					.flex_shrink_0()
 					.justify_end(),
 			)
 			// The keyboard's sort menu hangs from the headers' bottom-left corner.
@@ -1948,6 +1956,7 @@ fn track_row(
 			"number",
 			h_flex()
 				.w(px(40.))
+				.flex_shrink_0()
 				.justify_end()
 				.text_sm()
 				.text_color(theme.muted_foreground)
@@ -1958,7 +1967,12 @@ fn track_row(
 		.child(mono("track", number_cell(TRACK_WIDTH, text.track, theme)))
 		.child(spun(
 			"title",
-			div().flex_1().min_w_0().truncate(),
+			// Sized like the header's title column (see `render_header`).
+			div()
+				.flex_basis(relative(0.24))
+				.flex_grow()
+				.min_w_0()
+				.truncate(),
 			text.title,
 		))
 		.child(spun(
