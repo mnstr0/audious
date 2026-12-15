@@ -166,6 +166,7 @@ fn playlist_menu() -> Menu {
 			MenuItem::action("Move Selected Tracks to Next Playlist", MoveToNextPlaylist),
 			MenuItem::separator(),
 			MenuItem::action("Sort…", SortMenu),
+			MenuItem::action("Remove Duplicates", RemoveDuplicates),
 			MenuItem::separator(),
 			MenuItem::action("Rescan Library", RescanLibrary),
 		],

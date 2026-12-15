@@ -35,6 +35,8 @@ actions!(
 		/// Open the sort menu of the panel that has the keyboard (playlist columns, or the
 		/// library's sort order).
 		SortMenu,
+		/// Playlist: take out every extra copy of a file, keeping one of each.
+		RemoveDuplicates,
 		ToggleLibrary,
 		/// Move keyboard focus between the playlist and the library panel.
 		SwitchPanelFocus,
@@ -352,6 +354,7 @@ fn all_palette_commands() -> Vec<(&'static str, Box<dyn gpui::Action>)> {
 			Box::new(MoveToNextPlaylist),
 		),
 		("Sort…", Box::new(SortMenu)),
+		("Remove Duplicates", Box::new(RemoveDuplicates)),
 		("Remove Selected Tracks", Box::new(RemoveSelected)),
 		("Undo Remove / Paste Tracks", Box::new(UndoRemove)),
 		("Redo Remove / Paste Tracks", Box::new(RedoRemove)),

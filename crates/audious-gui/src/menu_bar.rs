@@ -336,8 +336,8 @@ fn playlist_menu(menu: PopupMenu, state: &Entity<AppState>, cx: &App) -> PopupMe
 			Box::new(MoveToNextPlaylist),
 		)
 		.separator()
-		.menu("Sort…", Box::new(SortMenu));
-	let menu = placeholder(menu, "Remove Duplicates");
+		.menu("Sort…", Box::new(SortMenu))
+		.menu("Remove Duplicates", Box::new(RemoveDuplicates));
 	// Greyed out while a library or ReplayGain scan runs (see `rescan_blocked`).
 	menu.separator().menu_with_disabled(
 		"Rescan Library",

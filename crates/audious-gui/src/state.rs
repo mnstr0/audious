@@ -1177,6 +1177,18 @@ impl AppState {
 		self.remember_edit(removed);
 	}
 
+	/// Playlist ▸ Remove Duplicates: take out every extra copy of a file in a playlist, keeping
+	/// one copy of each (see [`duplicate_rows`]). Undo brings them back like any removal.
+	/// Returns how many tracks were removed.
+	pub fn remove_duplicates(&mut self, playlist: usize) -> usize {
+		let Some(p) = self.session.playlists.get(playlist) else {
+			return 0;
+		};
+		let rows = duplicate_rows(&p.tracks, self.playing_row(playlist));
+		self.remove_rows(playlist, &rows);
+		rows.len()
+	}
+
 	/// Add an edit to the undo history.
 	fn remember_edit(&mut self, edit: RowEdit) {
 		self.undo_edits.push(edit);
@@ -1682,6 +1694,27 @@ impl AppState {
 			.then(|| self.current_row())
 			.flatten()
 	}
+}
+
+/// The rows of `tracks` that repeat a file already in the list, in ascending order. The first
+/// copy of each file is kept, except that the row `keep` (the playing track) always stays, so
+/// removing duplicates never stops playback; then the other copies of that file go instead.
+pub fn duplicate_rows(tracks: &[PathBuf], keep: Option<usize>) -> Vec<usize> {
+	// Each file seen so far, with the row whose copy stays.
+	let mut kept: HashMap<&Path, usize> = HashMap::new();
+	if let Some(row) = keep
+		&& let Some(path) = tracks.get(row)
+	{
+		kept.insert(path, row);
+	}
+	let mut duplicates = Vec::new();
+	for (row, path) in tracks.iter().enumerate() {
+		let kept_row = *kept.entry(path).or_insert(row);
+		if kept_row != row {
+			duplicates.push(row);
+		}
+	}
+	duplicates
 }
 
 /// Where the item at `index` ends up after the item at `from` is moved to `to` in the same
@@ -2949,6 +2982,39 @@ mod tests {
 		);
 		assert_eq!(s.session.active, 0);
 		assert_eq!(s.session.playlists[0].name, "B");
+	}
+
+	#[test]
+	fn duplicate_rows_keep_the_first_copy() {
+		let tracks = ["/a", "/b", "/a", "/c", "/b", "/a"].map(PathBuf::from);
+		assert_eq!(duplicate_rows(&tracks, None), vec![2, 4, 5]);
+		assert_eq!(duplicate_rows(&tracks[..2], None), Vec::<usize>::new());
+		assert_eq!(duplicate_rows(&[], None), Vec::<usize>::new());
+	}
+
+	#[test]
+	fn duplicate_rows_keep_the_playing_copy() {
+		let tracks = ["/a", "/b", "/a", "/c", "/b", "/a"].map(PathBuf::from);
+		// Row 5 plays: the earlier copies of "/a" go instead.
+		assert_eq!(duplicate_rows(&tracks, Some(5)), vec![0, 2, 4]);
+		// A playing row that isn't a duplicate changes nothing; one past the end is ignored.
+		assert_eq!(duplicate_rows(&tracks, Some(3)), vec![2, 4, 5]);
+		assert_eq!(duplicate_rows(&tracks, Some(99)), vec![2, 4, 5]);
+	}
+
+	#[test]
+	fn remove_duplicates_can_be_undone() {
+		let mut s = AppState::new(Settings::default(), Session::default(), "x".into());
+		let tracks = ["/a", "/b", "/a", "/b"].map(PathBuf::from).to_vec();
+		let p = s.new_playlist("A", tracks.clone());
+		assert_eq!(s.remove_duplicates(p), 2);
+		assert_eq!(
+			s.session.playlists[p].tracks,
+			["/a", "/b"].map(PathBuf::from).to_vec()
+		);
+		assert_eq!(s.remove_duplicates(p), 0, "nothing left to remove");
+		s.undo_edit();
+		assert_eq!(s.session.playlists[p].tracks, tracks);
 	}
 
 	#[test]

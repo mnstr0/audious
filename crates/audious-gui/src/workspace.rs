@@ -1606,6 +1606,30 @@ impl Workspace {
 		.detach();
 	}
 
+	/// Playlist ▸ Remove Duplicates: take out every extra copy of a file in the current playlist
+	/// and say how many went (Undo brings them back).
+	fn remove_duplicates(
+		&mut self,
+		_: &RemoveDuplicates,
+		window: &mut Window,
+		cx: &mut Context<Self>,
+	) {
+		let active = self.state.read(cx).session.active;
+		let Some(name) = self
+			.state
+			.read(cx)
+			.session
+			.playlists
+			.get(active)
+			.map(|p| p.name.clone())
+		else {
+			return;
+		};
+		let removed = update_state(&self.state, cx, |s| s.remove_duplicates(active));
+		let note = duplicates_removed_message(removed, &name);
+		window.push_notification(Notification::info(note), cx);
+	}
+
 	/// Save the current playlist as a file for other players. The Save dialog suggests
 	/// `<name>.m3u8`; the extension typed decides the format (see [`export::export_target`]).
 	fn export_playlist(&mut self, _: &ExportPlaylist, window: &mut Window, cx: &mut Context<Self>) {
@@ -2513,6 +2537,7 @@ impl Render for Workspace {
 			.on_action(cx.listener(Self::open_files))
 			.on_action(cx.listener(Self::import_playlist))
 			.on_action(cx.listener(Self::export_playlist))
+			.on_action(cx.listener(Self::remove_duplicates))
 			.on_action(cx.listener(Self::export_all_playlists))
 			.on_action(cx.listener(Self::import_from_audacious))
 			.on_action(cx.listener(|this, _: &ToggleShuffle, _, cx| {
@@ -2582,9 +2607,34 @@ impl Render for Workspace {
 	}
 }
 
+/// The note shown after Playlist ▸ Remove Duplicates took `removed` tracks out of `playlist`.
+fn duplicates_removed_message(removed: usize, playlist: &str) -> String {
+	match removed {
+		0 => format!("No duplicate tracks in \u{201c}{playlist}\u{201d}"),
+		1 => format!("Removed 1 duplicate track from \u{201c}{playlist}\u{201d}"),
+		n => format!("Removed {n} duplicate tracks from \u{201c}{playlist}\u{201d}"),
+	}
+}
+
 #[cfg(test)]
 mod tests {
 	use super::*;
+
+	#[test]
+	fn duplicates_removed_message_counts_tracks() {
+		assert_eq!(
+			duplicates_removed_message(0, "Mix"),
+			"No duplicate tracks in \u{201c}Mix\u{201d}"
+		);
+		assert_eq!(
+			duplicates_removed_message(1, "Mix"),
+			"Removed 1 duplicate track from \u{201c}Mix\u{201d}"
+		);
+		assert_eq!(
+			duplicates_removed_message(3, "Mix"),
+			"Removed 3 duplicate tracks from \u{201c}Mix\u{201d}"
+		);
+	}
 
 	fn imported(
 		tracks: usize,
