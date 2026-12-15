@@ -182,15 +182,15 @@ const APP: Group = Group {
 	],
 };
 
-/// Keys inside menus and popups, bound in `ui/overlay.rs`, `ui/setting.rs`, `ui/menu.rs`
-/// and `menu_bar.rs`.
+/// Keys inside menus and popups, bound in `ui/overlay.rs`, `ui/setting.rs`, `ui/menu.rs`,
+/// `ui/button.rs` and `menu_bar.rs`.
 const POPUPS: Group = Group {
 	title: "Menus and popups",
 	keybinds: &[
 		kb(&["w", "up"], "Previous setting / entry"),
 		kb(&["s", "down"], "Next setting / entry"),
-		kb(&["a", "left"], "Decrease / menu to the left"),
-		kb(&["d", "right"], "Increase / menu to the right"),
+		kb(&["a", "left"], "Decrease / menu or button to the left"),
+		kb(&["d", "right"], "Increase / menu or button to the right"),
 		kb(&["q"], "Previous settings page"),
 		kb(&["e"], "Next settings page"),
 		kb(&["f", "space", "enter"], "Switch on / off, pick"),

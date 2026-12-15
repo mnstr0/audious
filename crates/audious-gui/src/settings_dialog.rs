@@ -13,8 +13,9 @@ use crate::sound_server::exclusive_output_supported;
 use crate::state_update::update_state;
 use crate::ui::IconName;
 use crate::ui::WindowExt;
-use crate::ui::button::{Button, pressable};
+use crate::ui::button::{Button, button_row, pressable};
 use crate::ui::notification::Notification;
+use crate::ui::overlay::CloseDialog;
 use crate::ui::rems_from_px;
 use crate::ui::setting::{
 	NumberFieldOptions, SettingField, SettingGroup, SettingItem, SettingPage, Settings,
@@ -29,7 +30,10 @@ use gpui::{
 
 use crate::about_dialog;
 use crate::bridge;
-use crate::state::{AppState, replaygain_scan_blocked, replaygain_status_line, rescan_blocked};
+use crate::state::{
+	AppState, replaygain_already_measured, replaygain_scan_blocked, replaygain_status_line,
+	rescan_blocked,
+};
 use crate::theme::{self, ColorTheme};
 use crate::workspace::{OUTPUT_MODE_TARGET, Workspace};
 use audious_library::settings::{LinesOptions, Repeat, ReplayGain, Settings as AppSettings};
@@ -103,6 +107,44 @@ struct Ctx {
 	window: AnyWindowHandle,
 	choices: Rc<Choices>,
 	theme_keys: Rc<ThemeKeyboard>,
+	/// The control to give the keyboard back to when Settings returns after one of its
+	/// confirmation popups. `Cell` lets the shared copy be changed through the `Rc`.
+	refocus: Rc<Cell<Refocus>>,
+}
+
+/// A Settings control that opens a confirmation popup, and gets the keyboard back when
+/// Settings returns (see [`take_refocus`]).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Refocus {
+	Nothing,
+	/// The ReplayGain "Rescan" button (Music Library page).
+	ReplayGainScan,
+	/// The "Fixed volume" switch (Audio page).
+	FixedVolume,
+}
+
+/// Whether `control` should take the keyboard as it is drawn: `true` once after a popup it
+/// opened has closed, then `false` again, so it doesn't keep pulling the focus back.
+fn take_refocus(ctx: &Ctx, control: Refocus) -> bool {
+	if ctx.refocus.get() == control {
+		ctx.refocus.set(Refocus::Nothing);
+		true
+	} else {
+		false
+	}
+}
+
+/// Close a confirmation popup and bring Settings back on `page`, with the keyboard on
+/// `control` (the one that opened the popup).
+fn return_to_settings(
+	ctx: &Ctx,
+	page: &'static str,
+	control: Refocus,
+	window: &mut Window,
+	cx: &mut App,
+) {
+	ctx.refocus.set(control);
+	show(ctx.clone(), Some(page), window, cx);
 }
 
 /// What the theme list needs to follow the keyboard. Made once when the popup opens, so it
@@ -144,6 +186,9 @@ pub fn dialog_size(window_width: f32, window_height: f32) -> (f32, f32) {
 /// opens directly.
 pub const AUDIO_PAGE: &str = "Audio";
 
+/// Title of the Music Library page, which the "Rescan ReplayGain?" dialog returns to.
+const LIBRARY_PAGE: &str = "Music Library";
+
 /// Opens the Settings popup over `window`, showing the page called `page` (or the first page
 /// for `None`).
 pub fn open(
@@ -166,6 +211,7 @@ pub fn open(
 				window: window.window_handle(),
 				choices,
 				theme_keys,
+				refocus: Rc::new(Cell::new(Refocus::Nothing)),
 			};
 			show(ctx, page, window, cx);
 		});
@@ -893,7 +939,8 @@ fn fixed_volume_item(ctx: &Ctx, cx: &App) -> SettingItem {
 			},
 		),
 	)
-	.disabled(card_has_own_volume);
+	.disabled(card_has_own_volume)
+	.take_focus(take_refocus(ctx, Refocus::FixedVolume));
 	match own_control {
 		Some(control) => item.description(format!(
 			"Not needed for this sound card: it has its own volume control ('{control}'). In \
@@ -945,11 +992,16 @@ fn confirm_fixed_volume_later(ctx: &Ctx, card: String, cx: &mut App) {
 /// either button brings Settings back on the Audio page.
 fn confirm_fixed_volume(ctx: Ctx, card: String, window: &mut Window, cx: &mut App) {
 	window.open_dialog(cx, move |dialog, _, cx| {
-		let (confirm, cancel) = (ctx.clone(), ctx.clone());
+		let (confirm, cancel, escape) = (ctx.clone(), ctx.clone(), ctx.clone());
 		let card_name = card.clone();
 		dialog.title("Fix the volume at 100%?").w(px(460.)).child(
 			v_flex()
 				.gap_4()
+				// Esc cancels: handled here, before the dialog's own Esc, which would close
+				// Settings too.
+				.on_action(move |_: &CloseDialog, window, cx| {
+					return_to_settings(&escape, AUDIO_PAGE, Refocus::FixedVolume, window, cx)
+				})
 				.child(div().text_sm().child(format!(
 					"Whenever exclusive mode is on, {card} will play at full level and the \
 						 volume slider won't turn it down. Turn your amplifier down before you \
@@ -962,9 +1014,8 @@ fn confirm_fixed_volume(ctx: Ctx, card: String, window: &mut Window, cx: &mut Ap
 						.child("Mute still works. You can turn this off again in Settings."),
 				)
 				.child(
-					h_flex()
+					button_row()
 						.justify_end()
-						.gap_2()
 						.child(
 							Button::new("fixed-volume-cancel")
 								.focusable()
@@ -972,7 +1023,13 @@ fn confirm_fixed_volume(ctx: Ctx, card: String, window: &mut Window, cx: &mut Ap
 								.outline()
 								.small()
 								.on_click(move |_, window, cx| {
-									show(cancel.clone(), Some(AUDIO_PAGE), window, cx)
+									return_to_settings(
+										&cancel,
+										AUDIO_PAGE,
+										Refocus::FixedVolume,
+										window,
+										cx,
+									)
 								}),
 						)
 						.child(
@@ -985,7 +1042,13 @@ fn confirm_fixed_volume(ctx: Ctx, card: String, window: &mut Window, cx: &mut Ap
 									update_state(&confirm.state, cx, |s| {
 										s.set_volume_fixed(&card_name, true)
 									});
-									show(confirm.clone(), Some(AUDIO_PAGE), window, cx);
+									return_to_settings(
+										&confirm,
+										AUDIO_PAGE,
+										Refocus::FixedVolume,
+										window,
+										cx,
+									);
 								}),
 						),
 				),
@@ -1090,8 +1153,8 @@ fn library_page(ctx: &Ctx) -> SettingPage {
 	let add = ctx.state.clone();
 	let unavailable = ctx.state.clone();
 	let rescan = ctx.state.clone();
-	let replaygain = ctx.state.clone();
-	SettingPage::new("Music Library")
+	let replaygain = ctx.clone();
+	SettingPage::new(LIBRARY_PAGE)
 		.group(
 			SettingGroup::new()
 				.title("Music folders")
@@ -1183,25 +1246,35 @@ fn rescan_field(state: &Entity<AppState>, cx: &App) -> gpui::Div {
 }
 
 /// The ReplayGain scan's status line and its button: "Scan ReplayGain", or "Cancel" while it
-/// runs. While the button is off, the status line says why.
-fn replaygain_scan_field(state: &Entity<AppState>, cx: &App) -> gpui::Div {
+/// runs. Once an earlier scan has measured every track that needs it, the button says
+/// "Rescan" and asks before throwing those results away. While the button is off, the status
+/// line says why.
+fn replaygain_scan_field(ctx: &Ctx, cx: &App) -> gpui::Div {
 	let theme = cx.theme().clone();
-	let s = state.read(cx);
+	let s = ctx.state.read(cx);
 	let running = s.replaygain_scan.is_some();
 	let text = replaygain_status_line(s);
+	let take_focus = take_refocus(ctx, Refocus::ReplayGainScan);
 	let button = if running {
-		let state = state.clone();
+		let state = ctx.state.clone();
 		Button::new("replaygain-scan")
 			.focusable()
 			.label("Cancel")
 			.on_click(move |_, _, cx| bridge::cancel_replaygain_scan(&state, cx))
+	} else if replaygain_already_measured(s) {
+		let ctx = ctx.clone();
+		Button::new("replaygain-scan")
+			.focusable()
+			.label("Rescan")
+			.disabled(replaygain_scan_blocked(s).is_some())
+			.on_click(move |_, _, cx| confirm_replaygain_rescan_later(&ctx, cx))
 	} else {
-		let state = state.clone();
+		let state = ctx.state.clone();
 		Button::new("replaygain-scan")
 			.focusable()
 			.label("Scan ReplayGain")
 			.disabled(replaygain_scan_blocked(s).is_some())
-			.on_click(move |_, _, cx| bridge::start_replaygain_scan(&state, cx))
+			.on_click(move |_, _, cx| bridge::start_replaygain_scan(&state, false, cx))
 	};
 	h_flex()
 		.gap_2()
@@ -1213,7 +1286,88 @@ fn replaygain_scan_field(state: &Entity<AppState>, cx: &App) -> gpui::Div {
 					.child(text),
 			)
 		})
-		.child(button.outline().small())
+		.child(button.outline().small().take_focus(take_focus))
+}
+
+/// Ask before rescanning ReplayGain. Runs just after the current click, because opening a
+/// dialog needs the window, which is busy handling the click right now.
+fn confirm_replaygain_rescan_later(ctx: &Ctx, cx: &mut App) {
+	let (window, ctx) = (ctx.window, ctx.clone());
+	cx.defer(move |cx| {
+		let _ = window.update(cx, |_, window, cx| {
+			confirm_replaygain_rescan(ctx, window, cx)
+		});
+	});
+}
+
+/// The "Rescan ReplayGain?" dialog. It takes the Settings popup's place while it is open;
+/// either button brings Settings back on the Music Library page, and so does Esc (which
+/// answers No) while a button has the keyboard. The other keys are the usual popup ones (see
+/// `ui/overlay.rs`): W/S, ↑/↓ or Tab move between No and Yes, F, Space or Enter press one.
+fn confirm_replaygain_rescan(ctx: Ctx, window: &mut Window, cx: &mut App) {
+	window.open_dialog(cx, move |dialog, _, cx| {
+		let (yes, no, escape) = (ctx.clone(), ctx.clone(), ctx.clone());
+		dialog.title("Rescan ReplayGain?").w(px(460.)).child(
+			v_flex()
+				.gap_4()
+				// Handled here, before the dialog's own Esc, which would close Settings too.
+				.on_action(move |_: &CloseDialog, window, cx| {
+					return_to_settings(&escape, LIBRARY_PAGE, Refocus::ReplayGainScan, window, cx)
+				})
+				.child(div().text_sm().child(
+					"Every track already has ReplayGain values. Rescanning throws away the \
+					 values measured by earlier scans and measures every track without \
+					 ReplayGain tags again.",
+				))
+				.child(
+					div()
+						.text_sm()
+						.text_color(cx.theme().muted_foreground)
+						.child(
+							"If you stop the rescan part-way, tracks it hasn't reached yet play \
+							 without ReplayGain until you scan again. Your music files are not \
+							 changed.",
+						),
+				)
+				.child(
+					button_row()
+						.justify_end()
+						.child(
+							Button::new("replaygain-rescan-no")
+								.focusable()
+								.label("No")
+								.outline()
+								.small()
+								.on_click(move |_, window, cx| {
+									return_to_settings(
+										&no,
+										LIBRARY_PAGE,
+										Refocus::ReplayGainScan,
+										window,
+										cx,
+									)
+								}),
+						)
+						.child(
+							Button::new("replaygain-rescan-yes")
+								.focusable()
+								.label("Yes")
+								.outline()
+								.small()
+								.on_click(move |_, window, cx| {
+									bridge::start_replaygain_scan(&yes.state, true, cx);
+									return_to_settings(
+										&yes,
+										LIBRARY_PAGE,
+										Refocus::ReplayGainScan,
+										window,
+										cx,
+									);
+								}),
+						),
+				),
+		)
+	});
 }
 
 /// One row per music folder, each with a button to remove it.

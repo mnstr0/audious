@@ -22,16 +22,23 @@ use gpui::{
 	relative, transparent_black,
 };
 
-use super::{ActiveTheme, Icon, IconName, Theme, Tooltip, rems_from_px};
+use super::overlay::{FocusNext, FocusPrevious};
+use super::{ActiveTheme, Icon, IconName, Theme, Tooltip, h_flex, rems_from_px};
 
 actions!(audious_button, [Press]);
 
 /// The key context of a button that has keyboard focus.
 const BUTTON_CONTEXT: &str = "AudiousButton";
 
+/// The key context of a [`button_row`].
+const BUTTON_ROW_CONTEXT: &str = "AudiousButtonRow";
+
 /// Binds the keys for a focused button. GPUI itself presses a focused button when Space or
 /// Enter is released; binding them to `NoAction` here stops the key going on to a shortcut
-/// first (Space would otherwise also play or pause). F is bound to [`Press`]. Call once at
+/// first (Space would otherwise also play or pause). F is bound to [`Press`].
+///
+/// In a [`button_row`], A/D and ←/→ move between the buttons, matching their side-by-side
+/// layout; W/S and ↑/↓ are switched off there (Tab and Shift+Tab still work). Call once at
 /// startup.
 pub fn init(cx: &mut App) {
 	let context = Some(BUTTON_CONTEXT);
@@ -40,6 +47,24 @@ pub fn init(cx: &mut App) {
 		KeyBinding::new("enter", NoAction, context),
 		KeyBinding::new("f", Press, context),
 	]);
+	let row = Some(BUTTON_ROW_CONTEXT);
+	cx.bind_keys([
+		KeyBinding::new("a", FocusPrevious, row),
+		KeyBinding::new("left", FocusPrevious, row),
+		KeyBinding::new("d", FocusNext, row),
+		KeyBinding::new("right", FocusNext, row),
+		KeyBinding::new("w", NoAction, row),
+		KeyBinding::new("up", NoAction, row),
+		KeyBinding::new("s", NoAction, row),
+		KeyBinding::new("down", NoAction, row),
+	]);
+}
+
+/// A row of [`Button::focusable`] buttons side by side, such as a popup's "No" and "Yes":
+/// A/D and ←/→ move between them (see [`init`]). The popup handles the moves, so use it
+/// inside a dialog.
+pub fn button_row() -> Div {
+	h_flex().key_context(BUTTON_ROW_CONTEXT).gap_2()
 }
 
 /// A keyboard focus for [`pressable`], kept between redraws under `key` (which must be
@@ -253,6 +278,8 @@ pub struct Button {
 	disabled: bool,
 	/// Whether the button can take keyboard focus (see [`Button::focusable`]).
 	focusable: bool,
+	/// Whether the button takes keyboard focus as it is drawn (see [`Button::take_focus`]).
+	take_focus: bool,
 	on_click: Option<ClickHandler>,
 }
 
@@ -275,6 +302,7 @@ impl Button {
 			selected: false,
 			disabled: false,
 			focusable: false,
+			take_focus: false,
 			on_click: None,
 		}
 	}
@@ -381,6 +409,14 @@ impl Button {
 		self.focusable = true;
 		self
 	}
+
+	/// With `take` true, put the keyboard on the button as it is drawn, e.g. to give it back
+	/// to the button that opened a popup once the popup closes. Pass `true` for one frame
+	/// only, or the button keeps pulling the focus back. Needs [`Button::focusable`].
+	pub fn take_focus(mut self, take: bool) -> Self {
+		self.take_focus = take;
+		self
+	}
 }
 
 /// Gives the button GPUI's mouse-event methods (`on_mouse_down`, `on_hover`, ...), by
@@ -407,6 +443,11 @@ impl RenderOnce for Button {
 				.read(cx)
 				.clone()
 		});
+		if self.take_focus
+			&& let Some(handle) = &focus
+		{
+			window.focus(handle);
+		}
 		let focused = focus.as_ref().is_some_and(|f| f.is_focused(window));
 		let press = self.on_click.clone().filter(|_| interactive);
 		let tooltip_action = self.tooltip_action;

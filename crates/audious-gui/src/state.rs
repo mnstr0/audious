@@ -203,6 +203,22 @@ pub fn can_start_replaygain_scan(state: &AppState) -> bool {
 	state.replaygain_scan.is_none() && replaygain_scan_blocked(state).is_none()
 }
 
+/// Whether an earlier ReplayGain scan has already measured everything it can: every library
+/// track has ReplayGain values (from its tags, or measured by a scan), and at least one was
+/// measured. The scan button then offers "Rescan", which throws the measured values away and
+/// measures again, instead of a scan that would find nothing to do.
+///
+/// A track counts as missing values the same way as in `measured::needs_values`: its tags lack
+/// the track gain or the album gain, and it has no up-to-date measurement.
+pub fn replaygain_already_measured(state: &AppState) -> bool {
+	!state.measured_gains.is_empty()
+		&& state.library.tracks.iter().all(|t| {
+			let tags = &t.replay_gain;
+			let tagged = tags.track_gain_db.is_some() && tags.album_gain_db.is_some();
+			tagged || state.measured_gains.contains_key(&t.path)
+		})
+}
+
 /// Why "Rescan Library" isn't available right now, shown beside its button and in its
 /// notification, or `None` if it is. A rescan waits for a running library scan (it would only
 /// start the same scan again) and for a running ReplayGain scan (which measures the library
@@ -2060,6 +2076,40 @@ mod tests {
 		let progress = replaygain_scan_text(Some(&scan), Some(&summary));
 		s.replaygain_scan = Some(scan);
 		assert_eq!(replaygain_status_line(&s), progress);
+	}
+
+	/// "Rescan" is offered only once a scan has measured something and nothing is left to do.
+	#[test]
+	fn replaygain_already_measured_needs_every_track_covered() {
+		let mut s = AppState::new(Settings::default(), Session::default(), "x".into());
+		let mut tagged = Track {
+			path: "/m/tagged.flac".into(),
+			..Default::default()
+		};
+		tagged.replay_gain.track_gain_db = Some(-6.0);
+		tagged.replay_gain.album_gain_db = Some(-7.0);
+		let untagged = Track {
+			path: "/m/untagged.flac".into(),
+			..Default::default()
+		};
+		let library = Index::new(vec!["/m".into()], vec![tagged, untagged]);
+		s.set_library(LoadedLibrary::new(Arc::new(library)));
+		assert!(!replaygain_already_measured(&s), "nothing measured yet");
+
+		let measured = |path: &str| {
+			Arc::new(HashMap::from([(
+				PathBuf::from(path),
+				ReplayGainTags::default(),
+			)]))
+		};
+		s.set_measured_gains(measured("/m/other.flac"));
+		assert!(
+			!replaygain_already_measured(&s),
+			"the untagged track still needs measuring"
+		);
+
+		s.set_measured_gains(measured("/m/untagged.flac"));
+		assert!(replaygain_already_measured(&s), "every track covered");
 	}
 
 	#[test]

@@ -281,7 +281,10 @@ enum ReplayGainMsg {
 /// (see `measured::replaygain_workers`): the audio engine and the window keep the rest of the
 /// CPU. Results are saved after every album, so cancelling or quitting loses at most the
 /// albums in progress (one per thread).
-pub fn start_replaygain_scan(state: &Entity<AppState>, cx: &mut App) {
+///
+/// With `from_scratch`, the values measured by earlier scans are thrown away and every track
+/// without ReplayGain tags is measured again (the "Rescan" button, after the user confirmed).
+pub fn start_replaygain_scan(state: &Entity<AppState>, from_scratch: bool, cx: &mut App) {
 	if let Some(reason) = replaygain_scan_blocked(state.read(cx)) {
 		update_state(state, cx, |s| {
 			s.push_warning(format!("Can't start the ReplayGain scan yet. {reason}."));
@@ -308,10 +311,24 @@ pub fn start_replaygain_scan(state: &Entity<AppState>, cx: &mut App) {
 		};
 		let file = paths::measured_gains_file();
 		// If the results file can't be read, stop rather than start from nothing: saving would
-		// overwrite the earlier results.
-		let mut gains = match MeasuredGains::load(&file) {
-			Ok(gains) => gains,
-			Err(e) => return send(ReplayGainMsg::Failed(format!("ReplayGain results: {e}"))),
+		// overwrite the earlier results. Starting from nothing is only right when the user
+		// asked for it: the earlier results are then replaced with none straight away.
+		let mut gains = if from_scratch {
+			log::info!("ReplayGain scan: discarding earlier results");
+			let empty = MeasuredGains::default();
+			if let Err(e) = empty.save(&file) {
+				return send(ReplayGainMsg::Failed(format!(
+					"clearing ReplayGain results: {e}"
+				)));
+			}
+			empty
+		} else {
+			match MeasuredGains::load(&file) {
+				Ok(gains) => gains,
+				Err(e) => {
+					return send(ReplayGainMsg::Failed(format!("ReplayGain results: {e}")));
+				}
+			}
 		};
 		let jobs = measured::plan_jobs(&index, &gains);
 		let total: usize = jobs.iter().map(|j| j.files_to_decode().len()).sum();

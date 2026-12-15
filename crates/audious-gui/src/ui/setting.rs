@@ -250,6 +250,8 @@ pub struct SettingItem {
 	disabled: bool,
 	/// For custom fields: what Left and Right do while the row has keyboard focus.
 	step: Option<StepHandler>,
+	/// Whether the row takes keyboard focus as it is drawn (see [`SettingItem::take_focus`]).
+	take_focus: bool,
 }
 
 impl SettingItem {
@@ -263,6 +265,7 @@ impl SettingItem {
 			description: None,
 			disabled: false,
 			step: None,
+			take_focus: false,
 		}
 	}
 
@@ -284,6 +287,7 @@ impl SettingItem {
 			description: None,
 			disabled: false,
 			step: None,
+			take_focus: false,
 		}
 	}
 
@@ -303,6 +307,14 @@ impl SettingItem {
 	/// Fade the row and ignore its field (for features that aren't built yet).
 	pub fn disabled(mut self, disabled: bool) -> Self {
 		self.disabled = disabled;
+		self
+	}
+
+	/// With `take` true, put the keyboard on the row as it is drawn (if it can take focus),
+	/// e.g. to give it back to the row that opened a popup once the popup closes. Pass `true`
+	/// for one frame only, or the row keeps pulling the focus back.
+	pub fn take_focus(mut self, take: bool) -> Self {
+		self.take_focus = take;
 		self
 	}
 }
@@ -830,6 +842,12 @@ fn render_item(
 	// A page was just opened from the keyboard: the first row that can take focus gets it.
 	if let Some(handle) = &focus
 		&& focus_first_row_flag(window, cx).replace(false)
+	{
+		window.focus(handle);
+	}
+	// The row asked for the keyboard (see `SettingItem::take_focus`).
+	if let Some(handle) = &focus
+		&& item.take_focus
 	{
 		window.focus(handle);
 	}
