@@ -1448,8 +1448,7 @@ impl Workspace {
 			year,
 			cover,
 		};
-		let corner = full_visualizer::corner_for(self.layout);
-		Some(full_visualizer::card(details, corner, opacity, cx))
+		Some(full_visualizer::card(details, opacity, cx))
 	}
 
 	/// Standard and ultrawide windows: library | playlist | now playing, side by side.

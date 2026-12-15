@@ -1,9 +1,9 @@
 //! The full-screen visualizer's now-playing card (View → Full-Screen Visualizer, Shift+F11).
 //!
 //! While the visualizer fills the screen, a small card with the cover, title, artist, album and
-//! year fades in at the bottom right (bottom left on a portrait screen), stays for a few
-//! seconds and fades away, so it never covers the picture for long. It shows again whenever
-//! the full-screen visualizer opens, whenever the track changes, and whenever the mouse moves
+//! year fades in at the bottom left, stays for a few seconds and fades away, so it never covers
+//! the picture for long. It shows again whenever the full-screen visualizer opens, whenever the
+//! track changes, and whenever the mouse moves
 //! (see [`CardClock`]). With Settings → Customization → Visualizer → "Keep track info on
 //! screen" on, it fades in and then stays (every method's `stays` argument).
 
@@ -15,7 +15,6 @@ use gpui::{
 	Styled, StyledImage, div, img, prelude::FluentBuilder, px,
 };
 
-use crate::layout::LayoutClass;
 use crate::script_fonts::{ScriptFonts, text_cell};
 use crate::ui::{ActiveTheme, IconName, h_flex, v_flex};
 
@@ -31,21 +30,6 @@ pub const CURSOR_HIDE_AFTER: Duration = Duration::from_millis(4200);
 pub const COVER_SIDE: f32 = 112.0;
 /// Space between the card and the screen's edges, in pixels.
 const MARGIN: f32 = 40.0;
-
-/// Which bottom corner the card sits in.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Corner {
-	BottomLeft,
-	BottomRight,
-}
-
-/// Bottom left on a portrait (tall) screen, bottom right on a landscape one.
-pub fn corner_for(layout: LayoutClass) -> Corner {
-	match layout {
-		LayoutClass::Portrait => Corner::BottomLeft,
-		LayoutClass::Standard | LayoutClass::Ultrawide => Corner::BottomRight,
-	}
-}
 
 /// The card's whole life: fade in, hold, fade out.
 fn lifetime() -> Duration {
@@ -160,8 +144,9 @@ fn album_line(album: Option<&str>, year: Option<u16>) -> Option<String> {
 	}
 }
 
-/// The card, placed in its corner, drawn `opacity` visible (from [`CardClock::opacity`]).
-pub fn card(details: CardDetails, corner: Corner, opacity: f32, cx: &App) -> impl IntoElement {
+/// The card, placed in the bottom left corner, drawn `opacity` visible (from
+/// [`CardClock::opacity`]).
+pub fn card(details: CardDetails, opacity: f32, cx: &App) -> impl IntoElement {
 	let theme = cx.theme();
 	// Fonts for names in scripts the UI font lacks (Japanese, Arabic, ...).
 	let fonts = ScriptFonts::current(cx);
@@ -228,10 +213,7 @@ pub fn card(details: CardDetails, corner: Corner, opacity: f32, cx: &App) -> imp
 	div()
 		.absolute()
 		.bottom(px(MARGIN))
-		.map(|d| match corner {
-			Corner::BottomLeft => d.left(px(MARGIN)),
-			Corner::BottomRight => d.right(px(MARGIN)),
-		})
+		.left(px(MARGIN))
 		.child(card)
 }
 
@@ -417,13 +399,6 @@ mod tests {
 		);
 		assert!(clock.opacity(nine + FADE / 2, false) < 1.0);
 		assert!(about(clock.opacity(nine + FADE, false), 0.0));
-	}
-
-	#[test]
-	fn portrait_screens_get_the_bottom_left_and_landscape_the_bottom_right() {
-		assert_eq!(corner_for(LayoutClass::Portrait), Corner::BottomLeft);
-		assert_eq!(corner_for(LayoutClass::Standard), Corner::BottomRight);
-		assert_eq!(corner_for(LayoutClass::Ultrawide), Corner::BottomRight);
 	}
 
 	#[test]
