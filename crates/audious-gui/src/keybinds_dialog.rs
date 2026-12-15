@@ -12,8 +12,11 @@ use crate::ui::menu::shortcut_text;
 use crate::ui::{ActiveTheme, WindowExt, h_flex, v_flex};
 use gpui::{App, FontWeight, IntoElement, Keystroke, ParentElement, Styled, Window, div, px};
 
-/// Width of the popup, in pixels. Wide enough for three columns side by side.
-const KEYBINDS_WIDTH: f32 = 980.0;
+/// Width of one column of the popup, in pixels, including the gap next to it.
+const COLUMN_WIDTH: f32 = 340.0;
+
+/// The popup never takes more than this share of the window's width.
+const MAX_WIDTH_SHARE: f32 = 0.95;
 
 /// One shortcut: the keys that do it, in GPUI's notation (as written in
 /// `actions::bind_keys`, e.g. `"secondary-shift-s"`), and what pressing them does. Most actions
@@ -190,42 +193,86 @@ const POPUPS: Group = Group {
 		kb(&["d", "right"], "Increase / menu to the right"),
 		kb(&["q"], "Previous settings page"),
 		kb(&["e"], "Next settings page"),
-		kb(&["f", "space"], "Switch on / off, pick"),
+		kb(&["f", "space", "enter"], "Switch on / off, pick"),
+		kb(&["tab", "shift-tab"], "Next / previous control"),
 		kb(&["escape"], "Close"),
 	],
 };
 
-/// The three columns of the popup, left to right, each a stack of groups.
-const COLUMNS: [&[Group]; 3] = [
-	&[PLAYBACK, PLAYLISTS],
-	&[TRACKS, LIBRARY],
-	&[VIEW, APP, POPUPS],
+/// Every group of the popup, in reading order.
+const GROUPS: [&Group; 7] = [
+	&PLAYBACK, &PLAYLISTS, &TRACKS, &LIBRARY, &VIEW, &APP, &POPUPS,
 ];
 
+/// How many columns fit a window `window_width` pixels wide. Wide, short windows (21:9
+/// monitors) get four, so the popup stays low enough to see without scrolling.
+fn column_count(window_width: f32, window_height: f32) -> usize {
+	let wide_and_short = window_width / window_height >= 2.0;
+	match window_width {
+		w if w >= 1500.0 && wide_and_short => 4,
+		w if w >= 1000.0 => 3,
+		w if w >= 700.0 => 2,
+		_ => 1,
+	}
+}
+
+/// How tall a group is, in rows: its heading plus the shortcuts shown on this system.
+fn group_rows(group: &Group) -> usize {
+	1 + group
+		.keybinds
+		.iter()
+		.filter(|keybind| (keybind.shown)())
+		.count()
+}
+
+/// Splits the groups, in order, into `count` columns of about the same height, so no column
+/// is much taller than the others.
+fn split_into_columns(groups: &[&'static Group], count: usize) -> Vec<Vec<&'static Group>> {
+	let total: usize = groups.iter().map(|group| group_rows(group)).sum();
+	let mut columns: Vec<Vec<&'static Group>> = vec![Vec::new(); count];
+	let mut rows_so_far = 0;
+	for group in groups {
+		let rows = group_rows(group);
+		// The column the middle of this group falls into if all columns had the same height.
+		let middle = rows_so_far + rows / 2;
+		let column = (middle * count / total.max(1)).min(count - 1);
+		columns[column].push(group);
+		rows_so_far += rows;
+	}
+	columns
+}
+
 /// Opens the Keyboard Shortcuts popup, centred over `window`. Esc or a click outside closes it.
+/// Its width and number of columns follow the window's size.
 pub fn open(window: &mut Window, cx: &mut App) {
-	window.open_dialog(cx, |dialog, _, cx| {
+	let size = window.viewport_size();
+	let window_width = f32::from(size.width);
+	let window_height = f32::from(size.height).max(1.0);
+	let columns = split_into_columns(&GROUPS, column_count(window_width, window_height));
+	let width = (columns.len() as f32 * COLUMN_WIDTH).min(window_width * MAX_WIDTH_SHARE);
+	window.open_dialog(cx, move |dialog, _, cx| {
 		dialog
 			.title("Keyboard Shortcuts")
-			.w(px(KEYBINDS_WIDTH))
-			.max_w(px(KEYBINDS_WIDTH))
-			.child(body(cx))
+			.w(px(width))
+			.max_w(px(width))
+			.child(body(&columns, cx))
 	});
 }
 
-/// The three columns side by side.
-fn body(cx: &App) -> impl IntoElement {
+/// The columns side by side.
+fn body(columns: &[Vec<&'static Group>], cx: &App) -> impl IntoElement {
 	h_flex()
 		.items_start()
 		.gap_6()
-		.children(COLUMNS.iter().map(|groups| column(groups, cx)))
+		.children(columns.iter().map(|groups| column(groups, cx)))
 }
 
 /// One column: its groups stacked top to bottom. `flex_1` makes the columns share the width
 /// equally.
-fn column(groups: &[Group], cx: &App) -> impl IntoElement {
+fn column(groups: &[&Group], cx: &App) -> impl IntoElement {
 	v_flex()
 		.flex_1()
+		.min_w_0()
 		.gap_4()
 		.children(groups.iter().map(|group| group_section(group, cx)))
 }
@@ -308,7 +355,7 @@ mod tests {
 
 	/// Every group in the popup, the menus-and-popups one included.
 	fn all_groups() -> impl Iterator<Item = &'static Group> {
-		COLUMNS.iter().flat_map(|groups| groups.iter())
+		GROUPS.into_iter()
 	}
 
 	/// The key strings in `actions::bind_keys`, read straight from its source code so the test
@@ -419,6 +466,35 @@ mod tests {
 		listed.sort_unstable();
 		bound.sort_unstable();
 		assert_eq!(listed, bound);
+	}
+
+	#[test]
+	fn wide_short_windows_get_four_columns() {
+		// 21:9 (3440 x 1440) gets four; 16:9 (1920 x 1080) and a small window get fewer.
+		assert_eq!(column_count(3440.0, 1440.0), 4);
+		assert_eq!(column_count(1920.0, 1080.0), 3);
+		assert_eq!(column_count(800.0, 600.0), 2);
+		assert_eq!(column_count(500.0, 600.0), 1);
+	}
+
+	#[test]
+	fn columns_are_balanced_and_keep_every_group() {
+		for count in 1..=4 {
+			let columns = split_into_columns(&GROUPS, count);
+			assert_eq!(columns.len(), count);
+			let in_order: Vec<&str> = columns.iter().flatten().map(|group| group.title).collect();
+			let expected: Vec<&str> = GROUPS.iter().map(|group| group.title).collect();
+			assert_eq!(in_order, expected);
+			let heights: Vec<usize> = columns
+				.iter()
+				.map(|column| column.iter().map(|group| group_rows(group)).sum())
+				.collect();
+			let tallest = heights.iter().max().copied().unwrap_or(0);
+			let total: usize = heights.iter().sum();
+			// Groups can't be split, so allow the tallest column to be up to one big group
+			// (16 rows) over an even share.
+			assert!(tallest <= total / count + 16, "{heights:?}");
+		}
 	}
 
 	#[test]

@@ -264,7 +264,9 @@ On macOS, read `Ctrl` in these tables as `⌘ Cmd` (see [What's different on mac
 |---|---|
 | `F` or `Enter` | Play the selected track |
 | `X` or `Delete` | Remove the selected tracks |
-| `Ctrl + A` | Select all |
+| `Ctrl + Z` / `Ctrl + Shift + Z` | Undo / redo removing or pasting tracks |
+| `Ctrl + C` / `Ctrl + V` | Copy the selected tracks / paste them into any playlist |
+| `Ctrl + A` | Select all (in the library: every row shown) |
 | `C` | Scroll to the playing track |
 | `Ctrl + F` | Find a track |
 | `Alt + Q` / `Alt + E` | Move the selected tracks to the previous / next playlist |
@@ -284,10 +286,11 @@ Typing a letter in the library starts a search, so the library uses the arrow ke
 | Shortcut | Action |
 |---|---|
 | `↑` / `↓` | Move the highlight |
-| `→` / `←` | Open / close an artist or album |
+| `→` / `←` | Open an artist or album / close it, or go up a level |
 | `Ctrl + →` / `Ctrl + ←` | Open / close all of them |
 | `Enter` | Play |
 | `Alt + E` or `Ctrl + Enter` | Add to the current playlist |
+| `Ctrl + ↓` | Go to the Add / New Playlist bar (when several rows are picked) |
 | `Alt + 1` / `2` / `3` | Show artists / releases / tracks |
 | `Alt + O` | Sort menu: library order, A–Z or Z–A |
 | `Esc` | Leave the search box |
@@ -305,6 +308,8 @@ Typing a letter in the library starts a search, so the library uses the arrow ke
 | `Ctrl + Shift + B` | Show / hide the now-playing panel |
 | `Ctrl + Shift + V` | Show / hide the visualizer |
 | `F11` | Full screen |
+| `Shift + F11` | Full-screen visualizer |
+| `Esc` | Leave the full-screen visualizer |
 | `L` | Show the lyrics in place of the cover, or the cover again (when the track has lyrics) |
 | `Ctrl + O` | Open files |
 | `Ctrl + Shift + S` | Settings |
