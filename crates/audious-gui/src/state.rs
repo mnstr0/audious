@@ -1911,7 +1911,14 @@ pub fn engine_extra_stereo(settings: &Settings) -> ExtraStereoSettings {
 ///
 /// Adding and subtracting 0.05 steps in floating point can land on `0.99999994` instead of
 /// `1.0`. The engine only plays bit-perfect at exactly `1.0`, so rounding keeps full volume exact.
+///
+/// A value that isn't a real number (NaN, which another program can send over MPRIS) becomes
+/// silence: `clamp` lets NaN straight through, and a NaN volume would reach the engine and the
+/// saved settings.
 fn snap_volume(volume: f32) -> f32 {
+	if volume.is_nan() {
+		return 0.0;
+	}
 	(volume.clamp(0.0, 1.0) * 100.0).round() / 100.0
 }
 
@@ -2284,6 +2291,13 @@ mod tests {
 		assert_eq!(snap_volume(0.999_999_94), 1.0);
 		assert_eq!(snap_volume(1.7), 1.0);
 		assert_eq!(snap_volume(-0.2), 0.0);
+	}
+
+	#[test]
+	fn volume_that_is_not_a_number_becomes_silence() {
+		assert_eq!(snap_volume(f32::NAN), 0.0);
+		assert_eq!(snap_volume(f32::INFINITY), 1.0);
+		assert_eq!(snap_volume(f32::NEG_INFINITY), 0.0);
 	}
 	use audious_core::StreamSpec;
 

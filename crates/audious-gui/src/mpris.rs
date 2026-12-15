@@ -89,6 +89,17 @@ fn to_duration(t: Time) -> Duration {
 	Duration::from_micros(t.as_micros().max(0) as u64)
 }
 
+/// Where a relative seek of `offset` from `position` lands, never before the start.
+///
+/// The offset comes from another program, so it can be anything up to ±292,000 years. Saturating
+/// addition stops at the largest or smallest number instead of overflowing (a crash in debug
+/// builds, a wrong position in release builds).
+fn seek_target(position: Duration, offset: Time) -> Duration {
+	let now = i64::try_from(position.as_micros()).unwrap_or(i64::MAX);
+	let micros = now.saturating_add(offset.as_micros());
+	Duration::from_micros(micros.max(0) as u64)
+}
+
 fn status(t: Transport) -> PlaybackStatus {
 	match t {
 		Transport::Playing => PlaybackStatus::Playing,
@@ -276,8 +287,7 @@ fn apply(state: &WeakEntity<AppState>, cmd: Remote, cx: &mut AsyncApp) -> anyhow
 			Remote::Next => s.next(),
 			Remote::Previous => s.previous(),
 			Remote::Seek(offset) => {
-				let micros = s.position.as_micros() as i64 + offset.as_micros();
-				let to = Duration::from_micros(micros.max(0) as u64);
+				let to = seek_target(s.position, offset);
 				match s.duration {
 					// Seeking past the end skips to the next track, per the MPRIS spec.
 					Some(d) if to >= d => s.next(),
@@ -376,6 +386,29 @@ fn metadata(s: &Snapshot, art: Option<PathBuf>) -> Metadata {
 #[cfg(test)]
 mod tests {
 	use super::*;
+
+	#[test]
+	fn seek_moves_from_the_position_and_stops_at_the_start() {
+		let pos = Duration::from_secs(10);
+		assert_eq!(
+			seek_target(pos, Time::from_secs(5)),
+			Duration::from_secs(15)
+		);
+		assert_eq!(seek_target(pos, Time::from_secs(-30)), Duration::ZERO);
+	}
+
+	#[test]
+	fn huge_seek_offsets_do_not_overflow() {
+		let pos = Duration::from_secs(10);
+		assert_eq!(
+			seek_target(pos, Time::from_micros(i64::MAX)),
+			Duration::from_micros(i64::MAX as u64)
+		);
+		assert_eq!(
+			seek_target(pos, Time::from_micros(i64::MIN)),
+			Duration::ZERO
+		);
+	}
 
 	fn at(track: &str, secs: u64) -> Snapshot {
 		Snapshot {
