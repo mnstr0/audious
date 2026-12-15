@@ -28,10 +28,10 @@ use crate::ui::{
 use gpui::{
 	Animation, AnimationExt, AnyElement, AnyView, App, AppContext, ClickEvent, Context,
 	CursorStyle, DismissEvent, DragMoveEvent, EmptyView, Entity, ExternalPaths, FocusHandle,
-	Focusable, FontWeight, Hsla, InteractiveElement, IntoElement, MouseButton, MouseMoveEvent,
-	NavigationDirection, ParentElement, PathPromptOptions, Pixels, Point, Render, SharedString,
-	StatefulInteractiveElement, StyleRefinement, Styled, Window, div, ease_in_out,
-	prelude::FluentBuilder, px, transparent_black,
+	Focusable, FontWeight, HighlightStyle, Hsla, InteractiveElement, IntoElement, MouseButton,
+	MouseMoveEvent, NavigationDirection, ParentElement, PathPromptOptions, Pixels, Point, Render,
+	SharedString, StatefulInteractiveElement, StyleRefinement, Styled, StyledText, Window, div,
+	ease_in_out, prelude::FluentBuilder, px, transparent_black,
 };
 
 use crate::about_dialog;
@@ -133,6 +133,39 @@ where
 		(name, usize::from(playing)),
 		Animation::new(ELAPSED_FADE).with_easing(ease_in_out),
 		move |d, progress| d.text_color(mix(from, to, progress)),
+	)
+}
+
+/// The toolbar's playing track: the title, then the artist (with its " — " separator). Only
+/// the title fades between `lit` and `dim` (like [`glow`]); the artist keeps the text colour
+/// set around it.
+///
+/// Title and artist are one piece of text so they share a baseline. GPUI centres each line by
+/// the tallest font in it, so a separate artist line containing, say, Japanese characters
+/// (drawn with a taller fallback font) sat a little higher than the title.
+fn now_playing_text(
+	title: SharedString,
+	artist: Option<SharedString>,
+	playing: bool,
+	lit: Hsla,
+	dim: Hsla,
+) -> impl IntoElement {
+	let title_end = title.len();
+	let text: SharedString = match artist {
+		Some(artist) => format!("{title}{artist}").into(),
+		None => title,
+	};
+	let (from, to) = if playing { (dim, lit) } else { (lit, dim) };
+	StyledText::new(text).with_animation(
+		("now-title-fade", usize::from(playing)),
+		Animation::new(ELAPSED_FADE).with_easing(ease_in_out),
+		move |text, progress| {
+			let title_style = HighlightStyle {
+				color: Some(mix(from, to, progress)),
+				..Default::default()
+			};
+			text.with_highlights([(0..title_end, title_style)])
+		},
 	)
 }
 
@@ -791,8 +824,8 @@ impl Workspace {
 		} else {
 			IconName::Play
 		};
-		// The title is drawn on its own so only it gets the playback colour; the artist, with
-		// its " — " separator, follows after it in the normal text colour.
+		// Only the title gets the playback colour; the artist, with its " — " separator,
+		// follows after it in the normal text colour (see `now_playing_text`).
 		let (now_title, now_artist): (SharedString, Option<SharedString>) = match s.now_labels() {
 			Some(labels) => (
 				labels.title.unwrap_or_default().into(),
@@ -886,22 +919,15 @@ impl Workspace {
 							.text_sm()
 							.cursor_pointer()
 							.when(s.now.is_some(), |d| d.font_weight(FontWeight::MEDIUM))
-							.child(glow(
-								div().min_w_0().truncate().child(now_title),
-								"now-title-fade",
-								playing,
-								title_lit,
-								title_dim,
-							))
-							.when_some(now_artist, |d, artist| {
-								d.child(
-									div()
-										.min_w_0()
-										.truncate()
-										.text_color(theme.foreground)
-										.child(artist),
-								)
-							})
+							.child(
+								div()
+									.min_w_0()
+									.truncate()
+									.text_color(theme.foreground)
+									.child(now_playing_text(
+										now_title, now_artist, playing, title_lit, title_dim,
+									)),
+							)
 							.on_click(cx.listener(|this, _, _, cx| {
 								this.playlist.update(cx, |p, cx| p.scroll_to_playing(cx));
 							})),
