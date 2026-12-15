@@ -39,9 +39,9 @@ const LINE_HEIGHT: f32 = 1.6;
 /// The widest a tag value may get before it is cut short with "…".
 const MAX_VALUE_WIDTH: f32 = 320.;
 /// How long the popup stays invisible after GPUI opens it (GPUI itself waits half a second), so
-/// it shows after the mouse has rested on a row for a whole second. The cover starts loading
-/// meanwhile, so it is usually ready when the popup appears.
-const EXTRA_DELAY: Duration = Duration::from_millis(500);
+/// it shows after the mouse has rested on a row for three-quarters of a second. The cover starts
+/// loading meanwhile, so it is usually ready when the popup appears.
+const EXTRA_DELAY: Duration = Duration::from_millis(250);
 
 /// Where the popup's cover is up to.
 enum CoverState {
