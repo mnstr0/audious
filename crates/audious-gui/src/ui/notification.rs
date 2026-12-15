@@ -108,6 +108,18 @@ impl NotificationQueue {
 		id
 	}
 
+	/// Change the notification `id` to `note` in place, keeping its id and its spot. Returns
+	/// false (and shows nothing) if it is gone: closed, or pushed out by newer ones.
+	pub fn update(&mut self, id: u64, note: Notification) -> bool {
+		match self.items.iter_mut().find(|(item_id, _)| *item_id == id) {
+			Some((_, item)) => {
+				*item = note;
+				true
+			}
+			None => false,
+		}
+	}
+
 	/// Remove the notification with this id. Returns false if it was already gone.
 	pub fn dismiss(&mut self, id: u64) -> bool {
 		let before = self.items.len();
@@ -121,9 +133,131 @@ impl NotificationQueue {
 	}
 }
 
+/// What to do with the window's notifications after a progress line changed.
+#[derive(Debug, PartialEq)]
+pub enum ProgressAction {
+	/// Nothing to do.
+	None,
+	/// Show this text as a new busy notification; pass its id to [`ProgressNotice::shown`].
+	Show(String),
+	/// Change the busy notification `id` to this text. If it is gone (its × was clicked), pass
+	/// that to [`ProgressNotice::closed`].
+	Update(u64, String),
+	/// The work is done: remove the busy notification `id`.
+	Dismiss(u64),
+}
+
+/// Keeps one busy notification in step with a progress line that keeps changing
+/// ("Scanning… 500 files"), such as the library scan's.
+///
+/// Feed it the latest text with [`Self::next`] and do what it returns. If the user closes the
+/// notification, it stays closed until the work is done (the text goes back to `None`).
+#[derive(Debug, Default)]
+pub struct ProgressNotice {
+	/// The text last seen; `None` while there is no work in progress.
+	text: Option<String>,
+	/// The notification showing it, if one is on screen.
+	id: Option<u64>,
+	/// The user closed the notification during this piece of work.
+	closed: bool,
+}
+
+impl ProgressNotice {
+	/// Take the latest progress text and say what to do with the notifications.
+	pub fn next(&mut self, text: Option<String>) -> ProgressAction {
+		if text == self.text {
+			return ProgressAction::None;
+		}
+		self.text = text.clone();
+		match (text, self.id) {
+			// The work finished: take the notification away and be ready for the next time.
+			(None, id) => {
+				self.id = None;
+				self.closed = false;
+				id.map_or(ProgressAction::None, ProgressAction::Dismiss)
+			}
+			(Some(text), Some(id)) => ProgressAction::Update(id, text),
+			(Some(_), None) if self.closed => ProgressAction::None,
+			(Some(text), None) => ProgressAction::Show(text),
+		}
+	}
+
+	/// The notification asked for with [`ProgressAction::Show`] got this id (`None` if the
+	/// window couldn't show it).
+	pub fn shown(&mut self, id: Option<u64>) {
+		self.id = id;
+	}
+
+	/// The notification was gone when it was updated: the user closed it.
+	pub fn closed(&mut self) {
+		self.id = None;
+		self.closed = true;
+	}
+}
+
 #[cfg(test)]
 mod tests {
 	use super::*;
+
+	#[test]
+	fn updating_keeps_the_id_and_fails_once_closed() {
+		let mut queue = NotificationQueue::default();
+		let busy = queue.push(Notification::busy("Scanning… 10 files"));
+		assert!(queue.update(busy, Notification::busy("Scanning… 20 files")));
+		assert_eq!(
+			queue.items()[0],
+			(busy, Notification::busy("Scanning… 20 files"))
+		);
+		queue.dismiss(busy);
+		assert!(!queue.update(busy, Notification::busy("Scanning… 30 files")));
+		assert!(queue.items().is_empty(), "a closed one doesn't come back");
+	}
+
+	#[test]
+	fn progress_shows_updates_then_goes_away() {
+		let mut notice = ProgressNotice::default();
+		assert_eq!(notice.next(None), ProgressAction::None, "nothing running");
+		assert_eq!(
+			notice.next(Some("Scanning… 10 files".into())),
+			ProgressAction::Show("Scanning… 10 files".into())
+		);
+		notice.shown(Some(7));
+		assert_eq!(
+			notice.next(Some("Scanning… 10 files".into())),
+			ProgressAction::None,
+			"same text, nothing to redraw"
+		);
+		assert_eq!(
+			notice.next(Some("Scanning… 20 files".into())),
+			ProgressAction::Update(7, "Scanning… 20 files".into())
+		);
+		assert_eq!(notice.next(None), ProgressAction::Dismiss(7));
+		assert_eq!(notice.next(None), ProgressAction::None);
+	}
+
+	#[test]
+	fn closed_progress_stays_closed_until_the_work_ends() {
+		let mut notice = ProgressNotice::default();
+		notice.next(Some("Scanning… 10 files".into()));
+		notice.shown(Some(1));
+		notice.next(Some("Scanning… 20 files".into()));
+		// The update found the notification gone: its × was clicked.
+		notice.closed();
+		assert_eq!(
+			notice.next(Some("Scanning… 30 files".into())),
+			ProgressAction::None
+		);
+		assert_eq!(
+			notice.next(None),
+			ProgressAction::None,
+			"nothing left to remove"
+		);
+		// The next scan shows again.
+		assert_eq!(
+			notice.next(Some("Scanning… 5 files".into())),
+			ProgressAction::Show("Scanning… 5 files".into())
+		);
+	}
 
 	#[test]
 	fn ids_are_unique_and_dismiss_removes_one() {

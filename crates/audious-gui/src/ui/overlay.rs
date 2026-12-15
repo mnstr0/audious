@@ -252,6 +252,15 @@ impl Overlay {
 		.detach();
 	}
 
+	/// Change notification `id`'s text in place. Returns false if it is no longer shown.
+	fn update_notification(&mut self, id: u64, note: Notification, cx: &mut Context<Self>) -> bool {
+		let updated = self.notifications.update(id, note);
+		if updated {
+			cx.notify();
+		}
+		updated
+	}
+
 	/// Remove one notification (its timer ran out, or its × was clicked).
 	fn dismiss(&mut self, id: u64, cx: &mut Context<Self>) {
 		if self.notifications.dismiss(id) {
@@ -489,6 +498,13 @@ pub trait WindowExt {
 	/// longer on screen, `note` is shown as a new notification.
 	fn replace_notification(&mut self, old: Option<u64>, note: Notification, cx: &mut App);
 
+	/// Change the text of notification `id` (typically a [`Notification::busy`] one showing
+	/// progress) without moving it. Returns false if it is no longer on screen.
+	fn update_notification(&mut self, id: u64, note: Notification, cx: &mut App) -> bool;
+
+	/// Remove notification `id` now, e.g. a busy one whose work finished with nothing to report.
+	fn dismiss_notification(&mut self, id: u64, cx: &mut App);
+
 	/// Point out the control marked with `spotlight_anchor(name)` by drawing a glowing ring
 	/// around it for a moment, above any open dialog.
 	fn spotlight(&mut self, name: &'static str, cx: &mut App);
@@ -532,6 +548,21 @@ impl WindowExt for Window {
 				});
 			}
 			None => log::warn!("no overlay registered for this window: {}", note.message),
+		}
+	}
+
+	fn update_notification(&mut self, id: u64, note: Notification, cx: &mut App) -> bool {
+		match overlay_for(self, cx) {
+			Some(overlay) => {
+				overlay.update(cx, |overlay, cx| overlay.update_notification(id, note, cx))
+			}
+			None => false,
+		}
+	}
+
+	fn dismiss_notification(&mut self, id: u64, cx: &mut App) {
+		if let Some(overlay) = overlay_for(self, cx) {
+			overlay.update(cx, |overlay, cx| overlay.dismiss(id, cx));
 		}
 	}
 

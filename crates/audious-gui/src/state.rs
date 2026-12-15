@@ -19,7 +19,7 @@ use audious_core::{
 use audious_library::history::History;
 use audious_library::settings::{Repeat, ReplayGain};
 use audious_library::{
-	Index, Playlist, ScanProgress, SearchHit, Searcher, Session, Settings, Track,
+	Index, Playlist, ScanPhase, ScanProgress, SearchHit, Searcher, Session, Settings, Track,
 };
 
 /// A ReplayGain scan in progress (see `bridge::start_replaygain_scan`).
@@ -215,6 +215,21 @@ pub fn rescan_blocked(state: &AppState) -> Option<&'static str> {
 	} else {
 		None
 	}
+}
+
+/// The progress shown in a busy notification while the library or ReplayGain scan runs, or
+/// `None` when neither is running. The library scan comes first: it runs before ReplayGain's.
+pub fn background_work_text(state: &AppState) -> Option<String> {
+	library_scan_text(state.scan.as_ref())
+		.or_else(|| replaygain_scan_text(state.replaygain_scan.as_ref(), None))
+}
+
+/// The library scan's progress, or `None` when it isn't running.
+fn library_scan_text(progress: Option<&ScanProgress>) -> Option<String> {
+	progress.map(|p| match p.phase {
+		ScanPhase::Walking => format!("Scanning library… {} files", p.done),
+		ScanPhase::Reading => format!("Reading tags {}/{}", p.done, p.total),
+	})
 }
 
 /// The line shown beside the ReplayGain scan button: its progress while it runs, why it can't
@@ -1912,7 +1927,6 @@ mod tests {
 		assert_eq!(neighbour_tab(0, 3, false), None, "first tab");
 		assert_eq!(neighbour_tab(0, 1, true), None, "only tab");
 	}
-	use audious_library::ScanPhase;
 
 	fn one_track_library() -> Arc<Index> {
 		let track = Track {
@@ -2039,6 +2053,29 @@ mod tests {
 		let progress = replaygain_scan_text(Some(&scan), Some(&summary));
 		s.replaygain_scan = Some(scan);
 		assert_eq!(replaygain_status_line(&s), progress);
+	}
+
+	#[test]
+	fn library_scan_text_follows_phase() {
+		assert_eq!(library_scan_text(None), None);
+		let walking = ScanProgress {
+			phase: ScanPhase::Walking,
+			done: 500,
+			total: 0,
+		};
+		assert_eq!(
+			library_scan_text(Some(&walking)).as_deref(),
+			Some("Scanning library… 500 files")
+		);
+		let reading = ScanProgress {
+			phase: ScanPhase::Reading,
+			done: 3,
+			total: 10,
+		};
+		assert_eq!(
+			library_scan_text(Some(&reading)).as_deref(),
+			Some("Reading tags 3/10")
+		);
 	}
 
 	#[test]

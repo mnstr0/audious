@@ -25,7 +25,7 @@ use crate::ui::menu::{DropdownMenu, PopupMenu, PopupMenuItem};
 use crate::ui::text_input::{Input, InputEvent, InputState, MoveDown};
 use crate::ui::{ActiveTheme, Scrollbar, focus_line, h_flex, v_flex};
 use crate::workspace::dock_heading;
-use audious_library::{AlbumNode, ArtistNode, Index, ScanPhase, ScanProgress};
+use audious_library::{AlbumNode, ArtistNode, Index};
 use gpui::{
 	App, AppContext, ClickEvent, Context, Corner, Entity, EventEmitter, FocusHandle, Focusable,
 	FontWeight, InteractiveElement, IntoElement, KeyDownEvent, Keystroke, MouseButton,
@@ -41,7 +41,7 @@ use crate::actions::{
 };
 use crate::format;
 use crate::script_fonts::{ScriptFonts, text_cell};
-use crate::state::{AppState, replaygain_scan_text};
+use crate::state::AppState;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum Row {
@@ -163,9 +163,6 @@ pub struct LibraryPanel {
 	history_marker: (usize, u64),
 	/// True while the scrollbar is being dragged; rows then show no hover highlight.
 	scrollbar_drag: Rc<Cell<bool>>,
-	/// The scan progress line last shown (`None` when not scanning). Kept so the panel only
-	/// redraws when this text actually changes, not on every playback tick.
-	scan_text: Option<String>,
 	/// The row under the mouse, as of the last mouse move; a long name on it slides.
 	hovered: Option<usize>,
 	/// True after an arrow key moved the highlight, until the mouse moves again. Rows then show
@@ -387,9 +384,6 @@ impl LibraryPanel {
 		cx.observe(&state, |this, _, cx| {
 			// A new tree is built in the background; the panel redraws when it's ready.
 			this.sync_tree(cx);
-			if this.sync_scan_text(cx) {
-				cx.notify();
-			}
 			if this.show_history && this.sync_history_marker(cx) {
 				cx.notify();
 			}
@@ -425,14 +419,12 @@ impl LibraryPanel {
 			history_selected: None,
 			history_marker: (0, 0),
 			scrollbar_drag: Rc::new(Cell::new(false)),
-			scan_text: None,
 			hovered: None,
 			keyboard_nav: false,
 			hover_started: Instant::now(),
 			selected_started: Instant::now(),
 		};
 		this.apply(initial);
-		this.sync_scan_text(cx);
 		this
 	}
 
@@ -480,19 +472,6 @@ impl LibraryPanel {
 		self.built_from = Some(data.index);
 		self.clear_selection();
 		self.rebuild_rows();
-	}
-
-	/// Update the scan progress line from the app state: the library scan's progress, or else
-	/// the ReplayGain scan's while it runs. Returns whether it changed.
-	fn sync_scan_text(&mut self, cx: &App) -> bool {
-		let s = self.state.read(cx);
-		let text = scan_text(s.scan.as_ref())
-			.or_else(|| replaygain_scan_text(s.replaygain_scan.as_ref(), None));
-		if text == self.scan_text {
-			return false;
-		}
-		self.scan_text = text;
-		true
 	}
 
 	fn index(&self) -> &Index {
@@ -1634,14 +1613,6 @@ impl LibraryPanel {
 	}
 }
 
-/// The progress line shown while the library is being scanned.
-fn scan_text(progress: Option<&ScanProgress>) -> Option<String> {
-	progress.map(|p| match p.phase {
-		ScanPhase::Walking => format!("Scanning… {} files", p.done),
-		ScanPhase::Reading => format!("Reading tags {}/{}", p.done, p.total),
-	})
-}
-
 /// Rows for the Artist → Album → Track tree. While filtering, matches are expanded so
 /// they're visible.
 fn rows_artists(
@@ -1909,7 +1880,6 @@ impl Render for LibraryPanel {
 		let artists = self.tree.len();
 		let albums: usize = self.tree.iter().map(|a| a.albums.len()).sum();
 		let tracks = self.index().tracks.len();
-		let scan = self.scan_text.clone();
 		let count = self.rows.len();
 
 		v_flex()
@@ -2042,15 +2012,10 @@ impl Render for LibraryPanel {
 						.pb_2()
 						.gap_1p5()
 						.child(Input::new(&self.filter).small().cleanable(true))
-						.child(match scan {
-							// While scanning, show progress instead of the buttons.
-							Some(text) => div()
-								.px_1()
-								.text_xs()
-								.text_color(theme.muted_foreground)
-								.child(text)
-								.into_any_element(),
-							None => h_flex()
+						// Scan progress shows as a notification (see `Workspace`), so the
+						// buttons stay usable while the library is checked for changes.
+						.child(
+							h_flex()
 								.gap_1()
 								.child(self.level_button(ViewLevel::Albums, albums, "releases", cx))
 								.child(self.level_button(
@@ -2062,9 +2027,8 @@ impl Render for LibraryPanel {
 								.child(self.level_button(ViewLevel::Tracks, tracks, "tracks", cx))
 								// Empty space that pushes the sort button to the right edge.
 								.child(div().flex_1())
-								.child(self.sort_button(cx))
-								.into_any_element(),
-						}),
+								.child(self.sort_button(cx)),
+						),
 				)
 				.child(if count == 0 {
 					div()
@@ -2468,29 +2432,6 @@ mod tests {
 			sorted(&tree, &lower).albums(SortOrder::Library),
 		);
 		assert_eq!(rows, vec![Row::Album(1, 0), Row::Track(1, 0, 1)]);
-	}
-
-	#[test]
-	fn scan_text_follows_phase() {
-		assert_eq!(scan_text(None), None);
-		let walking = ScanProgress {
-			phase: ScanPhase::Walking,
-			done: 500,
-			total: 0,
-		};
-		assert_eq!(
-			scan_text(Some(&walking)).as_deref(),
-			Some("Scanning… 500 files")
-		);
-		let reading = ScanProgress {
-			phase: ScanPhase::Reading,
-			done: 3,
-			total: 10,
-		};
-		assert_eq!(
-			scan_text(Some(&reading)).as_deref(),
-			Some("Reading tags 3/10")
-		);
 	}
 
 	#[test]

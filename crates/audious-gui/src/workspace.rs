@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 use crate::state_update::update_state;
 use crate::ui::IconName;
 use crate::ui::button::{Button, ButtonCustomVariant};
-use crate::ui::notification::Notification;
+use crate::ui::notification::{Notification, ProgressAction, ProgressNotice};
 use crate::ui::slider::{Slider, SliderEvent, SliderState};
 use crate::ui::{
 	ActiveTheme, Overlay, Theme, TitleBar, Tooltip, WindowExt, h_flex, mix, spotlight_anchor,
@@ -51,7 +51,10 @@ use crate::palette::{Mode, Palette, PaletteEvent};
 use crate::playlist_view::PlaylistView;
 use crate::settings_dialog;
 use crate::sound_server::exclusive_output_supported;
-use crate::state::{AppState, SEEK_STEPS, Transport, neighbour_tab, seek_step, seek_wheel_step};
+use crate::state::{
+	AppState, SEEK_STEPS, Transport, background_work_text, neighbour_tab, seek_step,
+	seek_wheel_step,
+};
 use crate::visualizer::VisualizerPanel;
 use audious_library::export;
 use audious_library::import::{self, ImportedPlaylist};
@@ -586,6 +589,8 @@ pub struct Workspace {
 	errors_shown: u64,
 	/// How many of the state's warnings have been shown as notifications.
 	warnings_shown: u64,
+	/// The busy notification showing library or ReplayGain scan progress.
+	scan_notice: ProgressNotice,
 	/// The window's current shape; decides where the docks go.
 	layout: LayoutClass,
 	/// Portrait windows only: whether the library strip is open. Not saved, so a tall window
@@ -741,6 +746,21 @@ impl Workspace {
 					window.push_notification(Notification::warning(message), cx);
 				}
 			}
+			// Library and ReplayGain scan progress shows as a busy notification that updates
+			// as the scan goes and goes away when it ends.
+			match this.scan_notice.next(background_work_text(state.read(cx))) {
+				ProgressAction::None => {}
+				ProgressAction::Show(text) => {
+					let id = window.push_notification(Notification::busy(text), cx);
+					this.scan_notice.shown(id);
+				}
+				ProgressAction::Update(id, text) => {
+					if !window.update_notification(id, Notification::busy(text), cx) {
+						this.scan_notice.closed();
+					}
+				}
+				ProgressAction::Dismiss(id) => window.dismiss_notification(id, cx),
+			}
 			cx.notify();
 		})
 		.detach();
@@ -763,6 +783,7 @@ impl Workspace {
 			unmute_to: None,
 			errors_shown: 0,
 			warnings_shown: 0,
+			scan_notice: ProgressNotice::default(),
 			layout: current_layout(window),
 			portrait_library_open: false,
 			show_remaining: false,
