@@ -237,8 +237,12 @@ These features follow how Audacious and other projects behave or look, but their
 written from scratch, so no licence terms apply. They are listed for credit:
 
 - ReplayGain rules (`replay_gain.rs`), after Audacious's `output.cc`.
-- Silence removal threshold (`silence.rs`), after the Silence Removal plugin.
-- Extra Stereo (`extra_stereo.rs`), after the Extra Stereo plugin.
+- Silence removal threshold (`silence.rs`), after the Silence Removal plugin in
+  audacious-plugins (`src/silence-removal`, Copyright 2014 John Lindgren, BSD-style licence).
+  None of the plugin's code is used.
+- Extra Stereo (`extra_stereo.rs`), after the Extra Stereo plugin in audacious-plugins
+  (`src/stereo_plugin`, written by Johan Levin, 1999, and modified by John Lindgren,
+  2009-2012). None of the plugin's code is used.
 - Where lyrics are looked for (`audious-library/src/lyrics.rs`): the file's tags, then a
   `.lrc` file next to it, after the lyrics plugin in audacious-plugins (`src/lyrics-common`,
   Copyright 2010-2019 Ariadne Conill, 2024-2025 Thomas Lange, under an ISC-style licence).
@@ -270,8 +274,13 @@ written from scratch, so no licence terms apply. They are listed for credit:
   and René J.V. Bertin, BSD-style licence), which keeps that playlist as a copy of the folder.
   Audious only reads Audacious's files and never changes them; none of the plugin's code is
   used.
-- Blur Scope visualizer (`visualizer.rs`), after the Blur Scope plugin. Audacious's Blur Scope
-  is under the GPL; none of its code is used.
+- Blur Scope, Theme Blur Scope and Dynamic Blur Scope visualizers (`blur_scope.rs`, chosen in
+  `visualizer.rs`), after the Blur Scope plugin in audacious-plugins (`src/blur_scope`,
+  Copyright 2010-2012 John Lindgren; based on BMP, Copyright 2003-2004 the BMP development
+  team, and on XMMS, Copyright 1998-2003 the XMMS development team; GPL, version 2 or later).
+  The look (a new waveform every 30 ms over a picture that is blurred and darkened each time,
+  so old waveforms spread out like smoke) is recreated on the GPU from a model of what the
+  plugin's blur does; none of its code is used.
 - Spectrum visualizer (`spectrum.rs`): its smoothing, gravity fall, autosens, bar count and
   Monstercat smoothing follow [CAVA](https://github.com/karlstav/cava) by Karl Stavestrand.
   CAVA is under the MIT licence; none of its code is used.

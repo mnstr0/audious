@@ -15,7 +15,7 @@ use gpui::{
 	FocusHandle, FontWeight, Global, Hsla, InteractiveElement, IntoElement, KeyBinding,
 	MouseButton, ParentElement, Pixels, Render, ScrollHandle, StatefulInteractiveElement, Styled,
 	WeakEntity, Window, WindowId, actions, anchored, div, hsla, point, prelude::FluentBuilder, px,
-	relative,
+	relative, rems,
 };
 
 use super::button::Button;
@@ -28,6 +28,9 @@ use super::{ActiveTheme, IconName, Scrollbar, Theme, h_flex, v_flex};
 /// Space between a dialog's edge and its contents, in pixels. The dialog's scrollbar sits in
 /// the right-hand strip of it.
 const DIALOG_PADDING: f32 = 16.0;
+/// The height of a dialog title's line, in rems: GPUI's default line height (1.618 times the
+/// font size) for the title's 1 rem text. A note beside the title uses it too, to line up.
+const TITLE_LINE_HEIGHT: f32 = 1.618;
 
 /// Set when a dialog is about to be opened by a mouse click on a menu entry. Opening a dialog
 /// reads and clears it: a dialog opened by mouse waits for Tab before the keyboard drives it.
@@ -335,10 +338,28 @@ impl Overlay {
 							.justify_between()
 							.gap_2()
 							.child(
-								div()
-									.text_base()
-									.font_weight(FontWeight::SEMIBOLD)
-									.children(dialog.title),
+								h_flex()
+									.gap_2()
+									.items_center()
+									.child(
+										div()
+											.text_base()
+											.font_weight(FontWeight::SEMIBOLD)
+											.children(dialog.title),
+									)
+									.children(dialog.title_note.map(|note| {
+										// GPUI can't line up the text of two boxes by their
+										// baselines, so the note gets the title's line height
+										// (GPUI's default, 1.618 times the title's 1 rem) and
+										// both are centred: the smaller letters then sit on
+										// the title's line instead of below it.
+										div()
+											.text_sm()
+											.line_height(rems(TITLE_LINE_HEIGHT))
+											.italic()
+											.text_color(theme.muted_foreground)
+											.child(note)
+									})),
 							)
 							.child(
 								Button::new("dialog-close")

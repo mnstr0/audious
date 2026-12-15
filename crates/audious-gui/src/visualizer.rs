@@ -1,22 +1,14 @@
 //! The visualizer band under the toolbar. View → Change Visualizer… picks what it draws
 //! (see [`VisualizerPreset`]):
 //!
-//! - **Blur Scope**, modelled on Audacious's Blur Scope. Audacious draws the waveform of the last
-//!   512 samples into a pixel image, and before each new frame blurs and darkens the whole image,
-//!   so old waveforms smear and fade behind the new one. Blurring pixels would mean drawing on
-//!   the CPU, so this version gets the same look on the GPU instead: it remembers the last few
-//!   waveforms and redraws them every frame, the older ones fainter and thicker. Like Audacious,
-//!   each waveform is drawn as one vertical run per column, from the previous sample's height to
-//!   this one. Each run is a plain rectangle (a GPUI quad), which the GPU draws far more cheaply
-//!   than an anti-aliased line (a path). Only the idea is borrowed: this code is written from
-//!   scratch and contains none of Audacious's Blur Scope code, which is under the GPL. Drawn on
-//!   black, in the colour picked in Settings → Customization → Visualizer (see
-//!   [`visualizer_colour`]).
+//! - **Blur Scope**, modelled on Audacious's Blur Scope: the waveform in the colour picked in
+//!   Settings → Customization → Visualizer, on black, with old waveforms spreading out like smoke
+//!   as Audacious's repeated pixel blurs make them (drawn on the GPU, see [`crate::blur_scope`]).
 //! - **Theme Blur Scope**: Blur Scope in the theme's accent colour, on the band's theme
 //!   background.
 //! - **Dynamic Blur Scope**: Blur Scope in colours taken from the playing track's cover (picked
-//!   once per track, in the background, see [`ColourGrid`]). Tracks without a cover use the
-//!   Theme Blur Scope colours.
+//!   once per track, in the background, see [`ColourGrid`]), the smoke shifting into a third
+//!   cover colour as it fades. Tracks without a cover use the Theme Blur Scope colours.
 //! - **Album Art**: the playing track's cover, blurred, turning like a record at 33⅓ rpm. GPUI
 //!   can't blur or rotate an image, so the cover is boiled down once per track (in the
 //!   background) to a small grid of colours. Each frame those colours are drawn as soft, blurred
@@ -68,9 +60,8 @@
 //!   Lines'. Tracks without a cover use the Theme Earth colours.
 
 use std::cell::Cell;
-use std::collections::VecDeque;
 use std::f32::consts::TAU;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -83,6 +74,7 @@ use gpui::{
 	size,
 };
 
+use crate::blur_scope::{self, BlurScope, ScopeColours, paint_blur_scope};
 use crate::canyon::{CANYON_BANDS, CanyonColours, CanyonScene, paint_canyon};
 use crate::clock::local_time;
 use crate::cover::{COLOUR_GRID, ColourGrid};
@@ -96,46 +88,12 @@ use crate::now_playing::NowPlayingPanel;
 use crate::spectrum::{Spectrum, SpectrumColours, bar_count, measure, paint_spectrum, window_len};
 use crate::state::{AppState, Transport};
 
-/// Samples per waveform (the same as Audacious).
-const SAMPLES: usize = 512;
-/// Waveforms are dropped after this long. By then a waveform has faded to below
-/// [`MIN_ALPHA`] (0.85 to the power of 20 steps is about 0.04), so it can barely be seen.
-/// Counting in time rather than frames keeps the trail the same length on a 60 Hz and a 144 Hz
-/// monitor.
-const TRAIL_TIME: Duration = Duration::from_millis(320);
-/// The trail keeps at most one waveform per step of this length (about one 60 Hz frame), and the
-/// fading below is described per step. A faster monitor still refreshes the newest waveform on
-/// every frame, but doesn't add more lines to draw.
-const AGE_STEP: Duration = Duration::from_millis(16);
 /// The length of one frame when the visualizer is limited to 60 frames per second.
 const FRAME_60: Duration = Duration::from_nanos(16_666_667);
 /// The timer fires this much early. A frame can only appear on a monitor refresh, so a timer that
 /// fires just after a refresh would push the frame to the one after it and the rate would sag.
 /// Firing early lets the frame land on the refresh closest to 16.7 ms.
 const FRAME_EARLY: Duration = Duration::from_millis(4);
-/// Waveforms fainter than this aren't drawn at all.
-const MIN_ALPHA: f32 = 0.04;
-/// Line width of the newest waveform, and how much wider it gets per step it ages (pixels).
-const STROKE: f32 = 1.5;
-const STROKE_GROWTH: f32 = 0.3;
-/// How much of its brightness a waveform keeps per step it ages.
-const FADE: f32 = 0.85;
-/// Dynamic Blur Scope: how far a fading waveform has shifted into the trail colour (see
-/// [`wave_colour`]), as `(how faded, how shifted)` points from 0 to 1. Between two points the
-/// shift goes in a straight line. Half faded is 30% shifted, so most of the trail stays close
-/// to the wave colour; by 80% faded it is 80% shifted.
-const TRAIL_SHIFT: [(f32, f32); 4] = [(0.0, 0.0), (0.5, 0.3), (0.8, 0.8), (1.0, 1.0)];
-/// How long the flat centre line takes to fade away once playback is stopped and the trail has
-/// settled into it.
-const STOP_FADE: Duration = Duration::from_millis(400);
-/// Gap kept between the loudest peaks and the band's top and bottom edges (pixels).
-const MARGIN: f32 = 2.0;
-/// Blur Scope enlarges each track's waveforms so its loudest sample so far reaches the band's
-/// edges (many tracks are mastered to peak a little below full scale, e.g. at -1 dB). This is
-/// the quietest peak it enlarges up to (0.5 is -6 dB, so at most twice the size), so a quiet
-/// intro isn't blown up to full height before the loud part arrives.
-const MIN_PEAK: f32 = 0.5;
-
 /// Album Art: turntable speed, in turns per minute (33⅓).
 const RPM: f32 = 100.0 / 3.0;
 /// Album Art: how long the record takes to wind up from a stop to full speed, and to wind down
@@ -147,23 +105,6 @@ const BLOB_SIZE: f32 = 1.5;
 const BLOB_BLUR: f32 = 0.4;
 /// Album Art: how much of the band's height the record fills, leaving room for its soft edge.
 const DISC_FILL: f32 = 0.85;
-
-/// One waveform's samples. Shared (`Arc`, a reference-counted pointer) rather than owned, so
-/// handing the whole trail to the painter each frame copies one pointer per waveform instead
-/// of all its samples.
-type Wave = Arc<[f32]>;
-
-/// The colours a Blur Scope is drawn in.
-#[derive(Debug, Clone, Copy, PartialEq)]
-struct ScopeColours {
-	/// The waveform.
-	wave: Hsla,
-	/// The colour older waveforms shift into as they fade; `None` keeps them in `wave`.
-	trail: Option<Hsla>,
-	/// Painted over the band's theme background, fading out with the picture when playback
-	/// stops; `None` leaves the theme background showing.
-	background: Option<Hsla>,
-}
 
 /// The Blur Scope colours: the waveform in the colour picked in Settings, on the black the
 /// band is painted with for this preset (see `render`).
@@ -289,8 +230,6 @@ fn theme_lines_colours(cx: &App) -> LinesColours {
 /// Draws the chosen visualizer. Redraws itself every frame while music plays.
 pub struct VisualizerPanel {
 	state: Entity<AppState>,
-	/// The waveforms of the last [`TRAIL_TIME`], each with when it was taken, newest at the back.
-	history: VecDeque<(Instant, Wave)>,
 	/// For Album Art: the now-playing panel, which loads each cover and boils it down to a grid
 	/// of colours, so the cover is read and decoded only once.
 	now_playing: Entity<NowPlayingPanel>,
@@ -307,14 +246,8 @@ pub struct VisualizerPanel {
 	/// (or colouring the fading scope) after a stop (the state forgets the track the moment
 	/// playback stops).
 	shown: Option<Arc<ColourGrid>>,
-	/// For Blur Scope: when playback stopped and the picture began fading away; `None` otherwise.
-	stopped_at: Option<Instant>,
-	/// For Blur Scope: how visible the whole picture is, from 1 (fully) to 0 (gone).
-	fade: f32,
-	/// For Blur Scope: the loudest sample level of the playing track so far (see [`MIN_PEAK`]).
-	peak: f32,
-	/// For Blur Scope: the track `peak` belongs to, so it starts again for the next track.
-	peak_track: Option<PathBuf>,
+	/// For the Blur Scopes: the waveforms of the last few ticks.
+	blur_scope: BlurScope,
 	/// For Lava Lamp: where the wax is and how hot the lamp is.
 	lava: LavaLamp,
 	/// For Lava Lamp: when the wax was last moved on; `None` while paused or stopped, so it
@@ -373,17 +306,13 @@ impl VisualizerPanel {
 		cx.observe(&now_playing, |_, _, cx| cx.notify()).detach();
 		Self {
 			state,
-			history: VecDeque::new(),
 			now_playing,
 			angle: 0.0,
 			last_turn: None,
 			speed: 0.0,
 			easing: true,
 			shown: None,
-			stopped_at: None,
-			fade: 1.0,
-			peak: 0.0,
-			peak_track: None,
+			blur_scope: BlurScope::default(),
 			lava: LavaLamp::resting(),
 			last_lava: None,
 			lava_album: None,
@@ -415,63 +344,6 @@ impl VisualizerPanel {
 			cx.background_executor().timer(wait).await;
 			this.update(cx, |_, cx| cx.notify()).ok();
 		}));
-	}
-
-	/// Take a new waveform for the frame drawn at `now`. Returns whether to keep animating.
-	fn advance(&mut self, now: Instant, cx: &Context<Self>) -> bool {
-		let state = self.state.read(cx);
-		if state.transport == Transport::Stopped {
-			// First settle into the flat centre line (as when paused), then fade that away.
-			if !is_settled(&self.history) {
-				return record_frame(&mut self.history, now, None);
-			}
-			return self.fade_out(now);
-		}
-		self.stopped_at = None;
-		self.fade = 1.0;
-		if state.transport == Transport::Paused {
-			// Leave the history untouched, so every waveform stays frozen at its position and
-			// opacity, and stop animating.
-			return false;
-		}
-		let mut wave = vec![0.0; SAMPLES];
-		if let Some(scope) = state.scope() {
-			scope.snapshot_smoothed(&mut wave);
-		}
-		let track = state.now.as_ref().map(|now| now.info.path.as_path());
-		self.scale_to_peak(track, &mut wave);
-		record_frame(&mut self.history, now, Some(wave.into()))
-	}
-
-	/// Enlarge `wave` so the loudest sample heard so far in `track` reaches the band's edges.
-	/// Only the picture changes; the audio itself is never touched.
-	fn scale_to_peak(&mut self, track: Option<&Path>, wave: &mut [f32]) {
-		if self.peak_track.as_deref() != track {
-			// A new track: forget the old one's peak. The path is copied (once per track)
-			// because the state's copy may be gone by the time the next frame compares it.
-			self.peak_track = track.map(Path::to_path_buf);
-			self.peak = 0.0;
-		}
-		self.peak = held_peak(self.peak, wave);
-		let gain = display_gain(self.peak);
-		for sample in wave.iter_mut() {
-			*sample *= gain;
-		}
-	}
-
-	/// Once playback is stopped and the trail has settled, fade the picture away, then forget it. Returns whether
-	/// to keep animating. (Pausing does not come here: a paused picture stays on screen.)
-	fn fade_out(&mut self, now: Instant) -> bool {
-		if self.history.is_empty() {
-			return false; // nothing left to fade
-		}
-		let since = *self.stopped_at.get_or_insert(now);
-		self.fade = stop_fade(now.saturating_duration_since(since));
-		if self.fade <= 0.0 {
-			self.history.clear();
-			return false;
-		}
-		true
 	}
 
 	/// For Album Art: turn the record on by the time since the last frame. Playing winds it up
@@ -616,37 +488,47 @@ impl VisualizerPanel {
 		}
 	}
 
-	fn render_blur_scope(
-		&mut self,
-		colours: ScopeColours,
-		window: &mut Window,
-		cx: &mut Context<Self>,
-	) -> AnyElement {
+	/// Blur Scope moves on in fixed 30 ms ticks rather than every display frame (see
+	/// [`crate::blur_scope`]), so it asks to be drawn again when the next tick is due.
+	fn render_blur_scope(&mut self, colours: ScopeColours, cx: &mut Context<Self>) -> AnyElement {
 		// The album art record isn't drawn now, so keep its speed in step with playback: switching
 		// to it while music plays then starts at full speed, and only a real stop winds it up.
 		self.last_turn = None;
 		self.easing = self.state.read(cx).transport == Transport::Stopped;
 		self.speed = if self.easing { 0.0 } else { 1.0 };
 		let now = Instant::now();
-		if self.advance(now, cx) {
-			// Draw again on the next display frame (GPUI paces these to the monitor's refresh).
-			self.request_next_frame(window, cx);
+		let state = self.state.read(cx);
+		let transport = state.transport;
+		let scope = state.scope();
+		let take_wave = || {
+			let mut wave = vec![0.0; blur_scope::SAMPLES];
+			if let Some(scope) = scope {
+				scope.snapshot_smoothed(&mut wave);
+			}
+			wave.into()
+		};
+		self.next_frame = None;
+		if self.blur_scope.advance(now, transport, take_wave) {
+			let wait = self.blur_scope.until_next_tick(now);
+			self.next_frame = Some(cx.spawn(async move |this, cx| {
+				cx.background_executor().timer(wait).await;
+				this.update(cx, |_, cx| cx.notify()).ok();
+			}));
 		}
-		// The canvas paints later, after this function returns, so it gets its own copy of
-		// the waveforms, each with its age.
-		let waves = waves_with_ages(&self.history);
-		let fade = self.fade;
+		// The canvas paints after `render` returns, so it gets its own list of the waveforms.
+		let waves = self.blur_scope.waves();
+		let fade = self.blur_scope.fade();
 		canvas(
 			|_, _, _| {},
 			move |bounds, _, window, _| {
 				if let Some(background) = colours.background {
 					window.paint_quad(fill(bounds, background.opacity(fade)));
 				}
-				// Inside a layer, every quad shares one draw order, so GPUI skips working out
-				// which of these thousands of overlapping quads lies on top of which. They are
-				// still drawn in the order painted (oldest first), so the picture is the same.
+				// Inside a layer, every quad and glow shares one draw order, so GPUI skips
+				// working out which of them lies on top of which. They are still drawn in the
+				// order painted (oldest first), so the picture is the same.
 				window.paint_layer(bounds, |window| {
-					paint_trail(bounds, &waves, colours, fade, window)
+					paint_blur_scope(bounds, &waves, colours, window)
 				})
 			},
 		)
@@ -968,16 +850,16 @@ impl Render for VisualizerPanel {
 			VisualizerPreset::BlurScope => {
 				self.shown = None;
 				let colours = chosen_scope_colours(&self.state.read(cx).settings);
-				self.render_blur_scope(colours, window, cx)
+				self.render_blur_scope(colours, cx)
 			}
 			VisualizerPreset::ThemeBlurScope => {
 				self.shown = None;
 				let colours = theme_scope_colours(cx);
-				self.render_blur_scope(colours, window, cx)
+				self.render_blur_scope(colours, cx)
 			}
 			VisualizerPreset::DynamicBlurScope => {
 				let colours = self.dynamic_scope_colours(cx);
-				self.render_blur_scope(colours, window, cx)
+				self.render_blur_scope(colours, cx)
 			}
 			VisualizerPreset::AlbumArt => self.render_album_art(window, cx),
 			VisualizerPreset::LavaLamp => {
@@ -1097,240 +979,6 @@ fn album_key(album: Option<&str>, path: &Path) -> String {
 			.parent()
 			.map(|folder| folder.display().to_string())
 			.unwrap_or_default(),
-	}
-}
-
-/// Add `wave`, taken at `now`, as the newest waveform. Waveforms older than [`TRAIL_TIME`] are
-/// dropped.
-///
-/// If the newest waveform was taken less than [`AGE_STEP`] after the one before it, `wave`
-/// replaces it instead of being added. So the waveforms kept are always at least one step
-/// apart, and a 144 Hz monitor draws no more lines than a 60 Hz one.
-fn push_wave(history: &mut VecDeque<(Instant, Wave)>, now: Instant, wave: Wave) {
-	if newest_is_too_close(history) {
-		history.pop_back();
-	}
-	history.push_back((now, wave));
-	while history
-		.front()
-		.is_some_and(|(taken, _)| now.saturating_duration_since(*taken) > TRAIL_TIME)
-	{
-		history.pop_front();
-	}
-}
-
-/// Whether the newest waveform was taken less than [`AGE_STEP`] after the one before it.
-fn newest_is_too_close(history: &VecDeque<(Instant, Wave)>) -> bool {
-	let mut newest_first = history.iter().rev();
-	match (newest_first.next(), newest_first.next()) {
-		(Some((newest, _)), Some((before, _))) => {
-			newest.saturating_duration_since(*before) < AGE_STEP
-		}
-		_ => false,
-	}
-}
-
-/// Add the waveform for the frame drawn at `now` to `history`: `Some(wave)` while playing,
-/// `None` once stopped. Returns whether to keep animating. (Pausing doesn't come here: the
-/// history is left untouched.)
-///
-/// When stopped, flat lines are added so the trail fades into a still centre line. Once only
-/// flat lines are left, nothing more is added and animation stops: the history is frozen, so
-/// later redraws (e.g. from a volume change) draw exactly the same picture.
-fn record_frame(history: &mut VecDeque<(Instant, Wave)>, now: Instant, wave: Option<Wave>) -> bool {
-	match wave {
-		Some(wave) => {
-			push_wave(history, now, wave);
-			true
-		}
-		None if is_settled(history) => false,
-		None => {
-			push_wave(history, now, vec![0.0; SAMPLES].into());
-			true
-		}
-	}
-}
-
-/// Each remembered waveform with its age, oldest first, ready to paint.
-///
-/// Ages count back from the newest waveform rather than from the current time. While
-/// animating the newest one was taken this very frame, so that is the same thing; while paused
-/// it means the frozen trail looks the same however long ago it stopped, instead of fading
-/// away (or changing) whenever something else makes the panel redraw.
-fn waves_with_ages(history: &VecDeque<(Instant, Wave)>) -> Vec<(Duration, Wave)> {
-	let Some((newest, _)) = history.back() else {
-		return Vec::new();
-	};
-	history
-		.iter()
-		.map(|(taken, wave)| (newest.saturating_duration_since(*taken), Arc::clone(wave)))
-		.collect()
-}
-
-/// How visible the picture still is (1 = fully, 0 = gone) `elapsed` after playback stopped.
-fn stop_fade(elapsed: Duration) -> f32 {
-	linear_fade(elapsed, STOP_FADE)
-}
-
-/// Fade straight from 1 to 0 over `total`, `elapsed` after the start.
-fn linear_fade(elapsed: Duration, total: Duration) -> f32 {
-	(1.0 - elapsed.as_secs_f32() / total.as_secs_f32()).clamp(0.0, 1.0)
-}
-
-/// True when nothing is left to fade out (every remembered waveform is a flat line).
-fn is_settled(history: &VecDeque<(Instant, Wave)>) -> bool {
-	history
-		.iter()
-		.all(|(_, wave)| wave.iter().all(|&s| s == 0.0))
-}
-
-/// Draw the waveforms (each with its age) oldest first, so the newest ends up on top, in
-/// `colours` (see [`wave_colour`]) with the whole picture at `fade` visibility.
-/// Any waveform fainter than [`MIN_ALPHA`] is skipped.
-fn paint_trail(
-	bounds: Bounds<Pixels>,
-	waves: &[(Duration, Wave)],
-	colours: ScopeColours,
-	fade: f32,
-	window: &mut Window,
-) {
-	let width = f32::from(bounds.size.width);
-	let height = f32::from(bounds.size.height);
-	let scale = window.scale_factor();
-	for (age, wave) in waves {
-		let (alpha, stroke) = trail_style(*age);
-		let colour = wave_colour(colours, alpha).opacity(fade * alpha);
-		if colour.a < MIN_ALPHA {
-			continue; // too faint to see, so not worth drawing
-		}
-		for column in wave_columns(wave, width, height, stroke, scale) {
-			let corner = |x: f32, y: f32| point(bounds.origin.x + px(x), bounds.origin.y + px(y));
-			let rect = Bounds::from_corners(
-				corner(column.left, column.top),
-				corner(column.right, column.bottom),
-			);
-			window.paint_quad(fill(rect, colour));
-		}
-	}
-}
-
-/// One vertical run of a waveform, in pixels from the band's top-left corner.
-#[derive(Debug, Clone, Copy, PartialEq)]
-struct Column {
-	left: f32,
-	right: f32,
-	top: f32,
-	bottom: f32,
-}
-
-/// The rectangles that draw one waveform in a band `width` × `height` pixels, left to right.
-///
-/// As in Audacious, neighbouring points are joined by a vertical run from one's height to the
-/// other's, instead of a slanted line. `stroke` makes each run that much taller (half above,
-/// half below), so older waveforms look thicker. Left and right edges are rounded to whole
-/// screen pixels (`scale` is the screen pixels per band pixel): neighbouring columns then meet
-/// exactly, with no half-covered pixel drawn twice, which would show as a faint seam.
-fn wave_columns(samples: &[f32], width: f32, height: f32, stroke: f32, scale: f32) -> Vec<Column> {
-	let snap = |x: f32| (x * scale).round() / scale;
-	let points = waveform_points(samples, width, height);
-	points
-		.windows(2)
-		.filter_map(|pair| {
-			let [(x0, y0), (x1, y1)] = [pair[0], pair[1]];
-			let (left, right) = (snap(x0), snap(x1));
-			if right <= left {
-				return None; // narrower than a screen pixel: the next column covers it
-			}
-			Some(Column {
-				left,
-				right,
-				top: (y0.min(y1) - stroke / 2.0).max(0.0),
-				bottom: (y0.max(y1) + stroke / 2.0).min(height),
-			})
-		})
-		.collect()
-}
-
-/// Where to draw each point of a waveform in a band `width` × `height` pixels, left to right.
-/// As in Audacious, a sample of 0 sits on the middle line and ±1 reaches the edges. There is at
-/// most one point per pixel column, so narrow bands skip samples.
-fn waveform_points(samples: &[f32], width: f32, height: f32) -> Vec<(f32, f32)> {
-	if samples.is_empty() || width <= 0.0 || height <= 0.0 {
-		return Vec::new();
-	}
-	let count = samples.len().min(width as usize).max(2);
-	let middle = height / 2.0;
-	let reach = (middle - MARGIN).max(0.0);
-	(0..count)
-		.map(|k| {
-			let sample = samples[(k * samples.len() / count).min(samples.len() - 1)];
-			let x = k as f32 * width / (count - 1) as f32;
-			// Screen y grows downwards, so positive samples go up.
-			let y = (middle - sample.clamp(-1.0, 1.0) * reach).clamp(0.0, height);
-			(x, y)
-		})
-		.collect()
-}
-
-/// The loudest sample level heard so far: the larger of `held` and the loudest sample (up or
-/// down) in `wave`. It only ever grows.
-fn held_peak(held: f32, wave: &[f32]) -> f32 {
-	wave.iter()
-		.fold(held, |peak, sample| peak.max(sample.abs()))
-}
-
-/// How much to enlarge waveforms so a sample at `peak` reaches the band's edges. Peaks below
-/// [`MIN_PEAK`] are treated as [`MIN_PEAK`], which caps the enlargement.
-fn display_gain(peak: f32) -> f32 {
-	1.0 / peak.max(MIN_PEAK)
-}
-
-/// Brightness (0–1) and line width for a waveform taken `age` ago (zero = brand new).
-fn trail_style(age: Duration) -> (f32, f32) {
-	let steps = age.as_secs_f32() / AGE_STEP.as_secs_f32();
-	let alpha = FADE.powf(steps);
-	let stroke = STROKE + STROKE_GROWTH * steps;
-	(alpha, stroke)
-}
-
-/// The colour of a waveform that has faded to `alpha` brightness (1 = brand new). With a trail
-/// colour, it shifts from the wave colour to the trail colour as it fades, slowly at first and
-/// faster later (see [`trail_shift`]). Without one it stays the wave colour.
-fn wave_colour(colours: ScopeColours, alpha: f32) -> Hsla {
-	match colours.trail {
-		Some(trail) => mix(colours.wave, trail, trail_shift(1.0 - alpha)),
-		None => colours.wave,
-	}
-}
-
-/// How far (0 to 1) a waveform that is `faded` (0 = brand new, 1 = gone) has shifted into the
-/// trail colour: read off the [`TRAIL_SHIFT`] points, in a straight line between the two
-/// either side of `faded`.
-fn trail_shift(faded: f32) -> f32 {
-	let faded = faded.clamp(0.0, 1.0);
-	for pair in TRAIL_SHIFT.windows(2) {
-		let [(faded0, shift0), (faded1, shift1)] = [pair[0], pair[1]];
-		if faded <= faded1 {
-			let along = (faded - faded0) / (faded1 - faded0);
-			return shift0 + (shift1 - shift0) * along;
-		}
-	}
-	1.0
-}
-
-/// The colour `amount` of the way from `from` to `to` (0 gives `from`, 1 gives `to`). The hue
-/// turns the shorter way round the colour wheel, so red to green passes through orange and
-/// yellow, staying vivid, rather than through a muddy brown as mixing red and green paint would.
-fn mix(from: Hsla, to: Hsla, amount: f32) -> Hsla {
-	let amount = amount.clamp(0.0, 1.0);
-	let between = |a: f32, b: f32| a + (b - a) * amount;
-	// How far to turn the hue: wrapped into -½..½ of a turn, so it takes the shorter way.
-	let turn = (to.h - from.h + 0.5).rem_euclid(1.0) - 0.5;
-	Hsla {
-		h: (from.h + turn * amount).rem_euclid(1.0),
-		s: between(from.s, to.s),
-		l: between(from.l, to.l),
-		a: between(from.a, to.a),
 	}
 }
 
@@ -1466,293 +1114,6 @@ mod tests {
 	}
 
 	#[test]
-	fn silence_is_a_flat_middle_line() {
-		let points = waveform_points(&[0.0; SAMPLES], 400.0, 100.0);
-		assert!(points.iter().all(|&(_, y)| y == 50.0));
-	}
-
-	#[test]
-	fn points_span_the_full_width() {
-		let points = waveform_points(&[0.0; SAMPLES], 400.0, 100.0);
-		assert_eq!(points.first().map(|p| p.0), Some(0.0));
-		assert_eq!(points.last().map(|p| p.0), Some(400.0));
-	}
-
-	#[test]
-	fn at_most_one_point_per_pixel_column() {
-		assert_eq!(waveform_points(&[0.0; SAMPLES], 100.0, 50.0).len(), 100);
-		assert_eq!(
-			waveform_points(&[0.0; SAMPLES], 2000.0, 50.0).len(),
-			SAMPLES
-		);
-	}
-
-	#[test]
-	fn loud_samples_reach_the_edges_but_stay_inside() {
-		let points = waveform_points(&[1.0, -1.0, 5.0, -5.0], 400.0, 100.0);
-		let ys: Vec<f32> = points.iter().map(|p| p.1).collect();
-		assert_eq!(ys, [MARGIN, 100.0 - MARGIN, MARGIN, 100.0 - MARGIN]);
-	}
-
-	#[test]
-	fn held_peak_takes_the_loudest_sample_either_way_and_never_drops() {
-		assert_eq!(held_peak(0.0, &[0.2, -0.88, 0.5]), 0.88);
-		assert_eq!(
-			held_peak(0.88, &[0.1, -0.3]),
-			0.88,
-			"quieter audio keeps the peak"
-		);
-	}
-
-	#[test]
-	fn the_held_peak_is_drawn_at_the_edge() {
-		// A track mastered to peak at -1.1 dB (0.88 of full scale) fills the band.
-		let gain = display_gain(0.88);
-		assert!((0.88 * gain - 1.0).abs() < 1e-6);
-		assert_eq!(display_gain(1.0), 1.0, "full-scale tracks stay as they are");
-	}
-
-	#[test]
-	fn quiet_peaks_are_enlarged_at_most_to_the_limit() {
-		assert_eq!(display_gain(0.0), 1.0 / MIN_PEAK);
-		assert_eq!(display_gain(0.1), 1.0 / MIN_PEAK);
-	}
-
-	#[test]
-	fn empty_or_zero_size_gives_no_points() {
-		assert!(waveform_points(&[], 400.0, 100.0).is_empty());
-		assert!(waveform_points(&[0.5], 0.0, 100.0).is_empty());
-		assert!(waveform_points(&[0.5], 400.0, 0.0).is_empty());
-	}
-
-	#[test]
-	fn columns_cover_the_width_without_gaps_or_overlaps() {
-		let wave: Vec<f32> = (0..SAMPLES).map(|i| (i as f32 * 0.1).sin()).collect();
-		for (width, scale) in [(400.0, 1.0), (333.3, 1.0), (1000.0, 2.0), (250.0, 1.25)] {
-			let columns = wave_columns(&wave, width, 100.0, STROKE, scale);
-			assert_eq!(columns.first().map(|c| c.left), Some(0.0));
-			assert!(
-				columns
-					.last()
-					.is_some_and(|c| (c.right - width).abs() <= 0.5 / scale)
-			);
-			for pair in columns.windows(2) {
-				assert_eq!(pair[0].right, pair[1].left, "width {width}, scale {scale}");
-			}
-		}
-	}
-
-	#[test]
-	fn silence_is_a_band_stroke_tall_on_the_middle_line() {
-		let columns = wave_columns(&[0.0; SAMPLES], 400.0, 100.0, 4.0, 1.0);
-		assert!(!columns.is_empty());
-		assert!(columns.iter().all(|c| c.top == 48.0 && c.bottom == 52.0));
-	}
-
-	#[test]
-	fn a_jump_is_joined_by_a_run_covering_it() {
-		let columns = wave_columns(&[-1.0, 1.0], 400.0, 100.0, 2.0, 1.0);
-		assert_eq!(
-			columns,
-			[Column {
-				left: 0.0,
-				right: 400.0,
-				top: MARGIN - 1.0,
-				bottom: 100.0 - MARGIN + 1.0,
-			}]
-		);
-	}
-
-	#[test]
-	fn column_edges_land_on_whole_screen_pixels() {
-		for scale in [1.0, 2.0, 1.5] {
-			for c in wave_columns(&[0.0; SAMPLES], 333.3, 100.0, STROKE, scale) {
-				for edge in [c.left, c.right] {
-					let screen = edge * scale;
-					assert!((screen - screen.round()).abs() < 1e-3, "{edge} at {scale}");
-				}
-			}
-		}
-	}
-
-	#[test]
-	fn a_zero_size_band_has_no_columns() {
-		assert!(wave_columns(&[0.5; SAMPLES], 0.0, 100.0, STROKE, 1.0).is_empty());
-		assert!(wave_columns(&[0.5; SAMPLES], 400.0, 0.0, STROKE, 1.0).is_empty());
-	}
-
-	#[test]
-	fn older_waveforms_are_fainter_and_thicker() {
-		assert_eq!(trail_style(Duration::ZERO), (1.0, STROKE));
-		for ms in 1..=200 {
-			let (older_alpha, older_stroke) = trail_style(Duration::from_millis(ms));
-			let (newer_alpha, newer_stroke) = trail_style(Duration::from_millis(ms - 1));
-			assert!(older_alpha < newer_alpha);
-			assert!(older_stroke > newer_stroke);
-		}
-	}
-
-	/// Play one frame, pause, and let the trail settle. Returns the history and the time of
-	/// the last frame drawn.
-	fn settled_after_pause() -> (VecDeque<(Instant, Wave)>, Instant) {
-		let start = Instant::now();
-		let mut history = VecDeque::new();
-		record_frame(&mut history, start, Some(vec![0.5; SAMPLES].into()));
-		let mut t = start;
-		while record_frame(&mut history, t, None) {
-			t += Duration::from_millis(16);
-		}
-		(history, t)
-	}
-
-	#[test]
-	fn redraws_while_paused_draw_the_same_picture() {
-		let (mut history, t) = settled_after_pause();
-		let settled = waves_with_ages(&history);
-		assert!(!settled.is_empty(), "the centre line is drawn");
-		// Redraws at irregular times later (volume scrolls, the clock ticking).
-		for ms in [3, 40, 41, 900, 5000] {
-			assert!(!record_frame(
-				&mut history,
-				t + Duration::from_millis(ms),
-				None
-			));
-			assert_eq!(waves_with_ages(&history), settled, "redraw {ms} ms later");
-		}
-	}
-
-	#[test]
-	fn the_newest_line_is_drawn_at_full_brightness_while_paused() {
-		let (history, _) = settled_after_pause();
-		let newest_age = waves_with_ages(&history).last().map(|(age, _)| *age);
-		assert_eq!(newest_age, Some(Duration::ZERO));
-	}
-
-	#[test]
-	fn pausing_fades_the_trail_before_stopping() {
-		let start = Instant::now();
-		let mut history = VecDeque::new();
-		record_frame(&mut history, start, Some(vec![0.5; SAMPLES].into()));
-		assert!(
-			record_frame(&mut history, start + Duration::from_millis(16), None),
-			"keeps animating while the old waveform fades"
-		);
-	}
-
-	#[test]
-	fn stopping_fades_the_picture_from_full_to_nothing() {
-		assert_eq!(stop_fade(Duration::ZERO), 1.0);
-		let half = stop_fade(STOP_FADE / 2);
-		assert!((half - 0.5).abs() < 1e-4, "halfway, got {half}");
-		assert_eq!(stop_fade(STOP_FADE), 0.0);
-		assert_eq!(stop_fade(STOP_FADE * 10), 0.0, "stays gone");
-	}
-
-	#[test]
-	fn nothing_is_drawn_before_anything_has_played() {
-		let mut history = VecDeque::new();
-		assert!(!record_frame(&mut history, Instant::now(), None));
-		assert!(history.is_empty());
-	}
-
-	/// Push a waveform every `interval` for a second, like a monitor running at that rate.
-	fn trail_after_one_second(interval: Duration) -> VecDeque<(Instant, Wave)> {
-		let start = Instant::now();
-		let mut history = VecDeque::new();
-		let mut t = Duration::ZERO;
-		while t <= Duration::from_secs(1) {
-			push_wave(&mut history, start + t, vec![0.0; 4].into());
-			t += interval;
-		}
-		history
-	}
-
-	/// How long ago the oldest waveform was taken, seen from the newest.
-	fn trail_span(history: &VecDeque<(Instant, Wave)>) -> Duration {
-		match (history.front(), history.back()) {
-			(Some((oldest, _)), Some((newest, _))) => *newest - *oldest,
-			_ => Duration::ZERO,
-		}
-	}
-
-	#[test]
-	fn trail_drops_waveforms_older_than_trail_time() {
-		let history = trail_after_one_second(Duration::from_millis(10));
-		assert!(trail_span(&history) <= TRAIL_TIME);
-	}
-
-	#[test]
-	fn trail_lasts_the_same_time_at_60_and_144_hz() {
-		for hz in [60, 144] {
-			let interval = Duration::from_secs(1) / hz;
-			let span = trail_span(&trail_after_one_second(interval));
-			// Kept waveforms are at least one step apart (up to a frame more), so the oldest
-			// one left can be that much younger than the trail time.
-			assert!(
-				span <= TRAIL_TIME && span + AGE_STEP + interval > TRAIL_TIME,
-				"{hz} Hz: the trail spans {span:?}"
-			);
-		}
-	}
-
-	/// The most waveforms the trail can hold when they are kept one step apart.
-	fn most_waveforms() -> usize {
-		(TRAIL_TIME.as_millis() / AGE_STEP.as_millis()) as usize + 1
-	}
-
-	#[test]
-	fn a_fast_monitor_draws_about_as_many_lines_as_a_60_hz_one() {
-		let at_60 = trail_after_one_second(Duration::from_secs(1) / 60).len();
-		for interval_ms in [1, 7, 10] {
-			let count = trail_after_one_second(Duration::from_millis(interval_ms)).len();
-			assert!(
-				count <= most_waveforms(),
-				"{interval_ms} ms: {count} waveforms"
-			);
-			// 60 Hz frames are 16.7 ms apart, a touch more than a step, so a very fast monitor
-			// (waveforms exactly a step apart) can fit one more in.
-			assert!(
-				count <= at_60 + 1,
-				"{interval_ms} ms: {count}, 60 Hz: {at_60}"
-			);
-		}
-		assert!(at_60 <= most_waveforms(), "60 Hz: {at_60} waveforms");
-	}
-
-	#[test]
-	fn kept_waveforms_are_at_least_one_step_apart() {
-		for interval_ms in [1, 7, 10, 17] {
-			let history = trail_after_one_second(Duration::from_millis(interval_ms));
-			let kept: Vec<Instant> = history.iter().map(|(taken, _)| *taken).collect();
-			// The newest may be closer: it is replaced every frame until its step is up.
-			let older = &kept[..kept.len() - 1];
-			for pair in older.windows(2) {
-				assert!(pair[1] - pair[0] >= AGE_STEP, "{interval_ms} ms");
-			}
-		}
-	}
-
-	#[test]
-	fn a_waveform_within_a_step_replaces_the_newest() {
-		let start = Instant::now();
-		let mut history = VecDeque::new();
-		push_wave(&mut history, start, vec![0.1; 4].into());
-		push_wave(
-			&mut history,
-			start + Duration::from_millis(7),
-			vec![0.2; 4].into(),
-		);
-		push_wave(
-			&mut history,
-			start + Duration::from_millis(14),
-			vec![0.3; 4].into(),
-		);
-		assert_eq!(history.len(), 2, "the second waveform was replaced");
-		assert_eq!(history.back().map(|(_, wave)| wave[0]), Some(0.3));
-		assert_eq!(history.front().map(|(_, wave)| wave[0]), Some(0.1));
-	}
-
-	#[test]
 	fn a_full_turn_takes_1_8_seconds() {
 		// 33⅓ turns a minute is one turn every 60 / 33⅓ = 1.8 seconds.
 		let half = turned(0.0, Duration::from_millis(900));
@@ -1810,79 +1171,5 @@ mod tests {
 			!inside[COLOUR_GRID * COLOUR_GRID - 1],
 			"the bottom-right corner is cut off"
 		);
-	}
-
-	fn colours(trail: Option<Hsla>) -> ScopeColours {
-		ScopeColours {
-			wave: gpui::hsla(0.0, 0.9, 0.5, 1.0), // red
-			trail,
-			background: None,
-		}
-	}
-
-	#[test]
-	fn a_new_waveform_is_the_wave_colour_and_an_old_one_the_trail_colour() {
-		let green = gpui::hsla(0.4, 0.8, 0.5, 1.0);
-		let colours = colours(Some(green));
-		assert_eq!(wave_colour(colours, 1.0), colours.wave);
-		let old = wave_colour(colours, 0.0);
-		let close = |a: f32, b: f32| (a - b).abs() < 1e-5;
-		assert!(
-			close(old.h, green.h) && close(old.s, green.s) && close(old.l, green.l),
-			"green, got {old:?}"
-		);
-	}
-
-	#[test]
-	fn a_half_faded_waveform_stays_close_to_the_wave_colour() {
-		let green = gpui::hsla(0.4, 0.8, 0.5, 1.0);
-		// Half faded is only 30% of the way from red to green.
-		let half = wave_colour(colours(Some(green)), 0.5);
-		assert!((half.h - 0.12).abs() < 1e-5, "orange, got {half:?}");
-		assert!((half.s - 0.87).abs() < 1e-5, "got {half:?}");
-	}
-
-	#[test]
-	fn the_trail_shift_follows_its_points() {
-		let close = |a: f32, b: f32| (a - b).abs() < 1e-5;
-		assert!(close(trail_shift(0.0), 0.0));
-		assert!(
-			close(trail_shift(0.25), 0.15),
-			"half way to the first point"
-		);
-		assert!(close(trail_shift(0.5), 0.3));
-		assert!(close(trail_shift(0.8), 0.8));
-		assert!(close(trail_shift(1.0), 1.0));
-	}
-
-	#[test]
-	fn the_trail_shift_never_goes_backwards() {
-		let shifts: Vec<f32> = (0..=100).map(|k| trail_shift(k as f32 / 100.0)).collect();
-		assert!(
-			shifts.windows(2).all(|pair| pair[1] >= pair[0]),
-			"got {shifts:?}"
-		);
-	}
-
-	#[test]
-	fn without_a_trail_colour_waveforms_keep_the_wave_colour() {
-		let colours = colours(None);
-		for alpha in [1.0, 0.5, 0.0] {
-			assert_eq!(wave_colour(colours, alpha), colours.wave);
-		}
-	}
-
-	#[test]
-	fn mixing_turns_the_hue_the_short_way_round() {
-		// From magenta-red (0.9) to orange (0.1): through red (0.0), not through green.
-		let from = gpui::hsla(0.9, 1.0, 0.5, 1.0);
-		let to = gpui::hsla(0.1, 1.0, 0.5, 1.0);
-		let middle = mix(from, to, 0.5);
-		assert!(
-			middle.h < 1e-5 || middle.h > 1.0 - 1e-5,
-			"red, got {middle:?}"
-		);
-		assert!((mix(from, to, 0.25).h - 0.95).abs() < 1e-5);
-		assert!((mix(to, from, 0.25).h - 0.05).abs() < 1e-5);
 	}
 }

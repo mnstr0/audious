@@ -206,12 +206,15 @@ where
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum VisualizerPreset {
-	/// The waveform with a fading, smeared trail behind it (like Audacious's Blur Scope), in
-	/// the colour picked in Settings → Customization → Visualizer, always on black.
+	/// The waveform with old waveforms spreading out behind it like smoke (like Audacious's
+	/// Blur Scope), in the colour picked in Settings → Customization → Visualizer, always on
+	/// black.
 	///
 	/// Saved as `"colour-blur-scope"`: the name `"blur-scope"` belongs to [`Self::ThemeBlurScope`],
 	/// which was called Blur Scope before this one existed, so older settings keep their look.
-	#[serde(rename = "colour-blur-scope")]
+	/// `"audacious-blur-scope"` was a separate trial version of this drawing, which became the
+	/// Blur Scopes' own, so it loads as this.
+	#[serde(rename = "colour-blur-scope", alias = "audacious-blur-scope")]
 	BlurScope,
 	/// Blur Scope in the theme's colours: its accent colour for the waveform, on the band's
 	/// theme background. Older settings files saved it as `"blur-scope"`.
@@ -348,7 +351,7 @@ impl VisualizerPreset {
 	/// test `visualizer_descriptions_are_short_sentences`) so it fits next to the name.
 	pub fn description(self) -> &'static str {
 		match self {
-			VisualizerPreset::BlurScope => "A smearing waveform in your colour, on black.",
+			VisualizerPreset::BlurScope => "A smoky waveform in your colour, on black.",
 			VisualizerPreset::ThemeBlurScope => "Blur Scope in the theme's colours.",
 			VisualizerPreset::DynamicBlurScope => "Blur Scope in colours from the album art.",
 			VisualizerPreset::AlbumArt => "The cover, blurred, spinning like a record.",
@@ -403,11 +406,12 @@ pub enum VisualizerColour {
 	Orange,
 	Yellow,
 	/// Like an old oscilloscope's screen.
-	#[default]
 	Green,
 	Teal,
 	Cyan,
 	Blue,
+	/// The default.
+	#[default]
 	Purple,
 	Pink,
 	White,
@@ -859,13 +863,16 @@ mod tests {
 	}
 
 	#[test]
-	fn blur_scope_colour_is_green_by_default_and_in_older_files() {
+	fn blur_scope_colour_is_purple_by_default_and_in_older_files() {
 		assert_eq!(
 			Settings::default().blur_scope_colour,
-			VisualizerColour::Green
+			VisualizerColour::Purple
 		);
 		let older: Settings = serde_json::from_str(r#"{"shuffle": true}"#).unwrap();
-		assert_eq!(older.blur_scope_colour, VisualizerColour::Green);
+		assert_eq!(older.blur_scope_colour, VisualizerColour::Purple);
+		// A colour someone already chose is kept.
+		let chosen: Settings = serde_json::from_str(r#"{"blur_scope_colour": "green"}"#).unwrap();
+		assert_eq!(chosen.blur_scope_colour, VisualizerColour::Green);
 	}
 
 	#[test]
@@ -985,6 +992,12 @@ mod tests {
 		assert!(!s.add_music_folder("/mnt/nas/music".into()));
 		assert!(!s.add_music_folder("/mnt/nas/music/".into()));
 		assert_eq!(s.music_roots.len(), 4);
+	}
+
+	#[test]
+	fn the_trial_audacious_blur_scope_loads_as_blur_scope() {
+		let loaded: VisualizerPreset = serde_json::from_str(r#""audacious-blur-scope""#).unwrap();
+		assert_eq!(loaded, VisualizerPreset::BlurScope);
 	}
 
 	#[test]

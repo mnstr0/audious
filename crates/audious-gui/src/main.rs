@@ -4,6 +4,7 @@
 
 mod about_dialog;
 mod actions;
+mod blur_scope;
 mod bridge;
 mod canyon;
 mod clock;

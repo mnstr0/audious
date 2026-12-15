@@ -1,6 +1,7 @@
 //! The About popup (About → About Audious…): what the app is, that it's vibecoded, the two
 //! projects it's built on (Audacious and Zed), the projects that inspired features (the
-//! Audacious lyrics plugin, its playlist plugins and Search Tool, meltform, CAVA and the
+//! Audacious lyrics plugin, its playlist plugins and Search Tool, its Blur Scope, Silence
+//! Removal and Extra Stereo plugins, meltform, CAVA and the
 //! PlayStation 3's music visualizers), the map
 //! data of the Earth
 //! visualizers (Natural Earth), the built-in colour themes with their licences,
@@ -36,6 +37,10 @@ const VIBECODED_DETAIL: &str = "Every line of code was written by an AI (Claude 
 const SUMMARY: &str = "A music player for Linux and macOS that plays your local audio files, \
 	shows track info and album art, and fits into each desktop: the media controls on Linux, the \
 	menu bar on macOS.";
+
+/// How to say "Audious": like the Spanish "adiós" (goodbye). Shown in italics, in brackets,
+/// to the right of the popup's "About Audious" title.
+const PRONUNCIATION: &str = "(ah-dee-OHS)";
 
 /// Audious's own copyright line, shown under its name. Must match `LICENSE-MIT`.
 const COPYRIGHT: &str = "Copyright (c) 2026 mnstr0";
@@ -78,6 +83,19 @@ const PLAYLIST_PLUGINS_TEXT: &str = "Importing and exporting playlists follows A
 	the same way, and export writes the ones Audacious can save. \
 	Importing from Audacious follows its Search Tool: the Library playlist is left out and its \
 	music folder is brought over instead. Only the ideas are borrowed; no code was copied.";
+
+const EFFECT_PLUGINS_URL: &str =
+	"https://github.com/audacious-media-player/audacious-plugins/tree/master/src";
+const EFFECT_PLUGINS_TITLE: &str = "Blur Scope, Silence Removal and Extra Stereo plugins from \
+	audacious-plugins by John Lindgren, Johan Levin and others";
+/// Blur Scope is under the GPL and Silence Removal under a BSD-style licence, but none of their
+/// code (or Extra Stereo's) is used, so they are credited here rather than in [`NOTICES`] (their
+/// authors are listed in THIRD-PARTY-NOTICES.md).
+const EFFECT_PLUGINS_TEXT: &str = "The Blur Scope visualizers (Blur Scope, Theme Blur Scope and \
+	Dynamic Blur Scope) recreate the look of Audacious's Blur Scope: a new waveform every 30 ms \
+	while the picture behind it blurs and darkens, so old waveforms spread out like smoke. The \
+	Silence Removal threshold and the Extra Stereo effect follow the plugins of the same names. \
+	Only the ideas are borrowed; no code was copied.";
 
 const MELTFORM_URL: &str = "https://github.com/BDesBrisay/meltform";
 const MELTFORM_TITLE: &str = "meltform by BDesBrisay (ASCII lava lamp)";
@@ -230,6 +248,7 @@ pub fn open(window: &mut Window, cx: &mut App) {
 		let scroll = dialog.body_scroll();
 		dialog
 			.title("About Audious")
+			.title_note(PRONUNCIATION)
 			.w(px(ABOUT_WIDTH))
 			.max_w(px(ABOUT_WIDTH))
 			.child(body(&scroll, window, cx))
@@ -303,6 +322,15 @@ pub fn body(scroll: &ScrollHandle, window: &mut Window, cx: &mut App) -> impl In
 					PLAYLIST_PLUGINS_TITLE,
 					PLAYLIST_PLUGINS_TEXT,
 					PLAYLIST_PLUGINS_URL,
+					scroll,
+					window,
+					cx,
+				))
+				.child(project_section(
+					"effect-plugins-link",
+					EFFECT_PLUGINS_TITLE,
+					EFFECT_PLUGINS_TEXT,
+					EFFECT_PLUGINS_URL,
 					scroll,
 					window,
 					cx,
@@ -646,6 +674,11 @@ mod tests {
 	}
 
 	#[test]
+	fn pronunciation_is_adios_in_brackets() {
+		assert_eq!(PRONUNCIATION, "(ah-dee-OHS)");
+	}
+
+	#[test]
 	fn top_line_says_vibecoded() {
 		assert!(VIBECODED_TITLE.to_lowercase().contains("vibecoded"));
 	}
@@ -701,6 +734,33 @@ mod tests {
 		}
 		assert!(PLAYLIST_PLUGINS_TEXT.contains("Search Tool"));
 		assert!(PLAYLIST_PLUGINS_TEXT.contains("no code was copied"));
+	}
+
+	#[test]
+	fn credits_the_audacious_blur_scope_and_effect_plugins() {
+		assert_eq!(
+			EFFECT_PLUGINS_URL,
+			"https://github.com/audacious-media-player/audacious-plugins/tree/master/src"
+		);
+		for name in ["audacious-plugins", "John Lindgren", "Johan Levin"] {
+			assert!(
+				EFFECT_PLUGINS_TITLE.contains(name),
+				"{name} is not credited"
+			);
+		}
+		for feature in [
+			"Blur Scope",
+			"Theme Blur Scope",
+			"Dynamic Blur Scope",
+			"Silence Removal",
+			"Extra Stereo",
+		] {
+			assert!(
+				EFFECT_PLUGINS_TEXT.contains(feature),
+				"{feature} is missing"
+			);
+		}
+		assert!(EFFECT_PLUGINS_TEXT.contains("no code was copied"));
 	}
 
 	#[test]
