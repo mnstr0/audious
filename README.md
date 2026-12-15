@@ -1,10 +1,25 @@
 # Audious
 
-A local hi-res music player for Linux (with an early, experimental macOS build; see [Building on macOS](#building-on-macos)), written in Rust. It offers bit-perfect output, an exclusive mode for direct DAC access, a library scanner, playlist management, a range of GPU-drawn music visualizers and a Wayland-native desktop GUI that is fully navigable from the keyboard: one hand on `W A S D` reaches playback, the library, the menus and the settings.
+A local hi-res music player for Linux (with an early, experimental macOS build; see [Building on macOS](#building-on-macos)), written in Rust. It offers bit-perfect output, an exclusive mode for direct DAC access, a library scanner, playlist management, a range of GPU-drawn music visualizers, a window that recolours itself to match each album's cover ([Dynamic theme](#dynamic-theme)) and a Wayland-native desktop GUI that is fully navigable from the keyboard: one hand on `W A S D` reaches playback, the library, the menus and the settings.
 
 <p align="center">
 	<img src="assets/screenshots/audious-gui.png" alt="The Audious desktop player: one of its visualizers across the top, the library tree on the left, playlist tabs in the centre and the now-playing panel with album art and bit-perfect output details on the right" width="100%">
 </p>
+
+## Dynamic theme
+
+Every album repaints the player. With the Dynamic theme, the default, Audious takes its colours from the playing track's cover art, so the whole window changes to match each record as it starts: a warm sleeve gives a warm player, a cold one a cold one.
+
+- **Background:** the cover's most common colour, toned down so it doesn't shout.
+- **Text:** a quieter colour from the same cover, picked so it always reads clearly on that background.
+- **Accent:** the cover's boldest other colour, for the playing track, the seek bar and the selected tab.
+- **Status colours:** the green and orange of the signal-path display (bit-perfect, or altered by ReplayGain or an effect) are tinted from the cover too, so they fit in without losing their meaning.
+- **Three tones:** **Dynamic** follows the cover's own brightness, **Dynamic Dark** always uses a deep shade of it and **Dynamic Light** a pale tint.
+- **No cover?** Dynamic looks like One Dark (Dynamic Light like One Light) until a track with art plays.
+
+For the full effect, pair it with one of the Dynamic visualizers (Dynamic Blur Scope, Dynamic Lava Lamp, Dynamic Spectrum, Dynamic Lines, Dynamic Ribbons, Dynamic Canyon or Dynamic Earth), which take their colours from the same cover. Prefer a fixed look? Pick another theme under **View → Select Theme…** or **Settings → Appearance → Theme**.
+
+<!-- Screenshots to add: the same window recoloured by two or three different covers. -->
 
 ## Project status
 
@@ -67,7 +82,7 @@ Thank you to everyone who builds and maintains them. Audious also stands on many
 - Lyrics: when a track has them, click its cover in the now-playing panel (or press `L`) to read them in its place, over a blurred copy of the cover, in the serif version of your desktop's font. They come from the file's tags (`LYRICS` / `USLT`) or a `Song.lrc` / `Song.txt` next to `Song.flac`. Synced (timestamped) `.lrc` lyrics highlight the line being sung and scroll along with the song
 - A wide range of music visualizers, all drawn on the GPU: scopes, spectrum analysers, ASCII art and more, many of them able to take their colours from the playing track's album art
 - Playlist tabs with drag-to-reorder, find and search
-- Theming: built-in Catppuccin, Dracula, Nightfox, Tokyo Night, One Dark and One Light themes, plus the cover-colour Dynamic themes (Dynamic is the default), plus your own theme files in `~/.config/audious/themes/` (format: [`crates/audious-gui/assets/themes/README.md`](crates/audious-gui/assets/themes/README.md))
+- Theming: built-in Catppuccin, Dracula, Nightfox, Tokyo Night, One Dark and One Light themes, plus the cover-coloured [Dynamic themes](#dynamic-theme) (the default), plus your own theme files in `~/.config/audious/themes/` (format: [`crates/audious-gui/assets/themes/README.md`](crates/audious-gui/assets/themes/README.md))
 - Fully keyboard-navigable: every arrow key has a `W A S D` twin, the menus and popups (Settings, Effects, Equalizer) work from the keyboard, and no shortcut clashes with KDE Plasma's own ([Keyboard shortcuts](#keyboard-shortcuts-gui))
 - MPRIS integration for KDE Plasma media controls and keyboard media keys (Linux)
 - Resumes where you left off
