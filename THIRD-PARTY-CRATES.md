@@ -9924,6 +9924,7 @@ SOFTWARE.
 
 Used by:
 
+- [blade-util 0.3.0](https://github.com/kvark/blade)
 - [hidden-trait 0.1.2](https://github.com/kvark/hidden-trait)
 
 ```
@@ -10113,7 +10114,6 @@ Used by:
 
 - [blade-graphics 0.7.1](https://github.com/kvark/blade)
 - [blade-macros 0.3.0](https://github.com/kvark/blade)
-- [blade-util 0.3.0](https://github.com/kvark/blade)
 - [block2 0.6.2](https://github.com/madsmtm/objc2)
 - [block 0.1.6](http://github.com/SSheldon/rust-block)
 - [convert_case 0.4.0](https://github.com/rutrum/convert-case)
@@ -10752,7 +10752,7 @@ Used by:
 - [serde_core 1.0.229](https://github.com/serde-rs/serde)
 - [serde_derive 1.0.229](https://github.com/serde-rs/serde)
 - [serde_derive_internals 0.30.0](https://github.com/serde-rs/serde)
-- [serde_json 1.0.154](https://github.com/serde-rs/json)
+- [serde_json 1.0.157](https://github.com/serde-rs/json)
 - [serde_json_lenient 0.2.4](https://github.com/google/serde_json_lenient)
 - [serde_repr 0.1.21](https://github.com/dtolnay/serde-repr)
 - [smol 2.0.2](https://github.com/smol-rs/smol)
