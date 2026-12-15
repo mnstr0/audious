@@ -40,7 +40,7 @@ the use of this software.
 
 ## One Dark and One Light themes (from Zed)
 
-The built-in One Dark (the default theme) and One Light in
+The built-in One Dark (also what the Dynamic themes look like before a cover loads) and One Light in
 `crates/audious-gui/assets/themes/one.json` are converted from
 [Zed](https://github.com/zed-industries/zed)'s `assets/themes/one/one.json`, keeping only the
 colours Audious uses. A copy of the licence is in

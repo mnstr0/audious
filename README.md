@@ -67,7 +67,7 @@ Thank you to everyone who builds and maintains them. Audious also stands on many
 - Lyrics: when a track has them, click its cover in the now-playing panel (or press `L`) to read them in its place, over a blurred copy of the cover, in the serif version of your desktop's font. They come from the file's tags (`LYRICS` / `USLT`) or a `Song.lrc` / `Song.txt` next to `Song.flac`. Synced (timestamped) `.lrc` lyrics highlight the line being sung and scroll along with the song
 - A wide range of music visualizers, all drawn on the GPU: scopes, spectrum analysers, ASCII art and more, many of them able to take their colours from the playing track's album art
 - Playlist tabs with drag-to-reorder, find and search
-- Theming: built-in Catppuccin, Dracula, Nightfox, Tokyo Night, One Dark (the default) and One Light themes, plus your own theme files in `~/.config/audious/themes/` (format: [`crates/audious-gui/assets/themes/README.md`](crates/audious-gui/assets/themes/README.md))
+- Theming: built-in Catppuccin, Dracula, Nightfox, Tokyo Night, One Dark and One Light themes, plus the cover-colour Dynamic themes (Dynamic is the default), plus your own theme files in `~/.config/audious/themes/` (format: [`crates/audious-gui/assets/themes/README.md`](crates/audious-gui/assets/themes/README.md))
 - Fully keyboard-navigable: every arrow key has a `W A S D` twin, the menus and popups (Settings, Effects, Equalizer) work from the keyboard, and no shortcut clashes with KDE Plasma's own ([Keyboard shortcuts](#keyboard-shortcuts-gui))
 - MPRIS integration for KDE Plasma media controls and keyboard media keys (Linux)
 - Resumes where you left off

@@ -10,7 +10,7 @@
 //! The colour names are the fields of `crate::ui::Theme` (listed in
 //! [`crate::ui::COLOR_KEYS`]); any left out are worked out from the others. The format is
 //! described in `assets/themes/README.md`. Themes come from two places: the ones built into the
-//! program (`assets/themes/`) and any the user puts in `~/.config/audious/themes/`. One Dark is
+//! program (`assets/themes/`) and any the user puts in `~/.config/audious/themes/`. Dynamic is
 //! the default until the user picks another.
 
 use std::collections::HashMap;
@@ -296,19 +296,25 @@ fn themes_in_folder(dir: &Path) -> Vec<ColorTheme> {
 	themes
 }
 
-/// Choose a theme: `preferred` (from our settings) if it exists, else One Dark.
+/// Choose a theme: `preferred` (from our settings) if it exists, else Dynamic.
 pub fn resolve<'a>(themes: &'a [ColorTheme], preferred: Option<&str>) -> &'a ColorTheme {
 	let find = |name: &str| themes.iter().find(|t| t.name.eq_ignore_ascii_case(name));
 	preferred
 		.and_then(find)
+		.or_else(|| find(DEFAULT_NAME))
 		.or_else(|| find(FALLBACK_NAME))
 		.unwrap_or(&themes[0])
 }
 
+/// The theme used until the user picks another.
+const DEFAULT_NAME: &str = "Dynamic";
+
+/// One Dark: what the Dynamic themes look like without a cover, and the last resort.
 const FALLBACK_NAME: &str = "One Dark";
 
 /// A plain dark theme with no colours set (`ui::Theme::from_colors` fills them in), named like
-/// the default so `resolve` finds it. Used only if the built-in One Dark didn't load.
+/// One Dark so the Dynamic themes and `resolve` can find it. Used only if the built-in One Dark
+/// didn't load.
 fn last_resort_theme() -> ColorTheme {
 	ColorTheme {
 		name: FALLBACK_NAME.into(),
@@ -667,11 +673,11 @@ mod tests {
 			{"name": "Night", "appearance": "dark", "colors": {"foreground": "#ffffff"}},
 			{"name": "Day", "appearance": "light", "colors": {"foreground": "#000000"}}
 		]}"##;
-		let mut themes = vec![last_resort_theme()];
+		let mut themes = vec![last_resort_theme(), dynamic_theme(None, Tone::Cover)];
 		themes.extend(parse_theme_file(file).themes);
-		assert_eq!(themes.len(), 3);
-		assert!(!themes[2].dark);
-		assert_eq!(themes[2].color("foreground"), parse_hex("#000000"));
+		assert_eq!(themes.len(), 4);
+		assert!(!themes[3].dark);
+		assert_eq!(themes[3].color("foreground"), parse_hex("#000000"));
 
 		assert_eq!(
 			resolve(&themes, Some("day")).name,
@@ -680,10 +686,10 @@ mod tests {
 		);
 		assert_eq!(
 			resolve(&themes, None).name,
-			FALLBACK_NAME,
-			"One Dark until the user picks a theme"
+			DEFAULT_NAME,
+			"Dynamic until the user picks a theme"
 		);
-		assert_eq!(resolve(&themes, Some("Missing")).name, FALLBACK_NAME);
+		assert_eq!(resolve(&themes, Some("Missing")).name, DEFAULT_NAME);
 	}
 
 	#[test]
