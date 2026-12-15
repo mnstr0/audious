@@ -51,13 +51,14 @@ enum Row {
 	Track(usize, usize, usize),
 }
 
-/// Which level of the library the list shows.
+/// Which level of the library the list shows. The library opens on the default, `Albums`
+/// (the "releases" button, first in the row).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 enum ViewLevel {
 	/// The Artist → Album → Track tree.
-	#[default]
 	Artists,
 	/// Every album in one flat list; albums still expand to their tracks.
+	#[default]
 	Albums,
 	/// Every track in one flat list.
 	Tracks,
@@ -2182,6 +2183,12 @@ fn shift_for_new_play(selected: Option<usize>, len: usize) -> Option<usize> {
 #[cfg(test)]
 mod tests {
 	use super::*;
+
+	#[test]
+	fn the_library_opens_on_releases() {
+		// The "releases" button comes first in the row, so it is the one lit at startup.
+		assert_eq!(ViewLevel::default(), ViewLevel::Albums);
+	}
 
 	#[test]
 	fn a_new_play_pushes_the_highlight_down_one_row() {
