@@ -22,7 +22,11 @@ use crate::ui::{ActiveTheme, IconName, h_flex, v_flex};
 /// How long the card takes to fade in, and again to fade out.
 const FADE: Duration = Duration::from_millis(800);
 /// How long the card stays fully visible between fading in and fading out.
-const HOLD: Duration = Duration::from_secs(5);
+const HOLD: Duration = Duration::from_secs(9);
+/// How long the mouse pointer may sit still over a visualizer (the band or full screen) before
+/// it hides. It applies whether or not "Keep track info on screen" keeps the card up, and is
+/// shorter than the 9 seconds (`HOLD`) after a mouse move that the card stays fully visible.
+pub const CURSOR_HIDE_AFTER: Duration = Duration::from_millis(4200);
 /// The cover's width and height on the card, in pixels.
 pub const COVER_SIDE: f32 = 112.0;
 /// Space between the card and the screen's edges, in pixels.
@@ -395,6 +399,24 @@ mod tests {
 		clock.wake(moved, true);
 		assert_eq!(clock.opacity(moved, true), 1.0);
 		assert!(!clock.is_running(moved, true));
+	}
+
+	#[test]
+	fn the_pointer_hides_after_4_2_seconds_and_the_card_starts_fading_at_9() {
+		assert_eq!(CURSOR_HIDE_AFTER, Duration::from_millis(4200));
+		assert_eq!(HOLD, Duration::from_secs(9));
+		let start = Instant::now();
+		let mut clock = shown_at(start);
+		let moved = start + FADE + HOLD / 2;
+		clock.wake(moved, false);
+		let nine = moved + Duration::from_secs(9);
+		assert_eq!(clock.opacity(moved + CURSOR_HIDE_AFTER, false), 1.0);
+		assert!(
+			about(clock.opacity(nine, false), 1.0),
+			"fade-out starts at 9 s"
+		);
+		assert!(clock.opacity(nine + FADE / 2, false) < 1.0);
+		assert!(about(clock.opacity(nine + FADE, false), 0.0));
 	}
 
 	#[test]

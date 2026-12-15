@@ -30,8 +30,8 @@ use gpui::{
 	CursorStyle, DismissEvent, DragMoveEvent, EmptyView, Entity, ExternalPaths, FocusHandle,
 	Focusable, FontWeight, HighlightStyle, Hsla, InteractiveElement, IntoElement, MouseButton,
 	MouseMoveEvent, NavigationDirection, ParentElement, PathPromptOptions, Pixels, Point, Render,
-	SharedString, StatefulInteractiveElement, StyleRefinement, Styled, StyledText, Window, div,
-	ease_in_out, prelude::FluentBuilder, px, transparent_black,
+	SharedString, StatefulInteractiveElement, StyleRefinement, Styled, StyledText, Task, Window,
+	div, ease_in_out, prelude::FluentBuilder, px, transparent_black,
 };
 
 use crate::about_dialog;
@@ -606,6 +606,11 @@ pub struct Workspace {
 	last_cursor: Option<Point<Pixels>>,
 	/// The track the card was last shown for, to notice when the track changes.
 	card_track: Option<PathBuf>,
+	/// Whether the mouse pointer is hidden because it sat still over a visualizer.
+	cursor_hidden: bool,
+	/// Counts down to hiding the pointer; replacing it (on each mouse move) cancels the old
+	/// countdown, because dropping a `Task` stops it.
+	cursor_timer: Option<Task<()>>,
 }
 
 impl Workspace {
@@ -766,6 +771,8 @@ impl Workspace {
 			card: CardClock::default(),
 			last_cursor: None,
 			card_track: None,
+			cursor_hidden: false,
+			cursor_timer: None,
 		}
 	}
 
@@ -1304,6 +1311,16 @@ impl Workspace {
 				// Clicking here must not move keyboard focus off the playlist or library (which
 				// would hide their accent line and replay its flash when focus returns).
 				.on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+				// The pointer hides after sitting still here, and comes back when it moves.
+				.when(self.cursor_hidden, |d| d.cursor(CursorStyle::None))
+				.on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
+					this.pointer_moved_over_visualizer(event.position, cx);
+				}))
+				.on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+					if !*hovered {
+						this.show_pointer(cx);
+					}
+				}))
 				// Double-click: show the visualizer full screen.
 				.on_click(cx.listener(|this, event: &ClickEvent, window, cx| {
 					if event.click_count() == 2 {
@@ -1333,6 +1350,7 @@ impl Workspace {
 			.relative()
 			.size_full()
 			.overflow_hidden()
+			.when(self.cursor_hidden, |d| d.cursor(CursorStyle::None))
 			.on_click(cx.listener(|this, event: &ClickEvent, window, cx| {
 				if event.click_count() == 2 {
 					this.leave_full_visualizer(window, cx);
@@ -1352,12 +1370,54 @@ impl Workspace {
 	/// The mouse moved over the full-screen visualizer: bring the card back (see
 	/// [`CardClock::wake`]). Ignores a "move" to where the mouse already was.
 	fn cursor_moved(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
-		if self.last_cursor.replace(position) == Some(position) {
+		if !self.pointer_moved_over_visualizer(position, cx) {
 			return;
 		}
 		let stays = self.state.read(cx).settings.keep_full_screen_info;
 		self.card.wake(Instant::now(), stays);
 		cx.notify();
+	}
+
+	/// The mouse moved over a visualizer (the band or full screen): show the pointer and start
+	/// the countdown to hiding it again. Returns false, doing nothing, for a "move" to where
+	/// the mouse already was.
+	fn pointer_moved_over_visualizer(
+		&mut self,
+		position: Point<Pixels>,
+		cx: &mut Context<Self>,
+	) -> bool {
+		if self.last_cursor.replace(position) == Some(position) {
+			return false;
+		}
+		// Redraw only if the pointer was hidden, so ordinary moves cost nothing.
+		if std::mem::take(&mut self.cursor_hidden) {
+			cx.notify();
+		}
+		self.start_pointer_countdown(cx);
+		true
+	}
+
+	/// Hide the pointer once it has sat still for `CURSOR_HIDE_AFTER`.
+	fn start_pointer_countdown(&mut self, cx: &mut Context<Self>) {
+		self.cursor_timer = Some(cx.spawn(async move |this, cx| {
+			cx.background_executor()
+				.timer(full_visualizer::CURSOR_HIDE_AFTER)
+				.await;
+			let _ = this.update(cx, |this, cx| {
+				this.cursor_hidden = true;
+				cx.notify();
+			});
+		}));
+	}
+
+	/// Show the pointer again and cancel any countdown (the mouse left the visualizer, or
+	/// full screen ended).
+	fn show_pointer(&mut self, cx: &mut Context<Self>) {
+		self.cursor_timer = None;
+		self.last_cursor = None;
+		if std::mem::take(&mut self.cursor_hidden) {
+			cx.notify();
+		}
 	}
 
 	/// The full-screen visualizer's now-playing card, or nothing when no track is playing or
@@ -2312,6 +2372,7 @@ impl Workspace {
 		});
 		// Show the now-playing card again from the start.
 		self.card.show(Instant::now());
+		self.start_pointer_countdown(cx);
 		window.focus(&self.full_visualizer_focus);
 		cx.notify();
 	}
@@ -2324,6 +2385,7 @@ impl Workspace {
 		if !full.window_was_full_screen && window.is_fullscreen() {
 			window.toggle_fullscreen();
 		}
+		self.show_pointer(cx);
 		window.focus(&self.playlist.focus_handle(cx));
 		cx.notify();
 	}
