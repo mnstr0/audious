@@ -119,7 +119,7 @@ impl Track {
 	}
 
 	pub fn display_album(&self) -> &str {
-		self.album.as_deref().unwrap_or("Unknown Album")
+		self.album.as_deref().unwrap_or("Unknown Release")
 	}
 
 	pub fn duration(&self) -> Duration {

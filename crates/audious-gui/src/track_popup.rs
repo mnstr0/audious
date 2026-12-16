@@ -243,7 +243,7 @@ fn popup_lines(path: &Path, track: Option<&Track>) -> Vec<(&'static str, SharedS
 			lines.push((label, value.into()));
 		}
 	};
-	add("Album", t.album.clone());
+	add("Release", t.album.clone());
 	add("Genre", t.genre.clone());
 	add("Year", t.year.map(|y| y.to_string()));
 	add("Format", library_format(t));
@@ -305,7 +305,7 @@ mod tests {
 		};
 		let lines = popup_lines(&track.path, Some(&track));
 		let labels: Vec<&str> = lines.iter().map(|(label, _)| *label).collect();
-		assert_eq!(labels, ["Album", "Genre", "Year", "Format", "Size"]);
+		assert_eq!(labels, ["Release", "Genre", "Year", "Format", "Size"]);
 		assert_eq!(lines[0].1.as_ref(), "Pastel Blues");
 		assert_eq!(lines[3].1.as_ref(), "FLAC · 24-bit · 96 kHz · 2686 kbit/s");
 		assert_eq!(lines[4].1.as_ref(), "38.2 MB");

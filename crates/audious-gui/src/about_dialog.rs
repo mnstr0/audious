@@ -35,7 +35,7 @@ const VIBECODED_DETAIL: &str = "Every line of code was written by an AI (Claude 
 	human describing what they wanted and testing the result.";
 
 const SUMMARY: &str = "A music player for Linux and macOS that plays your local audio files, \
-	shows track info and album art, and fits into each desktop: the media controls on Linux, the \
+	shows track info and release art, and fits into each desktop: the media controls on Linux, the \
 	menu bar on macOS.";
 
 /// How to say "Audious": like the Spanish "adiós" (goodbye). Shown in italics, in brackets,

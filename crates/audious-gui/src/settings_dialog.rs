@@ -569,7 +569,7 @@ fn keep_full_screen_info_item(ctx: &Ctx) -> SettingItem {
 		),
 	)
 	.description(
-		"In the full-screen visualizer, the cover, title, artist and album stay in the corner \
+		"In the full-screen visualizer, the cover, title, artist and release stay in the corner \
 		 instead of fading away after a few seconds.",
 	)
 }
@@ -881,8 +881,8 @@ fn replay_gain_mode_item(ctx: &Ctx) -> SettingItem {
 		),
 	)
 	.description(
-		"Track: every song plays at about the same loudness. Album: whole albums match, \
-		 and songs within an album keep their intended differences. Automatic: Album \
+		"Track: every song plays at about the same loudness. Release: whole releases match, \
+		 and songs within a release keep their intended differences. Automatic: Release \
 		 normally, Track while shuffling.",
 	)
 }
@@ -977,7 +977,7 @@ fn replay_gain_label(mode: ReplayGain) -> &'static str {
 	match mode {
 		ReplayGain::Off => "Off",
 		ReplayGain::Track => "Track",
-		ReplayGain::Album => "Album",
+		ReplayGain::Album => "Release",
 		ReplayGain::Automatic => "Automatic",
 	}
 }
@@ -1670,7 +1670,7 @@ fn song_info_page() -> SettingPage {
 	SettingPage::new("Song Info").group(
 		SettingGroup::new()
 			.title("Now playing")
-			.item(placeholder_switch("Show album art"))
+			.item(placeholder_switch("Show release art"))
 			.item(placeholder_switch("Fetch lyrics online"))
 			.item(placeholder_switch("Show stream details in the title bar")),
 	)
@@ -1683,7 +1683,7 @@ fn advanced_page(ctx: &Ctx) -> SettingPage {
 		SettingGroup::new()
 			.title("Cover art cache")
 			.description(
-				"Audious keeps a copy of each album's cover on this computer, so a cover it has \
+				"Audious keeps a copy of each release's cover on this computer, so a cover it has \
 				 shown before appears straight away, even when your music is on a network share. \
 				 The copies are kept in ~/.cache/audious/covers; when they reach the limit, the \
 				 covers that haven't been shown for the longest are removed.",
@@ -1721,7 +1721,7 @@ fn cover_cache_limit_item(ctx: &Ctx) -> SettingItem {
 		),
 	)
 	.description(
-		"A cover is usually 0.1 to 1 MB, so 500 MB holds the covers of hundreds to thousands of albums.",
+		"A cover is usually 0.1 to 1 MB, so 500 MB holds the covers of hundreds to thousands of releases.",
 	)
 }
 

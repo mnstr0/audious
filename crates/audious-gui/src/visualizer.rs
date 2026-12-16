@@ -576,7 +576,7 @@ impl VisualizerPanel {
 		let state = self.state.read(cx);
 		let album = state.now.as_ref().map(|now| {
 			// The file's album tag, else the library's. (Not `now_labels`, which says
-			// "Unknown Album" for every untagged track and would lump them all together.)
+			// "Unknown Release" for every untagged track and would lump them all together.)
 			let path = &now.info.path;
 			let tag = now.info.album.as_deref();
 			let library = state.track(path).and_then(|track| track.album.as_deref());

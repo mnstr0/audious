@@ -1,9 +1,9 @@
 # Audious <small><i>(ah-dee-OHS)</i></small>
 
-A local hi-res music player for Linux (with an early, experimental macOS build; see [Building on macOS](#building-on-macos)), written in Rust. It offers bit-perfect output, an exclusive mode for direct DAC access, a library scanner, playlist management, a range of GPU-drawn music visualizers, a window that recolours itself to match each album's cover ([Dynamic theme](#dynamic-theme)) and a Wayland-native desktop GUI that is fully navigable from the keyboard: one hand on `W A S D` reaches playback, the library, the menus and the settings.
+A local hi-res music player for Linux (with an early, experimental macOS build; see [Building on macOS](#building-on-macos)), written in Rust. It offers bit-perfect output, an exclusive mode for direct DAC access, a library scanner, playlist management, a range of GPU-drawn music visualizers, a window that recolours itself to match each release's cover ([Dynamic theme](#dynamic-theme)) and a Wayland-native desktop GUI that is fully navigable from the keyboard: one hand on `W A S D` reaches playback, the library, the menus and the settings.
 
 <p align="center">
-	<img src="assets/screenshots/audious-gui.png" alt="The Audious desktop player: one of its visualizers across the top, the library tree on the left, playlist tabs in the centre and the now-playing panel with album art and bit-perfect output details on the right" width="100%">
+	<img src="assets/screenshots/audious-gui.png" alt="The Audious desktop player: one of its visualizers across the top, the library tree on the left, playlist tabs in the centre and the now-playing panel with release art and bit-perfect output details on the right" width="100%">
 </p>
 
 ## Project status
@@ -24,13 +24,13 @@ A local hi-res music player for Linux (with an early, experimental macOS build; 
 
 - Recursive folder scanning with incremental updates (unchanged files reuse their cached tags)
 - Parallel tag and cover-art reading (`lofty`)
-- Fast search by artist, album and title (`nucleo-matcher`)
+- Fast search by artist, release and title (`nucleo-matcher`)
 
 **Playlists**
 
 - Multiple playlist tabs, restored between sessions
 - Saved as M3U8 (extended M3U), so other players can read them
-- Import playlists from other players (**File → Import Playlist…**, or drop the file on the playlist): M3U/M3U8, PLS, XSPF, ASX (the XML version and the older `[Reference]` one) and WPL, plus Audacious's `.audpl`. Each becomes a new tab. The format is recognised from the file's contents, so a misnamed file still works; files from Windows (`C:\Music\…` paths, Windows-1252 or UTF-16 text) work too. Tracks that aren't where the playlist says are looked for in your library by the end of their path (`…/Album/01 Song.flac`), and a notification says how many tracks were imported, found in the library, missing or skipped (internet streams can't be added yet). A notification stays on screen while it works
+- Import playlists from other players (**File → Import Playlist…**, or drop the file on the playlist): M3U/M3U8, PLS, XSPF, ASX (the XML version and the older `[Reference]` one) and WPL, plus Audacious's `.audpl`. Each becomes a new tab. The format is recognised from the file's contents, so a misnamed file still works; files from Windows (`C:\Music\…` paths, Windows-1252 or UTF-16 text) work too. Tracks that aren't where the playlist says are looked for in your library by the end of their path (`…/Release/01 Song.flac`), and a notification says how many tracks were imported, found in the library, missing or skipped (internet streams can't be added yet). A notification stays on screen while it works
 - Export a playlist for other players (**File → Export Playlist…**): the current tab is saved in the format of the extension you type (`.m3u8`, `.m3u`, `.pls`, `.xspf`, `.asx` or `.audpl`, the formats Audacious can save; `.m3u8` if you leave it out), with titles, artists and lengths from your library. M3U and PLS store tracks inside the playlist's folder by relative path, so the playlist keeps working if the whole folder moves
 - Export every open tab at once (**File → Export All Playlists…**): pick a folder and each tab is saved there as `<tab name>.m3u8`. Only your playlist tabs are exported, not the library; empty tabs are skipped, and existing files are never replaced (a second `Mix` becomes `Mix (2).m3u8`)
 - Import everything from Audacious (**File → Import Audacious Playlists and Library**): its saved playlists open as tabs in Audacious's tab order, and the music folder of its Search Tool becomes one of your music folders, unless it's in your library already. Audacious's "Library" playlist is left out, since the library panel shows the same tracks (only the English name is recognised). Playlists already open with the same tracks aren't added twice
@@ -38,9 +38,9 @@ A local hi-res music player for Linux (with an early, experimental macOS build; 
 **Desktop GUI**
 
 - GPUI window, Wayland-native, with client-side decorations
-- Library tree (artist, album, tracks) and a now-playing panel with album art
+- Library tree (artist, release, tracks) and a now-playing panel with release art
 - Lyrics: when a track has them, click its cover in the now-playing panel (or press `L`) to read them in its place, over a blurred copy of the cover, in the serif version of your desktop's font. They come from the file's tags (`LYRICS` / `USLT`) or a `Song.lrc` / `Song.txt` next to `Song.flac`. Synced (timestamped) `.lrc` lyrics highlight the line being sung and scroll along with the song
-- A wide range of music visualizers, all drawn on the GPU: scopes, spectrum analysers, ASCII art and more, many of them able to take their colours from the playing track's album art
+- A wide range of music visualizers, all drawn on the GPU: scopes, spectrum analysers, ASCII art and more, many of them able to take their colours from the playing track's release art
 - Playlist tabs with drag-to-reorder, find and search
 - Theming: built-in Catppuccin, Dracula, Nightfox, Tokyo Night, One Dark (the default) and One Light themes, plus the cover-coloured [Dynamic themes](#dynamic-theme), plus your own theme files in `~/.config/audious/themes/` (format: [`crates/audious-gui/assets/themes/README.md`](crates/audious-gui/assets/themes/README.md))
 - Fully keyboard-navigable: every arrow key has a `W A S D` twin, the menus and popups (Settings, Effects, Equalizer) work from the keyboard, and no shortcut clashes with KDE Plasma's own ([Keyboard shortcuts](#keyboard-shortcuts-gui))
@@ -56,7 +56,7 @@ A local hi-res music player for Linux (with an early, experimental macOS build; 
 
 ## Dynamic theme
 
-Every album repaints the player. With the Dynamic theme, Audious takes its colours from the playing track's cover art, so the whole window changes to match each record as it starts: a warm sleeve gives a warm player, a cold one a cold one.
+Every release repaints the player. With the Dynamic theme, Audious takes its colours from the playing track's cover art, so the whole window changes to match each record as it starts: a warm sleeve gives a warm player, a cold one a cold one.
 
 - **Background:** the cover's most common colour, toned down so it doesn't shout.
 - **Text:** a quieter colour from the same cover, picked so it always reads clearly on that background.
@@ -74,7 +74,7 @@ For the full effect, pair it with one of the Dynamic visualizers (Dynamic Blur S
 Turn the monitor on its side and Audious rearranges itself. Any window taller than it is wide (or narrower than 600 pixels) gets a stacked layout instead of side panels, so the playlist keeps its full width.
 
 <p align="center">
-	<img src="assets/screenshots/audious-gui-portrait.png" alt="Audious in a tall portrait window: a Dynamic visualizer tinted from the album cover across the top, the library strip, playlist tabs and the track list in the middle, and the now-playing strip with the album cover and bit-perfect output details along the bottom, above the seek bar" width="400">
+	<img src="assets/screenshots/audious-gui-portrait.png" alt="Audious in a tall portrait window: a Dynamic visualizer tinted from the release cover across the top, the library strip, playlist tabs and the track list in the middle, and the now-playing strip with the release cover and bit-perfect output details along the bottom, above the seek bar" width="400">
 </p>
 
 - **Stacked panels:** the visualizer runs across the top, the playlist fills the middle and Now Playing becomes a strip with the cover beside the track details.
@@ -123,8 +123,8 @@ cargo run --release --bin audious -- devices          # list output devices
 ### Exclusive mode (terminal)
 
 ```bash
-cargo run --release --bin audious -- play -x ~/Music/album.flac        # pick a card interactively
-cargo run --release --bin audious -- play -x USB ~/Music/album.flac    # or name it (index, short id or name part)
+cargo run --release --bin audious -- play -x ~/Music/release.flac        # pick a card interactively
+cargo run --release --bin audious -- play -x USB ~/Music/release.flac    # or name it (index, short id or name part)
 ```
 
 This suspends PipeWire's sink for that card (or switches the card's profile off) so the DAC receives raw samples. The previous state is restored when the player exits. In the GUI, the status bar button switches between shared and exclusive output.
@@ -291,7 +291,7 @@ Typing a letter in the library starts a search, so the library uses the arrow ke
 | Shortcut | Action |
 |---|---|
 | `↑` / `↓` | Move the highlight |
-| `→` / `←` | Open an artist or album / close it, or go up a level |
+| `→` / `←` | Open an artist or release / close it, or go up a level |
 | `Ctrl + →` / `Ctrl + ←` | Open / close all of them |
 | `Enter` | Play |
 | `Alt + E` or `Ctrl + Enter` | Add to the current playlist (also in the history view) |

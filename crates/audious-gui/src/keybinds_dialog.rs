@@ -134,7 +134,7 @@ const TRACKS: Group = Group {
 const LIBRARY: Group = Group {
 	title: "Library (typing a letter searches)",
 	keybinds: &[
-		kb(&["right"], "Open artist / album"),
+		kb(&["right"], "Open artist / release"),
 		kb(&["left"], "Close, or go up a level"),
 		kb(&["secondary-right"], "Open all"),
 		kb(&["secondary-left"], "Close all"),

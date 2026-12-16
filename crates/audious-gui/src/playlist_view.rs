@@ -318,7 +318,7 @@ fn sort_menu_label(column: Column, sort: Option<(Column, bool)>) -> String {
 		Column::Number => "Row number",
 		Column::Title => "Title",
 		Column::Artist => "Artist",
-		Column::Album => "Album",
+		Column::Album => "Release",
 		Column::Disc => "Disc",
 		Column::Track => "Track",
 		Column::Length => "Length",
@@ -1662,7 +1662,7 @@ impl PlaylistView {
 					.min_w_0(),
 			)
 			.child(
-				header("h-album", "ALBUM", Column::Album, cx)
+				header("h-album", "RELEASE", Column::Album, cx)
 					.w(relative(0.24))
 					.min_w_0(),
 			)
@@ -2070,9 +2070,9 @@ impl Render for PlaylistView {
 
 		let body: gpui::AnyElement = if count == 0 {
 			let hint = if has_playlists {
-				"Empty playlist. Double-click an album or track in the library to add it."
+				"Empty playlist. Double-click a release or track in the library to add it."
 			} else {
-				"No playlists. Double-click an album in the library, or press Ctrl+T."
+				"No playlists. Double-click a release in the library, or press Ctrl+T."
 			};
 			v_flex()
 				.flex_1()

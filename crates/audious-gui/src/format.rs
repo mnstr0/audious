@@ -237,8 +237,8 @@ pub fn effect_rows(path: &SignalPath, settings: &Settings) -> Vec<(&'static str,
 		let mode = match settings.replay_gain {
 			ReplayGain::Off => "off",
 			ReplayGain::Track => "track gain",
-			ReplayGain::Album => "album gain",
-			ReplayGain::Automatic => "automatic (album, track when shuffling)",
+			ReplayGain::Album => "release gain",
+			ReplayGain::Automatic => "automatic (release, track when shuffling)",
 		};
 		let mut text = format!(
 			"{mode} · pre-amp {:+.1} dB · untagged {:+.1} dB",
@@ -332,7 +332,7 @@ fn library_path(path: &Path, music_roots: &[PathBuf]) -> String {
 	}
 }
 
-/// The file's ReplayGain values: a "Track gain" and an "Album gain" row when it has them, or
+/// The file's ReplayGain values: a "Track gain" and a "Release gain" row when it has them, or
 /// one "ReplayGain" row saying it has none. A row whose values came from the library's
 /// ReplayGain scan rather than the file's tags ends in "(measured)".
 fn replay_gain_rows(
@@ -357,7 +357,7 @@ fn replay_gain_rows(
 		rows.push(("Track gain", mark(text, measured.track)));
 	}
 	if let Some(text) = album {
-		rows.push(("Album gain", mark(text, measured.album)));
+		rows.push(("Release gain", mark(text, measured.album)));
 	}
 }
 
@@ -760,7 +760,7 @@ mod tests {
 		};
 		let rows = audio_details(&now, None, 1.0, &[]);
 		assert_eq!(row(&rows, "Track gain"), Some("-6.54 dB · peak 0.988547"));
-		assert_eq!(row(&rows, "Album gain"), Some("+1.20 dB · peak 1.000000"));
+		assert_eq!(row(&rows, "Release gain"), Some("+1.20 dB · peak 1.000000"));
 		assert_eq!(row(&rows, "ReplayGain"), None, "only for untagged files");
 	}
 
@@ -769,7 +769,7 @@ mod tests {
 		let rows = audio_details(&flac_now(clean_path(false), None), None, 1.0, &[]);
 		assert_eq!(row(&rows, "ReplayGain"), Some("not tagged or measured"));
 		assert_eq!(row(&rows, "Track gain"), None);
-		assert_eq!(row(&rows, "Album gain"), None);
+		assert_eq!(row(&rows, "Release gain"), None);
 	}
 
 	#[test]
@@ -778,7 +778,7 @@ mod tests {
 		now.info.replay_gain.track_gain = Some(-3.0);
 		let rows = audio_details(&now, None, 1.0, &[]);
 		assert_eq!(row(&rows, "Track gain"), Some("-3.00 dB"));
-		assert_eq!(row(&rows, "Album gain"), None);
+		assert_eq!(row(&rows, "Release gain"), None);
 	}
 
 	#[test]
@@ -800,7 +800,7 @@ mod tests {
 			Some("-8.60 dB · peak 0.991203 (measured)")
 		);
 		assert_eq!(
-			row(&rows, "Album gain"),
+			row(&rows, "Release gain"),
 			Some("-7.25 dB · peak 1.000000 (measured)")
 		);
 	}
@@ -822,7 +822,7 @@ mod tests {
 		};
 		let rows = audio_details(&now, None, 1.0, &[]);
 		assert_eq!(row(&rows, "Track gain"), Some("-3.00 dB"), "from the tags");
-		assert_eq!(row(&rows, "Album gain"), Some("-4.00 dB (measured)"));
+		assert_eq!(row(&rows, "Release gain"), Some("-4.00 dB (measured)"));
 	}
 
 	/// The kernel reports the card running with other settings than requested.
