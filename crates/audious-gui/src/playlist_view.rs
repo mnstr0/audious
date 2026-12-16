@@ -684,11 +684,24 @@ impl PlaylistView {
 			.map_or(0, |p| p.tracks.len())
 	}
 
+	/// Show tab `playlist`, forgetting the old tab's selection and sort straight away. The
+	/// state observer in `new` would do that too, but only later, after the caller has
+	/// already selected rows in the new tab, and it would wipe them. With `shown` updated
+	/// here, the observer sees no tab change and leaves the new selection alone.
+	fn open_tab(&mut self, playlist: usize, cx: &mut Context<Self>) {
+		if playlist != self.shown {
+			self.shown = playlist;
+			self.clear_selection();
+			self.forget_sort();
+		}
+		update_state(&self.state, cx, |s| s.session.active = playlist);
+	}
+
 	pub fn scroll_to_playing(&mut self, cx: &mut Context<Self>) {
 		let s = self.state.read(cx);
 		if let Some(playing) = s.playing_playlist {
 			let row = s.playing_row(playing);
-			update_state(&self.state, cx, |s| s.session.active = playing);
+			self.open_tab(playing, cx);
 			if let Some(row) = row {
 				self.scroll.scroll_to_item(row, ScrollStrategy::Center);
 				self.selection = BTreeSet::from([row]);
