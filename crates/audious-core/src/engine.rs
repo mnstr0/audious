@@ -982,6 +982,9 @@ impl Engine {
 		sink.equalizer.reset();
 		sink.extra_stereo.reset();
 		sink.background_music.reset();
+		// Set before the request, so the output never sees a flushed, un-primed queue. `fill`
+		// clears it once the new audio has a head start.
+		self.shared.priming.store(true, Ordering::Release);
 		let req = self.shared.flush_requested.fetch_add(1, Ordering::AcqRel) + 1;
 		let started = Instant::now();
 		let deadline = started + FLUSH_TIMEOUT;
@@ -1352,6 +1355,8 @@ impl Engine {
 		// Fresh counters for the new stream.
 		self.shared.frames_played.store(0, Ordering::Relaxed);
 		self.shared.underruns.store(0, Ordering::Relaxed);
+		// A stop flushes (priming) and then drops the sink; a new stream starts fresh.
+		self.shared.priming.store(false, Ordering::Release);
 		self.underruns_logged = 0;
 		self.frames_pushed = 0;
 		let (mut output, producer) = self.open_output(&spec)?;
@@ -1636,9 +1641,25 @@ impl Engine {
 		}
 	}
 
+	/// After a flush the output waits (see [`PRIME`]); let it go once enough audio is queued.
+	fn end_priming_if_ready(&self) {
+		if !self.shared.priming.load(Ordering::Acquire) {
+			return;
+		}
+		let Some(sink) = self.sink.as_ref() else {
+			return;
+		};
+		// The output plays nothing while priming, so everything pushed since the flush is queued.
+		let buffered = self.frames_pushed.saturating_sub(self.frames_played());
+		if prime_reached(buffered, sink.output.format.sample_rate) {
+			self.shared.priming.store(false, Ordering::Release);
+		}
+	}
+
 	fn fill(&mut self) {
 		self.ring_full = false;
 		loop {
+			self.end_priming_if_ready();
 			let Some(sink) = self.sink.as_mut() else {
 				return;
 			};
@@ -1652,6 +1673,8 @@ impl Engine {
 				self.frames_pushed += (pushed.len() / ch) as u64;
 				if !rest.is_empty() {
 					self.ring_full = true;
+					// A full queue is head start enough, however small the buffer setting.
+					self.shared.priming.store(false, Ordering::Release);
 					return;
 				}
 			}
@@ -1659,6 +1682,9 @@ impl Engine {
 			self.pending_off = 0;
 
 			let Some(d) = self.decoding.as_mut() else {
+				// Nothing more is coming (a very short track, or the end of the queue): don't
+				// make the output wait for a head start that can't grow.
+				self.shared.priming.store(false, Ordering::Release);
 				return;
 			};
 			let src_ch = d.dec.info().spec.channels as usize;
@@ -1844,6 +1870,17 @@ impl Engine {
 			});
 		}
 	}
+}
+
+/// How much audio the engine queues after a flush (skip, seek) before the output starts playing
+/// again. Without it the new track plays straight out of an empty buffer, and one slow read
+/// early in the track (a network share) is heard as a gap and logged as an underrun (AUD-128).
+/// The cost: if the first reads are slow, the first note waits for them, up to this much.
+const PRIME: Duration = Duration::from_millis(250);
+
+/// True once `buffered_frames` queued at `sample_rate` Hz make up at least [`PRIME`].
+fn prime_reached(buffered_frames: u64, sample_rate: u32) -> bool {
+	buffered_frames * 1000 >= PRIME.as_millis() as u64 * u64::from(sample_rate)
 }
 
 /// How long a flush (track change, seek, stop) waits for the output to confirm it has thrown
@@ -2055,6 +2092,17 @@ mod tests {
 		release_other_preloads(&mut preloads, keep);
 		let left: Vec<&Path> = preloads.iter().map(Preload::path).collect();
 		assert_eq!(left, [keep]);
+	}
+
+	#[test]
+	fn priming_ends_once_a_quarter_second_is_queued() {
+		// 250 ms at 48 kHz is 12 000 frames.
+		assert!(!prime_reached(0, 48_000));
+		assert!(!prime_reached(11_999, 48_000));
+		assert!(prime_reached(12_000, 48_000));
+		// The same time at a higher rate needs proportionally more frames.
+		assert!(!prime_reached(12_000, 96_000));
+		assert!(prime_reached(24_000, 96_000));
 	}
 
 	#[test]

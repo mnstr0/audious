@@ -20,6 +20,10 @@
 //! network stall longer than the engine's buffer (about half a second) is heard as a gap,
 //! dropout or stutter. Once the copy is complete, the share can no longer cause gaps.
 //!
+//! After a skip or seek the engine queues a short head start (`PRIME` in `engine.rs`) before the
+//! output resumes, so a single slow read at the start of the track no longer causes an underrun
+//! (AUD-128). A stall longer than that head start still can.
+//!
 //! If you are investigating gaps, dropouts or silence on a network share, check whether they
 //! happen only in the first few seconds of a track:
 //! - Only early in the track: this delay is the likely cause. Shortening `START_DELAY` narrows

@@ -325,6 +325,9 @@ pub struct Shared {
 	pub flush_done: AtomicU64,
 	/// Number of callbacks that ran out of samples part-way through a buffer.
 	pub underruns: AtomicU64,
+	/// Set by the engine at a flush: while true, the output plays silence without taking anything
+	/// from the queue, so the new track can build up a head start (see `PRIME` in the engine).
+	pub priming: AtomicBool,
 	/// The audio just played, for the visualizer. Shared with the UI through [`crate::Player::scope`].
 	pub scope: Arc<Scope>,
 }
@@ -657,7 +660,9 @@ where
 ///    away the rest of the queue, and fade in whatever plays next;
 /// 2. if paused, output silence (after fading out what was playing, on the first paused
 ///    buffer);
-/// 3. otherwise copy as many whole frames as are ready (fading them in after a pause or flush),
+/// 3. if the engine is still priming (a head start after a flush), output silence and leave the
+///    queue alone: nothing is played, so nothing is counted, and no underrun is possible;
+/// 4. otherwise copy as many whole frames as are ready (fading them in after a pause or flush),
 ///    pad the rest with silence, and count an underrun if the buffer was only partly filled.
 pub(crate) fn fill_period<T>(
 	consumer: &mut rtrb::Consumer<f32>,
@@ -710,6 +715,13 @@ pub(crate) fn fill_period<T>(
 		return;
 	}
 	state.was_paused = false;
+
+	// Waiting for the engine to queue a head start after a flush. The fade-in set up by the
+	// flush stays pending and runs once audio flows.
+	if shared.priming.load(Ordering::Acquire) {
+		data.fill(silence);
+		return;
+	}
 
 	let want = data.len();
 	let level = shared.level();
@@ -1011,6 +1023,33 @@ mod tests {
 		assert_eq!(data, [0; 4]);
 		assert_eq!(shared.flush_done.load(Ordering::Acquire), 1);
 		assert_eq!(shared.frames_played.load(Ordering::Relaxed), 3);
+	}
+
+	/// While the engine is priming (AUD-128), the output plays silence and leaves the queue
+	/// alone: no frames counted, no underrun, even with less than a full buffer queued.
+	#[test]
+	fn priming_holds_the_queue_without_counting_underruns() {
+		let (mut producer, mut consumer) = rtrb::RingBuffer::<f32>::new(16);
+		let shared = Shared::new(1.0);
+		let mut state = PeriodState::with_fade_frames(0, &shared);
+		for v in [1, 2, 3, 4, 5, 6] {
+			producer.push(sample(v)).expect("room");
+		}
+
+		shared.priming.store(true, Ordering::Release);
+		let mut data = [9i16; 8];
+		fill_period(&mut consumer, &shared, &mut state, &mut data, 2);
+		assert_eq!(data, [0; 8]);
+		assert_eq!(consumer.slots(), 6, "nothing is taken from the queue");
+		assert_eq!(shared.frames_played.load(Ordering::Relaxed), 0);
+		assert_eq!(shared.underruns.load(Ordering::Relaxed), 0);
+
+		// Priming over: the queued frames play (a short buffer is then a real underrun).
+		shared.priming.store(false, Ordering::Release);
+		fill_period(&mut consumer, &shared, &mut state, &mut data, 2);
+		assert_eq!(data, [1, 2, 3, 4, 5, 6, 0, 0]);
+		assert_eq!(shared.frames_played.load(Ordering::Relaxed), 3);
+		assert_eq!(shared.underruns.load(Ordering::Relaxed), 1);
 	}
 
 	/// Played frames reach the visualizer's scope (as mono), and a flush clears it.
