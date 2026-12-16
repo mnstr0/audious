@@ -1421,25 +1421,25 @@ fn split_at_folds(
 
 /// The shapes to paint for the strip of ground between `row` and the row `behind` it, left to
 /// right: pieces about [`PIECE_PIXELS`] wide (see [`piece_ends`]), split wherever the land
-/// folds, leaving out ground seen from behind (see [`split_at_folds`]). Each is shaded from the colour at its left border to the
-/// colour at its right, so the light changes smoothly along the strip. Shapes entirely
-/// outside `bounds` are left out.
+/// folds, leaving out ground seen from behind (see [`split_at_folds`]). Each is shaded from
+/// the colour at its left border to the colour at its right, so the light changes smoothly
+/// along the strip. Shapes entirely outside `bounds` are left out.
 ///
 /// Two shapes drawn edge to edge leave a hairline seam: the GPU softens both edges, so a
 /// little of what is behind shows through. So a shape reaches one point further to the right,
-/// under the next one (which is painted after it, on top), when that stretch faces the
-/// camera too; its gradient stops where the shape itself ends and keeps its last colour beyond,
-/// which is the colour the next shape starts with, so the overlap matches.
+/// under the next one (which is painted after it, on top), when that stretch is painted (see
+/// [`reaches_under`]); its gradient stops where the shape itself ends and keeps its last colour
+/// beyond, which is the colour the next shape starts with, so the overlap matches.
 fn strip_shapes(row: &Row, behind: &Row, bounds: Bounds<Pixels>) -> Vec<Shape> {
 	let mut shapes = Vec::new();
 	let facing = |stretch: usize| stretch_facing(row, behind, stretch);
 	for (start, end) in piece_ends(row.first, row.step, row.points.len(), row.piece) {
-		for (start, end, part_facing) in split_at_folds(start, end, facing) {
+		for (start, end, _) in split_at_folds(start, end, facing) {
 			let Some((shown, left, right)) = piece_outline(row, behind, start, end) else {
 				continue;
 			};
 			let shown_range = x_range(&shown);
-			let reaches_on = part_facing == Facing::Camera && facing(end) == Some(Facing::Camera);
+			let reaches_on = reaches_under(facing(end));
 			let outline = match piece_outline(row, behind, start, end + 1) {
 				Some((longer, _, _)) if reaches_on => longer,
 				_ => shown,
@@ -1458,6 +1458,15 @@ fn strip_shapes(row: &Row, behind: &Row, bounds: Bounds<Pixels>) -> Vec<Shape> {
 		}
 	}
 	shapes
+}
+
+/// Whether a shape should reach under the next stretch, which faces `next` (`None` if it is
+/// missing), to hide the seam between them (see [`strip_shapes`]). Only into a stretch that is
+/// painted: then the shape starting there is painted on top and covers the whole overlap,
+/// whichever way either of them faces. Never into ground seen from behind, which isn't
+/// painted, so the overlap would show.
+fn reaches_under(next: Option<Facing>) -> bool {
+	matches!(next, Some(Facing::Camera) | Some(Facing::Twisted))
 }
 
 /// The outline of the part of the strip between `row` and the row `behind` it that runs over
@@ -2618,6 +2627,15 @@ mod tests {
 				(8, 9, Camera),
 			]
 		);
+	}
+
+	#[test]
+	fn a_shape_reaches_under_every_painted_neighbour_and_nothing_else() {
+		// Including a stretch that twists over: leaving it out left a hairline seam at folds.
+		assert!(reaches_under(Some(Facing::Camera)));
+		assert!(reaches_under(Some(Facing::Twisted)));
+		assert!(!reaches_under(Some(Facing::Away)));
+		assert!(!reaches_under(None));
 	}
 
 	#[test]
