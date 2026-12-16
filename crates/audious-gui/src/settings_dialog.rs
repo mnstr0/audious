@@ -1791,7 +1791,7 @@ mod tests {
 	#[test]
 	fn ui_scale_labels() {
 		let labels: Vec<_> = UI_SCALES.into_iter().map(ui_scale_label).collect();
-		assert_eq!(labels, ["1×", "1.25×", "1.5×", "2×", "3×", "4×"]);
+		assert_eq!(labels, ["1×", "1.125×", "1.25×", "1.5×", "2×", "3×", "4×"]);
 	}
 
 	#[test]

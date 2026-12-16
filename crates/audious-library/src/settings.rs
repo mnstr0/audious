@@ -540,7 +540,7 @@ impl Default for Settings {
 }
 
 /// The magnifications the Appearance settings offer for the whole interface.
-pub const UI_SCALES: [f32; 6] = [1.0, 1.25, 1.5, 2.0, 3.0, 4.0];
+pub const UI_SCALES: [f32; 7] = [1.0, 1.125, 1.25, 1.5, 2.0, 3.0, 4.0];
 
 impl Settings {
 	/// The interface magnification to use: [`Self::ui_scale`] if it is one of [`UI_SCALES`],
@@ -1255,7 +1255,7 @@ mod tests {
 			s.ui_scale = scale;
 			assert_eq!(s.ui_scale(), scale, "every offered choice is kept");
 		}
-		for bad in [0.0, -2.0, 1.1, 50.0, f32::NAN] {
+		for bad in [0.0, -2.0, 1.2, 50.0, f32::NAN] {
 			s.ui_scale = bad;
 			assert_eq!(s.ui_scale(), 1.0, "{bad} falls back to normal size");
 		}
@@ -1266,6 +1266,8 @@ mod tests {
 		let mut s = Settings::default();
 		s.step_ui_scale(false);
 		assert_eq!(s.ui_scale(), 1.0, "nothing smaller than normal size");
+		s.step_ui_scale(true);
+		assert_eq!(s.ui_scale(), 1.125);
 		s.step_ui_scale(true);
 		assert_eq!(s.ui_scale(), 1.25);
 		s.ui_scale = 4.0;
@@ -1281,7 +1283,7 @@ mod tests {
 		s.step_ui_scale(true);
 		assert_eq!(
 			s.ui_scale(),
-			1.25,
+			1.125,
 			"a bad saved value steps from normal size"
 		);
 	}
