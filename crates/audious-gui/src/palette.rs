@@ -337,7 +337,9 @@ impl Palette {
 							label: t.name.clone().into(),
 							highlights,
 							detail: Some(if t.dark { "dark" } else { "light" }.into()),
-							current: false,
+							// The theme in use when the popup opened (moving through the list
+							// previews other themes, so the live theme isn't the "current" one).
+							current: t.name == self.original_theme,
 							kind: ItemKind::Theme(i),
 						})
 					})
