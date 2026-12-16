@@ -328,6 +328,10 @@ pub struct Shared {
 	/// Set by the engine at a flush: while true, the output plays silence without taking anything
 	/// from the queue, so the new track can build up a head start (see `PRIME` in the engine).
 	pub priming: AtomicBool,
+	/// Set by the engine while the track being played is bit-perfect (see
+	/// [`crate::SignalPath::is_bit_perfect`]). The output then leaves out its anti-click fades on
+	/// pause, seek and skip: they would change samples that the status says are untouched.
+	pub bit_perfect: AtomicBool,
 	/// The audio just played, for the visualizer. Shared with the UI through [`crate::Player::scope`].
 	pub scope: Arc<Scope>,
 }
@@ -479,6 +483,21 @@ impl Output {
 		}
 		Ok(())
 	}
+
+	/// Wait until the sound card has played everything handed to it so far.
+	///
+	/// The engine calls this when the audio ran out by itself (the end of the queue, or just
+	/// before the card is reopened for a track at another sample rate), so that closing the
+	/// output doesn't cut off the end of the track. Only exclusive mode needs it: there the
+	/// card still holds a few periods, which closing it throws away. Through cpal this does
+	/// nothing.
+	pub fn play_out(&self) {
+		match &self.backend {
+			Backend::Cpal(_) => {}
+			#[cfg(target_os = "linux")]
+			Backend::Alsa(stream) => stream.play_out(),
+		}
+	}
 }
 
 /// Check that a stream with `config` can be built, without keeping it.
@@ -539,6 +558,10 @@ pub(crate) fn declick_frames(sample_rate: u32) -> usize {
 /// which is heard as a click. So audio that is cut off (pause, seek, skip, stop) fades out over
 /// [`DECLICK_SECONDS`] first, and audio that resumes after one of those fades in. Track changes
 /// that happen by themselves (gapless or crossfaded) are not touched.
+///
+/// Bit-perfect playback ([`Shared::bit_perfect`]) gets no fades at all: it is cut off and
+/// resumed exactly as it is, so every sample that plays is the file's own. The price is that a
+/// pause, seek or skip may click.
 pub(crate) struct PeriodState {
 	/// The last flush request handled.
 	flush_seen: u64,
@@ -627,6 +650,8 @@ where
 /// going from full level to silence. The fade fits in this one buffer (shorter if the buffer or
 /// the queue is), so the cut-off never has to wait. Returns the number of samples written; they
 /// count as played.
+///
+/// Bit-perfect playback isn't faded: nothing is taken from the queue and 0 is returned.
 fn fade_out<T>(
 	consumer: &mut rtrb::Consumer<f32>,
 	shared: &Shared,
@@ -637,6 +662,9 @@ fn fade_out<T>(
 where
 	T: SizedSample + FromSample<f32>,
 {
+	if shared.bit_perfect.load(Ordering::Relaxed) {
+		return 0;
+	}
 	let frames = state
 		.fade_frames
 		.min(data.len() / channels)
@@ -664,6 +692,9 @@ where
 ///    queue alone: nothing is played, so nothing is counted, and no underrun is possible;
 /// 4. otherwise copy as many whole frames as are ready (fading them in after a pause or flush),
 ///    pad the rest with silence, and count an underrun if the buffer was only partly filled.
+///
+/// While playback is bit-perfect ([`Shared::bit_perfect`]) the fades in steps 1, 2 and 4 are
+/// left out.
 pub(crate) fn fill_period<T>(
 	consumer: &mut rtrb::Consumer<f32>,
 	shared: &Shared,
@@ -727,6 +758,11 @@ pub(crate) fn fill_period<T>(
 	let level = shared.level();
 	show_to_scope(consumer, &shared.scope, want, channels);
 	let mut n = 0;
+	// Bit-perfect audio starts exactly as it is. Checked here rather than where the fade-in is
+	// set up, because what plays next may be a different track from the one that was cut off.
+	if state.fade_in_left > 0 && shared.bit_perfect.load(Ordering::Relaxed) {
+		state.fade_in_left = 0;
+	}
 	if state.fade_in_left > 0 {
 		let ramp = Ramp {
 			start: state.fade_frames - state.fade_in_left,
@@ -1180,6 +1216,126 @@ mod tests {
 			"fade-in {data:?}"
 		);
 		assert_eq!(data[4..], [LEVEL, LEVEL]);
+	}
+
+	/// A mono queue holding the 16-bit values `values`, each one different, so a sample that
+	/// is lost, repeated or changed shows up.
+	fn counting_queue(
+		values: std::ops::RangeInclusive<i16>,
+	) -> (rtrb::Producer<f32>, rtrb::Consumer<f32>) {
+		let (mut producer, consumer) = rtrb::RingBuffer::<f32>::new(64);
+		for v in values {
+			producer.push(sample(v)).expect("room");
+		}
+		(producer, consumer)
+	}
+
+	/// Bit-perfect playback: a pause puts silence between two samples and changes nothing else.
+	/// With the fades, samples 5 to 8 and 9 to 12 used to be turned down.
+	#[test]
+	fn bit_perfect_playback_pauses_and_resumes_without_fades() {
+		let (_producer, mut consumer) = counting_queue(1..=16);
+		let shared = Shared::new(1.0);
+		shared.bit_perfect.store(true, Ordering::Relaxed);
+		let mut state = PeriodState::with_fade_frames(4, &shared);
+		let mut data = [9i16; 4];
+		fill_period(&mut consumer, &shared, &mut state, &mut data, 1);
+		assert_eq!(data, [1, 2, 3, 4]);
+
+		shared.paused.store(true, Ordering::Relaxed);
+		fill_period(&mut consumer, &shared, &mut state, &mut data, 1);
+		assert_eq!(data, [0; 4], "silence at once, no fade-out");
+		assert_eq!(consumer.slots(), 12, "nothing is taken from the queue");
+		assert_eq!(shared.frames_played.load(Ordering::Relaxed), 4);
+
+		shared.paused.store(false, Ordering::Relaxed);
+		fill_period(&mut consumer, &shared, &mut state, &mut data, 1);
+		assert_eq!(data, [5, 6, 7, 8], "carries on with the very next sample");
+		fill_period(&mut consumer, &shared, &mut state, &mut data, 1);
+		assert_eq!(data, [9, 10, 11, 12]);
+	}
+
+	/// Bit-perfect playback: a seek or skip cuts the old audio off as it is, and what follows
+	/// starts with its first sample untouched.
+	#[test]
+	fn bit_perfect_playback_is_cut_off_and_restarted_without_fades() {
+		let (mut producer, mut consumer) = counting_queue(1..=16);
+		let shared = Shared::new(1.0);
+		shared.bit_perfect.store(true, Ordering::Relaxed);
+		let mut state = PeriodState::with_fade_frames(4, &shared);
+		let mut data = [9i16; 4];
+		fill_period(&mut consumer, &shared, &mut state, &mut data, 1);
+		assert_eq!(data, [1, 2, 3, 4]);
+
+		shared.flush_requested.store(1, Ordering::Release);
+		fill_period(&mut consumer, &shared, &mut state, &mut data, 1);
+		assert_eq!(data, [0; 4], "silence at once, no fade-out");
+		assert_eq!(consumer.slots(), 0, "the queue is thrown away");
+		assert_eq!(shared.flush_done.load(Ordering::Acquire), 1);
+		assert_eq!(
+			shared.frames_played.load(Ordering::Relaxed),
+			4,
+			"nothing more counts as played"
+		);
+
+		for v in 101..=104 {
+			producer.push(sample(v)).expect("room");
+		}
+		fill_period(&mut consumer, &shared, &mut state, &mut data, 1);
+		assert_eq!(data, [101, 102, 103, 104], "no fade-in");
+	}
+
+	/// The fade-in goes by what plays next, not by what was cut off: skipping from a track with
+	/// an effect on to a bit-perfect one fades the first out and starts the second untouched.
+	#[test]
+	fn a_pending_fade_in_is_dropped_when_bit_perfect_audio_follows() {
+		let (mut producer, mut consumer) = counting_queue(1000..=1015);
+		let shared = Shared::new(1.0);
+		let mut state = PeriodState::with_fade_frames(4, &shared);
+		let mut data = [9i16; 4];
+		fill_period(&mut consumer, &shared, &mut state, &mut data, 1);
+
+		shared.flush_requested.store(1, Ordering::Release);
+		fill_period(&mut consumer, &shared, &mut state, &mut data, 1);
+		assert!(
+			data[0] > data[3] && data[3] < 500,
+			"the old track fades out {data:?}"
+		);
+
+		shared.bit_perfect.store(true, Ordering::Relaxed);
+		for v in 101..=104 {
+			producer.push(sample(v)).expect("room");
+		}
+		fill_period(&mut consumer, &shared, &mut state, &mut data, 1);
+		assert_eq!(data, [101, 102, 103, 104]);
+
+		// And the other way round: bit-perfect audio that is cut off, followed by audio that
+		// isn't. Nothing was faded out, so nothing fades in (the new track starts at its start).
+		shared.flush_requested.store(2, Ordering::Release);
+		fill_period(&mut consumer, &shared, &mut state, &mut data, 1);
+		shared.bit_perfect.store(false, Ordering::Relaxed);
+		for v in 201..=204 {
+			producer.push(sample(v)).expect("room");
+		}
+		fill_period(&mut consumer, &shared, &mut state, &mut data, 1);
+		assert_eq!(data, [201, 202, 203, 204]);
+	}
+
+	/// An output opened while paused has a fade-in waiting; bit-perfect playback skips it.
+	#[test]
+	fn bit_perfect_playback_started_paused_begins_untouched() {
+		let (_producer, mut consumer) = counting_queue(1..=8);
+		let shared = Shared::new(1.0);
+		shared.bit_perfect.store(true, Ordering::Relaxed);
+		shared.paused.store(true, Ordering::Relaxed);
+		let mut state = PeriodState::with_fade_frames(4, &shared);
+		let mut data = [9i16; 4];
+		fill_period(&mut consumer, &shared, &mut state, &mut data, 1);
+		assert_eq!(data, [0; 4]);
+
+		shared.paused.store(false, Ordering::Relaxed);
+		fill_period(&mut consumer, &shared, &mut state, &mut data, 1);
+		assert_eq!(data, [1, 2, 3, 4]);
 	}
 
 	#[test]

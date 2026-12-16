@@ -587,6 +587,8 @@ impl Engine {
 				Err(RecvTimeoutError::Timeout) => {}
 				Err(RecvTimeoutError::Disconnected) => break,
 			}
+			// Before `pump` lets a newly started track through to the output.
+			self.tell_output_if_bit_perfect();
 			self.pump();
 			self.tick();
 			self.keep_next_preloaded();
@@ -938,6 +940,24 @@ impl Engine {
 		Some(path)
 	}
 
+	/// Tell the output whether the track it plays is bit-perfect, so it leaves out the short
+	/// fades on pause, seek and skip that would change the samples (see
+	/// [`output::Shared::bit_perfect`]).
+	///
+	/// That track is the one being heard, or, when nothing is heard yet (a track was just
+	/// started), the one being decoded.
+	fn tell_output_if_bit_perfect(&self) {
+		let path = match (&self.audible, &self.decoding) {
+			(Some(_), _) => self.audible_path(),
+			(None, Some(d)) => self.signal_path(d.dec.info()),
+			(None, None) => None,
+		};
+		let bit_perfect = path.is_some_and(|p| p.is_bit_perfect());
+		self.shared
+			.bit_perfect
+			.store(bit_perfect, Ordering::Relaxed);
+	}
+
 	/// The signal path of the track being heard, if any.
 	fn audible_path(&self) -> Option<SignalPath> {
 		let audible = self.audible.as_ref()?;
@@ -960,6 +980,9 @@ impl Engine {
 
 	/// Discard everything queued for output, including audio held inside the resampler.
 	fn flush(&mut self) {
+		// A setting changed just before this (in the same batch of commands) counts for how the
+		// playing track is cut off.
+		self.tell_output_if_bit_perfect();
 		self.pending.clear();
 		self.pending_off = 0;
 		self.boundaries.clear();
@@ -1843,6 +1866,12 @@ impl Engine {
 			&& self.pending_off >= self.pending.len()
 			&& played >= self.frames_pushed;
 		if drained {
+			// Every sample has been handed to the output, but the sound card hasn't played the
+			// last of them yet. Wait for it: closing or reopening the output now would cut off
+			// the end of the track.
+			if let Some(sink) = self.sink.as_ref() {
+				sink.output.play_out();
+			}
 			self.audible = None;
 			if let Some((index, dec)) = self.waiting.take() {
 				self.start_track(Some(index), dec, Duration::ZERO);

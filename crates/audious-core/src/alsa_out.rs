@@ -360,6 +360,9 @@ pub struct AlsaStream {
 	/// Set to ask the thread to finish. An `Arc<AtomicBool>` is a flag that two threads can
 	/// share safely without a lock.
 	stop: Arc<AtomicBool>,
+	/// Set to ask the thread to let the card play everything it holds; the thread clears it
+	/// once that is done (see [`AlsaStream::play_out`]).
+	play_out_requested: Arc<AtomicBool>,
 	thread: Option<JoinHandle<()>>,
 }
 
@@ -379,6 +382,7 @@ impl AlsaStream {
 				shared,
 			}),
 			stop: Arc::new(AtomicBool::new(false)),
+			play_out_requested: Arc::new(AtomicBool::new(false)),
 			thread: None,
 		}
 	}
@@ -388,15 +392,50 @@ impl AlsaStream {
 		let Some(parts) = self.parts.take() else {
 			return Ok(());
 		};
+		// The thread gets its own handle to each flag (`clone` on an `Arc` copies the handle,
+		// not the flag), so both sides see the same two flags.
 		let (format, stop) = (self.format, self.stop.clone());
+		let play_out = self.play_out_requested.clone();
 		let thread = std::thread::Builder::new()
 			.name("audious-alsa".into())
-			.spawn(move || write_loop(parts, format, &stop))
+			.spawn(move || write_loop(parts, format, &stop, &play_out))
 			.map_err(|e| Error::Device(format!("failed to spawn ALSA thread: {e}")))?;
 		self.thread = Some(thread);
 		Ok(())
 	}
+
+	/// Wait until the card has played everything written to it so far.
+	///
+	/// The card always holds a few periods it hasn't played yet. Dropping this stream throws
+	/// them away, which is right after a skip or a stop, but would cut off the end of a track
+	/// that played through to its last sample. So the engine calls this first when the audio
+	/// ran out by itself. The stream keeps working afterwards. Does nothing if it was never
+	/// started.
+	pub fn play_out(&self) {
+		let Some(thread) = self.thread.as_ref() else {
+			return;
+		};
+		self.play_out_requested.store(true, Ordering::Release);
+		let deadline = Instant::now() + PLAY_OUT_TIMEOUT;
+		// `is_finished`: a thread that gave up after a device error will never answer.
+		while self.play_out_requested.load(Ordering::Acquire) && !thread.is_finished() {
+			if Instant::now() >= deadline {
+				log::warn!(
+					"ALSA output: the card didn't finish playing within {} ms; carrying on anyway",
+					PLAY_OUT_TIMEOUT.as_millis()
+				);
+				// Withdraw the request, so it isn't carried out later in the middle of a track.
+				self.play_out_requested.store(false, Ordering::Release);
+				return;
+			}
+			std::thread::sleep(Duration::from_millis(1));
+		}
+	}
 }
+
+/// How long [`AlsaStream::play_out`] waits for the card. It normally takes about as long as
+/// the card's buffer ([`BUFFER_PERIODS`] periods, under a tenth of a second).
+const PLAY_OUT_TIMEOUT: Duration = Duration::from_secs(2);
 
 impl Drop for AlsaStream {
 	fn drop(&mut self) {
@@ -408,7 +447,7 @@ impl Drop for AlsaStream {
 }
 
 /// Body of the writer thread: one period at a time until asked to stop.
-fn write_loop(mut parts: Parts, format: OutputFormat, stop: &AtomicBool) {
+fn write_loop(mut parts: Parts, format: OutputFormat, stop: &AtomicBool, play_out: &AtomicBool) {
 	let channels = format.channels as usize;
 	let period = format
 		.period_frames
@@ -425,23 +464,54 @@ fn write_loop(mut parts: Parts, format: OutputFormat, stop: &AtomicBool) {
 	let mut state = output::PeriodState::new(format.sample_rate, &parts.shared);
 
 	while !stop.load(Ordering::Relaxed) {
+		if play_out.load(Ordering::Acquire) {
+			play_out_buffered(&parts.pcm);
+			play_out.store(false, Ordering::Release);
+		}
 		scratch.fill(&mut parts, &mut state, &format, &mut bytes);
 		let frame_bytes = bytes.len() / period;
 		let started = Instant::now();
-		let written = write_all(&parts.pcm, &bytes, frame_bytes);
+		let (pcm, io) = (&parts.pcm, parts.pcm.io_bytes());
+		let written = write_all(
+			&bytes,
+			frame_bytes,
+			|rest| io.writei(rest),
+			|e| {
+				// Usually an underrun: the card ran dry. `try_recover` gets it going again.
+				log::warn!("ALSA output: recovering after: {e}");
+				pcm.try_recover(e, true)
+			},
+		);
 		log_slow_write(started.elapsed());
-		if let Err(e) = written {
-			// Usually an underrun: the card ran dry. `try_recover` gets it going again.
-			log::warn!("ALSA output: recovering after: {e}");
-			if let Err(e) = parts.pcm.try_recover(e, true) {
+		match written {
+			Ok(restarts) => {
+				parts
+					.shared
+					.underruns
+					.fetch_add(restarts, Ordering::Relaxed);
+			}
+			Err(e) => {
 				log::error!("ALSA output stopped: {e}");
 				break;
 			}
-			parts.shared.underruns.fetch_add(1, Ordering::Relaxed);
 		}
 	}
-	// Stop the sound right away instead of playing out what's still buffered.
+	// Stop the sound right away instead of playing out what's still buffered. (When the audio
+	// ran out by itself, `AlsaStream::play_out` has already let the card finish.)
 	let _ = parts.pcm.drop();
+}
+
+/// Let the card play everything it holds (`drain` waits until it has), then get it ready to
+/// take audio again.
+fn play_out_buffered(pcm: &PCM) {
+	if let Err(e) = pcm.drain() {
+		log::warn!("ALSA output: couldn't play out the card's buffer: {e}");
+	}
+
+	// Draining leaves the card stopped; `prepare` makes it accept writes again.
+	if let Err(e) = pcm.prepare() {
+		log::warn!("ALSA output: couldn't restart the card after playing out: {e}");
+	}
 }
 
 /// A write to the card taking longer than this is logged. Each write normally waits at most
@@ -459,18 +529,41 @@ fn log_slow_write(waited: Duration) {
 	}
 }
 
-/// Write every byte; one call to ALSA may accept only part of them.
-fn write_all(pcm: &PCM, bytes: &[u8], frame_bytes: usize) -> alsa::Result<()> {
-	let io = pcm.io_bytes();
+/// After the card has been restarted this many times during one period, the rest of that
+/// period is given up on, so a card that keeps failing can't trap the thread in a loop.
+const MAX_RESTARTS: u64 = 3;
+
+/// Write every byte of one period. Returns how many times the card had to be restarted.
+///
+/// `write` hands bytes to the card and returns how many frames it took; one call may accept
+/// only part of them. When it fails (usually an underrun), `recover` restarts the card and the
+/// rest of the period is written after all: the listener hears a gap, but no audio is left
+/// out. An error `recover` can't fix is returned.
+///
+/// The two steps are passed in as closures (small functions made on the spot) so the tests can
+/// stand in for the sound card. `E` is whatever error type they use.
+fn write_all<E>(
+	bytes: &[u8],
+	frame_bytes: usize,
+	mut write: impl FnMut(&[u8]) -> Result<usize, E>,
+	mut recover: impl FnMut(E) -> Result<(), E>,
+) -> Result<u64, E> {
 	let mut rest = bytes;
+	let mut restarts = 0;
 	while !rest.is_empty() {
-		let frames = io.writei(rest)?;
-		if frames == 0 {
-			break;
+		match write(rest) {
+			Ok(0) => break,
+			Ok(frames) => rest = &rest[(frames * frame_bytes).min(rest.len())..],
+			Err(e) => {
+				recover(e)?;
+				restarts += 1;
+				if restarts == MAX_RESTARTS {
+					break;
+				}
+			}
 		}
-		rest = &rest[(frames * frame_bytes).min(rest.len())..];
 	}
-	Ok(())
+	Ok(restarts)
 }
 
 #[cfg(test)]
@@ -627,6 +720,150 @@ mod tests {
 		assert_eq!(shared.frames_played.load(Ordering::Relaxed), frames);
 		// Dropping must stop the thread rather than hang.
 		drop(stream);
+	}
+
+	/// Wait until the writer thread has taken `frames` frames from the ring buffer.
+	fn wait_until_played(shared: &Shared, frames: u64) {
+		let deadline = Instant::now() + Duration::from_secs(5);
+		while shared.frames_played.load(Ordering::Relaxed) < frames {
+			assert!(
+				Instant::now() < deadline,
+				"the writer thread made no progress"
+			);
+			std::thread::sleep(Duration::from_millis(1));
+		}
+	}
+
+	/// At the end of the queue the engine lets the card play what it still holds before closing
+	/// it. That must return (the `null` device has nothing to wait for) and leave the stream
+	/// able to play more.
+	#[test]
+	fn playing_out_returns_and_the_stream_keeps_working() {
+		let spec = StreamSpec {
+			sample_rate: 44_100,
+			channels: 2,
+			bits_per_sample: Some(16),
+		};
+		let Ok((pcm, format)) = configure_with("null", &spec, None) else {
+			eprintln!("skipping: ALSA's null device isn't available");
+			return;
+		};
+		let frames = 4_410u64;
+		let (mut producer, consumer) = rtrb::RingBuffer::<f32>::new(frames as usize * 2);
+		let shared = Arc::new(Shared::new(1.0));
+		let mut stream = AlsaStream::new(pcm, format, consumer, shared.clone());
+
+		// Before the stream is started there is nothing to wait for.
+		stream.play_out();
+
+		for _ in 0..frames * 2 {
+			producer.push(0.25).expect("room");
+		}
+		stream.start().expect("start");
+		wait_until_played(&shared, frames);
+
+		let asked = Instant::now();
+		stream.play_out();
+		assert!(
+			asked.elapsed() < PLAY_OUT_TIMEOUT,
+			"the writer thread never confirmed"
+		);
+		assert!(!stream.play_out_requested.load(Ordering::Acquire));
+
+		// The same stream plays what comes next.
+		for _ in 0..frames * 2 {
+			producer.push(0.25).expect("room");
+		}
+		wait_until_played(&shared, frames * 2);
+	}
+
+	/// A sound card for [`write_all`] to write to: it takes at most two frames at a time, and
+	/// fails on the calls numbered in `failing` (counting from 0).
+	struct FakeCard {
+		calls: usize,
+		failing: Vec<usize>,
+		received: Vec<u8>,
+	}
+
+	impl FakeCard {
+		fn new(failing: &[usize]) -> Self {
+			Self {
+				calls: 0,
+				failing: failing.to_vec(),
+				received: Vec::new(),
+			}
+		}
+
+		/// Take up to two frames of `frame_bytes` bytes each. Returns the number of frames.
+		fn write(
+			&mut self,
+			bytes: &[u8],
+			frame_bytes: usize,
+		) -> std::result::Result<usize, &'static str> {
+			let call = self.calls;
+			self.calls += 1;
+			if self.failing.contains(&call) {
+				return Err("underrun");
+			}
+			let frames = (bytes.len() / frame_bytes).min(2);
+			self.received
+				.extend_from_slice(&bytes[..frames * frame_bytes]);
+			Ok(frames)
+		}
+	}
+
+	/// One period of five 4-byte frames, every byte different.
+	fn period_bytes() -> Vec<u8> {
+		(0..20).collect()
+	}
+
+	#[test]
+	fn a_period_is_written_whole_even_in_several_parts() {
+		let mut card = FakeCard::new(&[]);
+		let restarts = write_all(&period_bytes(), 4, |rest| card.write(rest, 4), Err);
+		assert_eq!(restarts, Ok(0));
+		assert_eq!(card.received, period_bytes());
+	}
+
+	/// The card runs dry part-way through a period. After it is restarted the rest of the period
+	/// must still be written: it used to be thrown away, leaving a hole in the music.
+	#[test]
+	fn after_an_underrun_the_rest_of_the_period_is_still_written() {
+		let mut card = FakeCard::new(&[1]);
+		let mut recovered = 0;
+		let restarts = write_all(
+			&period_bytes(),
+			4,
+			|rest| card.write(rest, 4),
+			|_| {
+				recovered += 1;
+				Ok(())
+			},
+		);
+		assert_eq!(restarts, Ok(1));
+		assert_eq!(recovered, 1);
+		assert_eq!(card.received, period_bytes(), "every byte once, in order");
+	}
+
+	#[test]
+	fn an_error_the_card_cannot_recover_from_is_returned() {
+		let mut card = FakeCard::new(&[1]);
+		let result = write_all(
+			&period_bytes(),
+			4,
+			|rest| card.write(rest, 4),
+			|_| Err("unplugged"),
+		);
+		assert_eq!(result, Err("unplugged"));
+	}
+
+	/// A card that fails again after every restart must not trap the writer thread.
+	#[test]
+	fn a_card_that_keeps_failing_is_given_up_on() {
+		let mut card = FakeCard::new(&[0, 1, 2, 3, 4, 5, 6, 7]);
+		let restarts = write_all(&period_bytes(), 4, |rest| card.write(rest, 4), |_| Ok(()));
+		assert_eq!(restarts, Ok(MAX_RESTARTS));
+		assert!(card.received.is_empty());
 	}
 
 	/// A stream that was never started must still close cleanly.
