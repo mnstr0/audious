@@ -69,6 +69,19 @@ For the full effect, pair it with one of the Dynamic visualizers (Dynamic Blur S
 
 <!-- Screenshots to add: the same window recoloured by two or three different covers. -->
 
+## Portrait mode
+
+Turn the monitor on its side and Audious rearranges itself. Any window taller than it is wide (or narrower than 600 pixels) gets a stacked layout instead of side panels, so the playlist keeps its full width.
+
+<p align="center">
+	<img src="assets/screenshots/audious-gui-portrait.png" alt="Audious in a tall portrait window: a Dynamic visualizer tinted from the album cover across the top, playlist tabs and the track list in the middle, and the now-playing strip with the album cover and bit-perfect output details along the bottom, above the seek bar" width="400">
+</p>
+
+- **Stacked panels:** the visualizer runs across the top, the playlist fills the middle and Now Playing becomes a strip with the cover beside the track details.
+- **Now Playing at the top or bottom:** the strip starts at the top; **View → Now Playing at Bottom** moves it down to sit just above the seek bar, as in the screenshot. On macOS, where that menu entry isn't shown, use **Move Now Playing Top / Bottom** in the command palette (`F1`).
+- **Library on demand:** the library opens as a strip above the playlist rather than a side panel.
+- **Resizable:** drag the edges of the visualizer, the library strip and the now-playing strip to share out the height; the sizes are remembered.
+
 ## Getting started
 
 ### Prerequisites
