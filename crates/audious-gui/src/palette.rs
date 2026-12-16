@@ -41,6 +41,8 @@ struct Item {
 	/// Highlighted char positions in `label`.
 	highlights: Vec<u32>,
 	detail: Option<SharedString>,
+	/// The item is the one in use now: a "current" tag in the accent colour goes before `detail`.
+	current: bool,
 	kind: ItemKind,
 }
 
@@ -184,6 +186,7 @@ impl Palette {
 							label: (*label).into(),
 							highlights,
 							detail: None,
+							current: false,
 							kind: ItemKind::Command(i),
 						})
 					})
@@ -203,6 +206,7 @@ impl Palette {
 							label: text.into(),
 							highlights: hit.indices,
 							detail,
+							current: false,
 							kind: ItemKind::Track(hit.track),
 						}
 					})
@@ -224,6 +228,7 @@ impl Palette {
 							label: playlist.name.clone().into(),
 							highlights,
 							detail: Some(format!("{count} {noun}").into()),
+							current: false,
 							kind: ItemKind::Playlist(i),
 						})
 					})
@@ -240,6 +245,7 @@ impl Palette {
 							label: t.name.clone().into(),
 							highlights,
 							detail: Some(if t.dark { "dark" } else { "light" }.into()),
+							current: false,
 							kind: ItemKind::Theme(i),
 						})
 					})
@@ -253,16 +259,11 @@ impl Palette {
 					.filter_map(|preset| {
 						let label = preset.label();
 						let highlights = subsequence(&label.to_lowercase(), &q)?;
-						let description = preset.description();
-						let detail = if preset == current {
-							format!("current · {description}")
-						} else {
-							description.to_string()
-						};
 						Some(Item {
 							label: label.into(),
 							highlights,
-							detail: Some(detail.into()),
+							detail: Some(preset.description().into()),
+							current: preset == current,
 							kind: ItemKind::Preset(preset),
 						})
 					})
@@ -279,6 +280,7 @@ impl Palette {
 							label: label.into(),
 							highlights,
 							detail: None,
+							current: false,
 							kind: ItemKind::Card(id.clone()),
 						})
 					})
@@ -508,13 +510,19 @@ impl Render for Palette {
 							})
 							.child(highlighted(&item.label, &item.highlights, theme.primary)),
 					)
-					.when_some(item.detail.clone(), |d, text| {
+					.when(item.current || item.detail.is_some(), |d| {
 						d.child(
-							div()
+							h_flex()
 								.text_xs()
 								.font_family(theme.mono_font_family.clone())
 								.text_color(theme.muted_foreground)
-								.child(text),
+								.when(item.current, |d| {
+									d.child(div().text_color(theme.primary).child("current"))
+								})
+								.when(item.current && item.detail.is_some(), |d| {
+									d.child(div().whitespace_nowrap().child("\u{a0}·\u{a0}"))
+								})
+								.when_some(item.detail.clone(), |d, text| d.child(text)),
 						)
 					})
 					.on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
