@@ -8,7 +8,10 @@ use std::sync::mpsc;
 
 use crate::error::Error;
 use crate::index::Index;
-use crate::tags::{Track, file_stamp, is_audio_file, read_track};
+use crate::tags::{Track, is_audio_file, read_track, stamp_of};
+
+/// A file's modification time (ns) and size, as [`stamp_of`] gives them.
+type Stamp = (u128, u64);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ScanPhase {
@@ -139,9 +142,9 @@ fn scan_with(
 	mut progress: impl FnMut(ScanProgress),
 	reach: Reachability,
 ) -> Option<(Index, ScanStats)> {
-	// 1. Walk each music folder. One that can't be reached contributes no files; its tracks
-	//    from the previous scan are kept instead.
-	let mut files = Vec::new();
+	// 1. Walk each music folder, noting each file's stamp as it is found. One that can't be
+	//    reached contributes no files; its tracks from the previous scan are kept instead.
+	let mut files: Vec<(PathBuf, Option<Stamp>)> = Vec::new();
 	let mut unreachable = Vec::new();
 	for root in roots {
 		let before = files.len();
@@ -167,11 +170,11 @@ fn scan_with(
 			}
 		}
 	}
-	files.sort();
-	files.dedup();
+	files.sort_by(|a, b| a.0.cmp(&b.0));
+	files.dedup_by(|a, b| a.0 == b.0);
+	let (files, stamps): (Vec<PathBuf>, Vec<Option<Stamp>>) = files.into_iter().unzip();
 
-	// 2. Reuse unchanged entries; collect the rest for reading. Stat in parallel: on network
-	//    shares each stat is a round trip.
+	// 2. Reuse unchanged entries; collect the rest for reading.
 	let on_network = roots
 		.iter()
 		.filter(|root| !unreachable.contains(root))
@@ -182,10 +185,6 @@ fn scan_with(
 		files.len(),
 		if on_network { " (network share)" } else { "" }
 	);
-	let stamps = parallel_map(&files, workers, |path| file_stamp(path).ok());
-	if cancel.load(Ordering::Relaxed) {
-		return None;
-	}
 	let old: HashMap<&Path, &Track> = previous
 		.tracks
 		.iter()
@@ -303,14 +302,21 @@ fn scan_with(
 	Some((index, stats))
 }
 
-/// List the audio files under `root` into `files`. Stops early with [`Walk::Unreachable`] when
-/// an error shows the folder's network location can't be reached; other errors (e.g. one
+/// List the audio files under `root` into `files`, each with its stamp (`None` if it couldn't
+/// be read; the file is then read in full). Stops early with [`Walk::Unreachable`] when an
+/// error shows the folder's network location can't be reached; other errors (e.g. one
 /// unreadable subfolder) are logged and skipped.
+///
+/// The stamp is read right after the file's folder is listed, on purpose: a network share
+/// sends each file's size and date along with the listing, and the system keeps them only
+/// briefly (1 second for Linux SMB shares by default). Asked now, they come from that copy;
+/// asked after the whole walk, each one is a separate trip to the server, which took ~15 s
+/// for 6400 files on a home NAS.
 fn walk_root(
 	root: &Path,
 	cancel: &AtomicBool,
 	reach: Reachability,
-	files: &mut Vec<PathBuf>,
+	files: &mut Vec<(PathBuf, Option<Stamp>)>,
 	progress: &mut impl FnMut(ScanProgress),
 ) -> Walk {
 	for entry in walkdir::WalkDir::new(root).follow_links(true) {
@@ -329,7 +335,8 @@ fn walk_root(
 			}
 		};
 		if entry.file_type().is_file() && is_audio_file(entry.path()) {
-			files.push(entry.into_path());
+			let stamp = entry.metadata().ok().map(|meta| stamp_of(&meta));
+			files.push((entry.into_path(), stamp));
 			if files.len().is_multiple_of(500) {
 				progress(ScanProgress {
 					phase: ScanPhase::Walking,
@@ -370,27 +377,6 @@ pub fn collect_audio_files(paths: &[PathBuf]) -> Vec<PathBuf> {
 			out.push(path.clone());
 		}
 	}
-	out
-}
-
-/// Map `f` over `items` using `workers` threads, preserving order.
-fn parallel_map<T: Sync, R: Send + Default + Clone>(
-	items: &[T],
-	workers: usize,
-	f: impl Fn(&T) -> R + Sync,
-) -> Vec<R> {
-	let mut out = vec![R::default(); items.len()];
-	let chunk = items.len().div_ceil(workers).max(1);
-	std::thread::scope(|s| {
-		for (inputs, outputs) in items.chunks(chunk).zip(out.chunks_mut(chunk)) {
-			let f = &f;
-			s.spawn(move || {
-				for (item, slot) in inputs.iter().zip(outputs) {
-					*slot = f(item);
-				}
-			});
-		}
-	});
 	out
 }
 
@@ -562,6 +548,28 @@ mod tests {
 			size: 1,
 			..Default::default()
 		}
+	}
+
+	#[test]
+	fn unchanged_file_is_reused_without_reading_it() {
+		let dir = tempfile::tempdir().unwrap();
+		// An empty file has no readable tags: reading it would fail and land in `failed`.
+		let path = dir.path().join("Artist/Album/01.flac");
+		std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+		std::fs::write(&path, b"").unwrap();
+		let (mtime_ns, size) = stamp_of(&std::fs::metadata(&path).unwrap());
+		let saved = Track {
+			mtime_ns,
+			size,
+			title: Some("Saved".into()),
+			..fake_track(&path)
+		};
+		let previous = Index::new(vec![dir.path().to_path_buf()], vec![saved]);
+
+		let (index, stats) = run_with(&[dir.path().to_path_buf()], &previous);
+		assert_eq!((stats.added, stats.updated, stats.unchanged), (0, 0, 1));
+		assert!(stats.failed.is_empty(), "read the file: {:?}", stats.failed);
+		assert_eq!(index.tracks[0].title.as_deref(), Some("Saved"));
 	}
 
 	/// Test rule: "not found" stands in for a network outage.

@@ -128,14 +128,20 @@ impl Track {
 }
 
 /// File modification time (ns) and size.
-pub(crate) fn file_stamp(path: &Path) -> Result<(u128, u64)> {
+fn file_stamp(path: &Path) -> Result<(u128, u64)> {
 	let meta = std::fs::metadata(path).map_err(io_err(path))?;
+	Ok(stamp_of(&meta))
+}
+
+/// Modification time (ns) and size from a file's already-fetched `meta`. The library scan
+/// and [`read_track`] both use this, so an unchanged file always gets the same stamp.
+pub(crate) fn stamp_of(meta: &std::fs::Metadata) -> (u128, u64) {
 	let mtime = meta
 		.modified()
 		.ok()
 		.and_then(|t| t.duration_since(UNIX_EPOCH).ok())
 		.map_or(0, |d| d.as_nanos());
-	Ok((mtime, meta.len()))
+	(mtime, meta.len())
 }
 
 /// Read a track's tags and stream properties.
