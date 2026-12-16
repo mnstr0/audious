@@ -20,13 +20,13 @@ use crate::theme::BUILT_IN_THEMES;
 use crate::ui::button::{keyed_focus, pressable};
 use crate::ui::overlay::{FocusNext, FocusPrevious};
 use crate::ui::reveal::reveal_when_focused;
-use crate::ui::{ActiveTheme, Scrollbar, WindowExt, h_flex, scrolled_by, v_flex};
+use crate::ui::{ActiveTheme, Scrollbar, WindowExt, h_flex, scaled_px, scrolled_by, v_flex};
 use gpui::{
 	App, Div, FocusHandle, FontWeight, InteractiveElement, IntoElement, ParentElement,
 	ScrollHandle, Stateful, StatefulInteractiveElement, Styled, Window, div, point, px,
 };
 
-/// Width of the popup, in pixels.
+/// Width of the popup, in pixels at normal size (it grows with Magnification).
 const ABOUT_WIDTH: f32 = 520.0;
 
 /// The big line at the top of the popup.
@@ -249,8 +249,8 @@ pub fn open(window: &mut Window, cx: &mut App) {
 		dialog
 			.title("About Audious")
 			.title_note(PRONUNCIATION)
-			.w(px(ABOUT_WIDTH))
-			.max_w(px(ABOUT_WIDTH))
+			.w(scaled_px(ABOUT_WIDTH, window))
+			.max_w(scaled_px(ABOUT_WIDTH, window))
 			.child(body(&scroll, window, cx))
 	});
 }

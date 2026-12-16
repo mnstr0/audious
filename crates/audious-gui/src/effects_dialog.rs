@@ -4,7 +4,7 @@
 //! Changes apply straight away and are saved with the rest of the settings on exit.
 
 use audious_core::extra_stereo::{DEFAULT_INTENSITY, MAX_INTENSITY, MIN_INTENSITY};
-use gpui::{App, AppContext, Entity, IntoElement, ParentElement, Styled, Window, div, px};
+use gpui::{App, AppContext, Entity, IntoElement, ParentElement, Styled, Window, div};
 
 use crate::state::AppState;
 use crate::state_update::update_state;
@@ -12,9 +12,10 @@ use crate::ui::setting::{
 	NumberFieldOptions, SettingField, SettingGroup, SettingItem, SettingPage, Settings,
 };
 use crate::ui::slider::{Slider, SliderEvent, SliderState};
-use crate::ui::{ActiveTheme, WindowExt, h_flex};
+use crate::ui::{ActiveTheme, WindowExt, h_flex, rems_from_px, scaled_px};
 
-/// Width of the popup, in pixels.
+/// Width of the popup, in pixels at normal size (this and the sizes below grow with
+/// Magnification).
 const DIALOG_WIDTH: f32 = 560.0;
 /// Height of the popup's content, in pixels.
 const CONTENT_HEIGHT: f32 = 660.0;
@@ -35,15 +36,15 @@ const CROSSFADE_SECONDS: NumberFieldOptions = NumberFieldOptions {
 /// Opens the Effects popup over `window`. Esc, the × or a click outside closes it.
 pub fn open(state: Entity<AppState>, window: &mut Window, cx: &mut App) {
 	let intensity = new_intensity_slider(&state, cx);
-	window.open_dialog(cx, move |dialog, _, cx| {
+	window.open_dialog(cx, move |dialog, window, cx| {
 		dialog
 			.title("Effects")
-			.w(px(DIALOG_WIDTH))
-			.max_w(px(DIALOG_WIDTH))
+			.w(scaled_px(DIALOG_WIDTH, window))
+			.max_w(scaled_px(DIALOG_WIDTH, window))
 			.child(
 				div()
 					.w_full()
-					.h(px(CONTENT_HEIGHT))
+					.h(rems_from_px(CONTENT_HEIGHT))
 					.child(body(&state, &intensity, cx)),
 			)
 	});
@@ -231,14 +232,14 @@ fn extra_stereo_intensity_item(
 				.items_center()
 				.child(
 					div()
-						.w(px(INTENSITY_READOUT_WIDTH))
+						.w(rems_from_px(INTENSITY_READOUT_WIDTH))
 						.text_sm()
 						.text_color(readout)
 						.child(intensity_label(value)),
 				)
 				.child(
 					div()
-						.w(px(INTENSITY_SLIDER_WIDTH))
+						.w(rems_from_px(INTENSITY_SLIDER_WIDTH))
 						.child(Slider::new(&intensity).disabled(!on)),
 				)
 		}),

@@ -56,5 +56,5 @@ pub use theme::{
 };
 pub use title_bar::TitleBar;
 pub use tooltip::Tooltip;
-pub use units::{BASE_REM_PX, rems_from_px};
+pub use units::{BASE_REM_PX, rems_from_px, scaled_px};
 pub use window_frame::WindowFrame;

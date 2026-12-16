@@ -26,7 +26,7 @@ use crate::format;
 use crate::now_playing::{image_format, release_cover_later};
 use crate::script_fonts::{ScriptFonts, text_cell};
 use crate::state::AppState;
-use crate::ui::{ActiveTheme, IconName, h_flex, v_flex};
+use crate::ui::{ActiveTheme, IconName, h_flex, rems_from_px, v_flex};
 
 /// The smallest the cover square gets, in logical pixels (about an inch on a normal screen).
 /// Usually it is bigger: as tall as the text beside it (see [`cover_side`]).
@@ -197,11 +197,14 @@ impl Render for TrackPopup {
 			.italic()
 			.text_color(theme.muted_foreground)
 			.children(self.lines.iter().map(|(label, _)| div().child(*label)));
-		let values = v_flex().min_w_0().max_w(px(MAX_VALUE_WIDTH)).children(
-			self.lines
-				.iter()
-				.map(|(_, value)| text_cell(div().truncate(), value.clone(), &fonts)),
-		);
+		let values = v_flex()
+			.min_w_0()
+			.max_w(rems_from_px(MAX_VALUE_WIDTH))
+			.children(
+				self.lines
+					.iter()
+					.map(|(_, value)| text_cell(div().truncate(), value.clone(), &fonts)),
+			);
 		h_flex()
 			.font_family(theme.font_family.clone())
 			.bg(theme.popover)

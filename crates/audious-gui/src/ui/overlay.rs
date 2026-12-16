@@ -31,6 +31,8 @@ const DIALOG_PADDING: f32 = 16.0;
 /// The height of a dialog title's line, in rems: GPUI's default line height (1.618 times the
 /// font size) for the title's 1 rem text. A note beside the title uses it too, to line up.
 const TITLE_LINE_HEIGHT: f32 = 1.618;
+/// A dialog never gets wider than this share of the window, however magnified the interface.
+const MAX_DIALOG_WIDTH_SHARE: f32 = 0.95;
 
 /// Set when a dialog is about to be opened by a mouse click on a menu entry. Opening a dialog
 /// reads and clears it: a dialog opened by mouse waits for Tab before the keyboard drives it.
@@ -283,13 +285,17 @@ impl Overlay {
 		}
 	}
 
-	/// The dimmed backdrop and the dialog box.
+	/// The dimmed backdrop and the dialog box. `window_width` caps the dialog's width, so a
+	/// wide one still fits the window when the interface is magnified.
 	fn render_dialog(
 		&self,
 		dialog: Dialog,
+		window_width: Pixels,
 		theme: &Theme,
 		cx: &mut Context<Self>,
 	) -> impl IntoElement {
+		let widest = window_width * MAX_DIALOG_WIDTH_SHARE;
+		let max_width = dialog.max_width.map_or(widest, |width| width.min(widest));
 		div()
 			.id("dialog-backdrop")
 			.absolute()
@@ -321,7 +327,7 @@ impl Overlay {
 					// A click inside the dialog must not reach the backdrop and close it.
 					.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
 					.when_some(dialog.width, |d, w| d.w(w))
-					.when_some(dialog.max_width, |d, w| d.max_w(w))
+					.max_w(max_width)
 					.max_h(relative(0.9))
 					.overflow_hidden()
 					.gap_3()
@@ -482,7 +488,7 @@ impl Render for Overlay {
 			// backdrop and the notifications do. With nothing to show, it takes no space at all.
 			.when(showing, |d| d.absolute().top_0().left_0().size_full())
 			.when_some(dialog, |d, dialog| {
-				d.child(self.render_dialog(dialog, &theme, cx))
+				d.child(self.render_dialog(dialog, window.viewport_size().width, &theme, cx))
 			})
 			// After the dialog, so the ring shows above its dimmed backdrop.
 			.children(spotlight)

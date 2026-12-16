@@ -9,14 +9,12 @@
 use crate::native_menus::native_menu_bar;
 use crate::sound_server::exclusive_output_supported;
 use crate::ui::menu::shortcut_text;
-use crate::ui::{ActiveTheme, WindowExt, h_flex, v_flex};
-use gpui::{App, FontWeight, IntoElement, Keystroke, ParentElement, Styled, Window, div, px};
+use crate::ui::{ActiveTheme, BASE_REM_PX, WindowExt, h_flex, scaled_px, v_flex};
+use gpui::{App, FontWeight, IntoElement, Keystroke, ParentElement, Styled, Window, div};
 
-/// Width of one column of the popup, in pixels, including the gap next to it.
+/// Width of one column of the popup, in pixels at normal size (it grows with Magnification),
+/// including the gap next to it.
 const COLUMN_WIDTH: f32 = 340.0;
-
-/// The popup never takes more than this share of the window's width.
-const MAX_WIDTH_SHARE: f32 = 0.95;
 
 /// One shortcut: the keys that do it, in GPUI's notation (as written in
 /// `actions::bind_keys`, e.g. `"secondary-shift-s"`), and what pressing them does. Most actions
@@ -204,8 +202,9 @@ const GROUPS: [&Group; 7] = [
 	&PLAYBACK, &PLAYLISTS, &TRACKS, &LIBRARY, &VIEW, &APP, &POPUPS,
 ];
 
-/// How many columns fit a window `window_width` pixels wide. Wide, short windows (21:9
-/// monitors) get four, so the popup stays low enough to see without scrolling.
+/// How many columns fit a window `window_width` pixels wide, in pixels at normal size. Wide,
+/// short windows (21:9 monitors) get four, so the popup stays low enough to see without
+/// scrolling.
 fn column_count(window_width: f32, window_height: f32) -> usize {
 	let wide_and_short = window_width / window_height >= 2.0;
 	match window_width {
@@ -243,18 +242,21 @@ fn split_into_columns(groups: &[&'static Group], count: usize) -> Vec<Vec<&'stat
 }
 
 /// Opens the Keyboard Shortcuts popup, centred over `window`. Esc or a click outside closes it.
-/// Its width and number of columns follow the window's size.
+/// Its width and number of columns follow the window's size and the Magnification setting.
 pub fn open(window: &mut Window, cx: &mut App) {
+	// The window's size as if it were at normal size: magnified 2x, a 2000 pixel wide window
+	// has room for as much as a 1000 pixel one, so it gets fewer, wider columns.
+	let magnification = f32::from(window.rem_size()) / BASE_REM_PX;
 	let size = window.viewport_size();
-	let window_width = f32::from(size.width);
-	let window_height = f32::from(size.height).max(1.0);
+	let window_width = f32::from(size.width) / magnification;
+	let window_height = f32::from(size.height).max(1.0) / magnification;
 	let columns = split_into_columns(&GROUPS, column_count(window_width, window_height));
-	let width = (columns.len() as f32 * COLUMN_WIDTH).min(window_width * MAX_WIDTH_SHARE);
-	window.open_dialog(cx, move |dialog, _, cx| {
+	let width = columns.len() as f32 * COLUMN_WIDTH;
+	window.open_dialog(cx, move |dialog, window, cx| {
 		dialog
 			.title("Keyboard Shortcuts")
-			.w(px(width))
-			.max_w(px(width))
+			.w(scaled_px(width, window))
+			.max_w(scaled_px(width, window))
 			.child(body(&columns, cx))
 	});
 }
@@ -297,13 +299,15 @@ fn group_section(group: &Group, cx: &App) -> impl IntoElement {
 		)
 }
 
-/// What the shortcut does on the left, each of its keys in a small box on the right.
+/// What the shortcut does on the left, each of its keys in a small box on the right. If the
+/// column is too narrow, the description wraps onto a second line rather than running under
+/// the keys.
 fn row(keybind: &Keybind, cx: &App) -> impl IntoElement {
 	h_flex()
 		.justify_between()
 		.gap_3()
 		.text_sm()
-		.child(div().child(keybind.description))
+		.child(div().flex_1().min_w_0().child(keybind.description))
 		.child(
 			h_flex()
 				.flex_none()

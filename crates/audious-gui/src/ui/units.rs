@@ -6,7 +6,7 @@
 //! spacing given in rems grow with it, while lengths given in pixels (borders, shadows, the
 //! window frame) stay put.
 
-use gpui::Rems;
+use gpui::{Pixels, Rems, Window};
 
 /// Pixels in one rem at GPUI's default size.
 pub const BASE_REM_PX: f32 = 16.0;
@@ -15,6 +15,12 @@ pub const BASE_REM_PX: f32 = 16.0;
 /// button that is 32 pixels tall at the default size.
 pub const fn rems_from_px(pixels: f32) -> Rems {
 	Rems(pixels / BASE_REM_PX)
+}
+
+/// A length designed in pixels at the default size, in pixels at the window's current
+/// magnification, e.g. a popup's width (`Dialog::w` takes pixels, not rems).
+pub fn scaled_px(pixels: f32, window: &Window) -> Pixels {
+	rems_from_px(pixels).to_pixels(window.rem_size())
 }
 
 #[cfg(test)]

@@ -22,9 +22,12 @@ use crate::ui::button::Button;
 use crate::ui::menu::PopupMenuItem;
 use crate::ui::setting::{Activate, Decrease, Increase, focus_frame};
 use crate::ui::slider::{Slider, SliderEvent, SliderState};
-use crate::ui::{ActiveTheme, IconName, Switch, WindowExt, h_flex, v_flex};
+use crate::ui::{
+	ActiveTheme, IconName, Switch, WindowExt, h_flex, rems_from_px, scaled_px, v_flex,
+};
 
-/// Width of the popup, in pixels.
+/// Width of the popup, in pixels at normal size (this and the sizes below grow with
+/// Magnification).
 const DIALOG_WIDTH: f32 = 620.0;
 /// Height of each band's slider, in pixels.
 const SLIDER_HEIGHT: f32 = 180.0;
@@ -79,8 +82,8 @@ pub fn open(state: Entity<AppState>, window: &mut Window, cx: &mut App) {
 	window.open_dialog(cx, move |dialog, window, cx| {
 		dialog
 			.title("Equalizer")
-			.w(px(DIALOG_WIDTH))
-			.max_w(px(DIALOG_WIDTH))
+			.w(scaled_px(DIALOG_WIDTH, window))
+			.max_w(scaled_px(DIALOG_WIDTH, window))
 			.child(body(&controls, window, cx))
 	});
 }
@@ -281,7 +284,13 @@ fn slider_row(controls: &Rc<Controls>, window: &Window, cx: &App) -> impl IntoEl
 			cx,
 		))
 		// A thin line between the preamp and the bands.
-		.child(div().mx_2().w(px(1.)).h(px(SLIDER_HEIGHT)).bg(theme.border))
+		.child(
+			div()
+				.mx_2()
+				.w(px(1.))
+				.h(rems_from_px(SLIDER_HEIGHT))
+				.bg(theme.border),
+		)
 		.children(bands)
 }
 
@@ -291,8 +300,8 @@ fn slider_row(controls: &Rc<Controls>, window: &Window, cx: &App) -> impl IntoEl
 fn scale(cx: &App) -> impl IntoElement + use<> {
 	let theme = cx.theme();
 	v_flex()
-		.h(px(SLIDER_HEIGHT))
-		.my(px(24.))
+		.h(rems_from_px(SLIDER_HEIGHT))
+		.my(rems_from_px(24.))
 		.mr_1()
 		.justify_between()
 		.items_end()
@@ -320,20 +329,24 @@ fn slider_column(
 		.on_action(move |_: &Decrease, _, cx| down.update(cx, |s, cx| s.nudge(false, cx)))
 		.flex()
 		.flex_col()
-		.min_w(px(COLUMN_WIDTH))
+		.min_w(rems_from_px(COLUMN_WIDTH))
 		.items_center()
 		.gap_1()
 		.child(
 			div()
-				.h(px(20.))
+				.h(rems_from_px(20.))
 				.text_xs()
 				.font_family(theme.mono_font_family.clone())
 				.child(gain_label(db)),
 		)
-		.child(div().h(px(SLIDER_HEIGHT)).child(Slider::new(slider)))
 		.child(
 			div()
-				.h(px(20.))
+				.h(rems_from_px(SLIDER_HEIGHT))
+				.child(Slider::new(slider)),
+		)
+		.child(
+			div()
+				.h(rems_from_px(20.))
 				.text_xs()
 				.text_color(theme.muted_foreground)
 				.child(name),

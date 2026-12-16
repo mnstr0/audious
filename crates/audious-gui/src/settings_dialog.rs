@@ -16,11 +16,11 @@ use crate::ui::WindowExt;
 use crate::ui::button::{Button, button_row, pressable};
 use crate::ui::notification::Notification;
 use crate::ui::overlay::CloseDialog;
-use crate::ui::rems_from_px;
 use crate::ui::setting::{
 	NumberFieldOptions, SettingField, SettingGroup, SettingItem, SettingPage, Settings,
 };
 use crate::ui::{ActiveTheme, Icon, Swatches, h_flex, v_flex};
+use crate::ui::{rems_from_px, scaled_px};
 use gpui::{
 	AnyElement, AnyWindowHandle, App, AppContext, Context, Div, Entity, FocusHandle,
 	InteractiveElement, IntoElement, ParentElement, PathPromptOptions, ScrollHandle, SharedString,
@@ -1150,68 +1150,71 @@ fn confirm_fixed_volume_later(ctx: &Ctx, card: String, cx: &mut App) {
 /// The "Fix the volume at 100%?" dialog. It takes the Settings popup's place while it is open;
 /// either button brings Settings back on the Audio page.
 fn confirm_fixed_volume(ctx: Ctx, card: String, window: &mut Window, cx: &mut App) {
-	window.open_dialog(cx, move |dialog, _, cx| {
+	window.open_dialog(cx, move |dialog, window, cx| {
 		let (confirm, cancel, escape) = (ctx.clone(), ctx.clone(), ctx.clone());
 		let card_name = card.clone();
-		dialog.title("Fix the volume at 100%?").w(px(460.)).child(
-			v_flex()
-				.gap_4()
-				// Esc cancels: handled here, before the dialog's own Esc, which would close
-				// Settings too.
-				.on_action(move |_: &CloseDialog, window, cx| {
-					return_to_settings(&escape, AUDIO_PAGE, Refocus::FixedVolume, window, cx)
-				})
-				.child(div().text_sm().child(format!(
-					"Whenever exclusive mode is on, {card} will play at full level and the \
+		dialog
+			.title("Fix the volume at 100%?")
+			.w(scaled_px(460., window))
+			.child(
+				v_flex()
+					.gap_4()
+					// Esc cancels: handled here, before the dialog's own Esc, which would close
+					// Settings too.
+					.on_action(move |_: &CloseDialog, window, cx| {
+						return_to_settings(&escape, AUDIO_PAGE, Refocus::FixedVolume, window, cx)
+					})
+					.child(div().text_sm().child(format!(
+						"Whenever exclusive mode is on, {card} will play at full level and the \
 						 volume slider won't turn it down. Turn your amplifier down before you \
 						 continue."
-				)))
-				.child(
-					div()
-						.text_sm()
-						.text_color(cx.theme().muted_foreground)
-						.child("Mute still works. You can turn this off again in Settings."),
-				)
-				.child(
-					button_row()
-						.justify_end()
-						.child(
-							Button::new("fixed-volume-cancel")
-								.focusable()
-								.label("Cancel")
-								.outline()
-								.small()
-								.on_click(move |_, window, cx| {
-									return_to_settings(
-										&cancel,
-										AUDIO_PAGE,
-										Refocus::FixedVolume,
-										window,
-										cx,
-									)
-								}),
-						)
-						.child(
-							Button::new("fixed-volume-confirm")
-								.focusable()
-								.label("Fix at 100%")
-								.outline()
-								.small()
-								.on_click(move |_, window, cx| {
-									update_state(&confirm.state, cx, |s| {
-										s.set_volume_fixed(&card_name, true)
-									});
-									return_to_settings(
-										&confirm,
-										AUDIO_PAGE,
-										Refocus::FixedVolume,
-										window,
-										cx,
-									);
-								}),
-						),
-				),
-		)
+					)))
+					.child(
+						div()
+							.text_sm()
+							.text_color(cx.theme().muted_foreground)
+							.child("Mute still works. You can turn this off again in Settings."),
+					)
+					.child(
+						button_row()
+							.justify_end()
+							.child(
+								Button::new("fixed-volume-cancel")
+									.focusable()
+									.label("Cancel")
+									.outline()
+									.small()
+									.on_click(move |_, window, cx| {
+										return_to_settings(
+											&cancel,
+											AUDIO_PAGE,
+											Refocus::FixedVolume,
+											window,
+											cx,
+										)
+									}),
+							)
+							.child(
+								Button::new("fixed-volume-confirm")
+									.focusable()
+									.label("Fix at 100%")
+									.outline()
+									.small()
+									.on_click(move |_, window, cx| {
+										update_state(&confirm.state, cx, |s| {
+											s.set_volume_fixed(&card_name, true)
+										});
+										return_to_settings(
+											&confirm,
+											AUDIO_PAGE,
+											Refocus::FixedVolume,
+											window,
+											cx,
+										);
+									}),
+							),
+					),
+			)
 	});
 }
 
@@ -1464,68 +1467,77 @@ fn confirm_replaygain_rescan_later(ctx: &Ctx, cx: &mut App) {
 /// answers No) while a button has the keyboard. The other keys are the usual popup ones (see
 /// `ui/overlay.rs`): W/S, ↑/↓ or Tab move between No and Yes, F, Space or Enter press one.
 fn confirm_replaygain_rescan(ctx: Ctx, window: &mut Window, cx: &mut App) {
-	window.open_dialog(cx, move |dialog, _, cx| {
+	window.open_dialog(cx, move |dialog, window, cx| {
 		let (yes, no, escape) = (ctx.clone(), ctx.clone(), ctx.clone());
-		dialog.title("Rescan ReplayGain?").w(px(460.)).child(
-			v_flex()
-				.gap_4()
-				// Handled here, before the dialog's own Esc, which would close Settings too.
-				.on_action(move |_: &CloseDialog, window, cx| {
-					return_to_settings(&escape, LIBRARY_PAGE, Refocus::ReplayGainScan, window, cx)
-				})
-				.child(div().text_sm().child(
-					"Every track already has ReplayGain values. Rescanning throws away the \
+		dialog
+			.title("Rescan ReplayGain?")
+			.w(scaled_px(460., window))
+			.child(
+				v_flex()
+					.gap_4()
+					// Handled here, before the dialog's own Esc, which would close Settings too.
+					.on_action(move |_: &CloseDialog, window, cx| {
+						return_to_settings(
+							&escape,
+							LIBRARY_PAGE,
+							Refocus::ReplayGainScan,
+							window,
+							cx,
+						)
+					})
+					.child(div().text_sm().child(
+						"Every track already has ReplayGain values. Rescanning throws away the \
 					 values measured by earlier scans and measures every track without \
 					 ReplayGain tags again.",
-				))
-				.child(
-					div()
-						.text_sm()
-						.text_color(cx.theme().muted_foreground)
-						.child(
-							"If you stop the rescan part-way, tracks it hasn't reached yet play \
+					))
+					.child(
+						div()
+							.text_sm()
+							.text_color(cx.theme().muted_foreground)
+							.child(
+								"If you stop the rescan part-way, tracks it hasn't reached yet play \
 							 without ReplayGain until you scan again. Your music files are not \
 							 changed.",
-						),
-				)
-				.child(
-					button_row()
-						.justify_end()
-						.child(
-							Button::new("replaygain-rescan-no")
-								.focusable()
-								.label("No")
-								.outline()
-								.small()
-								.on_click(move |_, window, cx| {
-									return_to_settings(
-										&no,
-										LIBRARY_PAGE,
-										Refocus::ReplayGainScan,
-										window,
-										cx,
-									)
-								}),
-						)
-						.child(
-							Button::new("replaygain-rescan-yes")
-								.focusable()
-								.label("Yes")
-								.outline()
-								.small()
-								.on_click(move |_, window, cx| {
-									bridge::start_replaygain_scan(&yes.state, true, cx);
-									return_to_settings(
-										&yes,
-										LIBRARY_PAGE,
-										Refocus::ReplayGainScan,
-										window,
-										cx,
-									);
-								}),
-						),
-				),
-		)
+							),
+					)
+					.child(
+						button_row()
+							.justify_end()
+							.child(
+								Button::new("replaygain-rescan-no")
+									.focusable()
+									.label("No")
+									.outline()
+									.small()
+									.on_click(move |_, window, cx| {
+										return_to_settings(
+											&no,
+											LIBRARY_PAGE,
+											Refocus::ReplayGainScan,
+											window,
+											cx,
+										)
+									}),
+							)
+							.child(
+								Button::new("replaygain-rescan-yes")
+									.focusable()
+									.label("Yes")
+									.outline()
+									.small()
+									.on_click(move |_, window, cx| {
+										bridge::start_replaygain_scan(&yes.state, true, cx);
+										return_to_settings(
+											&yes,
+											LIBRARY_PAGE,
+											Refocus::ReplayGainScan,
+											window,
+											cx,
+										);
+									}),
+							),
+					),
+			)
 	});
 }
 
