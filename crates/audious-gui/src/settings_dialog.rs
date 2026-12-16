@@ -1740,6 +1740,8 @@ fn cover_cache_mb(value: f64) -> u32 {
 /// The last page: the same text as the About popup, so it can be read without leaving Settings.
 fn about_page() -> SettingPage {
 	SettingPage::new("About")
+		.heading("About Audious")
+		.heading_note(about_dialog::PRONUNCIATION)
 		.group(SettingGroup::new().item(SettingItem::render_in_page(about_dialog::body)))
 }
 

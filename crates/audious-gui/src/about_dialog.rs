@@ -39,8 +39,8 @@ const SUMMARY: &str = "A music player for Linux and macOS that plays your local 
 	menu bar on macOS.";
 
 /// How to say "Audious": like the Spanish "adiós" (goodbye). Shown in italics, in brackets,
-/// to the right of the popup's "About Audious" title.
-const PRONUNCIATION: &str = "(ah-dee-OHS)";
+/// to the right of the "About Audious" title in the popup and on the Settings page.
+pub(crate) const PRONUNCIATION: &str = "(ah-dee-OHS)";
 
 /// Audious's own copyright line, shown under its name. Must match `LICENSE-MIT`.
 const COPYRIGHT: &str = "Copyright (c) 2026 mnstr0";

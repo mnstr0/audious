@@ -24,7 +24,7 @@ use gpui::{
 	AbsoluteLength, AnyElement, App, Corner, Div, ElementId, Entity, FocusHandle, FontWeight,
 	InteractiveElement, IntoElement, KeyBinding, ParentElement, RenderOnce, ScrollHandle,
 	SharedString, Stateful, StatefulInteractiveElement, Styled, Window, actions, div,
-	prelude::FluentBuilder, px,
+	prelude::FluentBuilder, px, rems,
 };
 
 use super::button::Button;
@@ -352,10 +352,17 @@ impl SettingGroup {
 	}
 }
 
+/// The page heading's line height in rems: GPUI's default 1.618 times `text_lg` (1.125 rem).
+const HEADING_LINE_HEIGHT: f32 = 1.125 * 1.618;
+
 /// One page, listed in the sidebar.
 pub struct SettingPage {
 	title: SharedString,
 	show_heading: bool,
+	/// Text for the heading when it should differ from the sidebar name (see [`Self::heading`]).
+	heading: Option<SharedString>,
+	/// A short aside beside the heading (see [`Self::heading_note`]).
+	heading_note: Option<SharedString>,
 	groups: Vec<SettingGroup>,
 	/// The sidebar section the page is listed under, if any (see [`Self::in_section`]).
 	section: Option<SharedString>,
@@ -370,6 +377,8 @@ impl SettingPage {
 		Self {
 			title: title.into(),
 			show_heading: true,
+			heading: None,
+			heading_note: None,
 			groups: Vec::new(),
 			section: None,
 		}
@@ -385,6 +394,19 @@ impl SettingPage {
 	/// Leave out the page's heading, for a popup whose own title already says what the page is.
 	pub fn hide_heading(mut self) -> Self {
 		self.show_heading = false;
+		self
+	}
+
+	/// Show `heading` at the top of the page instead of the page's sidebar name.
+	pub fn heading(mut self, heading: impl Into<SharedString>) -> Self {
+		self.heading = Some(heading.into());
+		self
+	}
+
+	/// A short aside shown in smaller, muted italics to the right of the heading, like a
+	/// popup's title note.
+	pub fn heading_note(mut self, note: impl Into<SharedString>) -> Self {
+		self.heading_note = Some(note.into());
 		self
 	}
 
@@ -648,10 +670,26 @@ impl RenderOnce for Settings {
 					content
 						.when(page.show_heading, |content| {
 							content.child(
-								div()
-									.text_lg()
-									.font_weight(FontWeight::SEMIBOLD)
-									.child(page.title),
+								h_flex()
+									.gap_2()
+									.items_center()
+									.child(
+										div()
+											.text_lg()
+											.font_weight(FontWeight::SEMIBOLD)
+											.child(page.heading.unwrap_or(page.title)),
+									)
+									.children(page.heading_note.map(|note| {
+										// GPUI can't line up two boxes' text by baseline, so
+										// the note gets the heading's line height and both
+										// are centred, which puts the letters on one line.
+										div()
+											.text_sm()
+											.line_height(rems(HEADING_LINE_HEIGHT))
+											.italic()
+											.text_color(theme.muted_foreground)
+											.child(note)
+									})),
 							)
 						})
 						.children(page.groups.into_iter().enumerate().map(

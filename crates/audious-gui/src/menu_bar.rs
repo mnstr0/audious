@@ -1,4 +1,4 @@
-//! The menu row at the top of the window: File, Playlist, Output, View, Help, About
+//! The menu row at the top of the window: File, Playlist, Output, View, Help
 //! (Audacious-style).
 //!
 //! It behaves like a desktop menu bar:
@@ -49,7 +49,7 @@ pub fn init(cx: &mut App) {
 	]);
 }
 
-/// The six menus, in the order they appear.
+/// The five menus, in the order they appear.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum MenuKind {
 	File,
@@ -57,17 +57,15 @@ pub enum MenuKind {
 	Output,
 	View,
 	Help,
-	About,
 }
 
 impl MenuKind {
-	const ALL: [MenuKind; 6] = [
+	const ALL: [MenuKind; 5] = [
 		MenuKind::File,
 		MenuKind::Playlist,
 		MenuKind::Output,
 		MenuKind::View,
 		MenuKind::Help,
-		MenuKind::About,
 	];
 
 	/// The menu to the right of this one (or to the left, if `!forward`), wrapping round from
@@ -89,7 +87,6 @@ impl MenuKind {
 			MenuKind::Playlist => "Playlist",
 			MenuKind::Output => "Output",
 			MenuKind::View => "View",
-			MenuKind::About => "About",
 			MenuKind::Help => "Help",
 		}
 	}
@@ -279,7 +276,6 @@ fn build_menu(
 		MenuKind::Playlist => playlist_menu(menu, state, cx),
 		MenuKind::Output => output_menu(menu, state, cx),
 		MenuKind::View => view_menu(menu, state, window, cx),
-		MenuKind::About => about_menu(menu),
 		MenuKind::Help => help_menu(menu),
 	}
 }
@@ -431,12 +427,10 @@ fn view_menu(menu: PopupMenu, state: &Entity<AppState>, window: &Window, cx: &Ap
 	.menu("Command Palette…", Box::new(CommandPalette))
 }
 
-fn about_menu(menu: PopupMenu) -> PopupMenu {
-	menu.menu("About Audious…", Box::new(OpenAbout))
-}
-
 fn help_menu(menu: PopupMenu) -> PopupMenu {
 	menu.menu("View Keybinds…", Box::new(OpenKeybinds))
+		.separator()
+		.menu("About Audious…", Box::new(OpenAbout))
 }
 
 /// The Repeat entry shows the current mode, e.g. "Repeat: Playlist". Also used by the macOS
@@ -461,7 +455,7 @@ mod tests {
 
 	#[test]
 	fn neighbouring_menus_wrap_round_the_ends() {
-		assert_eq!(MenuKind::About.neighbour(true), MenuKind::File);
-		assert_eq!(MenuKind::File.neighbour(false), MenuKind::About);
+		assert_eq!(MenuKind::Help.neighbour(true), MenuKind::File);
+		assert_eq!(MenuKind::File.neighbour(false), MenuKind::Help);
 	}
 }
