@@ -322,6 +322,7 @@ fn playlist_menu(menu: PopupMenu, state: &Entity<AppState>, cx: &App) -> PopupMe
 		.separator()
 		.menu("Scroll to Playing Track", Box::new(ScrollToPlaying))
 		.menu("Find Track…", Box::new(FindTrack))
+		.menu("Find Release…", Box::new(FindRelease))
 		.menu("Remove Selected Tracks", Box::new(RemoveSelected))
 		.menu("Undo Remove / Paste Tracks", Box::new(UndoRemove))
 		.menu("Redo Remove / Paste Tracks", Box::new(RedoRemove))

@@ -3,7 +3,7 @@
 use nucleo_matcher::pattern::{CaseMatching, Normalization, Pattern};
 use nucleo_matcher::{Config, Matcher, Utf32Str};
 
-use crate::index::Index;
+use crate::index::{Index, Release};
 
 /// A search result.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -42,6 +42,20 @@ impl Searcher {
 				.join(FIELD_SEPARATOR)
 			})
 			.collect();
+		Self::from_haystacks(haystacks)
+	}
+
+	/// A searcher over releases instead of tracks, matching each one's "album — artist" (for
+	/// the release finder, Ctrl+Shift+F). A hit's `track` is then an index into `releases`.
+	pub fn for_releases(releases: &[Release]) -> Self {
+		let haystacks = releases
+			.iter()
+			.map(|r| [r.title.as_str(), r.artist.as_str()].join(FIELD_SEPARATOR))
+			.collect();
+		Self::from_haystacks(haystacks)
+	}
+
+	fn from_haystacks(haystacks: Vec<String>) -> Self {
 		Self {
 			matcher: Matcher::new(Config::DEFAULT),
 			haystacks,
@@ -49,7 +63,7 @@ impl Searcher {
 		}
 	}
 
-	/// The text a track is matched against.
+	/// The text a track (or release) is matched against.
 	pub fn haystack(&self, track: usize) -> &str {
 		&self.haystacks[track]
 	}
@@ -199,6 +213,24 @@ mod tests {
 			let expected: Vec<usize> = all.iter().take(limit).map(|h| h.track).collect();
 			assert_eq!(top, expected, "limit {limit}");
 		}
+	}
+
+	#[test]
+	fn releases_match_by_album_and_artist() {
+		let releases = index().releases();
+		let mut s = Searcher::for_releases(&releases);
+		let hits = s.search("moon", 10);
+		assert_eq!(hits.len(), 1);
+		assert_eq!(releases[hits[0].track].title, "Dub Side of the Moon");
+		assert_eq!(
+			s.haystack(hits[0].track),
+			"Dub Side of the Moon — Easy Star All-Stars"
+		);
+
+		// Words match across the album and the artist, in any order.
+		let hits = s.search("chaos alanis", 10);
+		assert_eq!(hits.len(), 1);
+		assert_eq!(releases[hits[0].track].title, "So-Called Chaos");
 	}
 
 	#[test]

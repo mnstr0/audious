@@ -88,6 +88,7 @@ fn main() {
 	app.run(move |cx: &mut App| {
 		ui::init(cx);
 		actions::bind_keys(cx);
+		palette::init(cx);
 		menu_bar::init(cx);
 
 		let themes = theme::installed_themes();

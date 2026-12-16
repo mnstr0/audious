@@ -154,6 +154,7 @@ fn playlist_menu() -> Menu {
 			MenuItem::separator(),
 			MenuItem::action("Scroll to Playing Track", ScrollToPlaying),
 			MenuItem::action("Find Track…", FindTrack),
+			MenuItem::action("Find Release…", FindRelease),
 			MenuItem::action("Remove Selected Tracks", RemoveSelected),
 			MenuItem::action("Undo Remove / Paste Tracks", UndoRemove),
 			MenuItem::action("Redo Remove / Paste Tracks", RedoRemove),

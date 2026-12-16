@@ -102,7 +102,10 @@ const PLAYLISTS: Group = Group {
 		kb(&["secondary-w"], "Close playlist"),
 		kb(&["secondary-shift-t"], "Reopen closed playlist"),
 		kb(&["f2"], "Rename playlist"),
-		kb(&["secondary-e"], "Find a playlist by name"),
+		kb(
+			&["secondary-e", "secondary-shift-p"],
+			"Find a playlist by name",
+		),
 	],
 };
 
@@ -124,6 +127,7 @@ const TRACKS: Group = Group {
 		kb(&["secondary-a"], "Select all (library: every row shown)"),
 		kb(&["c"], "Scroll to the playing track"),
 		kb(&["secondary-f"], "Find a track"),
+		kb(&["secondary-shift-f"], "Find and play a release"),
 	],
 };
 

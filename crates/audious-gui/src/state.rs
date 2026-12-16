@@ -1505,14 +1505,20 @@ impl AppState {
 		self.session.active
 	}
 
-	/// Open the playlist for an artist or album. If a tab called `name` already exists it
-	/// becomes the active tab and is left exactly as it was (nothing is created or replaced);
-	/// otherwise a new tab holding `tracks` is added. Only the name is compared, so a tab with
-	/// the same tracks under a different name does not count. Returns the tab's index.
-	/// The tracks come from the library, so they are remembered as library tracks (see
-	/// [`Self::insert_library_tracks`]).
+	/// Open the playlist for an artist, album or release (library panel and release finder).
+	/// A tab is reused only if it is called `name` **and** holds exactly `tracks` (in any
+	/// order, so a sorted tab still counts): it becomes the active tab, left as it was.
+	/// Otherwise a new tab holding `tracks` is added, so two albums that share a title (two
+	/// artists' "Greatest Hits"), or a tab whose tracks were edited, don't get mixed up.
+	/// Returns the tab's index. The tracks come from the library, so they are remembered as
+	/// library tracks (see [`Self::insert_library_tracks`]).
 	pub fn open_or_create_playlist(&mut self, name: &str, tracks: Vec<PathBuf>) -> usize {
-		match self.session.playlists.iter().position(|p| p.name == name) {
+		let existing = self
+			.session
+			.playlists
+			.iter()
+			.position(|p| p.name == name && same_tracks(&p.tracks, &tracks));
+		match existing {
 			Some(existing) => {
 				self.session.active = existing;
 				existing
@@ -1728,6 +1734,20 @@ impl AppState {
 			.then(|| self.current_row())
 			.flatten()
 	}
+}
+
+/// Whether two track lists hold the same files, ignoring their order (each file must appear
+/// the same number of times in both).
+fn same_tracks(a: &[PathBuf], b: &[PathBuf]) -> bool {
+	if a.len() != b.len() {
+		return false;
+	}
+	// Sorting borrowed paths (`&PathBuf`) compares them without copying any.
+	let mut a: Vec<&PathBuf> = a.iter().collect();
+	let mut b: Vec<&PathBuf> = b.iter().collect();
+	a.sort_unstable();
+	b.sort_unstable();
+	a == b
 }
 
 /// The rows of `tracks` that repeat a file already in the list, in ascending order. The first
@@ -2615,18 +2635,46 @@ mod tests {
 	#[test]
 	fn opening_an_existing_playlist_creates_nothing() {
 		let mut s = AppState::new(Settings::default(), Session::default(), "Dracula".into());
-		let jazz = s.new_playlist("Jazz", vec![PathBuf::from("/edited")]);
+		let album = vec![PathBuf::from("/jazz/1"), PathBuf::from("/jazz/2")];
+		// The tab was sorted since, so its tracks are in another order: it still counts.
+		let jazz = s.new_playlist("Jazz", album.iter().rev().cloned().collect());
 		s.new_playlist("Other", Vec::new());
 
-		let opened = s.open_or_create_playlist("Jazz", vec![PathBuf::from("/fresh")]);
+		let opened = s.open_or_create_playlist("Jazz", album);
 
 		assert_eq!(opened, jazz);
 		assert_eq!(s.session.active, jazz);
 		assert_eq!(s.session.playlists.len(), 2);
 		assert_eq!(
 			s.session.playlists[jazz].tracks,
-			vec![PathBuf::from("/edited")]
+			vec![PathBuf::from("/jazz/2"), PathBuf::from("/jazz/1")],
+			"the existing tab is left as it was"
 		);
+	}
+
+	#[test]
+	fn same_name_with_other_tracks_creates_a_playlist() {
+		let mut s = AppState::new(Settings::default(), Session::default(), "Dracula".into());
+		let queen = s.new_playlist("Greatest Hits", vec![PathBuf::from("/queen/1")]);
+
+		let abba = vec![PathBuf::from("/abba/1"), PathBuf::from("/abba/2")];
+		let opened = s.open_or_create_playlist("Greatest Hits", abba.clone());
+
+		assert_ne!(opened, queen);
+		assert_eq!(s.session.active, opened);
+		assert_eq!(s.session.playlists.len(), 2);
+		assert_eq!(s.session.playlists[opened].tracks, abba);
+		// Opening it again goes back to that tab rather than making a third.
+		assert_eq!(s.open_or_create_playlist("Greatest Hits", abba), opened);
+		assert_eq!(s.session.playlists.len(), 2);
+	}
+
+	#[test]
+	fn same_tracks_ignores_order_but_not_copies() {
+		let paths = |list: &[&str]| list.iter().map(PathBuf::from).collect::<Vec<_>>();
+		assert!(same_tracks(&paths(&["/a", "/b"]), &paths(&["/b", "/a"])));
+		assert!(!same_tracks(&paths(&["/a", "/b"]), &paths(&["/a"])));
+		assert!(!same_tracks(&paths(&["/a", "/a"]), &paths(&["/a", "/b"])));
 	}
 
 	#[test]

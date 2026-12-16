@@ -1,15 +1,18 @@
-//! The command palette (F1), track finder (Ctrl+F) and rename prompt: one Zed-style
-//! overlay with a text box and a filtered list.
+//! The command palette (F1), track finder (Ctrl+F), release finder (Ctrl+Shift+F) and rename
+//! prompt: one Zed-style overlay with a text box and a filtered list.
+
+use std::sync::Arc;
 
 use crate::state_update::update_state;
 use crate::ui::text_input::{Escape, Input, InputEvent, InputState, MoveDown, MoveUp};
 use crate::ui::{ActiveTheme, h_flex, v_flex};
 use audious_library::settings::VisualizerPreset;
+use audious_library::{Index, Release, Searcher};
 use gpui::{
 	Action, App, AppContext, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable,
-	FontWeight, HighlightStyle, InteractiveElement, IntoElement, ParentElement, Render,
-	ScrollHandle, SharedString, StatefulInteractiveElement, Styled, StyledText, Window, div,
-	prelude::FluentBuilder, px,
+	FontWeight, HighlightStyle, InteractiveElement, IntoElement, KeyBinding, KeyContext,
+	ParentElement, Render, ScrollHandle, SharedString, StatefulInteractiveElement, Styled,
+	StyledText, Window, actions, div, prelude::FluentBuilder, px,
 };
 
 use crate::actions::{ApplyOutputSettings, palette_commands};
@@ -23,6 +26,8 @@ pub enum Mode {
 	Tracks,
 	/// Search the open playlists by name and switch to one.
 	Playlists,
+	/// Search the library's releases (albums) and play one as its own playlist.
+	Releases,
 	/// Pick the sound card for exclusive output.
 	ExclusiveCard,
 	/// Pick a colour theme, previewing each as it's selected.
@@ -51,6 +56,8 @@ enum ItemKind {
 	Track(usize),
 	/// Index into `Session::playlists`.
 	Playlist(usize),
+	/// Index into `Palette::releases`.
+	Release(usize),
 	/// ALSA card id (e.g. `USB`).
 	Card(String),
 	/// Index into `Palette::themes`.
@@ -59,6 +66,36 @@ enum ItemKind {
 }
 
 const MAX_RESULTS: usize = 50;
+
+actions!(
+	palette,
+	[
+		/// Release finder: play the highlighted release (F or Space, once the arrow keys have
+		/// moved into the list; before that those keys type into the search).
+		PickHighlighted,
+	]
+);
+
+/// Key context added while the arrow keys are moving through the release finder's results.
+const RELEASE_LIST_CONTEXT: &str = "ReleaseList";
+
+/// Binds the palette's own keys. Call once at startup.
+pub fn init(cx: &mut App) {
+	let c = Some(RELEASE_LIST_CONTEXT);
+	cx.bind_keys([
+		KeyBinding::new("f", PickHighlighted, c),
+		KeyBinding::new("space", PickHighlighted, c),
+	]);
+}
+
+/// The release finder's list, read from a snapshot of the library when the palette opens.
+struct ReleaseList {
+	/// The library the releases were read from. Kept so the track numbers in `releases` still
+	/// point at the right files even if the library is rescanned while the palette is open.
+	library: Arc<Index>,
+	releases: Vec<Release>,
+	searcher: Searcher,
+}
 
 pub struct Palette {
 	state: Entity<AppState>,
@@ -76,6 +113,11 @@ pub struct Palette {
 	cards: Vec<(String, String)>,
 	original_theme: String,
 	confirmed: bool,
+	/// Release mode: every release, or `None` while they are still being read.
+	releases: Option<ReleaseList>,
+	/// Release mode: the arrow keys have moved into the results, so F and Space play the
+	/// highlighted release instead of typing. Typing anything turns it off again.
+	browsing: bool,
 }
 
 impl EventEmitter<DismissEvent> for Palette {}
@@ -92,6 +134,7 @@ impl Palette {
 			Mode::Commands => "Run a command…",
 			Mode::Tracks => "Find a track (Enter plays, Ctrl+Enter adds to playlist)",
 			Mode::Playlists => "Find a playlist (Enter switches to it)",
+			Mode::Releases => "Find a release (Enter, or ↓ then F / Space, plays it)",
 			Mode::ExclusiveCard => "Sound card for exclusive (bit-perfect) output",
 			Mode::Theme => "Select a theme (↑/↓ to preview)",
 			Mode::VisualizerPreset => "Select a visualizer",
@@ -99,6 +142,7 @@ impl Palette {
 		let input = cx.new(|cx| InputState::new(cx).placeholder(placeholder));
 		cx.subscribe(&input, |this, _, event: &InputEvent, cx| match event {
 			InputEvent::Change => {
+				this.browsing = false;
 				this.refresh(cx);
 				cx.notify();
 			}
@@ -121,6 +165,8 @@ impl Palette {
 			cards: Vec::new(),
 			original_theme: String::new(),
 			confirmed: false,
+			releases: None,
+			browsing: false,
 		};
 		if mode == Mode::Theme {
 			this.original_theme = this.state.read(cx).theme_name.clone();
@@ -128,6 +174,9 @@ impl Palette {
 		}
 		if mode == Mode::ExclusiveCard {
 			this.cards = sound_cards();
+		}
+		if mode == Mode::Releases {
+			this.load_releases(cx);
 		}
 		this.refresh(cx);
 		// Start on the preset in use.
@@ -160,6 +209,31 @@ impl Palette {
 				) {
 					this.selected = i;
 				}
+				cx.notify();
+			});
+		})
+		.detach();
+	}
+
+	/// Group the library into releases on the background executor (it sorts every track), then
+	/// search them. `Arc` lets the background thread share the library without copying it.
+	fn load_releases(&mut self, cx: &mut Context<Self>) {
+		let library = self.state.read(cx).library.clone();
+		let load = cx.background_spawn(async move {
+			let releases = library.releases();
+			let searcher = Searcher::for_releases(&releases);
+			ReleaseList {
+				library,
+				releases,
+				searcher,
+			}
+		});
+		cx.spawn(async move |this, cx| {
+			let list = load.await;
+			// Fails only if the palette was closed in the meantime.
+			let _ = this.update(cx, |this, cx| {
+				this.releases = Some(list);
+				this.refresh(cx);
 				cx.notify();
 			});
 		})
@@ -234,6 +308,24 @@ impl Palette {
 					})
 					.collect()
 			}
+			Mode::Releases => match &mut self.releases {
+				Some(list) => list
+					.searcher
+					.search(&query, MAX_RESULTS)
+					.into_iter()
+					.map(|hit| {
+						let release = &list.releases[hit.track];
+						Item {
+							label: list.searcher.haystack(hit.track).to_string().into(),
+							highlights: hit.indices,
+							detail: Some(release_detail(release).into()),
+							current: false,
+							kind: ItemKind::Release(hit.track),
+						}
+					})
+					.collect(),
+				None => Vec::new(),
+			},
 			Mode::Theme => {
 				let q = query.to_lowercase();
 				self.themes
@@ -350,6 +442,28 @@ impl Palette {
 					update_state(&self.state, cx, |s| s.session.active = p);
 				}
 			}
+			Mode::Releases => {
+				let (Some(list), Some(ItemKind::Release(r))) = (
+					&self.releases,
+					self.items.get(self.selected).map(|i| &i.kind),
+				) else {
+					return;
+				};
+				let release = &list.releases[*r];
+				let paths = release
+					.tracks
+					.iter()
+					.map(|&t| list.library.tracks[t].path.clone())
+					.collect();
+				// Like Enter on an album in the library: it opens as a playlist named after the
+				// release (an existing tab with that name and those tracks is reused as it is)
+				// and plays from the top.
+				let name = release.title.clone();
+				update_state(&self.state, cx, |s| {
+					let p = s.open_or_create_playlist(&name, paths);
+					s.play_playlist(p, 0);
+				});
+			}
 			Mode::Tracks => {
 				let Some(Item {
 					kind: ItemKind::Track(t),
@@ -380,6 +494,7 @@ impl Palette {
 		}
 		let n = self.items.len() as isize;
 		self.selected = ((self.selected as isize + delta).rem_euclid(n)) as usize;
+		self.browsing = true;
 		// Scroll just enough to show it (also when wrapping from the bottom to the top).
 		self.scroll.scroll_to_item(self.selected);
 		if let Some(ItemKind::Theme(t)) = self.items.get(self.selected).map(|i| &i.kind) {
@@ -425,6 +540,17 @@ impl Palette {
 		{
 			self.preview_theme(t, cx);
 		}
+	}
+}
+
+/// The grey text after a release in the finder: its year (if known) and track count, e.g.
+/// "1969 · 17 tracks".
+fn release_detail(release: &Release) -> String {
+	let count = release.tracks.len();
+	let noun = if count == 1 { "track" } else { "tracks" };
+	match release.year {
+		Some(year) => format!("{year}\u{a0}·\u{a0}{count} {noun}"),
+		None => format!("{count} {noun}"),
 	}
 }
 
@@ -538,7 +664,12 @@ impl Render for Palette {
 
 		let empty_hint = match self.mode {
 			Mode::Tracks if self.query(cx).trim().is_empty() => Some("Type to search the library"),
+			Mode::Releases if self.releases.is_none() => Some("Reading the library…"),
+			Mode::Releases if self.query(cx).trim().is_empty() => {
+				Some("Type to search the library's releases")
+			}
 			Mode::Tracks
+			| Mode::Releases
 			| Mode::Playlists
 			| Mode::Commands
 			| Mode::ExclusiveCard
@@ -551,8 +682,15 @@ impl Render for Palette {
 			_ => None,
 		};
 
+		// F and Space play the highlighted release only after the arrow keys moved into the list.
+		let mut key_context = KeyContext::default();
+		key_context.add("Palette");
+		if self.mode == Mode::Releases && self.browsing {
+			key_context.add(RELEASE_LIST_CONTEXT);
+		}
+
 		v_flex()
-			.key_context("Palette")
+			.key_context(key_context)
 			.w(px(600.))
 			.bg(theme.popover)
 			.text_color(theme.popover_foreground)
@@ -573,6 +711,9 @@ impl Render for Palette {
 			.capture_action(cx.listener(|_, _: &Escape, _, cx| {
 				cx.stop_propagation();
 				cx.emit(DismissEvent);
+			}))
+			.on_action(cx.listener(|this, _: &PickHighlighted, _, cx| {
+				this.confirm(false, cx);
 			}))
 			.child(
 				div()
@@ -612,5 +753,23 @@ mod tests {
 		);
 		assert_eq!(subsequence("stop", "x"), None);
 		assert_eq!(subsequence("stop", ""), Some(vec![]));
+	}
+
+	fn release(year: Option<u16>, tracks: usize) -> Release {
+		Release {
+			title: "Abbey Road".into(),
+			artist: "The Beatles".into(),
+			year,
+			tracks: (0..tracks).collect(),
+		}
+	}
+
+	#[test]
+	fn release_detail_shows_year_and_track_count() {
+		assert_eq!(
+			release_detail(&release(Some(1969), 17)),
+			"1969\u{a0}·\u{a0}17 tracks"
+		);
+		assert_eq!(release_detail(&release(None, 1)), "1 track");
 	}
 }

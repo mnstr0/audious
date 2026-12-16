@@ -71,6 +71,9 @@ actions!(
 		FindTrack,
 		/// Open a popup to search the open playlists by name and switch to one.
 		FindPlaylist,
+		/// Open a popup to search the library's releases (albums) and play one as its own
+		/// playlist.
+		FindRelease,
 		RescanLibrary,
 		ScrollToPlaying,
 		PlaySelected,
@@ -222,6 +225,7 @@ pub fn bind_keys(cx: &mut App) {
 		KeyBinding::new("secondary-a", SelectAll, Some(NOT_TYPING)),
 		KeyBinding::new("c", ScrollToPlaying, Some(NOT_TYPING_OR_LIBRARY)),
 		KeyBinding::new("secondary-f", FindTrack, Some(CONTEXT)),
+		KeyBinding::new("secondary-shift-f", FindRelease, Some(CONTEXT)),
 		// Library. ←/→ open and close rows instead of seeking (the more specific context
 		// wins, so the playlist still seeks).
 		KeyBinding::new("right", ExpandSelected, Some(LIBRARY_CONTEXT)),
@@ -251,6 +255,7 @@ pub fn bind_keys(cx: &mut App) {
 		KeyBinding::new("secondary-shift-t", ReopenClosedPlaylist, Some(CONTEXT)),
 		KeyBinding::new("f2", RenamePlaylist, Some(CONTEXT)),
 		KeyBinding::new("secondary-e", FindPlaylist, Some(CONTEXT)),
+		KeyBinding::new("secondary-shift-p", FindPlaylist, Some(CONTEXT)),
 		// Focus and view
 		KeyBinding::new("alt-a", FocusLibrary, Some(CONTEXT)),
 		KeyBinding::new("alt-left", FocusLibrary, Some(CONTEXT)),
@@ -319,6 +324,7 @@ fn all_palette_commands() -> Vec<(&'static str, Box<dyn gpui::Action>)> {
 		("Previous Track", Box::new(PreviousTrack)),
 		("Find Track…", Box::new(FindTrack)),
 		("Find Playlist…", Box::new(FindPlaylist)),
+		("Find Release…", Box::new(FindRelease)),
 		("Open Files…", Box::new(OpenFiles)),
 		("Import Playlist…", Box::new(ImportPlaylist)),
 		(

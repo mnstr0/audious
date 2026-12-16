@@ -1064,8 +1064,8 @@ impl LibraryPanel {
 	}
 
 	/// Play row `index`, as a double-click (or Enter) does: an artist or album opens as its own
-	/// playlist (an existing tab of the same name is opened as it is, not rebuilt); a track is
-	/// added to the current playlist.
+	/// playlist (an existing tab with the same name and tracks is opened as it is, not
+	/// rebuilt); a track is added to the current playlist.
 	fn activate(&mut self, index: usize, cx: &mut Context<Self>) {
 		let Some(&row) = self.rows.get(index) else {
 			return;

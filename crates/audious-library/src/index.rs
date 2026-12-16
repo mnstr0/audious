@@ -45,6 +45,16 @@ pub struct AlbumNode {
 	pub tracks: Vec<usize>,
 }
 
+/// A release (album) together with its artist, for the release finder (Ctrl+Shift+F).
+/// `tracks` are indices into [`Index::tracks`], in play order.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Release {
+	pub title: String,
+	pub artist: String,
+	pub year: Option<u16>,
+	pub tracks: Vec<usize>,
+}
+
 impl Index {
 	pub fn new(roots: Vec<PathBuf>, tracks: Vec<Track>) -> Self {
 		Self {
@@ -116,6 +126,25 @@ impl Index {
 				// worked out once, not on every comparison.
 				albums.sort_by_cached_key(|a| (a.year.unwrap_or(u16::MAX), sort_key(&a.title)));
 				ArtistNode { name, albums }
+			})
+			.collect()
+	}
+
+	/// Every release in the library, in the same order as the library tree (by artist, then
+	/// year). A release belongs to the artist the library files it under, so a compilation
+	/// shows up once, under its album artist.
+	pub fn releases(&self) -> Vec<Release> {
+		self.tree()
+			.into_iter()
+			.flat_map(|artist| {
+				let name = artist.name;
+				artist.albums.into_iter().map(move |album| Release {
+					title: album.title,
+					// Each of the artist's albums needs its own copy of the name.
+					artist: name.clone(),
+					year: album.year,
+					tracks: album.tracks,
+				})
 			})
 			.collect()
 	}
@@ -211,6 +240,37 @@ pub(crate) mod tests {
 			.map(|&i| index.tracks[i].display_title())
 			.collect();
 		assert_eq!(alanis, ["Eight Easy Steps", "Out Is Through"]);
+	}
+
+	#[test]
+	fn releases_list_every_album_with_its_artist_in_tree_order() {
+		let index = Index::new(
+			vec![],
+			vec![
+				track("/m/b1.flac", "The Beatles", "Abbey Road", "Come Together"),
+				track(
+					"/m/a1.flac",
+					"Alanis Morissette",
+					"Jagged Little Pill",
+					"You",
+				),
+				track("/m/b2.flac", "The Beatles", "Revolver", "Taxman"),
+				track("/m/b3.flac", "The Beatles", "Abbey Road", "Something"),
+			],
+		);
+		let releases = index.releases();
+		let summary: Vec<(&str, &str, usize)> = releases
+			.iter()
+			.map(|r| (r.title.as_str(), r.artist.as_str(), r.tracks.len()))
+			.collect();
+		assert_eq!(
+			summary,
+			[
+				("Jagged Little Pill", "Alanis Morissette", 1),
+				("Abbey Road", "The Beatles", 2),
+				("Revolver", "The Beatles", 1),
+			]
+		);
 	}
 
 	#[test]
