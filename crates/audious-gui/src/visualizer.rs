@@ -55,7 +55,7 @@
 //! - **Dynamic Earth**: Earth in colours from the playing track's cover, picked like Dynamic
 //!   Lines'. Tracks without a cover use the Theme Earth colours.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -69,7 +69,7 @@ use gpui::{
 };
 
 use crate::blur_scope::{self, BlurScope, ScopeColours, paint_blur_scope};
-use crate::canyon::{CANYON_BANDS, CanyonColours, CanyonScene, paint_canyon};
+use crate::canyon::{CANYON_BANDS, CanyonColours, CanyonScene, GroundCache, paint_canyon};
 use crate::clock::local_time;
 use crate::cover::ColourGrid;
 use crate::earth::{EarthColours, EarthScene, paint_earth, sky_now};
@@ -249,6 +249,11 @@ pub struct VisualizerPanel {
 	/// For Canyon: when the flight was last moved on; `None` while paused or still, so it
 	/// doesn't jump when playback resumes.
 	last_canyon: Option<Instant>,
+	/// For Canyon: each ground point's height, slope and shadow, kept from frame to frame. It is
+	/// shared with the
+	/// canvas that paints Canyon (which runs after `render` returns) through an `Rc`, a pointer
+	/// both can hold; `RefCell` lets the painting change it through that shared pointer.
+	canyon_ground: Rc<RefCell<GroundCache>>,
 	/// For Earth: where the camera is in its orbit.
 	earth: EarthScene,
 	/// For Earth: when the orbit was last moved on; `None` while paused or still, so it
@@ -291,6 +296,7 @@ impl VisualizerPanel {
 			last_lines: None,
 			canyon: CanyonScene::default(),
 			last_canyon: None,
+			canyon_ground: Rc::default(),
 			earth: EarthScene::default(),
 			last_earth: None,
 			last_frame: Instant::now(),
@@ -711,9 +717,13 @@ impl VisualizerPanel {
 		// `CanyonScene` is `Copy`, so the canvas (which paints after `render` returns) gets its
 		// own copy of the scene.
 		let scene = self.canyon;
+		// Copying the `Rc` only copies the pointer; both point to the same cache.
+		let ground = Rc::clone(&self.canyon_ground);
 		canvas(
 			|_, _, _| {},
-			move |bounds, _, window, _| paint_canyon(bounds, scene, colours, window),
+			move |bounds, _, window, _| {
+				paint_canyon(bounds, scene, colours, &mut ground.borrow_mut(), window);
+			},
 		)
 		.size_full()
 		.into_any_element()
