@@ -69,32 +69,6 @@ For the full effect, pair it with one of the Dynamic visualizers (Dynamic Blur S
 
 <!-- Screenshots to add: the same window recoloured by two or three different covers. -->
 
-## Acknowledgements
-
-Audious would not be possible without these free and open source projects:
-
-- **[Audacious](https://github.com/audacious-media-player/audacious)**, the lightweight audio player whose playlist-first design, audio engine conventions and playlist UI shaped this app.
-- **[Zed](https://github.com/zed-industries/zed)**, the code editor. Audious is built on its GPU-accelerated UI framework, GPUI, and borrows its multi-pane layout and command palette.
-
-It also includes work from:
-
-- **[audacious-plugins](https://github.com/audacious-media-player/audacious-plugins)**: the Background Music effect is a port of Michel Fleur's plugin.
-- **Colour themes**, converted from their Zed versions: [Catppuccin](https://github.com/catppuccin/zed), [Dracula](https://github.com/dracula/zed), [Nightfox](https://github.com/cange/nightfox.zed), [Tokyo Night](https://github.com/ssaunderss/zed-tokyo-night) and Zed's own [One Dark and One Light](https://github.com/zed-industries/zed/tree/main/assets/themes/one).
-- **[Lucide](https://lucide.dev)**: most of the icons.
-- **[Natural Earth](https://www.naturalearthdata.com)**: the map data behind the Earth visualizers, in the public domain. The continents and islands (1:110m land), the ice sheets and glaciers (1:110m glaciated areas), the deserts (1:50m geography regions) and the city lights (1:50m populated places, brighter for bigger cities) are drawn from it, fetched from the [natural-earth-vector](https://github.com/nvkelso/natural-earth-vector) copy on GitHub and thinned out by `scripts/gen-earth-land.py`.
-- **[Symphonia](https://github.com/pdeljanov/Symphonia)**: audio decoding, with a small gapless-playback patch kept in [`vendor/`](vendor/README.md).
-
-And takes inspiration from:
-
-- **[meltform](https://github.com/BDesBrisay/meltform)** by BDesBrisay, an ASCII-art lava lamp for the browser. The Lava Lamp visualizer's movement (oval blobs that breathe and melt together, a heat-haze ripple) its lettering (a bold character ramp from `.` to `@` with shimmering edges) and the Dynamic Lava Lamp's colouring (wax shaded along a colour ramp, from a cool rim to a glowing core) are inspired by it. Only the ideas are borrowed; no code was copied.
-- **The lyrics plugin from [audacious-plugins](https://github.com/audacious-media-player/audacious-plugins/tree/master/src/lyrics-common)** by Ariadne Conill and Thomas Lange. Where Audious looks for a track's lyrics follows it: first in the music file's own tags, then in a `.lrc` file with the same name next to it. Only the ideas are borrowed; no code was copied.
-- **The playlist plugins and the Search Tool from [audacious-plugins](https://github.com/audacious-media-player/audacious-plugins/tree/master/src)** by John Lindgren, William Pitcock and the other Audacious developers (full credits in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)). Playlist import reads the same formats as Audacious's playlist plugins (M3U, PLS, XSPF, both kinds of ASX and Audacious's own `.audpl`) the same way, export writes the ones Audacious can save, and importing from Audacious leaves out the Search Tool's "Library" playlist and brings over its music folder instead, as the Search Tool keeps that playlist as a copy of the folder. Only the ideas are borrowed; no code was copied.
-- **The Blur Scope, Silence Removal and Extra Stereo plugins from [audacious-plugins](https://github.com/audacious-media-player/audacious-plugins/tree/master/src)** by John Lindgren, Johan Levin and the other Audacious, BMP and XMMS developers (full credits in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)). The Blur Scope visualizers (Blur Scope, Theme Blur Scope and Dynamic Blur Scope) recreate the look of Audacious's Blur Scope: a new waveform every 30 ms while the picture behind it blurs and darkens, so old waveforms spread out like smoke. The Silence Removal threshold and the Extra Stereo effect follow the plugins of the same names. Only the ideas are borrowed; no code was copied.
-- **[CAVA](https://github.com/karlstav/cava)** by Karl Stavestrand, the Console-based Audio Visualizer for ALSA. The Spectrum visualizer's smooth bar movement (bars that glide towards each reading and fall with gravity) and its finishing touches (autosens, which turns the picture up for quiet music and down for loud; more bars in a wider band; and Monstercat smoothing, which turns spikes into hills) follow CAVA. Only the ideas are borrowed; no code was copied.
-- **The PlayStation 3's music visualizers** by Sony, from the system software's music player and the menu's background wave. The Lines and Ribbons visualizers (glowing ribbons of lines over a sky that follows the time of day, with bloom and drifting particles), Canyon (a flight down a winding canyon that opens into a valley, its land shaped by the music) and Earth (the planet seen from orbit, with clouds, a glinting sea and a slowly circling camera) are inspired by them, as are their Theme and Dynamic versions. Only the ideas are borrowed; no code, shaders, settings or images were copied, and every scene is drawn from scratch. PlayStation is a trademark of Sony Interactive Entertainment; Audious is not affiliated with or endorsed by Sony.
-
-Thank you to everyone who builds and maintains them. Audious also stands on many other open source crates, listed under [Tech stack](#tech-stack). For who holds the copyright on each and under what licence, see [Licence](#licence).
-
 ## Getting started
 
 ### Prerequisites
@@ -401,6 +375,32 @@ cargo fmt
 cargo clippy --all-targets -- -D warnings
 cargo test
 ```
+
+## Acknowledgements
+
+Audious would not be possible without these free and open source projects:
+
+- **[Audacious](https://github.com/audacious-media-player/audacious)**, the lightweight audio player whose playlist-first design, audio engine conventions and playlist UI shaped this app.
+- **[Zed](https://github.com/zed-industries/zed)**, the code editor. Audious is built on its GPU-accelerated UI framework, GPUI, and borrows its multi-pane layout and command palette.
+
+It also includes work from:
+
+- **[audacious-plugins](https://github.com/audacious-media-player/audacious-plugins)**: the Background Music effect is a port of Michel Fleur's plugin.
+- **Colour themes**, converted from their Zed versions: [Catppuccin](https://github.com/catppuccin/zed), [Dracula](https://github.com/dracula/zed), [Nightfox](https://github.com/cange/nightfox.zed), [Tokyo Night](https://github.com/ssaunderss/zed-tokyo-night) and Zed's own [One Dark and One Light](https://github.com/zed-industries/zed/tree/main/assets/themes/one).
+- **[Lucide](https://lucide.dev)**: most of the icons.
+- **[Natural Earth](https://www.naturalearthdata.com)**: the map data behind the Earth visualizers, in the public domain. The continents and islands (1:110m land), the ice sheets and glaciers (1:110m glaciated areas), the deserts (1:50m geography regions) and the city lights (1:50m populated places, brighter for bigger cities) are drawn from it, fetched from the [natural-earth-vector](https://github.com/nvkelso/natural-earth-vector) copy on GitHub and thinned out by `scripts/gen-earth-land.py`.
+- **[Symphonia](https://github.com/pdeljanov/Symphonia)**: audio decoding, with a small gapless-playback patch kept in [`vendor/`](vendor/README.md).
+
+And takes inspiration from:
+
+- **[meltform](https://github.com/BDesBrisay/meltform)** by BDesBrisay, an ASCII-art lava lamp for the browser. The Lava Lamp visualizer's movement (oval blobs that breathe and melt together, a heat-haze ripple) its lettering (a bold character ramp from `.` to `@` with shimmering edges) and the Dynamic Lava Lamp's colouring (wax shaded along a colour ramp, from a cool rim to a glowing core) are inspired by it. Only the ideas are borrowed; no code was copied.
+- **The lyrics plugin from [audacious-plugins](https://github.com/audacious-media-player/audacious-plugins/tree/master/src/lyrics-common)** by Ariadne Conill and Thomas Lange. Where Audious looks for a track's lyrics follows it: first in the music file's own tags, then in a `.lrc` file with the same name next to it. Only the ideas are borrowed; no code was copied.
+- **The playlist plugins and the Search Tool from [audacious-plugins](https://github.com/audacious-media-player/audacious-plugins/tree/master/src)** by John Lindgren, William Pitcock and the other Audacious developers (full credits in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)). Playlist import reads the same formats as Audacious's playlist plugins (M3U, PLS, XSPF, both kinds of ASX and Audacious's own `.audpl`) the same way, export writes the ones Audacious can save, and importing from Audacious leaves out the Search Tool's "Library" playlist and brings over its music folder instead, as the Search Tool keeps that playlist as a copy of the folder. Only the ideas are borrowed; no code was copied.
+- **The Blur Scope, Silence Removal and Extra Stereo plugins from [audacious-plugins](https://github.com/audacious-media-player/audacious-plugins/tree/master/src)** by John Lindgren, Johan Levin and the other Audacious, BMP and XMMS developers (full credits in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)). The Blur Scope visualizers (Blur Scope, Theme Blur Scope and Dynamic Blur Scope) recreate the look of Audacious's Blur Scope: a new waveform every 30 ms while the picture behind it blurs and darkens, so old waveforms spread out like smoke. The Silence Removal threshold and the Extra Stereo effect follow the plugins of the same names. Only the ideas are borrowed; no code was copied.
+- **[CAVA](https://github.com/karlstav/cava)** by Karl Stavestrand, the Console-based Audio Visualizer for ALSA. The Spectrum visualizer's smooth bar movement (bars that glide towards each reading and fall with gravity) and its finishing touches (autosens, which turns the picture up for quiet music and down for loud; more bars in a wider band; and Monstercat smoothing, which turns spikes into hills) follow CAVA. Only the ideas are borrowed; no code was copied.
+- **The PlayStation 3's music visualizers** by Sony, from the system software's music player and the menu's background wave. The Lines and Ribbons visualizers (glowing ribbons of lines over a sky that follows the time of day, with bloom and drifting particles), Canyon (a flight down a winding canyon that opens into a valley, its land shaped by the music) and Earth (the planet seen from orbit, with clouds, a glinting sea and a slowly circling camera) are inspired by them, as are their Theme and Dynamic versions. Only the ideas are borrowed; no code, shaders, settings or images were copied, and every scene is drawn from scratch. PlayStation is a trademark of Sony Interactive Entertainment; Audious is not affiliated with or endorsed by Sony.
+
+Thank you to everyone who builds and maintains them. Audious also stands on many other open source crates, listed under [Tech stack](#tech-stack). For who holds the copyright on each and under what licence, see [Licence](#licence).
 
 ## Licence
 
