@@ -1354,6 +1354,14 @@ impl Workspace {
 						this.show_pointer(cx);
 					}
 				}))
+				// Only while the pointer is visible: GPUI drops an open tooltip once the
+				// element stops asking for one, so it goes away with the pointer.
+				.when(!self.cursor_hidden, |d| {
+					d.tooltip(|window, cx| {
+						Tooltip::text("Double-click to show the visualizer full screen")
+							.build(window, cx)
+					})
+				})
 				// Double-click: show the visualizer full screen.
 				.on_click(cx.listener(|this, event: &ClickEvent, window, cx| {
 					if event.click_count() == 2 {
