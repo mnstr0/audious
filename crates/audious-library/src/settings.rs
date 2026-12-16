@@ -109,6 +109,10 @@ pub struct Settings {
 	pub seek_bar_at_top: bool,
 	/// How big the cover art cache (`~/.cache/audious/covers/`) may grow, in megabytes.
 	pub cover_cache_mb: u32,
+	/// How much the whole interface is magnified: 1.0 is normal size, 2.0 twice as big.
+	/// Read it through [`Settings::ui_scale`], which turns a hand-edited value outside
+	/// [`UI_SCALES`] back into 1.0.
+	pub ui_scale: f32,
 	pub window: Option<WindowSize>,
 	/// Where playback was when the app last closed.
 	pub resume: Option<Resume>,
@@ -528,13 +532,27 @@ impl Default for Settings {
 			portrait_library_height: None,
 			seek_bar_at_top: false,
 			cover_cache_mb: crate::cover_cache::DEFAULT_LIMIT_MB,
+			ui_scale: 1.0,
 			window: None,
 			resume: None,
 		}
 	}
 }
 
+/// The magnifications the Appearance settings offer for the whole interface.
+pub const UI_SCALES: [f32; 6] = [1.0, 1.25, 1.5, 2.0, 3.0, 4.0];
+
 impl Settings {
+	/// The interface magnification to use: [`Self::ui_scale`] if it is one of [`UI_SCALES`],
+	/// otherwise normal size (1.0), so a mistyped settings file can't make the UI unusable.
+	pub fn ui_scale(&self) -> f32 {
+		if UI_SCALES.contains(&self.ui_scale) {
+			self.ui_scale
+		} else {
+			1.0
+		}
+	}
+
 	/// The colours the Blur Scope swatch row offers: the presets, then the picked colour once
 	/// there is one.
 	pub fn blur_scope_choices(&self) -> Vec<VisualizerColour> {
@@ -543,6 +561,22 @@ impl Settings {
 			choices.push(VisualizerColour::Custom);
 		}
 		choices
+	}
+
+	/// Choose the next bigger magnification (`bigger`) or the next smaller one, stopping at
+	/// the ends of [`UI_SCALES`] rather than jumping from the biggest to normal size. Used by
+	/// the Left and Right keys on the Magnification buttons.
+	pub fn step_ui_scale(&mut self, bigger: bool) {
+		let index = UI_SCALES
+			.iter()
+			.position(|&scale| scale == self.ui_scale())
+			.unwrap_or(0);
+		let next = if bigger {
+			(index + 1).min(UI_SCALES.len() - 1)
+		} else {
+			index.saturating_sub(1)
+		};
+		self.ui_scale = UI_SCALES[next];
 	}
 
 	/// Choose the Blur Scope colour after the current one (`forward`) or before it, wrapping
@@ -776,6 +810,7 @@ mod tests {
 		assert!(!s.now_playing_at_bottom, "now playing starts at the top");
 		assert!(!s.seek_bar_at_top, "the seek bar starts at the bottom");
 		assert_eq!(s.cover_cache_mb, 500, "500 MB cover cache by default");
+		assert_eq!(s.ui_scale(), 1.0, "the interface starts at normal size");
 		assert_eq!(
 			s.replay_gain,
 			ReplayGain::Off,
@@ -1211,5 +1246,43 @@ mod tests {
 		assert!(loaded.bit_perfect_mode());
 		loaded.leave_bit_perfect();
 		assert_eq!(loaded, settings_with_effects());
+	}
+
+	#[test]
+	fn ui_scale_outside_the_offered_choices_is_normal_size() {
+		let mut s = Settings::default();
+		for scale in UI_SCALES {
+			s.ui_scale = scale;
+			assert_eq!(s.ui_scale(), scale, "every offered choice is kept");
+		}
+		for bad in [0.0, -2.0, 1.1, 50.0, f32::NAN] {
+			s.ui_scale = bad;
+			assert_eq!(s.ui_scale(), 1.0, "{bad} falls back to normal size");
+		}
+	}
+
+	#[test]
+	fn ui_scale_steps_stop_at_the_ends() {
+		let mut s = Settings::default();
+		s.step_ui_scale(false);
+		assert_eq!(s.ui_scale(), 1.0, "nothing smaller than normal size");
+		s.step_ui_scale(true);
+		assert_eq!(s.ui_scale(), 1.25);
+		s.ui_scale = 4.0;
+		s.step_ui_scale(true);
+		assert_eq!(
+			s.ui_scale(),
+			4.0,
+			"no wrapping from the biggest back to normal"
+		);
+		s.step_ui_scale(false);
+		assert_eq!(s.ui_scale(), 3.0);
+		s.ui_scale = 7.0;
+		s.step_ui_scale(true);
+		assert_eq!(
+			s.ui_scale(),
+			1.25,
+			"a bad saved value steps from normal size"
+		);
 	}
 }

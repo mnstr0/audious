@@ -39,7 +39,7 @@ use crate::theme::{self, ColorTheme};
 use crate::visualizer::{blur_scope_rgb, visualizer_rgb};
 use crate::workspace::{OUTPUT_MODE_TARGET, Workspace};
 use audious_library::settings::{
-	LinesOptions, Repeat, ReplayGain, Settings as AppSettings, VisualizerColour,
+	LinesOptions, Repeat, ReplayGain, Settings as AppSettings, UI_SCALES, VisualizerColour,
 };
 
 /// Fraction of the window the popup covers, in each direction. Using the same fraction for
@@ -286,12 +286,56 @@ fn appearance_page(ctx: &Ctx) -> SettingPage {
 				)
 				.item(theme_item(ctx)),
 		)
+		.group(SettingGroup::new().title("Size").item(ui_scale_item(ctx)))
 		.group(
 			SettingGroup::new()
 				.title("Panels")
 				.item(dock_item(ctx, "Show library panel", DockSide::Left))
 				.item(dock_item(ctx, "Show now-playing panel", DockSide::Right)),
 		)
+}
+
+/// A row of buttons, one per magnification, to make the whole interface (text, buttons, rows
+/// and spacing) bigger. The chosen one is drawn pressed-in, like the chosen Blur Scope colour
+/// has a ring.
+fn ui_scale_item(ctx: &Ctx) -> SettingItem {
+	let (read, step) = (ctx.state.clone(), ctx.state.clone());
+	SettingItem::new(
+		"Magnification",
+		SettingField::render(move |_, cx| {
+			let current = read.read(cx).settings.ui_scale();
+			h_flex()
+				.gap_1p5()
+				.children(UI_SCALES.into_iter().enumerate().map(|(index, scale)| {
+					let state = read.clone();
+					Button::new(("ui-scale", index))
+						.label(ui_scale_label(scale))
+						.outline()
+						.small()
+						.selected(scale == current)
+						.when(scale == 1.0, |b| b.tooltip("Normal size"))
+						.on_click(move |_, _, cx| {
+							update_state(&state, cx, |s| {
+								s.update_settings(|settings| settings.ui_scale = scale)
+							})
+						})
+				}))
+		}),
+	)
+	.description(
+		"Makes text, buttons and lists bigger, for high-resolution screens or easier reading.",
+	)
+	// Left and Right pick the next smaller or bigger size when the row has keyboard focus.
+	.on_step(move |bigger, cx| {
+		update_state(&step, cx, |s| {
+			s.update_settings(|settings| settings.step_ui_scale(bigger))
+		})
+	})
+}
+
+/// How a magnification reads on its button, e.g. "1.25×".
+fn ui_scale_label(scale: f32) -> String {
+	format!("{scale}×")
 }
 
 /// Height of the scrollable theme list, in pixels.
@@ -1730,6 +1774,12 @@ mod tests {
 		assert_eq!(dialog_size(400.0, 300.0), (360.0, 280.0));
 		// Smaller than the minimum: never bigger than the window itself.
 		assert_eq!(dialog_size(300.0, 200.0), (300.0, 200.0));
+	}
+
+	#[test]
+	fn ui_scale_labels() {
+		let labels: Vec<_> = UI_SCALES.into_iter().map(ui_scale_label).collect();
+		assert_eq!(labels, ["1×", "1.25×", "1.5×", "2×", "3×", "4×"]);
 	}
 
 	#[test]

@@ -8,7 +8,7 @@ use std::time::Duration;
 use crate::actions::{CONTEXT, ScrollToPlaying, ToggleLyrics};
 use crate::ui::IconName;
 use crate::ui::tooltip::Tooltip;
-use crate::ui::{ActiveTheme, h_flex, v_flex};
+use crate::ui::{ActiveTheme, h_flex, rems_from_px, v_flex};
 use gpui::{
 	AnyView, App, AppContext, Context, Entity, FontWeight, Image, ImageFormat, ImageSource,
 	InteractiveElement, IntoElement, ObjectFit, ParentElement, Render, RenderImage, SharedString,
@@ -355,7 +355,7 @@ fn label_value(
 		.text_xs()
 		.child(
 			div()
-				.w(px(64.))
+				.w(rems_from_px(64.))
 				.flex_shrink_0()
 				.text_color(theme.muted_foreground)
 				.child(label),
@@ -383,12 +383,12 @@ pub fn audio_tooltip(rows: Vec<(&'static str, String)>) -> Tooltip {
 					.items_start()
 					.child(
 						div()
-							.w(px(72.))
+							.w(rems_from_px(72.))
 							.flex_shrink_0()
 							.text_color(theme.muted_foreground)
 							.child(*label),
 					)
-					.child(div().max_w(px(360.)).child(value.clone()))
+					.child(div().max_w(rems_from_px(360.)).child(value.clone()))
 			}))
 	})
 }
@@ -554,7 +554,7 @@ impl Render for NowPlayingPanel {
 			.text_xs()
 			.child(
 				div()
-					.w(px(64.))
+					.w(rems_from_px(64.))
 					.flex_shrink_0()
 					.text_color(theme.muted_foreground)
 					.child("Path"),

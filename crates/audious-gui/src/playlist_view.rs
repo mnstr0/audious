@@ -14,8 +14,9 @@ use crate::ui::menu::{PopupMenu, PopupMenuItem, open_menu};
 use crate::ui::notification::Notification;
 use crate::ui::text_input::{Input, InputEvent, InputState};
 use crate::ui::{
-	ActiveTheme, DRAG_THRESHOLD, MAX_EDGE_SCROLL_STEP, Scrollbar, Tab, TabBar, TabHover, TabMove,
-	Theme, WindowExt, edge_scroll_speed, focus_line, h_flex, scrolled_by, v_flex,
+	ActiveTheme, BASE_REM_PX, DRAG_THRESHOLD, MAX_EDGE_SCROLL_STEP, Scrollbar, Tab, TabBar,
+	TabHover, TabMove, Theme, WindowExt, edge_scroll_speed, focus_line, h_flex, rems_from_px,
+	scrolled_by, v_flex,
 };
 use gpui::{
 	App, AppContext, Bounds, ClickEvent, Context, Corner, DismissEvent, DispatchPhase, Entity,
@@ -44,6 +45,7 @@ enum Column {
 	Length,
 }
 
+/// Height of a track row at normal size (1× magnification), in pixels.
 const ROW_HEIGHT: f32 = 28.0;
 
 /// How strongly the text colour is laid over an odd row. Low enough that the stripes stay in
@@ -79,6 +81,9 @@ const LIBRARY_PLAYLIST: &str = "Library";
 pub struct PlaylistView {
 	state: Entity<AppState>,
 	focus: FocusHandle,
+	/// How much the interface is magnified (1.0 = normal), as of the last frame. Turns the
+	/// row sizes, which are designed at normal size, into window pixels for mouse maths.
+	magnification: f32,
 	scroll: UniformListScrollHandle,
 	/// True while the scrollbar is being dragged; rows then show no hover highlight.
 	scrollbar_drag: Rc<Cell<bool>>,
@@ -150,7 +155,7 @@ struct TabRename {
 	_subscriptions: Vec<Subscription>,
 }
 
-/// Width of the rename field for a name of `chars` characters, in pixels: roughly as wide as
+/// Width of the rename field for a name of `chars` characters, in pixels at normal size: roughly as wide as
 /// the name, within sensible limits. The field scrolls if the name is longer.
 fn rename_field_width(chars: usize) -> f32 {
 	(chars as f32 * 7.5 + 24.0).clamp(100.0, 320.0)
@@ -387,7 +392,7 @@ fn text_sort_key(s: &AppState, path: &std::path::Path, column: Column) -> (Strin
 /// A small right-aligned cell in the monospace font, for the disc, track and length columns.
 fn number_cell(width: f32, text: SharedString, theme: &Theme) -> gpui::Div {
 	div()
-		.w(px(width))
+		.w(rems_from_px(width))
 		.flex_shrink_0()
 		.text_right()
 		.text_sm()
@@ -481,10 +486,11 @@ fn tab_marker(index: usize, playing: Option<usize>, transport: Transport) -> Opt
 }
 
 /// Which gap between rows is nearest to `content_y`, a distance in pixels from the top of the
-/// first row (so it doesn't change when the list scrolls). Gap 0 is above the first row and gap
-/// `row_count` is below the last one; positions outside the list snap to those ends.
-fn gap_at(content_y: f32, row_count: usize) -> usize {
-	(content_y / ROW_HEIGHT)
+/// first row (so it doesn't change when the list scrolls). Rows are `row_height` pixels tall.
+/// Gap 0 is above the first row and gap `row_count` is below the last one; positions outside
+/// the list snap to those ends.
+fn gap_at(content_y: f32, row_height: f32, row_count: usize) -> usize {
+	(content_y / row_height)
 		.round()
 		.clamp(0.0, row_count as f32) as usize
 }
@@ -536,6 +542,11 @@ fn first_row_after_drop(moved: &[usize], gap: usize) -> usize {
 }
 
 impl PlaylistView {
+	/// Height of a track row in window pixels, at the current magnification.
+	fn row_height(&self) -> f32 {
+		ROW_HEIGHT * self.magnification
+	}
+
 	pub fn new(state: Entity<AppState>, cx: &mut Context<Self>) -> Self {
 		// The app state changes about ten times a second while music plays (the playback
 		// position), which this view doesn't show. Only redraw when something it shows changed.
@@ -566,6 +577,7 @@ impl PlaylistView {
 			drawn: DrawnState::of(state.read(cx)),
 			state,
 			focus: cx.focus_handle(),
+			magnification: 1.0,
 			scroll: UniformListScrollHandle::new(),
 			scrollbar_drag: Rc::new(Cell::new(false)),
 			selection: BTreeSet::new(),
@@ -758,8 +770,9 @@ impl PlaylistView {
 		let handle = self.scroll.0.borrow().base_handle.clone();
 		let view = handle.bounds();
 		let row_left = f32::from(view.origin.x);
-		let row_top =
-			f32::from(view.origin.y) + f32::from(handle.offset().y) + row as f32 * ROW_HEIGHT;
+		let row_top = f32::from(view.origin.y)
+			+ f32::from(handle.offset().y)
+			+ row as f32 * self.row_height();
 		self.press = Some(RowPress {
 			picked: Picked::Rows {
 				playlist: self.state.read(cx).session.active,
@@ -793,9 +806,9 @@ impl PlaylistView {
 			mouse_y: y,
 			// Held near its left end, halfway down, so the card trails to the right of the
 			// mouse, towards the playlist.
-			grab_x: LIBRARY_GRAB_X,
-			grab_y: ROW_HEIGHT / 2.0,
-			row_width: LIBRARY_COPY_WIDTH,
+			grab_x: LIBRARY_GRAB_X * self.magnification,
+			grab_y: self.row_height() / 2.0,
+			row_width: LIBRARY_COPY_WIDTH * self.magnification,
 			dragging: false,
 			last_edge_scroll: None,
 		});
@@ -997,7 +1010,7 @@ impl PlaylistView {
 		// The scroll offset is 0 at the top and negative further down, so subtracting it adds
 		// the height of the rows scrolled out of sight above.
 		let content_y = mouse_y - f32::from(view.origin.y) - f32::from(handle.offset().y);
-		Some(gap_at(content_y, row_count))
+		Some(gap_at(content_y, self.row_height(), row_count))
 	}
 
 	/// Where the dragged rows would go if released now, or `None` when nothing is being
@@ -1492,7 +1505,7 @@ impl PlaylistView {
 						let chars = rename.input.read(cx).value().chars().count();
 						tab.label_element(
 							div()
-								.w(px(rename_field_width(chars)))
+								.w(rems_from_px(rename_field_width(chars)))
 								// Pressing in the field places the cursor; it shouldn't also
 								// pick up the tab for dragging or count as a click on the tab.
 								.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -1594,7 +1607,7 @@ impl PlaylistView {
 					.on_click(cx.listener(move |this, _, _, cx| this.sort_by(column, cx)))
 			};
 		h_flex()
-			.h(px(26.))
+			.h(rems_from_px(26.))
 			.px_3()
 			.gap_3()
 			.flex_shrink_0()
@@ -1606,19 +1619,19 @@ impl PlaylistView {
 			.border_color(theme.border)
 			.child(
 				header("h-num", "#", Column::Number, cx)
-					.w(px(40.))
+					.w(rems_from_px(40.))
 					.flex_shrink_0()
 					.justify_end(),
 			)
 			.child(
 				header("h-disc", "DISC", Column::Disc, cx)
-					.w(px(DISC_WIDTH))
+					.w(rems_from_px(DISC_WIDTH))
 					.flex_shrink_0()
 					.justify_end(),
 			)
 			.child(
 				header("h-track", "TRACK", Column::Track, cx)
-					.w(px(TRACK_WIDTH))
+					.w(rems_from_px(TRACK_WIDTH))
 					.flex_shrink_0()
 					.justify_end(),
 			)
@@ -1642,7 +1655,7 @@ impl PlaylistView {
 			)
 			.child(
 				header("h-len", "LENGTH", Column::Length, cx)
-					.w(px(64.))
+					.w(rems_from_px(64.))
 					.flex_shrink_0()
 					.justify_end(),
 			)
@@ -1945,7 +1958,7 @@ fn track_row(
 	};
 	h_flex()
 		.w_full()
-		.h(px(ROW_HEIGHT))
+		.h(rems_from_px(ROW_HEIGHT))
 		.px_3()
 		.gap_3()
 		.text_sm()
@@ -1955,7 +1968,7 @@ fn track_row(
 		.child(mono(
 			"number",
 			h_flex()
-				.w(px(40.))
+				.w(rems_from_px(40.))
 				.flex_shrink_0()
 				.justify_end()
 				.text_sm()
@@ -2000,7 +2013,7 @@ fn track_row(
 /// title, with its artist after it in a dimmer colour.
 fn library_track_card(text: RowText, theme: &Theme, fonts: &ScriptFonts) -> gpui::Div {
 	h_flex()
-		.h(px(ROW_HEIGHT))
+		.h(rems_from_px(ROW_HEIGHT))
 		.px_3()
 		.gap_2()
 		.text_sm()
@@ -2029,6 +2042,7 @@ impl Render for PlaylistView {
 	fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
 		// While rows are dragged near the top or bottom of the list, keep scrolling and draw
 		// again next frame, even if the mouse doesn't move.
+		self.magnification = f32::from(window.rem_size()) / BASE_REM_PX;
 		if self.edge_scroll() {
 			window.request_animation_frame();
 		}
@@ -2443,13 +2457,15 @@ mod tests {
 
 	#[test]
 	fn gap_is_the_nearest_row_boundary() {
-		let row = ROW_HEIGHT;
-		assert_eq!(gap_at(0.0, 5), 0, "top of the first row");
-		assert_eq!(gap_at(row * 0.4, 5), 0, "upper part of row 0");
-		assert_eq!(gap_at(row * 0.6, 5), 1, "lower part of row 0");
-		assert_eq!(gap_at(row * 2.0, 5), 2);
-		assert_eq!(gap_at(-50.0, 5), 0, "above the list");
-		assert_eq!(gap_at(row * 40.0, 5), 5, "below the last row");
+		// At normal size and magnified, where rows are taller.
+		for row in [ROW_HEIGHT, ROW_HEIGHT * 2.0] {
+			assert_eq!(gap_at(0.0, row, 5), 0, "top of the first row");
+			assert_eq!(gap_at(row * 0.4, row, 5), 0, "upper part of row 0");
+			assert_eq!(gap_at(row * 0.6, row, 5), 1, "lower part of row 0");
+			assert_eq!(gap_at(row * 2.0, row, 5), 2);
+			assert_eq!(gap_at(-50.0, row, 5), 0, "above the list");
+			assert_eq!(gap_at(row * 40.0, row, 5), 5, "below the last row");
+		}
 	}
 
 	#[test]

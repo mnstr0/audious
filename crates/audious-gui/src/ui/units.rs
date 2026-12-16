@@ -1,9 +1,10 @@
 //! Lengths that grow with the UI's base text size.
 //!
-//! A rem is one "root font size". GPUI starts every window at 16 pixels per rem, and we never
-//! change it, so today `rems_from_px(32.)` draws exactly like `px(32.)`. The difference shows
-//! once the rem size is raised (a future UI-scale setting): widget sizes and spacing given in
-//! rems grow with it, while lengths given in pixels (borders, shadows, the window frame) stay put.
+//! A rem is one "root font size". GPUI starts every window at 16 pixels per rem, so at normal
+//! size `rems_from_px(32.)` draws exactly like `px(32.)`. The Magnification setting
+//! (Settings → Appearance) raises the rem size (see `Workspace::render`): widget sizes and
+//! spacing given in rems grow with it, while lengths given in pixels (borders, shadows, the
+//! window frame) stay put.
 
 use gpui::Rems;
 

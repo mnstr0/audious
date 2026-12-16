@@ -24,8 +24,8 @@ use crate::ui::button::{Button, ButtonCustomVariant};
 use crate::ui::notification::{Notification, ProgressAction, ProgressNotice};
 use crate::ui::slider::{Slider, SliderEvent, SliderState};
 use crate::ui::{
-	ActiveTheme, Overlay, Theme, TitleBar, Tooltip, WindowExt, h_flex, mix, spotlight_anchor,
-	v_flex,
+	ActiveTheme, BASE_REM_PX, Overlay, Theme, TitleBar, Tooltip, WindowExt, h_flex, mix,
+	rems_from_px, spotlight_anchor, v_flex,
 };
 use gpui::{
 	Animation, AnimationExt, AnyElement, AnyView, App, AppContext, ClickEvent, Context,
@@ -898,7 +898,7 @@ impl Workspace {
 		};
 
 		h_flex()
-			.h(px(36.))
+			.h(rems_from_px(36.))
 			.flex_shrink_0()
 			.bg(theme.title_bar)
 			.border_b_1()
@@ -1000,7 +1000,7 @@ impl Workspace {
 					)
 					.child(
 						div()
-							.w(px(if self.layout == LayoutClass::Portrait {
+							.w(rems_from_px(if self.layout == LayoutClass::Portrait {
 								70.
 							} else {
 								110.
@@ -1070,7 +1070,7 @@ impl Workspace {
 		let show_minus = remaining.is_some();
 		let right_time = remaining.unwrap_or_else(|| format::total_time(duration));
 		h_flex()
-			.h(px(34.))
+			.h(rems_from_px(34.))
 			.px_3()
 			.gap_3()
 			.flex_shrink_0()
@@ -1084,11 +1084,16 @@ impl Workspace {
 			// Clicking here must not move keyboard focus off the playlist or library (which
 			// would hide their accent line and replay its flash when focus returns).
 			.on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-			.child(div().w(px(48.)).text_right().child(if s.now.is_some() {
-				format::time(position)
-			} else {
-				"0:00".into()
-			}))
+			.child(
+				div()
+					.w(rems_from_px(48.))
+					.text_right()
+					.child(if s.now.is_some() {
+						format::time(position)
+					} else {
+						"0:00".into()
+					}),
+			)
 			.child(
 				div()
 					.flex_1()
@@ -1098,7 +1103,7 @@ impl Workspace {
 				div()
 					.id("seek-total-time")
 					// Room for `-1:02:03`, the longest it gets.
-					.w(px(56.))
+					.w(rems_from_px(56.))
 					.cursor_pointer()
 					.hover(|d| d.text_color(theme.foreground))
 					.flex()
@@ -1153,7 +1158,7 @@ impl Workspace {
 		let right_visible = s.settings.right_dock.visible;
 
 		h_flex()
-			.h(px(26.))
+			.h(rems_from_px(26.))
 			.px_2()
 			.gap_3()
 			.flex_shrink_0()
@@ -1220,7 +1225,7 @@ impl Workspace {
 					div()
 						.id("last-error")
 						.text_color(theme.danger)
-						.max_w(px(420.))
+						.max_w(rems_from_px(420.))
 						.truncate()
 						.cursor_pointer()
 						.child(line)
@@ -2513,6 +2518,10 @@ impl Focusable for Workspace {
 impl Render for Workspace {
 	fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
 		let theme = cx.theme().clone();
+		// Magnify the interface: everything sized in rems grows with the rem size. Set before
+		// anything is laid out, so the whole frame uses the new size.
+		let ui_scale = self.state.read(cx).settings.ui_scale();
+		window.set_rem_size(px(BASE_REM_PX * ui_scale));
 		let full_visualizer = self.full_visualizer.is_some();
 		if full_visualizer {
 			// Full screen has no top bars, so notifications go back to the top corner.
@@ -2564,7 +2573,7 @@ impl Render for Workspace {
 			.bg(theme.background)
 			.text_color(theme.foreground)
 			.font_family(theme.font_family.clone())
-			.text_size(theme.font_size)
+			.text_size(theme.font_size * ui_scale)
 			// Playback
 			.on_action(cx.listener(|this, _: &PlayPause, _, cx| {
 				update_state(&this.state, cx, |s| s.toggle_pause())

@@ -23,7 +23,7 @@ use crate::ui::button::{Button, ButtonCustomVariant};
 use crate::ui::marquee::marquee;
 use crate::ui::menu::{DropdownMenu, PopupMenu, PopupMenuItem};
 use crate::ui::text_input::{Input, InputEvent, InputState, MoveDown};
-use crate::ui::{ActiveTheme, Scrollbar, focus_line, h_flex, v_flex};
+use crate::ui::{ActiveTheme, Scrollbar, focus_line, h_flex, rems_from_px, v_flex};
 use crate::workspace::dock_heading;
 use audious_library::{AlbumNode, ArtistNode, Index};
 use gpui::{
@@ -902,7 +902,7 @@ impl LibraryPanel {
 				h_flex()
 					.id(("history-row", i))
 					.w_full()
-					.h(px(ROW_HEIGHT))
+					.h(rems_from_px(ROW_HEIGHT))
 					.px_2()
 					.gap_1()
 					.text_sm()
@@ -1508,8 +1508,8 @@ impl LibraryPanel {
 				h_flex()
 					.id(("lib-row", i))
 					.w_full()
-					.h(px(ROW_HEIGHT))
-					.pl(px(8.0 + indent))
+					.h(rems_from_px(ROW_HEIGHT))
+					.pl(rems_from_px(8.0 + indent))
 					.pr_2()
 					.gap_1()
 					.text_sm()
@@ -1518,7 +1518,7 @@ impl LibraryPanel {
 					.when(!highlighted && !no_hover, |d| d.hover(|d| d.bg(list_hover)))
 					.child(
 						div()
-							.w(px(16.))
+							.w(rems_from_px(16.))
 							.flex_shrink_0()
 							.text_color(muted)
 							.when_some(chevron, |d, open| {
