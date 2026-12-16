@@ -9,10 +9,6 @@
 //! - **Dynamic Blur Scope**: Blur Scope in colours taken from the playing track's cover (picked
 //!   once per track, in the background, see [`ColourGrid`]), the smoke shifting into a third
 //!   cover colour as it fades. Tracks without a cover use the Theme Blur Scope colours.
-//! - **Album Art**: the playing track's cover, blurred, turning like a record at 33⅓ rpm. GPUI
-//!   can't blur or rotate an image, so the cover is boiled down once per track (in the
-//!   background) to a small grid of colours. Each frame those colours are drawn as soft, blurred
-//!   GPU circles at turned positions, which looks like a blurred cover spinning.
 //! - **Lava Lamp**: an ASCII-art lava lamp in the theme's accent colour, with the band as its
 //!   glass (see [`crate::lava_lamp`]). Playing warms the lamp to a steady heat, so the wax moves
 //!   a little faster and swells; how loud the music is makes no difference. How
@@ -60,7 +56,6 @@
 //!   Lines'. Tracks without a cover use the Theme Earth colours.
 
 use std::cell::Cell;
-use std::f32::consts::TAU;
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -69,15 +64,14 @@ use std::time::{Duration, Instant};
 use crate::ui::ActiveTheme;
 use audious_library::settings::{LinesOptions, Settings, VisualizerColour, VisualizerPreset};
 use gpui::{
-	AnyElement, App, Bounds, BoxShadow, ContentMask, Context, Corners, Entity, Hsla, IntoElement,
-	ParentElement, Pixels, Render, Styled, Task, Window, black, canvas, div, fill, point, px, rgb,
-	size,
+	AnyElement, App, Context, Entity, Hsla, IntoElement, ParentElement, Render, Styled, Task,
+	Window, black, canvas, div, fill, rgb,
 };
 
 use crate::blur_scope::{self, BlurScope, ScopeColours, paint_blur_scope};
 use crate::canyon::{CANYON_BANDS, CanyonColours, CanyonScene, paint_canyon};
 use crate::clock::local_time;
-use crate::cover::{COLOUR_GRID, ColourGrid};
+use crate::cover::ColourGrid;
 use crate::earth::{EarthColours, EarthScene, paint_earth, sky_now};
 use crate::lava_lamp::{LampStyle, LavaLamp, WaxColours, dimmed, fresh_seed, paint_lamp};
 use crate::lines::{
@@ -94,18 +88,6 @@ const FRAME_60: Duration = Duration::from_nanos(16_666_667);
 /// fires just after a refresh would push the frame to the one after it and the rate would sag.
 /// Firing early lets the frame land on the refresh closest to 16.7 ms.
 const FRAME_EARLY: Duration = Duration::from_millis(4);
-/// Album Art: turntable speed, in turns per minute (33⅓).
-const RPM: f32 = 100.0 / 3.0;
-/// Album Art: how long the record takes to wind up from a stop to full speed, and to wind down
-/// to a halt again. (Pausing and resuming are instant.)
-const WIND_TIME: Duration = Duration::from_millis(1200);
-/// Album Art: each colour's circle is this many grid cells wide, so neighbours overlap...
-const BLOB_SIZE: f32 = 1.5;
-/// ...and is blurred by this many grid cells, so they melt into each other.
-const BLOB_BLUR: f32 = 0.4;
-/// Album Art: how much of the band's height the record fills, leaving room for its soft edge.
-const DISC_FILL: f32 = 0.85;
-
 /// The Blur Scope colours: the waveform in the colour picked in Settings, on the black the
 /// band is painted with for this preset (see `render`).
 fn chosen_scope_colours(settings: &Settings) -> ScopeColours {
@@ -230,21 +212,11 @@ fn theme_lines_colours(cx: &App) -> LinesColours {
 /// Draws the chosen visualizer. Redraws itself every frame while music plays.
 pub struct VisualizerPanel {
 	state: Entity<AppState>,
-	/// For Album Art: the now-playing panel, which loads each cover and boils it down to a grid
-	/// of colours, so the cover is read and decoded only once.
+	/// For the dynamic presets: the now-playing panel, which loads each cover and boils it down
+	/// to its colours, so the cover is read and decoded only once.
 	now_playing: Entity<NowPlayingPanel>,
-	/// How far the album art has turned, in radians (a full turn is `TAU`, about 6.28).
-	angle: f32,
-	/// When the angle was last moved on; `None` while paused, so it doesn't jump on resume.
-	last_turn: Option<Instant>,
-	/// For Album Art: how fast the record is turning, from 0 (still) to 1 (full speed).
-	speed: f32,
-	/// For Album Art: whether the speed is easing up or down (after a stop) instead of being at
-	/// full speed or still (play and pause).
-	easing: bool,
-	/// For Album Art and Dynamic Blur Scope: the cover last drawn, kept so it can keep turning
-	/// (or colouring the fading scope) after a stop (the state forgets the track the moment
-	/// playback stops).
+	/// For the dynamic presets: the cover last drawn, kept so its colours stay after a stop
+	/// (the state forgets the track the moment playback stops).
 	shown: Option<Arc<ColourGrid>>,
 	/// For the Blur Scopes: the waveforms of the last few ticks.
 	blur_scope: BlurScope,
@@ -307,10 +279,6 @@ impl VisualizerPanel {
 		Self {
 			state,
 			now_playing,
-			angle: 0.0,
-			last_turn: None,
-			speed: 0.0,
-			easing: true,
 			shown: None,
 			blur_scope: BlurScope::default(),
 			lava: LavaLamp::resting(),
@@ -344,39 +312,6 @@ impl VisualizerPanel {
 			cx.background_executor().timer(wait).await;
 			this.update(cx, |_, cx| cx.notify()).ok();
 		}));
-	}
-
-	/// For Album Art: turn the record on by the time since the last frame. Playing winds it up
-	/// to full speed if it was stopped (or starts at full speed if it was only paused); stopping
-	/// winds it down; pausing halts it at once. Returns whether to keep animating.
-	fn turn(&mut self, cx: &Context<Self>) -> bool {
-		let now = Instant::now();
-		let elapsed = self.last_turn.map_or(Duration::ZERO, |last| now - last);
-		match self.state.read(cx).transport {
-			Transport::Paused => {
-				// Halt immediately, and resume at full speed.
-				self.speed = 1.0;
-				self.easing = false;
-				self.last_turn = None;
-				return false;
-			}
-			Transport::Playing => {
-				if self.easing {
-					self.speed = eased_speed(self.speed, elapsed, true);
-					self.easing = self.speed < 1.0;
-				} else {
-					self.speed = 1.0;
-				}
-			}
-			Transport::Stopped => {
-				self.easing = true;
-				self.speed = eased_speed(self.speed, elapsed, false);
-			}
-		}
-		self.angle = turned(self.angle, elapsed.mul_f32(self.speed));
-		let moving = self.speed > 0.0 || self.state.read(cx).transport == Transport::Playing;
-		self.last_turn = moving.then_some(now);
-		moving
 	}
 
 	/// The playing track's cover grid, if it has been loaded and the track has one.
@@ -491,11 +426,6 @@ impl VisualizerPanel {
 	/// Blur Scope moves on in fixed 30 ms ticks rather than every display frame (see
 	/// [`crate::blur_scope`]), so it asks to be drawn again when the next tick is due.
 	fn render_blur_scope(&mut self, colours: ScopeColours, cx: &mut Context<Self>) -> AnyElement {
-		// The album art record isn't drawn now, so keep its speed in step with playback: switching
-		// to it while music plays then starts at full speed, and only a real stop winds it up.
-		self.last_turn = None;
-		self.easing = self.state.read(cx).transport == Transport::Stopped;
-		self.speed = if self.easing { 0.0 } else { 1.0 };
 		let now = Instant::now();
 		let state = self.state.read(cx);
 		let transport = state.transport;
@@ -531,35 +461,6 @@ impl VisualizerPanel {
 					paint_blur_scope(bounds, &waves, colours, window)
 				})
 			},
-		)
-		.size_full()
-		.into_any_element()
-	}
-
-	fn render_album_art(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-		let winding_down = self.state.read(cx).transport == Transport::Stopped && self.speed > 0.0;
-		let grid = match self.current_art(cx) {
-			Some(grid) => grid,
-			// Stopped: the state has forgotten the track, but the record is still slowing down.
-			None if winding_down => match self.shown.clone() {
-				Some(grid) => grid,
-				None => return div().into_any_element(),
-			},
-			None => {
-				self.last_turn = None;
-				return div().into_any_element(); // no cover (or nothing playing): an empty band
-			}
-		};
-		self.shown = Some(grid.clone());
-		if self.turn(cx) {
-			self.request_next_frame(window, cx);
-		}
-		let angle = self.angle;
-		// `grid` is an `Arc` (a shared, reference-counted pointer), so giving the canvas its
-		// own handle copies a pointer, not the colours.
-		canvas(
-			|_, _, _| {},
-			move |bounds, _, window, _| paint_album_art(bounds, &grid, angle, window),
 		)
 		.size_full()
 		.into_any_element()
@@ -861,7 +762,6 @@ impl Render for VisualizerPanel {
 				let colours = self.dynamic_scope_colours(cx);
 				self.render_blur_scope(colours, cx)
 			}
-			VisualizerPreset::AlbumArt => self.render_album_art(window, cx),
 			VisualizerPreset::LavaLamp => {
 				self.shown = None;
 				let colours = theme_lava_colours(cx);
@@ -929,7 +829,6 @@ impl Render for VisualizerPanel {
 				self.render_earth(colours, window, cx)
 			}
 		};
-		// Album Art paints its own background (from the cover); black shows when there's none.
 		// The dynamic presets paint the cover's colour over the theme's. Spectrum is always on
 		// black; Theme and Dynamic Spectrum paint their own background. Blur Scope (in the
 		// colour picked in Settings) is always on black too.
@@ -949,7 +848,6 @@ impl Render for VisualizerPanel {
 			| VisualizerPreset::ThemeEarth
 			| VisualizerPreset::DynamicEarth => cx.theme().sidebar,
 			VisualizerPreset::BlurScope
-			| VisualizerPreset::AlbumArt
 			| VisualizerPreset::Spectrum
 			| VisualizerPreset::Lines
 			| VisualizerPreset::Ribbons
@@ -980,83 +878,6 @@ fn album_key(album: Option<&str>, path: &Path) -> String {
 			.map(|folder| folder.display().to_string())
 			.unwrap_or_default(),
 	}
-}
-
-/// The angle (radians, kept within one turn) after turning from `angle` for `elapsed` at
-/// [`RPM`].
-fn turned(angle: f32, elapsed: Duration) -> f32 {
-	let turns = elapsed.as_secs_f32() * RPM / 60.0;
-	(angle + turns * TAU) % TAU
-}
-
-/// The record's speed (0 to 1) after `elapsed` more time of winding up (`up`) or winding down.
-fn eased_speed(speed: f32, elapsed: Duration, up: bool) -> f32 {
-	let step = elapsed.as_secs_f32() / WIND_TIME.as_secs_f32();
-	if up {
-		(speed + step).min(1.0)
-	} else {
-		(speed - step).max(0.0)
-	}
-}
-
-/// Where the centre of each grid cell is, relative to the middle of a square of side `side`
-/// turned by `angle` (clockwise on screen, where y grows downwards). Row by row from the top,
-/// matching [`ColourGrid::colours`].
-fn cell_centres(n: usize, side: f32, angle: f32) -> Vec<(f32, f32)> {
-	let cell = side / n as f32;
-	let (sin, cos) = angle.sin_cos();
-	(0..n * n)
-		.map(|k| {
-			let x = ((k % n) as f32 + 0.5) * cell - side / 2.0;
-			let y = ((k / n) as f32 + 0.5) * cell - side / 2.0;
-			(x * cos - y * sin, x * sin + y * cos)
-		})
-		.collect()
-}
-
-/// Paint the turning, blurred cover as a round record in the middle of the band, as tall as
-/// [`DISC_FILL`] of the band. Only the grid cells inside the circle are drawn, so turning the
-/// grid turns the picture while the outline stays round.
-fn paint_album_art(bounds: Bounds<Pixels>, grid: &ColourGrid, angle: f32, window: &mut Window) {
-	let width = f32::from(bounds.size.width);
-	let height = f32::from(bounds.size.height);
-	let side = width.min(height) * DISC_FILL;
-	let cell = side / COLOUR_GRID as f32;
-	let diameter = cell * BLOB_SIZE;
-	let blur = cell * BLOB_BLUR;
-	let centre = bounds.center();
-	window.with_content_mask(Some(ContentMask { bounds }), |window| {
-		window.paint_quad(fill(bounds, grid.background));
-		// The blobs share one draw order in a layer (see `render_blur_scope`). The background
-		// stays outside it: within a layer GPUI draws shadows before quads, so a background quad
-		// in the same layer would cover the blobs.
-		window.paint_layer(bounds, |window| {
-			let centres = cell_centres(COLOUR_GRID, side, angle);
-			for (&(x, y), &colour) in centres.iter().zip(&grid.colours) {
-				if !in_disc(x, y, side) {
-					continue;
-				}
-				let blob = Bounds::centered_at(
-					point(centre.x + px(x), centre.y + px(y)),
-					size(px(diameter), px(diameter)),
-				);
-				// A box shadow with fully rounded corners is a blurred circle, drawn by the GPU.
-				let shadow = BoxShadow {
-					color: colour,
-					offset: point(px(0.0), px(0.0)),
-					blur_radius: px(blur),
-					spread_radius: px(0.0),
-				};
-				window.paint_shadows(blob, Corners::all(px(diameter / 2.0)), &[shadow]);
-			}
-		});
-	});
-}
-
-/// Whether a cell centre `(x, y)` (relative to the middle) lies on a record `side` wide.
-/// Turning doesn't change a point's distance from the middle, so the same cells stay in.
-fn in_disc(x: f32, y: f32, side: f32) -> bool {
-	x.hypot(y) <= side / 2.0
 }
 
 #[cfg(test)]
@@ -1111,65 +932,5 @@ mod tests {
 	fn stopping_keeps_the_lamp() {
 		assert!(!is_new_album(Some("Oncle Jazz"), None));
 		assert!(!is_new_album(None, None));
-	}
-
-	#[test]
-	fn a_full_turn_takes_1_8_seconds() {
-		// 33⅓ turns a minute is one turn every 60 / 33⅓ = 1.8 seconds.
-		let half = turned(0.0, Duration::from_millis(900));
-		assert!(
-			(half - TAU / 2.0).abs() < 1e-4,
-			"half a turn in 0.9 s, got {half}"
-		);
-		let full = turned(0.0, Duration::from_millis(1800));
-		assert!(
-			full < 1e-3 || TAU - full < 1e-3,
-			"back to the start, got {full}"
-		);
-	}
-
-	#[test]
-	fn the_record_winds_up_and_down_over_the_wind_time() {
-		assert_eq!(eased_speed(0.0, WIND_TIME / 2, true), 0.5);
-		assert_eq!(eased_speed(0.5, WIND_TIME, true), 1.0);
-		assert_eq!(eased_speed(1.0, WIND_TIME / 2, false), 0.5);
-		assert_eq!(eased_speed(0.5, WIND_TIME, false), 0.0);
-	}
-
-	#[test]
-	fn turning_stays_within_one_turn() {
-		let angle = turned(6.0, Duration::from_secs(100));
-		assert!((0.0..TAU).contains(&angle));
-	}
-
-	#[test]
-	fn unturned_cells_sit_in_rows_from_the_top_left() {
-		let centres = cell_centres(2, 100.0, 0.0);
-		assert_eq!(
-			centres,
-			[(-25.0, -25.0), (25.0, -25.0), (-25.0, 25.0), (25.0, 25.0)]
-		);
-	}
-
-	#[test]
-	fn a_quarter_turn_moves_the_top_left_cell_to_the_top_right() {
-		let (x, y) = cell_centres(2, 100.0, TAU / 4.0)[0];
-		assert!(
-			(x - 25.0).abs() < 1e-4 && (y + 25.0).abs() < 1e-4,
-			"got ({x}, {y})"
-		);
-	}
-
-	#[test]
-	fn the_record_keeps_the_middle_and_drops_the_corners() {
-		let centres = cell_centres(COLOUR_GRID, 100.0, 0.0);
-		let inside: Vec<bool> = centres.iter().map(|&(x, y)| in_disc(x, y, 100.0)).collect();
-		let middle = COLOUR_GRID / 2 * COLOUR_GRID + COLOUR_GRID / 2;
-		assert!(inside[middle], "the middle is on the record");
-		assert!(!inside[0], "the top-left corner is cut off");
-		assert!(
-			!inside[COLOUR_GRID * COLOUR_GRID - 1],
-			"the bottom-right corner is cut off"
-		);
 	}
 }

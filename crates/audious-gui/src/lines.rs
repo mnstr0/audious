@@ -1407,7 +1407,7 @@ pub fn unit(seed: u32) -> f32 {
 	(x >> 8) as f32 / (1u32 << 24) as f32
 }
 
-/// Paint one particle as a soft, glowing dot (a blurred GPU shadow, as Album Art uses).
+/// Paint one particle as a soft, glowing dot (a blurred GPU shadow).
 fn paint_speck(speck: Speck, colours: LinesColours, window: &mut Window) {
 	let line = colours.flake(speck.shimmer, speck.glint);
 	// The soft halo, swelling as the flake flashes, and spreading into a fainter blob the more

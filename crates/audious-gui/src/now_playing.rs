@@ -67,7 +67,7 @@ struct Cover {
 	hash: u64,
 	/// The decoded cover, then smaller copies of it (see [`cover::with_smaller_copies`]).
 	copies: Vec<Arc<RenderImage>>,
-	/// The cover boiled down to a grid of colours, for the Album Art visualizer.
+	/// The cover boiled down to its colours, for the Dynamic visualizers and themes.
 	grid: Option<Arc<ColourGrid>>,
 	/// A small blurred copy, drawn behind the lyrics (see [`cover::blurred_backdrop`]).
 	backdrop: Option<Arc<RenderImage>>,
@@ -182,7 +182,7 @@ impl NowPlayingPanel {
 	}
 
 	/// The colour grid of the cover of the track at `playing` (the playing track), for the
-	/// Album Art visualizer. While that track's cover is still loading, the previous track's
+	/// Dynamic visualizers. While that track's cover is still loading, the previous track's
 	/// (tracks of an album usually share a cover). `None` if there is no cover.
 	pub fn cover_grid(&self, playing: &Path) -> Option<Arc<ColourGrid>> {
 		let still_loading = self.loading.as_deref() == Some(playing);

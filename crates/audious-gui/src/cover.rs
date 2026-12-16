@@ -6,7 +6,8 @@
 //! half, quarter, ... size with a proper smoothing filter (on a background thread, once), and
 //! drawing picks the smallest copy that is still at least as big as the box.
 //!
-//! The smallest copy is also boiled down to a [`ColourGrid`] for the Album Art visualizer.
+//! The smallest copy is also boiled down to a [`ColourGrid`], the colours the Dynamic
+//! visualizers and themes are drawn in.
 
 use std::sync::Arc;
 
@@ -135,16 +136,9 @@ fn backdrop_size(width: u32, height: u32) -> (u32, u32) {
 	(scale(width), scale(height))
 }
 
-/// How many colours across and down a cover is boiled down to for the Album Art visualizer.
-pub const COLOUR_GRID: usize = 16;
-
-/// A cover boiled down to a square grid of average colours, row by row from the top.
+/// A cover boiled down to the colours the Dynamic visualizers and themes are drawn in.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ColourGrid {
-	/// One colour per cell.
-	pub colours: Vec<Hsla>,
-	/// The complementary colour of the cover's average, painted behind the record.
-	pub background: Hsla,
 	/// For Dynamic Blur Scope: the waveform colour, the cover's most common bold colour that
 	/// differs from the background, adjusted to stand out against it.
 	pub scope_wave: Hsla,
@@ -227,38 +221,16 @@ pub fn colour_grid_of(copies: &[Arc<RenderImage>]) -> Option<ColourGrid> {
 		u32::from(size.width) as usize,
 		u32::from(size.height) as usize,
 	);
-	colour_grid(smallest.as_bytes(0)?, width, height, COLOUR_GRID)
+	colour_grid(smallest.as_bytes(0)?, width, height)
 }
 
-/// Average the colours of an image (`bgra` bytes: blue, green, red, alpha for each pixel, row
-/// by row) over an `n` × `n` grid of equal cells. `None` if the image is empty or the bytes
-/// don't match its size.
-fn colour_grid(bgra: &[u8], width: usize, height: usize, n: usize) -> Option<ColourGrid> {
-	if width == 0 || height == 0 || n == 0 || bgra.len() < width * height * 4 {
+/// Pick the Dynamic colours of an image (`bgra` bytes: blue, green, red, alpha for each pixel,
+/// row by row). `None` if the image is empty or the bytes don't match its size.
+fn colour_grid(bgra: &[u8], width: usize, height: usize) -> Option<ColourGrid> {
+	if width == 0 || height == 0 || bgra.len() < width * height * 4 {
 		return None;
 	}
-	// For each cell: the blue, green and red sums, and how many pixels were added.
-	let mut cells = vec![[0u64; 4]; n * n];
-	for y in 0..height {
-		let row = y * n / height;
-		for x in 0..width {
-			let cell = &mut cells[row * n + x * n / width];
-			let pixel = &bgra[(y * width + x) * 4..][..3];
-			cell[0] += u64::from(pixel[0]);
-			cell[1] += u64::from(pixel[1]);
-			cell[2] += u64::from(pixel[2]);
-			cell[3] += 1;
-		}
-	}
-	let mut total = [0u64; 4];
-	for cell in &cells {
-		for (sum, value) in total.iter_mut().zip(cell) {
-			*sum += value;
-		}
-	}
-	// A cell is empty only when the image is smaller than the grid; it comes out black.
-	let colours: Vec<Hsla> = cells.iter().map(average_colour).collect();
-	// The scope colours come from the pixels themselves, not the cells: averaging a cell turns
+	// The colours come from the pixels themselves, not from averaged patches: averaging turns
 	// a thin bold line (say, red pen on white) into a pale tint of it.
 	let (pixel_bytes, _) = bgra[..width * height * 4].as_chunks::<4>();
 	let pixels: Vec<Hsla> = pixel_bytes
@@ -276,8 +248,6 @@ fn colour_grid(bgra: &[u8], width: usize, height: usize, n: usize) -> Option<Col
 		lamp_background,
 		lamp_wax,
 		lamp_rim,
-		background: complementary(average_colour(&total)),
-		colours,
 	})
 }
 
@@ -986,40 +956,6 @@ mod tests {
 		assert_eq!(index_for_box(&[], 800.0), 0);
 	}
 
-	#[test]
-	fn colour_grid_averages_each_cell() {
-		// A 2×2 image (blue, green, red, alpha per pixel): top row red, bottom row blue.
-		let bgra = [
-			0, 0, 255, 255, 0, 0, 255, 255, //
-			255, 0, 0, 255, 255, 0, 0, 255,
-		];
-		// One cell: the whole image's average, half red and half blue.
-		let grid = colour_grid(&bgra, 2, 2, 1).expect("valid image");
-		let average = gpui::Rgba::from(grid.colours[0]);
-		assert!((average.r - 0.5).abs() < 0.01 && (average.b - 0.5).abs() < 0.01);
-		assert!(average.g.abs() < 0.01);
-
-		let grid = colour_grid(&bgra, 2, 2, 2).expect("valid image");
-		let colours: Vec<gpui::Rgba> = grid.colours.iter().map(|&c| gpui::Rgba::from(c)).collect();
-		assert!(colours[0].r > 0.99 && colours[1].r > 0.99, "top row red");
-		assert!(
-			colours[2].b > 0.99 && colours[3].b > 0.99,
-			"bottom row blue"
-		);
-	}
-
-	#[test]
-	fn the_background_is_the_complement_of_the_covers_average() {
-		// An all-red 1×1 image: red's complement is cyan (hue turned half way round).
-		let grid = colour_grid(&[0, 0, 255, 255], 1, 1, 1).expect("valid image");
-		let background = gpui::Rgba::from(grid.background);
-		assert!(background.r < 0.01, "no red, got {background:?}");
-		assert!(
-			background.g > 0.99 && background.b > 0.99,
-			"cyan, got {background:?}"
-		);
-	}
-
 	fn rgb(r: f32, g: f32, b: f32) -> Hsla {
 		gpui::Rgba { r, g, b, a: 1.0 }.into()
 	}
@@ -1078,7 +1014,7 @@ mod tests {
 				bgra[(y * width + x) * 4..][..4].copy_from_slice(&[30, 30, 220, 255]);
 			}
 		}
-		let grid = colour_grid(&bgra, width, height, COLOUR_GRID).expect("a grid");
+		let grid = colour_grid(&bgra, width, height).expect("a grid");
 		let red = rgb(0.86, 0.12, 0.12);
 		assert!(
 			grid.scope_background.l > 0.95,
@@ -1322,20 +1258,16 @@ mod tests {
 
 	#[test]
 	fn colour_grid_rejects_empty_or_short_images() {
-		assert_eq!(colour_grid(&[], 0, 0, 4), None);
-		assert_eq!(
-			colour_grid(&[0; 8], 2, 2, 4),
-			None,
-			"4 pixels need 16 bytes"
-		);
+		assert_eq!(colour_grid(&[], 0, 0), None);
+		assert_eq!(colour_grid(&[0; 8], 2, 2), None, "4 pixels need 16 bytes");
 	}
 
 	#[test]
 	fn colour_grid_of_uses_the_smallest_copy() {
 		let grid = colour_grid_of(&with_smaller_copies(solid_image(256, 256))).expect("a grid");
-		assert_eq!(grid.colours.len(), COLOUR_GRID * COLOUR_GRID);
-		// The test image is blue 10, green 20, red 30 in every pixel.
-		let colour = gpui::Rgba::from(grid.colours[0]);
+		// The test image is blue 10, green 20, red 30 in every pixel, so that is its most common
+		// colour.
+		let colour = gpui::Rgba::from(grid.scope_background);
 		assert!((colour.r - 30.0 / 255.0).abs() < 0.01, "got {colour:?}");
 		assert!((colour.b - 10.0 / 255.0).abs() < 0.01, "got {colour:?}");
 		assert_eq!(colour_grid_of(&[]), None);

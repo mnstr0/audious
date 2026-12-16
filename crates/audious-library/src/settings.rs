@@ -229,10 +229,6 @@ pub enum VisualizerPreset {
 	/// most colourful shade and the background a dark shade of its average colour. Tracks
 	/// without art use the Theme Blur Scope colours.
 	DynamicBlurScope,
-	/// The playing track's album art, blurred and turning like a record at 33⅓ rpm.
-	/// Replaced the old plain oscilloscope, so a saved `"oscilloscope"` loads as this.
-	#[serde(alias = "oscilloscope")]
-	AlbumArt,
 	/// An ASCII-art lava lamp in the theme's accent colour, filling the whole band. The blobs
 	/// drift a little faster and swell while music plays, whatever its loudness, and sink into
 	/// the pool when it stops.
@@ -300,11 +296,10 @@ pub enum VisualizerPreset {
 
 impl VisualizerPreset {
 	/// Every preset, in the order they are listed in the picker.
-	pub const ALL: [VisualizerPreset; 21] = [
+	pub const ALL: [VisualizerPreset; 20] = [
 		VisualizerPreset::BlurScope,
 		VisualizerPreset::ThemeBlurScope,
 		VisualizerPreset::DynamicBlurScope,
-		VisualizerPreset::AlbumArt,
 		VisualizerPreset::LavaLamp,
 		VisualizerPreset::DynamicLavaLamp,
 		VisualizerPreset::Spectrum,
@@ -330,7 +325,6 @@ impl VisualizerPreset {
 			VisualizerPreset::BlurScope => "Blur Scope",
 			VisualizerPreset::ThemeBlurScope => "Theme Blur Scope",
 			VisualizerPreset::DynamicBlurScope => "Dynamic Blur Scope",
-			VisualizerPreset::AlbumArt => "Release Art",
 			VisualizerPreset::LavaLamp => "Lava Lamp",
 			VisualizerPreset::DynamicLavaLamp => "Dynamic Lava Lamp",
 			VisualizerPreset::Spectrum => "Spectrum",
@@ -358,7 +352,6 @@ impl VisualizerPreset {
 			VisualizerPreset::BlurScope => "A smoky waveform in your colour, on black.",
 			VisualizerPreset::ThemeBlurScope => "Blur Scope in the theme's colours.",
 			VisualizerPreset::DynamicBlurScope => "Blur Scope in colours from the release art.",
-			VisualizerPreset::AlbumArt => "The cover, blurred, spinning like a record.",
 			VisualizerPreset::LavaLamp => "ASCII-art wax drifting in the theme's colour.",
 			VisualizerPreset::DynamicLavaLamp => "Lava Lamp in colours from the release art.",
 			VisualizerPreset::Spectrum => "Classic green-to-red bars with falling caps.",
@@ -783,7 +776,7 @@ mod tests {
 			mono: true,
 			background_music: true,
 			soft_clipping: true,
-			visualizer_preset: VisualizerPreset::AlbumArt,
+			visualizer_preset: VisualizerPreset::LavaLamp,
 			resume: Some(Resume {
 				playlist: 1,
 				track: 3,
@@ -962,9 +955,9 @@ mod tests {
 	}
 
 	#[test]
-	fn a_saved_oscilloscope_loads_as_album_art() {
-		// An unknown preset name would make the whole file fail to load (and reset every
-		// setting), so the old name must still be accepted.
+	fn removed_album_art_and_oscilloscope_load_as_the_default() {
+		// Both visualizers were removed. Their saved names must not make the whole file fail
+		// to load (and reset every setting); they fall back to the default visualizer.
 		let dir = tempfile::tempdir().unwrap();
 		let path = dir.path().join("settings.json");
 		std::fs::write(
@@ -973,8 +966,17 @@ mod tests {
 		)
 		.unwrap();
 		let s = Settings::load(&path);
-		assert_eq!(s.visualizer_preset, VisualizerPreset::AlbumArt);
+		assert_eq!(s.visualizer_preset, VisualizerPreset::default());
 		assert_eq!(s.volume, 0.5, "the rest of the file still loads");
+
+		std::fs::write(
+			&path,
+			r#"{ "volume": 0.25, "visualizer_preset": "album-art" }"#,
+		)
+		.unwrap();
+		let s = Settings::load(&path);
+		assert_eq!(s.visualizer_preset, VisualizerPreset::default());
+		assert_eq!(s.volume, 0.25, "the rest of the file still loads");
 	}
 
 	#[test]
@@ -1076,9 +1078,8 @@ mod tests {
 	fn known_and_old_visualizer_names_still_load() {
 		let lava: Settings = serde_json::from_str(r#"{"visualizer_preset": "lava-lamp"}"#).unwrap();
 		assert_eq!(lava.visualizer_preset, VisualizerPreset::LavaLamp);
-		let old: Settings =
-			serde_json::from_str(r#"{"visualizer_preset": "oscilloscope"}"#).unwrap();
-		assert_eq!(old.visualizer_preset, VisualizerPreset::AlbumArt);
+		let old: Settings = serde_json::from_str(r#"{"visualizer_preset": "blur-scope"}"#).unwrap();
+		assert_eq!(old.visualizer_preset, VisualizerPreset::ThemeBlurScope);
 	}
 
 	#[test]
