@@ -31,7 +31,7 @@ use gpui::{
 	FontWeight, InteractiveElement, IntoElement, KeyDownEvent, Keystroke, MouseButton,
 	MouseDownEvent, MouseMoveEvent, ParentElement, Pixels, Point, Render, ScrollStrategy,
 	ScrollWheelEvent, SharedString, StatefulInteractiveElement, Styled, UniformListScrollHandle,
-	Window, div, prelude::FluentBuilder, px, uniform_list,
+	Window, div, prelude::FluentBuilder, px, relative, uniform_list,
 };
 
 use crate::actions::{
@@ -1424,10 +1424,11 @@ impl LibraryPanel {
 			.map(|(i, row)| {
 				let selected = self.selected == Some(i);
 				let highlighted = self.selection.contains(&row);
-				let (indent, chevron, label, detail): (
+				let (indent, chevron, label, detail, year): (
 					f32,
 					Option<bool>,
 					SharedString,
+					Option<SharedString>,
 					Option<SharedString>,
 				) = match row {
 					Row::Artist(ai) => {
@@ -1442,7 +1443,13 @@ impl LibraryPanel {
 							"{count} {}",
 							if count == 1 { "release" } else { "releases" }
 						);
-						(0.0, Some(open), a.name.clone().into(), Some(detail.into()))
+						(
+							0.0,
+							Some(open),
+							a.name.clone().into(),
+							Some(detail.into()),
+							None,
+						)
 					}
 					Row::Album(ai, bi) => {
 						let artist = &self.tree[ai];
@@ -1452,22 +1459,17 @@ impl LibraryPanel {
 						);
 						let year = b.year.map(|y| y.to_string());
 						// In the flat album list there is no artist row above, so name it here.
-						let (indent, detail) = match level {
+						// Artist and year are two cells: the artist is capped so a long name
+						// truncates instead of covering the release or pushing the year off.
+						let (indent, detail, year) = match level {
 							ViewLevel::Albums => (
 								0.0,
-								Some(match year {
-									Some(y) => format!("{} · {y}", artist.name),
-									None => artist.name.clone(),
-								}),
+								Some(artist.name.clone().into()),
+								year.map(|y| format!("· {y}").into()),
 							),
-							_ => (14.0, year),
+							_ => (14.0, year.map(Into::into), None),
 						};
-						(
-							indent,
-							Some(open),
-							b.title.clone().into(),
-							detail.map(Into::into),
-						)
+						(indent, Some(open), b.title.clone().into(), detail, year)
 					}
 					Row::Track(ai, bi, ti) => {
 						let artist = &self.tree[ai];
@@ -1487,7 +1489,7 @@ impl LibraryPanel {
 							(ViewLevel::Artists, None) => (32.0, t.display_title()),
 						};
 						let len = (t.duration_ms > 0).then(|| format::time(t.duration()).into());
-						(indent, None, title.into(), len)
+						(indent, None, title.into(), len, None)
 					}
 				};
 				let is_track = chevron.is_none();
@@ -1555,6 +1557,18 @@ impl LibraryPanel {
 						.into_any_element()
 					})
 					.when_some(detail, |d, text| {
+						d.child(
+							div()
+								.min_w_0()
+								.max_w(relative(0.5))
+								.truncate()
+								.text_sm()
+								.font_family(mono_font.clone())
+								.text_color(muted)
+								.child(text),
+						)
+					})
+					.when_some(year, |d, text| {
 						d.child(
 							div()
 								.flex_shrink_0()
