@@ -2544,8 +2544,9 @@ impl Render for Workspace {
 						.relative()
 						.flex_shrink_0()
 						.child(self.render_menu_bar())
-						.child(self.render_toolbar(cx))
+						// At the top, the seek bar sits between the menus and the toolbar.
 						.when(at_top, |d| d.child(self.render_seek_bar(true, cx)))
+						.child(self.render_toolbar(cx))
 						// Measures the bars above, so notifications start below the window
 						// buttons and the volume slider instead of covering them.
 						.child(
