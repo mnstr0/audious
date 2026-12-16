@@ -17,7 +17,7 @@ const DEFAULT_EXTRA_STEREO_INTENSITY: f32 = 2.5;
 pub struct Settings {
 	/// Folders scanned into the library.
 	pub music_roots: Vec<PathBuf>,
-	/// Name of the colour theme. `None` uses the default, Dynamic.
+	/// Name of the colour theme. `None` uses the default, One Dark.
 	pub theme: Option<String>,
 	pub volume: f32,
 	/// Output device selector (see `audious devices`). `None` = system default.

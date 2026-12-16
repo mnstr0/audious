@@ -10,7 +10,7 @@
 //! The colour names are the fields of `crate::ui::Theme` (listed in
 //! [`crate::ui::COLOR_KEYS`]); any left out are worked out from the others. The format is
 //! described in `assets/themes/README.md`. Themes come from two places: the ones built into the
-//! program (`assets/themes/`) and any the user puts in `~/.config/audious/themes/`. Dynamic is
+//! program (`assets/themes/`) and any the user puts in `~/.config/audious/themes/`. One Dark is
 //! the default until the user picks another.
 
 use std::collections::HashMap;
@@ -296,20 +296,17 @@ fn themes_in_folder(dir: &Path) -> Vec<ColorTheme> {
 	themes
 }
 
-/// Choose a theme: `preferred` (from our settings) if it exists, else Dynamic.
+/// Choose a theme: `preferred` (from our settings) if it exists, else One Dark.
 pub fn resolve<'a>(themes: &'a [ColorTheme], preferred: Option<&str>) -> &'a ColorTheme {
 	let find = |name: &str| themes.iter().find(|t| t.name.eq_ignore_ascii_case(name));
 	preferred
 		.and_then(find)
-		.or_else(|| find(DEFAULT_NAME))
 		.or_else(|| find(FALLBACK_NAME))
 		.unwrap_or(&themes[0])
 }
 
-/// The theme used until the user picks another.
-const DEFAULT_NAME: &str = "Dynamic";
-
-/// One Dark: what the Dynamic themes look like without a cover, and the last resort.
+/// One Dark: the theme used until the user picks another, and what the Dynamic themes look like
+/// without a cover.
 const FALLBACK_NAME: &str = "One Dark";
 
 /// A plain dark theme with no colours set (`ui::Theme::from_colors` fills them in), named like
@@ -686,10 +683,10 @@ mod tests {
 		);
 		assert_eq!(
 			resolve(&themes, None).name,
-			DEFAULT_NAME,
-			"Dynamic until the user picks a theme"
+			FALLBACK_NAME,
+			"One Dark until the user picks a theme, even though Dynamic is in the list"
 		);
-		assert_eq!(resolve(&themes, Some("Missing")).name, DEFAULT_NAME);
+		assert_eq!(resolve(&themes, Some("Missing")).name, FALLBACK_NAME);
 	}
 
 	#[test]
