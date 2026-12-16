@@ -126,8 +126,9 @@ impl fmt::Display for SignalPath {
 	/// The most important thing to know about the path, biggest change first.
 	///
 	/// Soft clipping only touches the loudest peaks, so it is named only when the path would
-	/// otherwise be bit-perfect. Anywhere else another reason (resampling, a lossy file, ...)
-	/// is already what the label names, and soft clipping is left out of it.
+	/// otherwise be bit-perfect or a plain lossy source: then it goes last, like the other
+	/// effects that are often left on. Anywhere else another reason (resampling, ...) is
+	/// already what the label names, and soft clipping is left out of it.
 	///
 	/// When "otherwise bit-perfect" is shown it is always the last item, after the effects
 	/// that stop it being bit-perfect.
@@ -145,6 +146,9 @@ impl fmt::Display for SignalPath {
 				background_music: false,
 				..without
 			};
+			if base.is_unaltered() && base.lossy_source {
+				return write!(f, "{without} · soft clipping");
+			}
 			if !base.is_bit_perfect() {
 				return without.fmt(f);
 			}
@@ -482,12 +486,25 @@ mod tests {
 				path.to_string(),
 				format!("ReplayGain · {quality} · background music")
 			);
-			path.soft_clipping = true;
-			assert_eq!(
-				path.to_string(),
-				format!("ReplayGain · {quality} · background music")
-			);
 		}
+
+		// Soft clipping goes last on a lossy file too; shared mode leaves it out.
+		let mut lossy = lossy;
+		lossy.replay_gain = true;
+		lossy.background_music = true;
+		lossy.soft_clipping = true;
+		assert_eq!(
+			lossy.to_string(),
+			"ReplayGain · lossy source · background music · soft clipping"
+		);
+		let mut shared = shared;
+		shared.replay_gain = true;
+		shared.background_music = true;
+		shared.soft_clipping = true;
+		assert_eq!(
+			shared.to_string(),
+			format!("ReplayGain · {LOSSLESS_TO_SHARED} · background music")
+		);
 	}
 
 	#[test]
@@ -513,6 +530,37 @@ mod tests {
 		let mut shared = SignalPath::new(&source(44_100, 2, Some(16)), true, &out, 1.0, false);
 		shared.soft_clipping = true;
 		assert_eq!(shared.to_string(), LOSSLESS_TO_SHARED);
+	}
+
+	/// A lossy file names soft clipping last, as a bit-perfect path does.
+	#[test]
+	fn soft_clipping_is_named_on_a_lossy_source() {
+		let out = output(44_100, 2, SampleFormat::I32);
+		let mut path = SignalPath::new(&source(44_100, 2, None), false, &out, 1.0, true);
+		path.soft_clipping = true;
+		assert_eq!(path.to_string(), "lossy source · soft clipping");
+
+		path.replay_gain = true;
+		assert_eq!(
+			path.to_string(),
+			"ReplayGain · lossy source · soft clipping"
+		);
+
+		path.extra_stereo = true;
+		assert_eq!(
+			path.to_string(),
+			"ReplayGain · lossy source · extra stereo · soft clipping"
+		);
+
+		// A bigger change is still what the label names on its own.
+		let mut resampled = SignalPath::new(&source(48_000, 2, None), false, &out, 1.0, true);
+		resampled.soft_clipping = true;
+		assert_eq!(resampled.to_string(), "resampling 48 kHz → 44.1 kHz");
+
+		// The same in shared mode: the source is what is lossy.
+		let mut shared = SignalPath::new(&source(44_100, 2, None), false, &out, 1.0, false);
+		shared.soft_clipping = true;
+		assert_eq!(shared.to_string(), "lossy source · soft clipping");
 	}
 
 	#[test]
