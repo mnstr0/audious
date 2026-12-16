@@ -118,7 +118,8 @@ fn elapsed_time(elapsed: String, playing: bool, theme: &Theme) -> impl IntoEleme
 }
 
 /// Fades `element`'s text colour to `lit` while `playing` and to `dim` when not. Used for the
-/// toolbar's elapsed time and title, and the playing row of a playlist.
+/// toolbar's elapsed time and title, the playing row of a playlist, and the title on the
+/// full-screen visualizer's card.
 ///
 /// GPUI keeps an animation's progress per element id. The id includes `playing`, so each
 /// play/pause switch gives a new id and the fade starts over from the other colour. `name` must
@@ -1474,8 +1475,20 @@ impl Workspace {
 			album: labels.album,
 			year,
 			cover,
+			playing: s.transport == Transport::Playing,
+			elapsed: format::time(s.position),
+			total: format::total_time(s.duration),
 		};
-		Some(full_visualizer::card(details, opacity, cx))
+		// The card may cover at most part of the screen's width; longer lines slide.
+		let width = f32::from(window.bounds().size.width);
+		let max_width = px(full_visualizer::card_max_width(
+			width,
+			current_layout(window),
+		));
+		let slide_from = self.card.slide_started(now);
+		Some(full_visualizer::card(
+			details, opacity, max_width, slide_from, cx,
+		))
 	}
 
 	/// Standard and ultrawide windows: library | playlist | now playing, side by side.

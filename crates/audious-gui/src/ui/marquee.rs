@@ -1,9 +1,12 @@
 //! A cell for text that may be wider than the room it has. While it is drawn, text that doesn't
-//! fit slides to its end and back again, so the whole name can be read.
+//! fit slides to its end and back again, so the whole name can be read. A looping cell
+//! ([`looping_marquee`]) instead keeps sliding the same way, with a second copy following the
+//! first.
 
 use gpui::{
 	AnyElement, App, Bounds, ContentMask, Display, Element, ElementId, GlobalElementId,
-	InspectorElementId, IntoElement, LayoutId, Overflow, Pixels, Style, Window, point, px,
+	InspectorElementId, IntoElement, LayoutId, Overflow, Pixels, Position, Style, Window, point,
+	px,
 };
 use std::time::{Duration, Instant};
 
@@ -17,6 +20,8 @@ const PAUSE: Duration = Duration::from_millis(1400);
 /// [`SPEED`]). Redrawing on every screen refresh instead rebuilt the whole list each time and
 /// cost about half a CPU core for as long as a long name was highlighted.
 const MOVE_STEP: Duration = Duration::from_millis(33);
+/// In a looping cell, the space between the end of the text and the start of its copy.
+const LOOP_GAP: f32 = 48.0;
 
 /// Wraps `child` (the text, which must not wrap or shrink) in a cell that takes the free space
 /// of its row and clips what doesn't fit. `started` is when the sliding began. `id` must differ
@@ -25,15 +30,33 @@ pub fn marquee(id: impl Into<ElementId>, child: impl IntoElement, started: Insta
 	Marquee {
 		id: id.into(),
 		child: child.into_any_element(),
+		copy: None,
 		started,
 	}
 }
 
-/// See [`marquee`].
+/// Like [`marquee`], but text that doesn't fit loops instead of sliding back: it slides left
+/// until `copy` (the same text, drawn again a gap behind it) has taken its place, rests, and
+/// slides on. `copy` is only drawn while the text doesn't fit.
+pub fn looping_marquee(
+	id: impl Into<ElementId>,
+	child: impl IntoElement,
+	copy: impl IntoElement,
+	started: Instant,
+) -> Marquee {
+	Marquee {
+		copy: Some(copy.into_any_element()),
+		..marquee(id, child, started)
+	}
+}
+
+/// See [`marquee`] and [`looping_marquee`].
 pub struct Marquee {
 	/// Names the cell, so it can remember when its next redraw is due between frames.
 	id: ElementId,
 	child: AnyElement,
+	/// The second copy of the text, for a looping cell.
+	copy: Option<AnyElement>,
 	started: Instant,
 }
 
@@ -66,6 +89,17 @@ impl Element for Marquee {
 		cx: &mut App,
 	) -> (LayoutId, LayoutId) {
 		let child = self.child.request_layout(window, cx);
+		let mut children = vec![child];
+		if let Some(copy) = &mut self.copy {
+			// Taken out of the flow (`Absolute`), so the copy doesn't make the cell want to be
+			// twice as wide. It is moved into place in `prepaint`.
+			let copy = copy.request_layout(window, cx);
+			let style = Style {
+				position: Position::Absolute,
+				..Style::default()
+			};
+			children.push(window.request_layout(style, [copy], cx));
+		}
 		let mut style = Style {
 			display: Display::Flex,
 			flex_grow: 1.0,
@@ -74,7 +108,7 @@ impl Element for Marquee {
 		};
 		style.min_size.width = px(0.).into();
 		style.overflow.x = Overflow::Hidden;
-		(window.request_layout(style, [child], cx), child)
+		(window.request_layout(style, children, cx), child)
 	}
 
 	fn prepaint(
@@ -86,16 +120,34 @@ impl Element for Marquee {
 		window: &mut Window,
 		cx: &mut App,
 	) {
-		let overflow = window.layout_bounds(*child).size.width - bounds.size.width;
-		let shift = if overflow > px(0.) {
-			// Keep drawing, so the text keeps moving while the mouse is still.
-			let elapsed = self.started.elapsed();
-			if let Some(id) = id {
-				redraw_in(id, next_redraw(elapsed, f32::from(overflow)), window, cx);
+		let width = window.layout_bounds(*child).size.width;
+		let overflow = width - bounds.size.width;
+		if overflow <= px(0.) {
+			// It fits: no sliding, and no copy to draw.
+			self.copy = None;
+			self.child.prepaint(window, cx);
+			return;
+		}
+		// Keep drawing, so the text keeps moving while the mouse is still.
+		let elapsed = self.started.elapsed();
+		let shift = match &mut self.copy {
+			None => {
+				if let Some(id) = id {
+					redraw_in(id, next_redraw(elapsed, f32::from(overflow)), window, cx);
+				}
+				slide(elapsed, f32::from(overflow))
 			}
-			slide(elapsed, f32::from(overflow))
-		} else {
-			0.0
+			Some(copy) => {
+				let distance = f32::from(width) + LOOP_GAP;
+				if let Some(id) = id {
+					redraw_in(id, next_loop_redraw(elapsed, distance), window, cx);
+				}
+				let shift = loop_slide(elapsed, distance);
+				window.with_element_offset(point(px(distance - shift), px(0.)), |window| {
+					copy.prepaint(window, cx)
+				});
+				shift
+			}
 		};
 		window.with_element_offset(point(px(-shift), px(0.)), |window| {
 			self.child.prepaint(window, cx)
@@ -113,7 +165,10 @@ impl Element for Marquee {
 		cx: &mut App,
 	) {
 		window.with_content_mask(Some(ContentMask { bounds }), |window| {
-			self.child.paint(window, cx)
+			self.child.paint(window, cx);
+			if let Some(copy) = &mut self.copy {
+				copy.paint(window, cx);
+			}
 		});
 	}
 }
@@ -186,6 +241,45 @@ fn slide(elapsed: Duration, overflow: f32) -> f32 {
 	}
 }
 
+/// The time one lap of a looping cell takes: sliding `distance` pixels (the text's width plus
+/// [`LOOP_GAP`]), then resting for [`PAUSE`].
+fn loop_lap(distance: f32) -> (Duration, Duration) {
+	let travel = Duration::from_secs_f32(distance / SPEED);
+	(travel, travel + PAUSE)
+}
+
+/// How many pixels a looping cell's text has slid left after `elapsed`, when the copy that
+/// follows it starts `distance` pixels further on: wait `FIRST_WAIT`, slide until the copy is
+/// where the text began (which looks the same as 0), rest, and repeat.
+fn loop_slide(elapsed: Duration, distance: f32) -> f32 {
+	let Some(moving) = elapsed.checked_sub(FIRST_WAIT) else {
+		return 0.0;
+	};
+	let (travel, lap) = loop_lap(distance);
+	let t = Duration::from_secs_f64(moving.as_secs_f64() % lap.as_secs_f64());
+	if t < travel {
+		t.as_secs_f32() * SPEED
+	} else {
+		0.0
+	}
+}
+
+/// Like [`next_redraw`], for a looping cell (see [`loop_slide`]).
+fn next_loop_redraw(elapsed: Duration, distance: f32) -> Duration {
+	let Some(moving) = elapsed.checked_sub(FIRST_WAIT) else {
+		return FIRST_WAIT - elapsed;
+	};
+	let (travel, lap) = loop_lap(distance);
+	let t = Duration::from_secs_f64(moving.as_secs_f64() % lap.as_secs_f64());
+	if t < travel {
+		let into_beat = moving.as_nanos() % MOVE_STEP.as_nanos();
+		// `into_beat` is below one beat, which fits in a u64 many times over.
+		MOVE_STEP - Duration::from_nanos(into_beat as u64)
+	} else {
+		lap - t
+	}
+}
+
 #[cfg(test)]
 mod tests {
 	use super::*;
@@ -250,5 +344,39 @@ mod tests {
 		// Well below screen refresh rates, yet about a pixel a step so it still looks smooth.
 		assert!(MOVE_STEP >= ms(30));
 		assert!(SPEED * MOVE_STEP.as_secs_f32() <= 1.5);
+	}
+
+	#[test]
+	fn looping_text_waits_then_slides_one_way_and_starts_over() {
+		let distance = 2.0 * SPEED; // two seconds of travel
+		let ms = Duration::from_millis;
+		assert_eq!(
+			loop_slide(Duration::ZERO, distance),
+			0.0,
+			"waits at the start"
+		);
+		let mid = loop_slide(FIRST_WAIT + ms(1000), distance);
+		assert!((mid - SPEED).abs() < 0.1, "halfway after one second: {mid}");
+		let nearly = loop_slide(FIRST_WAIT + ms(1990), distance);
+		assert!(
+			nearly > distance - 1.0,
+			"almost a whole lap, never back: {nearly}"
+		);
+		// The copy is now where the text began, which looks the same as no slide at all.
+		assert_eq!(loop_slide(FIRST_WAIT + ms(2000), distance), 0.0);
+		assert_eq!(loop_slide(FIRST_WAIT + ms(2000) + PAUSE / 2, distance), 0.0);
+		let next_lap = loop_slide(FIRST_WAIT + ms(2000) + PAUSE + ms(1000), distance);
+		assert!((next_lap - SPEED).abs() < 0.1, "second lap: {next_lap}");
+	}
+
+	#[test]
+	fn looping_text_sleeps_while_it_rests() {
+		let distance = 2.0 * SPEED;
+		let ms = Duration::from_millis;
+		assert_eq!(next_loop_redraw(ms(200), distance), FIRST_WAIT - ms(200));
+		let moving = next_loop_redraw(FIRST_WAIT + ms(500), distance);
+		assert!(moving > Duration::ZERO && moving <= MOVE_STEP, "{moving:?}");
+		let resting = FIRST_WAIT + ms(2000) + ms(400);
+		assert_eq!(next_loop_redraw(resting, distance), PAUSE - ms(400));
 	}
 }

@@ -1,22 +1,25 @@
 //! The full-screen visualizer's now-playing card (View → Full-Screen Visualizer, Shift+F11).
 //!
-//! While the visualizer fills the screen, a small card with the cover, title, artist, album and
-//! year fades in at the bottom left, stays for a few seconds and fades away, so it never covers
-//! the picture for long. It shows again whenever the full-screen visualizer opens, whenever the
-//! track changes, and whenever the mouse moves
-//! (see [`CardClock`]). With Settings → Customization → Visualizer → "Keep track info on
-//! screen" on, it fades in and then stays (every method's `stays` argument).
+//! While the visualizer fills the screen, a small card with the cover, title, artist, album,
+//! year and play time fades in at the bottom left, stays for a few seconds and fades away, so
+//! it never covers the picture for long. It shows again whenever the full-screen visualizer
+//! opens, whenever the track changes, and whenever the mouse moves (see [`CardClock`]). With
+//! Settings → Customization → Visualizer → "Keep track info on screen" on, it fades in and then
+//! stays (every method's `stays` argument).
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-	App, FontWeight, ImageSource, IntoElement, ObjectFit, ParentElement, RenderImage, SharedString,
-	Styled, StyledImage, div, img, prelude::FluentBuilder, px,
+	App, Div, FontWeight, ImageSource, IntoElement, ObjectFit, ParentElement, Pixels, RenderImage,
+	SharedString, Styled, StyledImage, div, img, prelude::FluentBuilder, px,
 };
 
+use crate::layout::LayoutClass;
 use crate::script_fonts::{ScriptFonts, text_cell};
+use crate::ui::marquee::looping_marquee;
 use crate::ui::{ActiveTheme, IconName, h_flex, v_flex};
+use crate::workspace::glow;
 
 /// How long the card takes to fade in, and again to fade out.
 const FADE: Duration = Duration::from_millis(800);
@@ -78,6 +81,10 @@ fn woken(elapsed: Option<Duration>, stays: bool) -> Duration {
 pub struct CardClock {
 	/// When the card started fading in; `None` until it first shows.
 	shown_at: Option<Instant>,
+	/// When lines too long for the card start sliding: once the card has faded in, after it
+	/// opened, the track changed, or the mouse brought it back after it had faded away. Other
+	/// mouse moves leave it alone, so the text doesn't jump back to its start.
+	slide_from: Option<Instant>,
 }
 
 impl CardClock {
@@ -85,6 +92,7 @@ impl CardClock {
 	/// full-screen visualizer opens or the track changes.
 	pub fn show(&mut self, now: Instant) {
 		self.shown_at = Some(now);
+		self.slide_from = Some(now + FADE);
 	}
 
 	/// A new track started. A card that fades starts its life again (see [`CardClock::show`]);
@@ -92,17 +100,25 @@ impl CardClock {
 	pub fn track_changed(&mut self, now: Instant, stays: bool) {
 		if stays {
 			self.wake(now, true);
+			// From now, or once the card has faded in if it is still doing that.
+			self.slide_from = self.shown_at.map(|shown_at| (shown_at + FADE).max(now));
 		} else {
 			self.show(now);
 		}
 	}
 
 	/// The mouse moved: bring the card back without making it blink (see [`woken`]).
+	/// A card that had faded away (or never showed) comes back with its lines at their start.
 	pub fn wake(&mut self, now: Instant, stays: bool) {
+		let was_gone = self.opacity(now, stays) <= 0.0;
 		let back = woken(self.elapsed(now), stays);
 		// `checked_sub` gives `None` instead of crashing if `now` were too early to go back
 		// that far (which can't really happen); then the card just starts from the beginning.
-		self.shown_at = Some(now.checked_sub(back).unwrap_or(now));
+		let shown_at = now.checked_sub(back).unwrap_or(now);
+		self.shown_at = Some(shown_at);
+		if was_gone {
+			self.slide_from = Some(shown_at + FADE);
+		}
 	}
 
 	/// How visible the card is at `now` (0 = gone, 1 = fully).
@@ -116,6 +132,12 @@ impl CardClock {
 	pub fn is_running(&self, now: Instant, stays: bool) -> bool {
 		let end = if stays { FADE } else { lifetime() };
 		self.elapsed(now).is_some_and(|e| e < end)
+	}
+
+	/// When lines too long for the card start sliding (see `slide_from`), or `now` for a
+	/// card that never showed. They wait a moment more before moving (see [`marquee`]).
+	pub fn slide_started(&self, now: Instant) -> Instant {
+		self.slide_from.unwrap_or(now)
 	}
 
 	fn elapsed(&self, now: Instant) -> Option<Duration> {
@@ -132,6 +154,13 @@ pub struct CardDetails {
 	pub year: Option<u16>,
 	/// The decoded cover, or `None` for a track without one (a music note is shown instead).
 	pub cover: Option<Arc<RenderImage>>,
+	/// Whether the track is playing (not paused or stopped): the title then glows in the
+	/// theme's accent colour, like the toolbar's.
+	pub playing: bool,
+	/// The time played so far and the track's length, formatted as the toolbar shows them
+	/// ("1:23" and "4:56").
+	pub elapsed: String,
+	pub total: String,
 }
 
 /// The card's line under the artist: "Album · 1997", just one of them, or nothing.
@@ -144,9 +173,46 @@ fn album_line(album: Option<&str>, year: Option<u16>) -> Option<String> {
 	}
 }
 
+/// The widest the card may be on a screen `screen_width` pixels wide: a quarter of it in a
+/// landscape layout, half of it in a portrait one, where the screen is narrow.
+pub fn card_max_width(screen_width: f32, layout: LayoutClass) -> f32 {
+	match layout {
+		LayoutClass::Portrait => screen_width / 2.0,
+		LayoutClass::Standard | LayoutClass::Ultrawide => screen_width / 4.0,
+	}
+}
+
+/// One line of the card's text, in the style `cell` makes. It never wraps: a line too long
+/// for the card loops round, starting at `slide_from` (see [`looping_marquee`]).
+fn card_line(
+	id: &'static str,
+	cell: impl Fn() -> Div,
+	text: impl Into<SharedString>,
+	slide_from: Instant,
+	fonts: &ScriptFonts,
+) -> Div {
+	let text = text.into();
+	// The loop draws the text twice, so `cell` makes two cells. Cloning a `SharedString` only
+	// copies a pointer to the same text.
+	let label = |text| text_cell(cell().flex_shrink_0().whitespace_nowrap(), text, fonts);
+	h_flex().child(looping_marquee(
+		id,
+		label(text.clone()),
+		label(text),
+		slide_from,
+	))
+}
+
 /// The card, placed in the bottom left corner, drawn `opacity` visible (from
-/// [`CardClock::opacity`]).
-pub fn card(details: CardDetails, opacity: f32, cx: &App) -> impl IntoElement {
+/// [`CardClock::opacity`]). It is as wide as its longest line, but never wider than
+/// `max_width` (see [`card_max_width`]); longer lines slide, starting at `slide_from`.
+pub fn card(
+	details: CardDetails,
+	opacity: f32,
+	max_width: Pixels,
+	slide_from: Instant,
+	cx: &App,
+) -> impl IntoElement {
 	let theme = cx.theme();
 	// Fonts for names in scripts the UI font lacks (Japanese, Arabic, ...).
 	let fonts = ScriptFonts::current(cx);
@@ -170,36 +236,67 @@ pub fn card(details: CardDetails, opacity: f32, cx: &App) -> impl IntoElement {
 				.text_2xl()
 				.child(IconName::Music),
 		});
+	// `min_w_0` lets the column shrink below its longest line when the card hits `max_width`;
+	// the lines' sliding cells then clip what doesn't fit.
 	let text = v_flex()
 		.min_w_0()
-		.max_w(px(420.))
 		.gap_0p5()
-		.child(text_cell(
-			div()
-				.text_xl()
-				.font_weight(FontWeight::SEMIBOLD)
-				.text_color(theme.popover_foreground),
-			SharedString::from(details.title),
-			&fonts,
+		// The title's cells set no colour of their own: they take the one `glow` fades.
+		.child(glow(
+			card_line(
+				"card-title",
+				|| div().text_xl().font_weight(FontWeight::SEMIBOLD),
+				details.title,
+				slide_from,
+				&fonts,
+			),
+			"card-title-glow",
+			details.playing,
+			theme.primary,
+			theme.popover_foreground,
 		))
 		.when_some(details.artist, |d, artist| {
-			d.child(text_cell(
-				div().text_color(theme.popover_foreground),
+			d.child(card_line(
+				"card-artist",
+				|| div().text_color(theme.popover_foreground),
 				artist,
+				slide_from,
 				&fonts,
 			))
 		})
 		.when_some(
 			album_line(details.album.as_deref(), details.year),
 			|d, line| {
-				d.child(text_cell(
-					div().text_sm().text_color(theme.muted_foreground),
+				d.child(card_line(
+					"card-album",
+					|| div().text_sm().text_color(theme.muted_foreground),
 					line,
+					slide_from,
 					&fonts,
 				))
 			},
+		)
+		// "1:23 / 4:56", like the toolbar: a monospaced font so the digits don't shift
+		// sideways as the time ticks, and the elapsed time glows while playing.
+		.child(
+			h_flex()
+				.text_sm()
+				.font_family(theme.mono_font_family.clone())
+				.child(glow(
+					div().child(details.elapsed),
+					"card-elapsed",
+					details.playing,
+					theme.primary,
+					theme.popover_foreground,
+				))
+				.child(
+					div()
+						.text_color(theme.muted_foreground)
+						.child(format!(" / {}", details.total)),
+				),
 		);
 	let card = h_flex()
+		.max_w(max_width)
 		.gap_4()
 		.p_3()
 		.rounded_lg()
@@ -384,6 +481,66 @@ mod tests {
 	}
 
 	#[test]
+	fn long_lines_slide_once_the_card_has_faded_in_not_from_mouse_moves() {
+		let start = Instant::now();
+		let mut clock = shown_at(start);
+		assert_eq!(clock.slide_started(start), start + FADE);
+		let later = start + Duration::from_secs(3);
+		clock.wake(later, false);
+		clock.wake(later, true);
+		assert_eq!(clock.slide_started(later), start + FADE);
+	}
+
+	#[test]
+	fn a_card_fading_out_keeps_sliding_when_the_mouse_brings_it_back() {
+		let start = Instant::now();
+		let mut clock = shown_at(start);
+		let fading_out = start + FADE + HOLD + FADE / 2;
+		clock.wake(fading_out, false);
+		assert_eq!(clock.slide_started(fading_out), start + FADE);
+	}
+
+	#[test]
+	fn a_card_that_faded_away_starts_its_lines_over_when_the_mouse_brings_it_back() {
+		let start = Instant::now();
+		let mut clock = shown_at(start);
+		let back = start + lifetime() + Duration::from_secs(1);
+		clock.wake(back, false);
+		assert_eq!(clock.slide_started(back), back + FADE);
+	}
+
+	#[test]
+	fn long_lines_slide_again_from_the_start_on_a_new_track() {
+		let start = Instant::now();
+		let next = start + Duration::from_secs(5);
+		// A card that fades shows again from the start, so its lines wait for the fade-in.
+		let mut clock = shown_at(start);
+		clock.track_changed(next, false);
+		assert_eq!(clock.slide_started(next), next + FADE);
+		// A card that stays is already fully visible: its lines start over straight away.
+		let mut clock = shown_at(start);
+		clock.track_changed(next, true);
+		assert_eq!(clock.slide_started(next), next);
+	}
+
+	#[test]
+	fn a_new_track_while_a_card_that_stays_fades_in_waits_for_the_fade() {
+		let start = Instant::now();
+		let mut clock = shown_at(start);
+		let early = start + FADE / 2;
+		clock.track_changed(early, true);
+		assert_eq!(clock.slide_started(early), start + FADE);
+	}
+
+	#[test]
+	fn a_card_the_mouse_brings_up_first_slides_once_faded_in() {
+		let start = Instant::now();
+		let mut clock = CardClock::default();
+		clock.wake(start, false);
+		assert_eq!(clock.slide_started(start), start + FADE);
+	}
+
+	#[test]
 	fn the_pointer_hides_after_4_2_seconds_and_the_card_starts_fading_at_9() {
 		assert_eq!(CURSOR_HIDE_AFTER, Duration::from_millis(4200));
 		assert_eq!(HOLD, Duration::from_secs(9));
@@ -399,6 +556,13 @@ mod tests {
 		);
 		assert!(clock.opacity(nine + FADE / 2, false) < 1.0);
 		assert!(about(clock.opacity(nine + FADE, false), 0.0));
+	}
+
+	#[test]
+	fn the_card_takes_a_quarter_of_a_landscape_screen_and_half_of_a_portrait_one() {
+		assert_eq!(card_max_width(1920.0, LayoutClass::Standard), 480.0);
+		assert_eq!(card_max_width(3440.0, LayoutClass::Ultrawide), 860.0);
+		assert_eq!(card_max_width(1080.0, LayoutClass::Portrait), 540.0);
 	}
 
 	#[test]
