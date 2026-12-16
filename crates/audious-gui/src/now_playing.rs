@@ -23,8 +23,9 @@ use crate::cover::{self, ColourGrid};
 use crate::format;
 use crate::lyrics_view::LyricsView;
 use crate::script_fonts::{ScriptFonts, text_cell};
-use crate::state::AppState;
+use crate::state::{AppState, Transport};
 use crate::theme;
+use crate::workspace::glow;
 
 /// How the now-playing panel is laid out; chosen by the workspace from the window shape.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -102,6 +103,8 @@ struct NowDrawn {
 	exclusive: bool,
 	/// Library and playlist edits (track labels and year come from the library).
 	edits: u64,
+	/// Playing (not paused or stopped): the title glows in the accent colour.
+	playing: bool,
 }
 
 impl NowDrawn {
@@ -114,6 +117,7 @@ impl NowDrawn {
 			volume_bits: s.settings.volume.to_bits(),
 			exclusive: s.exclusive.is_some(),
 			edits: s.edits(),
+			playing: s.transport == Transport::Playing,
 		}
 	}
 }
@@ -440,6 +444,7 @@ impl Render for NowPlayingPanel {
 		let size = library_track.map(|t| t.size).filter(|&bytes| bytes > 0);
 		let title = labels.title.unwrap_or_default();
 		let (artist, album) = (labels.artist, labels.album);
+		let playing = s.transport == Transport::Playing;
 
 		let cover_side = match self.shape {
 			PanelShape::Column { cover } | PanelShape::Strip { cover } => cover,
@@ -511,9 +516,10 @@ impl Render for NowPlayingPanel {
 			.gap_0p5()
 			// Clicking the title scrolls the playlist to the playing track, like the title in
 			// the toolbar. The row around it keeps it only as wide as its text, so the empty
-			// space beside it doesn't react.
+			// space beside it doesn't react. Like the toolbar's title, it fades to the accent
+			// colour while playing and back to the text colour when paused or stopped.
 			.child(
-				h_flex().child(
+				h_flex().child(glow(
 					text_cell(
 						div().text_lg().font_weight(FontWeight::SEMIBOLD),
 						title,
@@ -525,7 +531,11 @@ impl Render for NowPlayingPanel {
 					.on_click(|_, window, cx| {
 						window.dispatch_action(Box::new(ScrollToPlaying), cx)
 					}),
-				),
+					"now-playing-title-glow",
+					playing,
+					theme.primary,
+					theme.foreground,
+				)),
 			)
 			.when_some(artist, |d, a| {
 				d.child(text_cell(div().text_color(theme.foreground), a, &fonts))

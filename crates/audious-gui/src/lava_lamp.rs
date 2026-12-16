@@ -422,7 +422,8 @@ fn blob_home(i: usize, aspect: f32, time: f32, heat: f32, seed: u32) -> Blob {
 	// Width and height breathe on different rhythms, so the blob squashes and stretches.
 	let breathe_x = 1.0 + BREATHE * (TAU * (time / (trip * 0.45) + random(i, 3))).sin();
 	let breathe_y = 1.0 + BREATHE * (TAU * (time / (trip * 0.38) + random(i, 7))).cos();
-	let radius = BLOB_RADIUS * blob_size(i, seed) * (1.0 + HEAT_SWELL * heat);
+	let radius =
+		BLOB_RADIUS * shorter_side(aspect) * blob_size(i, seed) * (1.0 + HEAT_SWELL * heat);
 	Blob {
 		x,
 		y,
@@ -431,10 +432,20 @@ fn blob_home(i: usize, aspect: f32, time: f32, heat: f32, seed: u32) -> Blob {
 	}
 }
 
-/// The closest a blob's middle gets to a side in a band `aspect` wide: [`EDGE_GAP`], except in a
-/// very narrow band, where the gaps mustn't swallow the whole width.
+/// The band's shorter side, in band heights: 1 for a band at least as wide as it is tall, and
+/// its width (`aspect`) for a taller one, such as a portrait window in full screen.
+///
+/// Blob sizes are measured from this rather than from the height, so in a tall, narrow lamp the
+/// blobs are as big as in a square lamp of the same width, instead of wider than the lamp.
+fn shorter_side(aspect: f32) -> f32 {
+	aspect.min(1.0)
+}
+
+/// The closest a blob's middle gets to a side in a band `aspect` wide: [`EDGE_GAP`] (scaled like
+/// the blobs, see [`shorter_side`]), except in a very narrow band, where the gaps mustn't swallow
+/// the whole width.
 fn edge_gap(aspect: f32) -> f32 {
-	EDGE_GAP.min(aspect / 4.0)
+	(EDGE_GAP * shorter_side(aspect)).min(aspect / 4.0)
 }
 
 /// The blobs `homes`, each nudged sideways away from any others close by at about the same
@@ -1069,6 +1080,26 @@ mod tests {
 				assert_eq!(r, seeded(seed, a, 2));
 			}
 		}
+	}
+
+	#[test]
+	fn portrait_blobs_are_sized_from_the_width() {
+		// Wider than tall: sized from the height, exactly as before.
+		let wide = blob_home(0, 4.0, 10.0, 0.0, 1);
+		let square = blob_home(0, 1.0, 10.0, 0.0, 1);
+		assert_eq!(wide.radius_x, square.radius_x);
+		assert_eq!(wide.radius_y, square.radius_y);
+		// Twice as tall as wide: half as big in band heights, so the same size next to the width
+		// as in the square band.
+		let tall = blob_home(0, 0.5, 10.0, 0.0, 1);
+		assert!(
+			(tall.radius_x - square.radius_x * 0.5).abs() < 1e-6,
+			"{tall:?}"
+		);
+		assert!(
+			(tall.radius_y - square.radius_y * 0.5).abs() < 1e-6,
+			"{tall:?}"
+		);
 	}
 
 	#[test]
