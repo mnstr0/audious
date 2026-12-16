@@ -281,7 +281,8 @@ On macOS, read `Ctrl` in these tables as `⌘ Cmd` (see [What's different on mac
 | `Ctrl + W` | Close playlist |
 | `Ctrl + Shift + T` | Reopen the last closed playlist |
 | `F2` | Rename playlist |
-| `Ctrl + E` | Find a playlist by name |
+| `Ctrl + E` or `Ctrl + Shift + P` | Find a playlist by name |
+| `Ctrl + Shift + F` | Find and play a release (`Enter` plays it, or `↓` then `F` / `Space`) |
 
 ### Library
 
@@ -293,7 +294,7 @@ Typing a letter in the library starts a search, so the library uses the arrow ke
 | `→` / `←` | Open an artist or album / close it, or go up a level |
 | `Ctrl + →` / `Ctrl + ←` | Open / close all of them |
 | `Enter` | Play |
-| `Alt + E` or `Ctrl + Enter` | Add to the current playlist |
+| `Alt + E` or `Ctrl + Enter` | Add to the current playlist (also in the history view) |
 | `Ctrl + ↓` | Go to the Add / New Playlist bar (when several rows are picked) |
 | `Alt + 1` / `2` / `3` | Show releases / artists / tracks |
 | `Alt + O` | Sort menu: library order, A–Z or Z–A |
@@ -334,6 +335,8 @@ Typing a letter in the library starts a search, so the library uses the arrow ke
 | `F`, `Space` or `Enter` | Switch on / off, open a drop-down, pick an entry |
 | `Tab` / `Shift + Tab` | Next / previous control |
 | `Esc` | Close |
+
+On the Equalizer's upright band sliders the keys swap round: `W` / `S` (`↑` / `↓`) raise / lower the band and `A` / `D` (`←` / `→`) move to the neighbouring band.
 
 While a popup or menu is open, the single-key player shortcuts are switched off, so a key the popup doesn't use never seeks, mutes or removes tracks behind it. `Ctrl` and function-key shortcuts still work. In the licence texts popup, `W` / `S` scroll the text.
 
