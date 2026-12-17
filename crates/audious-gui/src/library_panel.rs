@@ -1542,7 +1542,15 @@ impl LibraryPanel {
 							label,
 							&fonts,
 						);
-						marquee("marquee", name, started).into_any_element()
+						// Sized like the resting title (`flex_1`, which starts from no width), not
+						// from the full name: otherwise a long title claims its whole width when
+						// hovered and squeezes the artist cell beside it, so the columns jump.
+						div()
+							.flex_1()
+							.min_w_0()
+							.flex()
+							.child(marquee("marquee", name, started))
+							.into_any_element()
 					} else {
 						text_cell(
 							div()
