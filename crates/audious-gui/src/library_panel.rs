@@ -1111,7 +1111,7 @@ impl LibraryPanel {
 		update_state(&self.state, cx, |s| match row {
 			Row::Artist(_) | Row::Album(..) => {
 				let p = s.open_or_create_playlist(&name, paths);
-				s.play_playlist(p, 0);
+				s.play_playlist_from_start(p);
 			}
 			Row::Track(..) => {
 				let p = s.active_or_new_playlist("Library");
@@ -1251,7 +1251,7 @@ impl LibraryPanel {
 			let p = s.new_numbered_playlist();
 			s.insert_library_tracks(p, None, paths);
 			if play {
-				s.play_playlist(p, 0);
+				s.play_playlist_from_start(p);
 			}
 			p
 		});

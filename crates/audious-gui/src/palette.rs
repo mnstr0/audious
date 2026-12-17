@@ -459,11 +459,11 @@ impl Palette {
 					.collect();
 				// Like Enter on an album in the library: it opens as a playlist named after the
 				// release (an existing tab with that name and those tracks is reused as it is)
-				// and plays from the top.
+				// and plays from the top (or from a random track with shuffle on).
 				let name = release.title.clone();
 				update_state(&self.state, cx, |s| {
 					let p = s.open_or_create_playlist(&name, paths);
-					s.play_playlist(p, 0);
+					s.play_playlist_from_start(p);
 				});
 			}
 			Mode::Tracks => {

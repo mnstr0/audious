@@ -76,6 +76,10 @@ const PLAYBACK: Group = Group {
 	keybinds: &[
 		kb(&["space"], "Play / pause"),
 		kb(&["shift-space"], "Stop"),
+		kb(
+			&["shift-f"],
+			"Play the shown playlist (from its paused track)",
+		),
 		kb(&["a", "left"], "Seek backward"),
 		kb(&["d", "right"], "Seek forward"),
 		kb(&["shift-a", "shift-left"], "Previous track"),

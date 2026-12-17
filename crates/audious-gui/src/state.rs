@@ -19,7 +19,8 @@ use audious_core::{
 use audious_library::history::History;
 use audious_library::settings::{Repeat, ReplayGain};
 use audious_library::{
-	Index, Playlist, ScanPhase, ScanProgress, SearchHit, Searcher, Session, Settings, Track,
+	Index, LastPlayed, Playlist, ScanPhase, ScanProgress, SearchHit, Searcher, Session, Settings,
+	Track,
 };
 
 /// A ReplayGain scan in progress (see `bridge::start_replaygain_scan`).
@@ -657,6 +658,14 @@ impl AppState {
 				};
 			}
 			Event::Stopped | Event::QueueFinished => {
+				// The playlist played to its end, so next time it starts from the top again.
+				if matches!(event, Event::QueueFinished)
+					&& let Some(p) = self
+						.playing_playlist
+						.and_then(|i| self.session.playlists.get_mut(i))
+				{
+					p.last_played = None;
+				}
 				self.transport = Transport::Stopped;
 				self.now = None;
 				self.starting_row = None;
@@ -717,6 +726,8 @@ impl AppState {
 			self.push_warning(UNAVAILABLE_MESSAGE.to_string());
 			return;
 		}
+		// Note where the playlist that was playing got to, before its queue is replaced.
+		self.remember_last_played();
 		self.queue = self.play_order(playlist, row);
 		let start = self.queue.iter().position(|&r| r == row).unwrap_or(0);
 		let paths = self.queue_paths(playlist);
@@ -834,12 +845,18 @@ impl AppState {
 	/// music shuffling).
 	fn shuffle(&mut self, items: &mut [usize]) {
 		for i in (1..items.len()).rev() {
-			self.rng ^= self.rng << 13;
-			self.rng ^= self.rng >> 7;
-			self.rng ^= self.rng << 17;
-			let j = (self.rng % (i as u64 + 1)) as usize;
+			let j = self.random_below(i + 1);
 			items.swap(i, j);
 		}
+	}
+
+	/// A random number from 0 up to (not including) `n`, from the xorshift generator.
+	/// `n` must not be 0.
+	fn random_below(&mut self, n: usize) -> usize {
+		self.rng ^= self.rng << 13;
+		self.rng ^= self.rng >> 7;
+		self.rng ^= self.rng << 17;
+		(self.rng % n as u64) as usize
 	}
 
 	pub fn set_shuffle(&mut self, on: bool) {
@@ -1056,25 +1073,108 @@ impl AppState {
 		}
 	}
 
-	/// Play playlist `playlist` from its first track that can be played. Does nothing for an
+	/// Play playlist `playlist` from the start: its first track that can be played, or with
+	/// shuffle on a random one (see [`Self::start_row`]). Does nothing for an
 	/// empty playlist.
 	pub fn play_playlist_from_start(&mut self, playlist: usize) {
-		let len = self
-			.session
-			.playlists
-			.get(playlist)
-			.map_or(0, |p| p.tracks.len());
-		if len > 0 {
-			// Start at the first track that can be played. If none can, row 0 is tried
-			// anyway so the user gets the "can't be played" warning instead of silence.
-			let first = (0..len)
-				.find(|&r| !self.row_unavailable(playlist, r))
-				.unwrap_or(0);
-			self.play_playlist(playlist, first);
+		if let Some(row) = self.start_row(playlist) {
+			self.play_playlist(playlist, row);
 		}
 	}
 
+	/// The row to start playlist `playlist` on when playing it from the start. With shuffle
+	/// off, that's the first track that can be played. With shuffle on, it's any track that can
+	/// be played, picked at random (which may be the first one). If none can be played, row 0 is given
+	/// anyway so the user gets the "can't be played" warning instead of silence. `None` for an
+	/// empty (or missing) playlist.
+	fn start_row(&mut self, playlist: usize) -> Option<usize> {
+		let len = self.session.playlists.get(playlist)?.tracks.len();
+		if len == 0 {
+			return None;
+		}
+		let playable: Vec<usize> = (0..len)
+			.filter(|&r| !self.row_unavailable(playlist, r))
+			.collect();
+		let Some(&first) = playable.first() else {
+			return Some(0);
+		};
+		if !self.settings.shuffle {
+			return Some(first);
+		}
+		Some(playable[self.random_below(playable.len())])
+	}
+
+	/// Play playlist `playlist` from where it was last playing (see [`LastPlayed`]), or from
+	/// its first playable track if it was never played or that track has gone. If it is the
+	/// playlist already playing, it just carries on (unpausing if it was paused).
+	pub fn play_playlist_from_last_played(&mut self, playlist: usize) {
+		if self.playing_playlist == Some(playlist) && self.transport != Transport::Stopped {
+			if self.transport == Transport::Paused {
+				self.send(Command::TogglePause);
+			}
+			return;
+		}
+		match self.last_played_start(playlist) {
+			Some((row, position)) => self.play_playlist_at(playlist, row, Some(position)),
+			None => self.play_playlist_from_start(playlist),
+		}
+	}
+
+	/// Play the shown playlist (Shift+F) from the track it was left paused on, or from the top
+	/// if it has none. Does nothing if it is the playlist already playing or paused: that one
+	/// is controlled with Space and Shift+Space only.
+	pub fn play_shown_playlist(&mut self) {
+		let shown = self.session.active;
+		if self.playing_playlist == Some(shown) && self.transport != Transport::Stopped {
+			return;
+		}
+		self.play_playlist_from_last_played(shown);
+	}
+
+	/// The row and position playlist `playlist` was last playing at, if that track is still in
+	/// it and can be played.
+	fn last_played_start(&self, playlist: usize) -> Option<(usize, Duration)> {
+		let p = self.session.playlists.get(playlist)?;
+		let row = p.last_played_row()?;
+		if self.row_unavailable(playlist, row) {
+			return None;
+		}
+		let position_ms = p.last_played.as_ref()?.position_ms;
+		Some((row, Duration::from_millis(position_ms)))
+	}
+
+	/// Store the playing track and position in the playing playlist's `last_played`, so it can
+	/// carry on from there later. Does nothing if no track is playing or paused.
+	fn remember_last_played(&mut self) {
+		let Some(playlist) = self.playing_playlist else {
+			return;
+		};
+		let Some(row) = self.current_row() else {
+			return;
+		};
+		let position_ms = self.position.as_millis() as u64;
+		let Some(p) = self.session.playlists.get_mut(playlist) else {
+			return;
+		};
+		let Some(path) = p.tracks.get(row) else {
+			return;
+		};
+		p.last_played = Some(LastPlayed {
+			row,
+			path: path.clone(),
+			position_ms,
+		});
+	}
+
+	/// Stop playback. The playlist that was playing forgets where it was, so it starts from
+	/// the top next time.
 	pub fn stop(&mut self) {
+		if let Some(p) = self
+			.playing_playlist
+			.and_then(|i| self.session.playlists.get_mut(i))
+		{
+			p.last_played = None;
+		}
 		self.send(Command::Stop);
 	}
 
@@ -1672,6 +1772,7 @@ impl AppState {
 
 	/// Save settings and playlists.
 	pub fn save(&mut self) {
+		self.remember_last_played();
 		if let Some(resume) = self.resume_point() {
 			self.settings.resume = Some(resume);
 		}
@@ -1733,6 +1834,16 @@ impl AppState {
 		(self.playing_playlist == Some(playlist))
 			.then(|| self.current_row())
 			.flatten()
+	}
+
+	/// The row `playlist` was left on when another playlist started playing, where it will
+	/// carry on from (shown with a pause icon). `None` for the playing playlist, and for one
+	/// that is new, was stopped or played to its end.
+	pub fn left_row(&self, playlist: usize) -> Option<usize> {
+		if self.playing_playlist == Some(playlist) {
+			return None;
+		}
+		self.session.playlists.get(playlist)?.last_played_row()
 	}
 }
 
@@ -2786,6 +2897,122 @@ mod tests {
 		assert!(warning.contains("\"other.flac\""), "{warning}");
 	}
 
+	/// Two playlists, A (three tracks) and B (one), with track `row` of A playing at 42 s.
+	fn playing_a_at_42s(row: usize) -> AppState {
+		let mut s = AppState::new(Settings::default(), Session::default(), "x".into());
+		let a = s.new_playlist(
+			"A",
+			vec!["/m/a.flac".into(), "/m/b.flac".into(), "/m/c.flac".into()],
+		);
+		s.new_playlist("B", vec!["/m/d.flac".into()]);
+		s.play_playlist(a, row);
+		s.apply_event(Event::TrackStarted {
+			index: row,
+			info: Box::new(info("/m/b.flac")),
+			output: output(),
+			path: path(),
+		});
+		s.apply_event(Event::Position {
+			position: Duration::from_secs(42),
+			duration: None,
+			underruns: 0,
+		});
+		s
+	}
+
+	#[test]
+	fn switching_playlists_remembers_where_the_old_one_was() {
+		let mut s = playing_a_at_42s(1);
+		assert_eq!(s.session.playlists[0].last_played, None, "not yet");
+		s.play_playlist(1, 0);
+		let expected = LastPlayed {
+			row: 1,
+			path: "/m/b.flac".into(),
+			position_ms: 42_000,
+		};
+		assert_eq!(s.session.playlists[0].last_played, Some(expected));
+		assert_eq!(
+			s.last_played_start(0),
+			Some((1, Duration::from_secs(42))),
+			"double-clicking A's tab carries on from there"
+		);
+		assert_eq!(s.last_played_start(1), None, "B was never left");
+	}
+
+	#[test]
+	fn the_left_playlist_shows_where_it_will_carry_on() {
+		let mut s = playing_a_at_42s(2);
+		assert_eq!(s.left_row(0), None, "A is the one playing");
+		s.play_playlist(1, 0);
+		assert_eq!(s.left_row(0), Some(2), "A was left on its third track");
+		assert_eq!(s.left_row(1), None, "B is the one playing now");
+		assert_eq!(s.playing_row(0), None, "A's row is not the playing one");
+	}
+
+	#[test]
+	fn stopping_starts_the_playlist_from_the_top_next_time() {
+		let mut s = playing_a_at_42s(2);
+		// A was left once, so it has a stored spot, then played again.
+		s.play_playlist(1, 0);
+		s.play_playlist_from_last_played(0);
+		assert!(s.session.playlists[0].last_played.is_some());
+		s.stop();
+		s.apply_event(Event::Stopped);
+		assert_eq!(s.last_played_start(0), None);
+		// Starting B afterwards doesn't bring A's spot back: nothing was playing.
+		s.play_playlist(1, 0);
+		assert_eq!(s.left_row(0), None);
+	}
+
+	#[test]
+	fn playing_to_the_end_starts_from_the_top_next_time() {
+		let mut s = playing_a_at_42s(1);
+		s.play_playlist(1, 0);
+		s.play_playlist_from_last_played(0);
+		assert!(s.session.playlists[0].last_played.is_some());
+		s.apply_event(Event::QueueFinished);
+		assert_eq!(s.session.playlists[0].last_played, None);
+		assert_eq!(s.last_played_start(0), None);
+	}
+
+	#[test]
+	fn shift_f_plays_the_shown_playlist_from_where_it_was_left() {
+		let mut s = playing_a_at_42s(2);
+		s.play_playlist(1, 0);
+		s.session.active = 0;
+		s.play_shown_playlist();
+		assert_eq!(s.playing_playlist, Some(0));
+		assert_eq!(s.starting_row, Some(2), "carries on at A's third track");
+	}
+
+	#[test]
+	fn shift_f_plays_a_never_played_playlist_from_the_top() {
+		let mut s = playing_a_at_42s(2);
+		s.session.active = 1;
+		s.play_shown_playlist();
+		assert_eq!(s.playing_playlist, Some(1));
+		assert_eq!(s.starting_row, Some(0));
+	}
+
+	#[test]
+	fn shift_f_leaves_the_playing_playlist_alone() {
+		let mut s = playing_a_at_42s(2);
+		s.apply_event(Event::Paused(true));
+		s.session.active = 0;
+		s.play_shown_playlist();
+		assert_eq!(s.transport, Transport::Paused, "still paused");
+		assert_eq!(s.starting_row, None, "nothing restarted");
+		assert_eq!(s.session.playlists[0].last_played, None);
+	}
+
+	#[test]
+	fn a_removed_last_track_falls_back_to_the_start() {
+		let mut s = playing_a_at_42s(1);
+		s.play_playlist(1, 0);
+		s.session.playlists[0].tracks.remove(1);
+		assert_eq!(s.last_played_start(0), None);
+	}
+
 	#[test]
 	fn filter_queue_moves_the_playing_index() {
 		let queue = [0, 1, 2, 3, 4];
@@ -2932,6 +3159,70 @@ mod tests {
 		s.play_playlist_from_start(p);
 		assert_eq!(s.playing_playlist, Some(p));
 		assert_eq!(s.playing_row(p), Some(1));
+	}
+
+	#[test]
+	fn shuffle_starts_a_playlist_on_any_track() {
+		let mut s = AppState::new(Settings::default(), Session::default(), "x".into());
+		let tracks = (1..=5)
+			.map(|n| PathBuf::from(format!("/m/{n}.flac")))
+			.collect();
+		let p = s.new_playlist("Mix", tracks);
+		s.set_shuffle(true);
+		let mut started_on = std::collections::BTreeSet::new();
+		for _ in 0..200 {
+			s.play_playlist_from_start(p);
+			started_on.insert(s.playing_row(p).expect("a row was started"));
+		}
+		// A true shuffle: every track, the first one included, gets a turn.
+		assert_eq!(
+			started_on,
+			(0..5).collect(),
+			"every track gets a turn: {started_on:?}"
+		);
+		// The started track still plays first, then the rest of the shuffled queue.
+		assert_eq!(s.queue.len(), 5);
+		assert_eq!(Some(s.queue[0]), s.playing_row(p));
+	}
+
+	#[test]
+	fn without_shuffle_a_playlist_starts_on_its_first_track() {
+		let mut s = AppState::new(Settings::default(), Session::default(), "x".into());
+		let p = s.new_playlist("Mix", vec!["/m/1.flac".into(), "/m/2.flac".into()]);
+		s.play_playlist_from_start(p);
+		assert_eq!(s.playing_row(p), Some(0));
+	}
+
+	#[test]
+	fn shuffle_with_one_track_plays_that_track() {
+		let mut s = AppState::new(Settings::default(), Session::default(), "x".into());
+		let p = s.new_playlist("Single", vec!["/m/1.flac".into()]);
+		s.set_shuffle(true);
+		s.play_playlist_from_start(p);
+		assert_eq!(s.playing_row(p), Some(0));
+	}
+
+	#[test]
+	fn shuffle_skips_greyed_out_rows() {
+		let (mut s, p) = library_playlist_state();
+		remove_gone_folder(&mut s);
+		s.set_shuffle(true);
+		// Rows 0 and 2 are greyed out, so only rows 1 and 3 can open.
+		let mut started_on = std::collections::BTreeSet::new();
+		for _ in 0..100 {
+			s.play_playlist_from_start(p);
+			started_on.insert(s.playing_row(p).expect("a row was started"));
+		}
+		assert_eq!(started_on, [1, 3].into(), "{started_on:?}");
+	}
+
+	#[test]
+	fn a_paused_track_wins_over_shuffle() {
+		let mut s = playing_a_at_42s(2);
+		s.play_playlist(1, 0);
+		s.set_shuffle(true);
+		s.play_playlist_from_last_played(0);
+		assert_eq!(s.starting_row, Some(2));
 	}
 
 	#[test]

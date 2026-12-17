@@ -233,6 +233,7 @@ struct DrawnState {
 	edits: u64,
 	playing_playlist: Option<usize>,
 	playing_row: Option<usize>,
+	left_row: Option<usize>,
 	transport: Transport,
 }
 
@@ -244,6 +245,7 @@ impl DrawnState {
 			edits: s.edits(),
 			playing_playlist: s.playing_playlist,
 			playing_row: s.playing_row(s.session.active),
+			left_row: s.left_row(s.session.active),
 			transport: s.transport,
 		}
 	}
@@ -1542,12 +1544,12 @@ impl PlaylistView {
 				this.start_rename(*index, window, cx);
 			}))
 			// Double-clicking the empty space around the name opens the tab and plays it from
-			// the top.
+			// where it was last playing (or from the top if it never played).
 			.on_double_click_blank(cx.listener(|this, index: &usize, _, cx| {
 				let index = *index;
 				update_state(&this.state, cx, |s| {
 					s.session.active = index;
-					s.play_playlist_from_start(index);
+					s.play_playlist_from_last_played(index);
 				});
 			}))
 			// Dragging a tab moves the playlist to where it was dropped.
@@ -1795,6 +1797,7 @@ impl PlaylistView {
 			.map_or(0, |p| p.tracks.len());
 		let playlist = s.session.active;
 		let playing_row = s.playing_row(playlist);
+		let left_row = s.left_row(playlist);
 		let transport = s.transport;
 		let pulse = pulse_progress(self.pulse_started.elapsed());
 		let paths: &[PathBuf] = s
@@ -1834,7 +1837,13 @@ impl PlaylistView {
 				if playing && transport == Transport::Playing {
 					self.pulse_drawn.set(true);
 				}
-				let pulse = playing.then_some(pulse);
+				// The track this playlist was left on, when another playlist started, shows a
+				// steady pause icon, as if it were paused there.
+				let (pulse, transport) = if left_row == Some(row) {
+					(Some(0.0), Transport::Paused)
+				} else {
+					(playing.then_some(pulse), transport)
+				};
 				track_row(row, text, pulse, transport, theme, &fonts, slide)
 					.id(("row", row))
 					.relative()
@@ -1899,7 +1908,8 @@ impl PlaylistView {
 /// see-through copy that follows the mouse during a drag are both built with this, so they
 /// always look alike. With `slide` (when the mouse entered the row), titles, artists and albums
 /// too long for their column slide to their end and back. `pulse` is `None` for most rows; on
-/// the playing track it is how far (0.0 to 1.0) its icon is through a pulse.
+/// the playing track (or the track a playlist was left on) it is how far (0.0 to 1.0) its icon
+/// is through a pulse.
 fn track_row(
 	row: usize,
 	text: RowText,

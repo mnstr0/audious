@@ -21,7 +21,7 @@ pub mod tags;
 pub use cover_cache::CoverCache;
 pub use error::{Error, Result};
 pub use index::{AlbumNode, ArtistNode, Index, Release};
-pub use playlist::{Playlist, PlaylistStore, Session};
+pub use playlist::{LastPlayed, Playlist, PlaylistStore, Session};
 pub use scan::{ScanPhase, ScanProgress, ScanStats, collect_audio_files, scan};
 pub use search::{SearchHit, Searcher};
 pub use settings::Settings;

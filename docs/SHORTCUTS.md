@@ -24,9 +24,10 @@ On macOS, read `Ctrl` in these tables as `⌘ Cmd` (`⌘ O` opens files, `⌘ Q`
 |---|---|
 | `Space` | Play / pause |
 | `Shift + Space` | Stop |
+| `Shift + F` | Play the shown playlist: from the track it was left on (marked with a pause icon), otherwise from the top (from a random track with shuffle on). Does nothing on the playlist already playing |
 | `V` | Mute / unmute |
 | `R` | Repeat: off, playlist, track |
-| `Shift + R` | Shuffle on / off |
+| `Shift + R` | Shuffle on / off (with shuffle on, a playlist started from the top opens on a random track) |
 
 ## Tracks and playlists
 

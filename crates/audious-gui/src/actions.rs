@@ -77,6 +77,9 @@ actions!(
 		RescanLibrary,
 		ScrollToPlaying,
 		PlaySelected,
+		/// Play the shown playlist from the track it was left paused on, or from the top. Does
+		/// nothing if it is the playlist already playing (Space and Shift+Space handle that).
+		PlayShownPlaylist,
 		/// Library: add the highlighted track, album or artist to the current playlist without
 		/// playing it.
 		AppendSelected,
@@ -245,6 +248,7 @@ fn app_bindings() -> Vec<KeyBinding> {
 		KeyBinding::new("alt-s", MoveSelectionDown, Some(NOT_TYPING)),
 		KeyBinding::new("alt-down", MoveSelectionDown, Some(NOT_TYPING)),
 		KeyBinding::new("f", PlaySelected, Some(NOT_TYPING_OR_LIBRARY)),
+		KeyBinding::new("shift-f", PlayShownPlaylist, Some(NOT_TYPING_OR_LIBRARY)),
 		KeyBinding::new("enter", PlaySelected, Some(NOT_TYPING)),
 		KeyBinding::new("x", RemoveSelected, Some(NOT_TYPING_OR_LIBRARY)),
 		KeyBinding::new("delete", RemoveSelected, Some(NOT_TYPING)),
@@ -366,6 +370,7 @@ fn all_palette_commands() -> Vec<(&'static str, Box<dyn gpui::Action>)> {
 			Box::new(ChooseExclusiveCard),
 		),
 		("Scroll to Playing Track", Box::new(ScrollToPlaying)),
+		("Play Shown Playlist", Box::new(PlayShownPlaylist)),
 		("New Playlist", Box::new(NewPlaylist)),
 		("Rename Playlist…", Box::new(RenamePlaylist)),
 		("Close Playlist", Box::new(ClosePlaylist)),
@@ -479,6 +484,18 @@ mod tests {
 		bindings
 			.first()
 			.is_some_and(|binding| binding.action().partial_eq(action))
+	}
+
+	#[test]
+	fn shift_f_plays_the_shown_playlist_and_space_keeps_its_jobs() {
+		let playlist = [CONTEXT];
+		assert!(key_runs("shift-f", &playlist, &PlayShownPlaylist));
+		// Space and Shift+Space still only control the playing track.
+		assert!(key_runs("space", &playlist, &PlayPause));
+		assert!(key_runs("shift-space", &playlist, &Stop));
+		// Typing a capital F in a text box types it.
+		let typing = [CONTEXT, crate::ui::text_input::INPUT_CONTEXT];
+		assert!(!key_runs("shift-f", &typing, &PlayShownPlaylist));
 	}
 
 	#[test]

@@ -20,6 +20,52 @@ use crate::tags::Track;
 /// skip lines starting with `#`, so the file stays a plain M3U8 for them.
 const LIBRARY_MARK: &str = "#AUDIOUS-FROM-LIBRARY";
 
+/// Comment line holding where the playlist was last playing (see [`LastPlayed`]), written as
+/// `#AUDIOUS-LAST-PLAYED:<row>,<milliseconds>,<path>`. The path goes last because it may
+/// itself contain commas.
+const LAST_PLAYED_MARK: &str = "#AUDIOUS-LAST-PLAYED:";
+
+/// Where a playlist was playing the last time it was the one playing: which track and how far
+/// into it. Double-clicking the playlist's tab carries on from here.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LastPlayed {
+	/// The track's row when it was saved. Only a hint: rows shift when tracks above it are
+	/// removed or moved, so [`Playlist::last_played_row`] checks it against `path`.
+	pub row: usize,
+	/// The track's file.
+	pub path: PathBuf,
+	/// How far into the track, in milliseconds.
+	pub position_ms: u64,
+}
+
+impl LastPlayed {
+	/// The comment line for an M3U8 file (without the line break).
+	fn to_line(&self) -> String {
+		format!(
+			"{LAST_PLAYED_MARK}{},{},{}",
+			self.row,
+			self.position_ms,
+			self.path.to_string_lossy()
+		)
+	}
+
+	/// Read the part of a comment line after [`LAST_PLAYED_MARK`]. `None` if it's malformed.
+	fn parse(rest: &str) -> Option<Self> {
+		let mut parts = rest.splitn(3, ',');
+		let row = parts.next()?.trim().parse().ok()?;
+		let position_ms = parts.next()?.trim().parse().ok()?;
+		let path = parts.next()?;
+		if path.is_empty() {
+			return None;
+		}
+		Some(Self {
+			row,
+			path: PathBuf::from(path),
+			position_ms,
+		})
+	}
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Playlist {
 	pub name: String,
@@ -29,6 +75,8 @@ pub struct Playlist {
 	/// library (see [`Playlist::is_unavailable`]). It may also hold paths no longer in
 	/// `tracks`; those are harmless and are dropped the next time the playlist is saved.
 	pub from_library: BTreeSet<PathBuf>,
+	/// Where this playlist was last playing, if it has been played (see [`LastPlayed`]).
+	pub last_played: Option<LastPlayed>,
 }
 
 impl Playlist {
@@ -37,7 +85,19 @@ impl Playlist {
 			name: name.into(),
 			tracks,
 			from_library: BTreeSet::new(),
+			last_played: None,
 		}
+	}
+
+	/// The row where [`Playlist::last_played`] points, if that track is still in the playlist:
+	/// its saved row if the same file is still there, otherwise the first row with that file
+	/// (the track moved). `None` if it was never played or the track has been removed.
+	pub fn last_played_row(&self) -> Option<usize> {
+		let last = self.last_played.as_ref()?;
+		if self.tracks.get(last.row) == Some(&last.path) {
+			return Some(last.row);
+		}
+		self.tracks.iter().position(|t| *t == last.path)
 	}
 
 	/// Whether the track at `row` can't be played because it was added from the library and
@@ -55,6 +115,10 @@ impl Playlist {
 	pub fn to_m3u8<'t>(&self, info: impl Fn(&Path) -> Option<&'t Track>) -> String {
 		let mut out = String::from("#EXTM3U\n");
 		out.push_str(&format!("#PLAYLIST:{}\n", self.name));
+		if let Some(last) = &self.last_played {
+			out.push_str(&last.to_line());
+			out.push('\n');
+		}
 		for path in &self.tracks {
 			if self.from_library.contains(path) {
 				out.push_str(LIBRARY_MARK);
@@ -80,6 +144,7 @@ impl Playlist {
 		let mut name = None;
 		let mut tracks = Vec::new();
 		let mut from_library = BTreeSet::new();
+		let mut last_played = None;
 		// Set by a `LIBRARY_MARK` line; applies to the next track line.
 		let mut marked = false;
 		for line in text.lines().map(str::trim) {
@@ -88,6 +153,10 @@ impl Playlist {
 			}
 			if let Some(n) = line.strip_prefix("#PLAYLIST:") {
 				name = Some(n.trim().to_string());
+				continue;
+			}
+			if let Some(rest) = line.strip_prefix(LAST_PLAYED_MARK) {
+				last_played = LastPlayed::parse(rest);
 				continue;
 			}
 			if line == LIBRARY_MARK {
@@ -115,6 +184,7 @@ impl Playlist {
 			name: name.unwrap_or_else(|| fallback_name.to_string()),
 			tracks,
 			from_library,
+			last_played,
 		}
 	}
 
@@ -458,6 +528,51 @@ mod tests {
 		let mut p = Playlist::new("Mix", vec!["/music-old/a.flac".into()]);
 		p.from_library.insert("/music-old/a.flac".into());
 		assert!(p.is_unavailable(0, &[PathBuf::from("/music")]));
+	}
+
+	#[test]
+	fn last_played_survives_a_round_trip() {
+		let mut p = Playlist::new("Mix", vec!["/m/a.flac".into(), "/m/b, live.flac".into()]);
+		p.last_played = Some(LastPlayed {
+			row: 1,
+			path: "/m/b, live.flac".into(),
+			position_ms: 83_500,
+		});
+		let text = p.to_m3u8(|_| None);
+		assert!(text.contains("#AUDIOUS-LAST-PLAYED:1,83500,/m/b, live.flac\n"));
+		let back = Playlist::from_m3u8(&text, Path::new("/"), "x");
+		assert_eq!(back, p);
+		// The comment line is not mistaken for a track.
+		assert_eq!(back.tracks.len(), 2);
+	}
+
+	#[test]
+	fn a_malformed_last_played_line_is_ignored() {
+		let text = "#AUDIOUS-LAST-PLAYED:one,two\n/m/a.flac\n";
+		let p = Playlist::from_m3u8(text, Path::new("/"), "x");
+		assert_eq!(p.last_played, None);
+		assert_eq!(p.tracks, [PathBuf::from("/m/a.flac")]);
+	}
+
+	#[test]
+	fn last_played_row_follows_the_track() {
+		let mut p = Playlist::new(
+			"Mix",
+			vec!["/m/a.flac".into(), "/m/b.flac".into(), "/m/c.flac".into()],
+		);
+		assert_eq!(p.last_played_row(), None, "never played");
+		p.last_played = Some(LastPlayed {
+			row: 2,
+			path: "/m/c.flac".into(),
+			position_ms: 0,
+		});
+		assert_eq!(p.last_played_row(), Some(2));
+		// A row above it was removed: the track is found at its new row.
+		p.tracks.remove(0);
+		assert_eq!(p.last_played_row(), Some(1));
+		// The track itself was removed.
+		p.tracks.pop();
+		assert_eq!(p.last_played_row(), None);
 	}
 
 	#[test]
