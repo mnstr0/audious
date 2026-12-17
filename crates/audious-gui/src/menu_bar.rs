@@ -250,7 +250,10 @@ impl MenuBar {
 
 impl Render for MenuBar {
 	fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+		// Full height, so the titles are centred in the title bar. The workspace draws this view
+		// cached, and a cached view's content is laid out in a box of the cached size.
 		h_flex()
+			.h_full()
 			.key_context(MENU_BAR_CONTEXT)
 			.on_action(
 				cx.listener(|this, _: &PreviousMenu, window, cx| this.step_menu(false, window, cx)),

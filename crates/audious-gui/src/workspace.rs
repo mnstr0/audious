@@ -858,9 +858,15 @@ impl Workspace {
 			.on_title_click(about_dialog::open)
 			// On macOS the menus are in the system's menu bar instead (see native_menus.rs).
 			// Cached: redrawn only when the menu bar itself is notified (a menu opens or
-			// closes), not on every visualizer frame that redraws the workspace.
+			// closes), not on every visualizer frame that redraws the workspace. A cached view
+			// is as big as the style given here (not as big as its content), so it fills the
+			// space the title bar leaves for it; without a size it would be 0 x 0 and the
+			// menu titles would hang below the bar's centre line.
 			.when(!native_menu_bar(), |bar| {
-				bar.child(AnyView::from(self.menu_bar.clone()).cached(StyleRefinement::default()))
+				bar.child(
+					AnyView::from(self.menu_bar.clone())
+						.cached(StyleRefinement::default().size_full()),
+				)
 			})
 	}
 
