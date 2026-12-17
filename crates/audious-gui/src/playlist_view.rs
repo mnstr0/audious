@@ -251,6 +251,15 @@ impl DrawnState {
 	}
 }
 
+/// Whether playback just started in the shown playlist, going by what the view drew `before`
+/// and what it will draw `after`: the shown playlist now has a playing (or paused) track, and
+/// before it had none, or another playlist was the one playing. Moving on to the next track
+/// in the same playlist doesn't count, so the list doesn't chase the music while browsing.
+fn playback_started(before: &DrawnState, after: &DrawnState) -> bool {
+	after.playing_row.is_some()
+		&& (before.playing_row.is_none() || before.playing_playlist != after.playing_playlist)
+}
+
 /// One row's display text.
 struct RowText {
 	title: SharedString,
@@ -561,8 +570,14 @@ impl PlaylistView {
 				this.clear_selection();
 				// So does the sort, and the order a third header click would restore.
 				this.forget_sort();
+				this.scroll_to_marked_row(cx);
 			}
 			let drawn = DrawnState::of(state.read(cx));
+			// Playback just started in the shown playlist (e.g. a shuffled start on a random
+			// track): bring the track that started into view if it is off screen.
+			if playback_started(&this.drawn, &drawn) {
+				this.scroll_to_marked_row(cx);
+			}
 			// A playlist opened or closed: the renamed tab's position may now belong to another
 			// playlist, so stop editing rather than rename the wrong one.
 			if drawn.playlist_count != this.drawn.playlist_count {
@@ -695,8 +710,22 @@ impl PlaylistView {
 			self.shown = playlist;
 			self.clear_selection();
 			self.forget_sort();
+			self.scroll_to_marked_row(cx);
 		}
 		update_state(&self.state, cx, |s| s.session.active = playlist);
+	}
+
+	/// Bring the shown playlist's marked track into view, centred: the playing (or paused)
+	/// track if it is the playing playlist, otherwise the track it was left on when another
+	/// playlist started (see `AppState::left_row`). Called when switching tabs. Does nothing if
+	/// that track is already on screen or the playlist has neither.
+	fn scroll_to_marked_row(&self, cx: &App) {
+		let s = self.state.read(cx);
+		let row = s.playing_row(self.shown).or_else(|| s.left_row(self.shown));
+		if let Some(row) = row {
+			// Non-strict scrolling: GPUI leaves the list alone if the row is already visible.
+			self.scroll.scroll_to_item(row, ScrollStrategy::Center);
+		}
 	}
 
 	pub fn scroll_to_playing(&mut self, cx: &mut Context<Self>) {
@@ -2555,6 +2584,55 @@ mod tests {
 			.map(|t| t.to_str().expect("test paths are UTF-8"))
 			.collect();
 		assert_eq!(tracks, ["/b", "/c", "/a"]);
+	}
+
+	/// What the view draws for playlist 0 shown, with `playing` playing at `row`.
+	fn drawn(playing: Option<usize>, row: Option<usize>) -> DrawnState {
+		DrawnState {
+			active: 0,
+			playlist_count: 2,
+			edits: 0,
+			playing_playlist: playing,
+			playing_row: row,
+			left_row: None,
+			transport: Transport::Playing,
+		}
+	}
+
+	#[test]
+	fn starting_the_shown_playlist_counts_as_playback_starting() {
+		// Nothing was playing, or it was stopped: now row 7 of the shown playlist starts.
+		assert!(playback_started(
+			&drawn(None, None),
+			&drawn(Some(0), Some(7))
+		));
+		assert!(playback_started(
+			&drawn(Some(0), None),
+			&drawn(Some(0), Some(7))
+		));
+		// Another playlist was playing (so the shown one had no playing row).
+		assert!(playback_started(
+			&drawn(Some(1), None),
+			&drawn(Some(0), Some(7))
+		));
+	}
+
+	#[test]
+	fn moving_to_the_next_track_is_not_playback_starting() {
+		assert!(!playback_started(
+			&drawn(Some(0), Some(3)),
+			&drawn(Some(0), Some(4))
+		));
+		// Something started in another playlist, not the shown one.
+		assert!(!playback_started(
+			&drawn(Some(0), Some(3)),
+			&drawn(Some(1), None)
+		));
+		// Stopping.
+		assert!(!playback_started(
+			&drawn(Some(0), Some(3)),
+			&drawn(Some(0), None)
+		));
 	}
 
 	#[test]
