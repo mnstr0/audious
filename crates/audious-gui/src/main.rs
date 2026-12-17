@@ -238,21 +238,35 @@ fn report_gpu(window: &Window, state: &Entity<AppState>, cx: &mut App) {
 		specs.driver_name,
 		specs.driver_info
 	);
-	if let Some(message) = gpu_message(&specs) {
-		state.update(cx, |s, _| s.push_error(message));
-	}
+	state.update(cx, |s, _| {
+		let visualizer_was_on = s.settings.visualizer;
+		if let Some(message) = gpu_message(&specs, visualizer_was_on) {
+			// The visualizer redraws every frame, which costs a lot of CPU when the CPU is
+			// also doing the GPU's job. It's saved like any other change, so it stays off
+			// until the user turns it back on.
+			s.settings.visualizer = false;
+			s.push_error(message);
+		}
+	});
 }
 
 /// The warning to show when `specs` is a software renderer; `None` for a real GPU.
-fn gpu_message(specs: &GpuSpecs) -> Option<String> {
+/// `visualizer_was_on` adds a line saying the visualizer was switched off to save CPU.
+fn gpu_message(specs: &GpuSpecs, visualizer_was_on: bool) -> Option<String> {
 	if !specs.is_software_emulated {
 		return None;
 	}
-	Some(format!(
+	let mut message = format!(
 		"Rendering on the CPU ({}): no working GPU driver was found, so the UI may be slow. \
 		 Check your Vulkan driver (vulkan-radeon, vulkan-intel or nvidia-utils).",
 		specs.device_name
-	))
+	);
+	if visualizer_was_on {
+		message.push_str(
+			" The visualizer was turned off to save CPU; turn it back on from the View menu.",
+		);
+	}
+	Some(message)
 }
 
 #[cfg(test)]
@@ -269,12 +283,25 @@ mod tests {
 
 	#[test]
 	fn real_gpu_has_no_warning() {
-		assert_eq!(gpu_message(&specs(false)), None);
+		assert_eq!(gpu_message(&specs(false), false), None);
+		assert_eq!(gpu_message(&specs(false), true), None);
 	}
 
 	#[test]
 	fn software_renderer_warns_with_device_name() {
-		let message = gpu_message(&specs(true)).expect("software renderer should warn");
+		let message = gpu_message(&specs(true), false).expect("software renderer should warn");
 		assert!(message.contains("llvmpipe"));
+		assert!(
+			!message.contains("visualizer"),
+			"no visualizer line when it was already off"
+		);
+	}
+
+	#[test]
+	fn software_renderer_says_the_visualizer_was_turned_off() {
+		let message = gpu_message(&specs(true), true).expect("software renderer should warn");
+		assert!(message.ends_with(
+			"The visualizer was turned off to save CPU; turn it back on from the View menu."
+		));
 	}
 }
