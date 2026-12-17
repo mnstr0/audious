@@ -10,12 +10,12 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use audious_core::{Player, PlayerConfig, ReplayGainTags};
+use audious_core::{Event, Player, PlayerConfig, ReplayGainTags};
 use audious_library::measured::{self, MeasuredGains};
 use audious_library::{Index, ScanPhase, ScanProgress, ScanStats, paths, scan};
 use futures::StreamExt;
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
-use gpui::{App, Entity};
+use gpui::{App, Context, Entity, EventEmitter};
 
 use crate::state::{
 	AppState, LoadedLibrary, ReplayGainScan, ReplayGainSummary, can_start_replaygain_scan,
@@ -80,24 +80,39 @@ pub fn start_player(state: &Entity<AppState>, cx: &mut App) {
 			}
 		}
 	});
-	// Redraw only if something visible changed (most position ticks change nothing).
-	pump(rx, state, cx, |s, event| s.apply_event(event));
+	pump(rx, state, cx, |s, event, cx| {
+		let tick = matches!(event, Event::Position { .. });
+		// Redraw only if something visible changed (most position ticks change nothing).
+		let redraw = s.apply_event(event);
+		if tick {
+			cx.emit(PositionTick);
+		}
+		redraw
+	});
 }
 
+/// Sent by [`AppState`] each time the engine reports the playback position (about every
+/// 100 ms while playing), whether or not anything visible changed. The playlist redraws its
+/// pulse on it, so the pulse shares a frame with the seek bar instead of adding its own.
+pub struct PositionTick;
+
+impl EventEmitter<PositionTick> for AppState {}
+
 /// On the UI thread, hand each message from `rx` to `handle`, which updates the state and says
-/// whether the views need redrawing. Stops when the channel closes or the app is closing.
+/// whether the views need redrawing. `handle` also gets the state's context, for sending
+/// events. Stops when the channel closes or the app is closing.
 fn pump<T: 'static>(
 	mut rx: UnboundedReceiver<T>,
 	state: &Entity<AppState>,
 	cx: &mut App,
-	mut handle: impl FnMut(&mut AppState, T) -> bool + 'static,
+	mut handle: impl FnMut(&mut AppState, T, &mut Context<AppState>) -> bool + 'static,
 ) {
 	// A weak handle doesn't keep the state alive, so this loop never stops the app closing.
 	let state = state.downgrade();
 	cx.spawn(async move |cx| {
 		while let Some(msg) = rx.next().await {
 			let alive = state.update(cx, |s, cx| {
-				if handle(s, msg) {
+				if handle(s, msg, cx) {
 					cx.notify();
 				}
 			});
@@ -219,7 +234,7 @@ pub fn start_library(state: &Entity<AppState>, cx: &mut App) {
 		}
 	});
 
-	pump(rx, state, cx, move |s, msg| {
+	pump(rx, state, cx, move |s, msg, _| {
 		// A newer scan has replaced this one: ignore anything this one still sends.
 		if cancel.load(Ordering::Relaxed) {
 			return false;
@@ -396,7 +411,7 @@ pub fn start_replaygain_scan(state: &Entity<AppState>, from_scratch: bool, cx: &
 		send(ReplayGainMsg::Finished(summary, map));
 	});
 
-	pump(rx, state, cx, |s, msg| {
+	pump(rx, state, cx, |s, msg, _| {
 		match msg {
 			ReplayGainMsg::Progress { done, total } => {
 				if let Some(scan) = &mut s.replaygain_scan {

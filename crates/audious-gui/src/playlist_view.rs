@@ -28,6 +28,7 @@ use gpui::{
 };
 
 use crate::actions::*;
+use crate::bridge::PositionTick;
 use crate::format;
 use crate::script_fonts::{ScriptFonts, text_cell};
 use crate::state::{AppState, RowsChanged, Transport, index_after_move, neighbour_tab};
@@ -136,11 +137,15 @@ pub struct PlaylistView {
 	bounds: Rc<Cell<Bounds<Pixels>>>,
 	/// When the playing icon's pulse began; its colour is worked out from the time since.
 	pulse_started: Instant,
-	/// Set whenever a pulsing icon (playing row or tab) is drawn. The pulse timer redraws the
-	/// view only while this is set, so a pulse scrolled out of sight costs nothing.
+	/// Set whenever a pulsing icon (playing row or tab) is drawn. The pulse is redrawn only
+	/// while this is set, so a pulse scrolled out of sight costs nothing.
 	pulse_drawn: Cell<bool>,
-	/// Redraws the pulse every [`PULSE_STEP`] while music plays. Setting this to `None` drops
-	/// the `Task`, which stops the timer.
+	/// When the engine last reported the playback position ([`PositionTick`]). The pulse
+	/// moves on those reports; the timer only steps in when they stop coming.
+	last_tick: Instant,
+	/// Backup for the pulse while music plays: redraws it every [`PULSE_STEP`] once no
+	/// position report has come for [`PULSE_FALLBACK_AFTER`]. Setting this to `None` drops the
+	/// `Task`, which stops the timer.
 	pulse_timer: Option<Task<()>>,
 }
 
@@ -470,6 +475,10 @@ fn pulse_color(color: Hsla, amount: f32, dark_theme: bool) -> Hsla {
 /// each step's colour change small.
 const PULSE_STEP: Duration = Duration::from_millis(100);
 
+/// How long without a position report from the engine before the pulse timer takes over.
+/// The engine reports about every 100 ms while playing, so this only happens when it stalls.
+const PULSE_FALLBACK_AFTER: Duration = Duration::from_millis(250);
+
 /// How far into a pulse cycle (0.0 up to 1.0) the icon is, `elapsed` after the pulsing began.
 fn pulse_progress(elapsed: Duration) -> f32 {
 	let period = MARKER_PULSE_PERIOD.as_secs_f32();
@@ -591,6 +600,15 @@ impl PlaylistView {
 			}
 		})
 		.detach();
+		// Move the pulse on with each position report, so it is drawn in the same frame as the
+		// seek bar rather than in frames of its own.
+		cx.subscribe(&state, |this, _, _: &PositionTick, cx| {
+			this.last_tick = Instant::now();
+			if this.pulse_drawn.take() {
+				cx.notify();
+			}
+		})
+		.detach();
 		Self {
 			shown: state.read(cx).session.active,
 			drawn: DrawnState::of(state.read(cx)),
@@ -619,6 +637,7 @@ impl PlaylistView {
 			bounds: Rc::new(Cell::new(Bounds::default())),
 			pulse_started: Instant::now(),
 			pulse_drawn: Cell::new(false),
+			last_tick: Instant::now(),
 			pulse_timer: None,
 		}
 	}
@@ -1093,9 +1112,11 @@ impl PlaylistView {
 		self.gap_under(press.mouse_y, cx).map(DropTarget::Gap)
 	}
 
-	/// Keeps the playing icon's pulse moving: while music plays, a timer redraws the view every
-	/// [`PULSE_STEP`], but only if a pulsing icon was drawn since its last tick. Stops the timer
-	/// when playback pauses or stops.
+	/// Keeps the playing icon's pulse moving when position reports stop coming (say, a slow
+	/// file from a network share): while music plays, a timer checks every [`PULSE_STEP`] and
+	/// redraws the view if no report came for [`PULSE_FALLBACK_AFTER`] and a pulsing icon was
+	/// drawn since the last redraw. Normally the reports move the pulse (see [`Self::new`]).
+	/// Stops the timer when playback pauses or stops.
 	fn keep_pulsing(&mut self, cx: &mut Context<Self>) {
 		if self.state.read(cx).transport != Transport::Playing {
 			self.pulse_timer = None;
@@ -1108,7 +1129,7 @@ impl PlaylistView {
 			loop {
 				cx.background_executor().timer(PULSE_STEP).await;
 				let alive = this.update(cx, |this, cx| {
-					if this.pulse_drawn.take() {
+					if this.last_tick.elapsed() >= PULSE_FALLBACK_AFTER && this.pulse_drawn.take() {
 						cx.notify();
 					}
 				});
@@ -2517,6 +2538,14 @@ mod tests {
 		assert!(PULSE_STEP >= Duration::from_millis(90));
 		// But often enough that one pulse still looks smooth.
 		assert!(MARKER_PULSE_PERIOD.as_millis() / PULSE_STEP.as_millis() >= 20);
+	}
+
+	#[test]
+	fn pulse_timer_waits_out_a_late_position_report() {
+		// The engine reports the position about every 100 ms, sometimes a little late. If the
+		// backup timer stepped in after one late report, it would draw extra frames of its own
+		// again, so it waits at least two report gaps.
+		assert!(PULSE_FALLBACK_AFTER >= PULSE_STEP * 2);
 	}
 
 	#[test]
