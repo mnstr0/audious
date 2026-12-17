@@ -257,10 +257,12 @@ pub fn colour_grid_of(copies: &[Arc<RenderImage>], picked: Option<Hsla>) -> Opti
 /// Pick the Dynamic colours of an image (`bgra` bytes: blue, green, red, alpha for each pixel,
 /// row by row). `None` if the image is empty or the bytes don't match its size.
 ///
-/// With a `picked` colour (from the eyedropper) the picture is drawn around it: it is the
-/// waveform of Dynamic Blur Scope, the wax of Dynamic Lava Lamp, and the Dynamic themes'
-/// accent, with their background a shade of it (see [`theme_colours`]). The backgrounds of the
-/// visualizers, the text and the status colours still come from the cover.
+/// A `picked` colour (from the eyedropper) takes the accent's place: it is the waveform of
+/// Dynamic Blur Scope, the wax of Dynamic Lava Lamp and the Dynamic themes' accent. Everything
+/// else (backgrounds, text, the scope's trail, the lamp's rim, the status colours) still comes
+/// from the cover's other colours, so the picture keeps its mix of colours. If the picked colour
+/// is the cover's main colour, the background moves to another one (see
+/// [`background_beside`]).
 fn colour_grid(
 	bgra: &[u8],
 	width: usize,
@@ -278,9 +280,12 @@ fn colour_grid(
 		.map(|&[b, g, r, _]| average_colour(&[b.into(), g.into(), r.into(), 1]))
 		.collect();
 	let (scope_wave, scope_background) = scope_colours(&pixels);
-	let scope_wave = match picked {
-		Some(picked) => stand_out_from(scope_background, picked),
-		None => scope_wave,
+	let (scope_wave, scope_background) = match picked {
+		Some(picked) => {
+			let background = background_beside(&colour_groups(&pixels), scope_background, picked);
+			(stand_out_from(background, picked), background)
+		}
+		None => (scope_wave, scope_background),
 	};
 	let scope_trail = scope_trail(&pixels, scope_background, scope_wave);
 	let (lamp_background, lamp_wax, lamp_rim) = lamp_colours(&pixels, scope_wave, picked);
@@ -418,13 +423,19 @@ impl HueFamily {
 /// at all falls back to the scope's `scope_wave`, and no rim.
 ///
 /// A `picked` colour (from the eyedropper) is the wax instead, and the rim is then chosen to
-/// differ from it.
+/// differ from it. The background moves to another cover colour if it would be the same colour
+/// as the wax (see [`background_beside`]).
 fn lamp_colours(
 	colours: &[Hsla],
 	scope_wave: Hsla,
 	picked: Option<Hsla>,
 ) -> (Hsla, Hsla, Option<Hsla>) {
-	let background = lamp_background(&colour_groups(colours));
+	let groups = colour_groups(colours);
+	let background = lamp_background(&groups);
+	let background = match picked {
+		Some(picked) => background_beside(&groups, background, picked),
+		None => background,
+	};
 	let (families, browns) = hue_families(colours, background);
 	let background_has_hue = colourfulness(background) >= LAMP_GREY;
 	let apart_from_background =
@@ -555,6 +566,30 @@ fn scope_colours(colours: &[Hsla]) -> (Hsla, Hsla) {
 	(stand_out_from(background, wave), background)
 }
 
+/// A background `picked` (the accent chosen with the eyedropper) can stand out from. Normally
+/// that is the cover's own `background`. But if they are the same colour (both bold, hues within
+/// [`SAME_HUE`]), the window would be shades of one colour, so the background becomes the most
+/// common of the cover's colour `groups` with a different hue, as long as it covers at least
+/// [`BACKGROUND_MIN_SHARE`] of the cover: a speck of colour never fills the window. A cover with
+/// no such colour keeps its own background.
+fn background_beside(groups: &[ColourGroup], background: Hsla, picked: Hsla) -> Hsla {
+	if !same_hue(background, picked) {
+		return background;
+	}
+	let pixels: usize = groups.iter().map(|group| group.cells).sum();
+	let min_cells = pixels as f32 * BACKGROUND_MIN_SHARE;
+	groups
+		.iter()
+		.filter(|group| group.cells as f32 >= min_cells)
+		.map(|group| group.colour)
+		.find(|&colour| !same_hue(colour, picked))
+		.unwrap_or(background)
+}
+
+/// The least of the cover a colour must cover to replace the background when the eyedropper's
+/// colour is the background's own colour (see [`background_beside`]).
+const BACKGROUND_MIN_SHARE: f32 = 0.1;
+
 /// The cover's strongest accent, from its colour `groups` (most common first, so the first is
 /// the `background`): of the other bold colours with a different hue from the background, the
 /// one with the most colour overall ([`accent_weight`]). A cover in only one colour gets that
@@ -595,16 +630,14 @@ fn dynamic_colours(colours: &[Hsla], picked: Option<Hsla>) -> DynamicColours {
 /// The text and accent are then made lighter or darker, if needed, until they reach
 /// [`TEXT_CONTRAST`] and [`ACCENT_CONTRAST`] against the background ([`with_contrast`]).
 ///
-/// With a `picked` colour (from the eyedropper) the theme is a range of shades of it: the
-/// background takes the picked colour's hue and saturation (still capped, and as light as the
-/// cover's most common colour for [`Tone::Cover`]), and the accent is the picked colour itself.
+/// A `picked` colour (from the eyedropper) is the accent instead of the strongest accent. The
+/// background, text and status colours still come from the cover, so the theme keeps several
+/// colours rather than shades of one; only if the picked colour is the cover's main colour does
+/// the background move to another (see [`background_beside`]).
 fn theme_colours(groups: &[ColourGroup], tone: Tone, picked: Option<Hsla>) -> ThemeColours {
 	let most_common = groups.first().map_or(gpui::black(), |group| group.colour);
 	let cover_background = match picked {
-		Some(picked) => Hsla {
-			l: most_common.l,
-			..picked
-		},
+		Some(picked) => background_beside(groups, most_common, picked),
 		None => most_common,
 	};
 	let l = match tone {
@@ -1527,10 +1560,10 @@ mod tests {
 		assert!(dark.text.l > 0.9, "white text, got {:?}", dark.text);
 	}
 
-	/// A colour picked with the eyedropper leads every Dynamic theme: it is the accent, and the
-	/// background is a shade of it, while the text still reads well.
+	/// A colour picked with the eyedropper is the accent of every Dynamic theme, while the
+	/// background still comes from the cover, so the theme keeps more than one colour.
 	#[test]
-	fn a_picked_colour_leads_the_dynamic_themes() {
+	fn a_picked_colour_is_the_accent_among_the_covers_colours() {
 		let navy = rgb(0.05, 0.1, 0.4);
 		let yellow = rgb(0.9, 0.85, 0.1);
 		let teal = rgb(0.1, 0.6, 0.6);
@@ -1547,8 +1580,8 @@ mod tests {
 				theme.accent
 			);
 			assert!(
-				hue_near(theme.background, teal),
-				"{tone:?} background: {:?}",
+				hue_near(theme.background, navy),
+				"{tone:?} background stays the cover's: {:?}",
 				theme.background
 			);
 			assert!(contrast(theme.text, theme.background) >= TEXT_CONTRAST - 0.01);
@@ -1556,6 +1589,59 @@ mod tests {
 		}
 		assert!(picked.dark.background.l <= DARK_BACKGROUND + 0.001);
 		assert!(picked.light.background.l >= LIGHT_BACKGROUND - 0.001);
+	}
+
+	/// Picking the cover's main colour would make the window shades of one colour, so the
+	/// background moves to the cover's next colour.
+	#[test]
+	fn picking_the_main_colour_moves_the_background_to_another() {
+		let navy = rgb(0.05, 0.1, 0.4);
+		let blue = rgb(0.1, 0.2, 0.7);
+		let yellow = rgb(0.9, 0.85, 0.1);
+		let teal = rgb(0.1, 0.6, 0.6);
+		let pixels = cover(&[(navy, 60), (yellow, 30), (teal, 10)]);
+		let theme = dynamic_colours(&pixels, Some(blue)).dark;
+		assert!(hue_near(theme.accent, blue), "accent: {:?}", theme.accent);
+		assert!(
+			hue_near(theme.background, yellow),
+			"background: {:?}",
+			theme.background
+		);
+
+		let bgra = bgra_of(&pixels);
+		let grid = colour_grid(&bgra, 10, 10, Some(blue)).expect("a grid");
+		assert!(hue_near(grid.scope_background, yellow));
+		assert!(hue_near(grid.scope_wave, blue));
+		assert!(hue_near(grid.lamp_background, yellow));
+		assert!(hue_near(grid.lamp_wax, blue));
+	}
+
+	/// A speck of another colour is never made the background, even when the picked colour is
+	/// the cover's main one.
+	#[test]
+	fn a_speck_never_becomes_the_background() {
+		let navy = rgb(0.05, 0.1, 0.4);
+		let blue = rgb(0.1, 0.2, 0.7);
+		let red = rgb(0.85, 0.1, 0.1);
+		let pixels = cover(&[(navy, 95), (red, 5)]);
+		let theme = dynamic_colours(&pixels, Some(blue)).dark;
+		assert!(
+			hue_near(theme.background, navy),
+			"background: {:?}",
+			theme.background
+		);
+	}
+
+	/// `colours` as the bytes of an image (blue, green, red, alpha for each pixel).
+	fn bgra_of(colours: &[Hsla]) -> Vec<u8> {
+		colours
+			.iter()
+			.flat_map(|&colour| {
+				let c = gpui::Rgba::from(colour);
+				let byte = |v: f32| (v * 255.0).round() as u8;
+				[byte(c.b), byte(c.g), byte(c.r), 255]
+			})
+			.collect()
 	}
 
 	/// The visualizers follow a picked colour too: the scope's waveform and the lamp's wax, on
@@ -1581,14 +1667,7 @@ mod tests {
 			"the rim is the cover's other colour, got {rim:?}"
 		);
 
-		let bgra: Vec<u8> = pixels
-			.iter()
-			.flat_map(|&colour| {
-				let c = gpui::Rgba::from(colour);
-				let byte = |v: f32| (v * 255.0).round() as u8;
-				[byte(c.b), byte(c.g), byte(c.r), 255]
-			})
-			.collect();
+		let bgra = bgra_of(&pixels);
 		let grid = colour_grid(&bgra, 10, 10, Some(red)).expect("a grid");
 		assert!(hue_near(grid.scope_wave, red), "got {:?}", grid.scope_wave);
 		assert!(hue_near(grid.lamp_wax, red), "got {:?}", grid.lamp_wax);
