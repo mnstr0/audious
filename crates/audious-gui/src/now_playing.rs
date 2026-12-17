@@ -331,7 +331,12 @@ impl NowPlayingPanel {
 			.bg(hsla(0., 0., 0., 0.55))
 			.child(
 				Button::new("cover-eyedropper")
-					.icon(IconName::Pipette)
+					// Crossed out once a colour is picked: a click goes back to the cover's own.
+					.icon(if picked {
+						IconName::PipetteOff
+					} else {
+						IconName::Pipette
+					})
 					.small()
 					.rounded(px(999.))
 					.custom(colours)
