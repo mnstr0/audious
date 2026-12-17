@@ -857,7 +857,11 @@ impl Workspace {
 			// popup closed) the action never reached the workspace and the click did nothing.
 			.on_title_click(about_dialog::open)
 			// On macOS the menus are in the system's menu bar instead (see native_menus.rs).
-			.when(!native_menu_bar(), |bar| bar.child(self.menu_bar.clone()))
+			// Cached: redrawn only when the menu bar itself is notified (a menu opens or
+			// closes), not on every visualizer frame that redraws the workspace.
+			.when(!native_menu_bar(), |bar| {
+				bar.child(AnyView::from(self.menu_bar.clone()).cached(StyleRefinement::default()))
+			})
 	}
 
 	/// The row under the menus: transport buttons, shuffle/repeat, the playing track, volume.

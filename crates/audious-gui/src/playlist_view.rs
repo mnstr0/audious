@@ -424,7 +424,7 @@ where
 }
 
 /// How long one pulse of the playing tab's icon takes, from normal brightness up and back.
-const MARKER_PULSE_PERIOD: Duration = Duration::from_millis(1600);
+const MARKER_PULSE_PERIOD: Duration = Duration::from_millis(3200);
 /// How far the icon moves at the top of a pulse: 0.0 is its normal colour, 1.0 white on a dark
 /// theme or black on a light one.
 const MARKER_PULSE_PEAK: f32 = 1.0;
@@ -463,10 +463,12 @@ fn pulse_color(color: Hsla, amount: f32, dark_theme: bool) -> Hsla {
 	}
 }
 
-/// How often the pulse is redrawn while it shows (about 20 times a second). Redrawing on every
+/// How often the pulse is redrawn while it shows (10 times a second). Redrawing on every
 /// screen refresh instead (up to 144 times a second) rebuilt the whole playlist each time and
-/// cost about a fifth of a CPU core while music played.
-const PULSE_STEP: Duration = Duration::from_millis(50);
+/// cost about a fifth of a CPU core while music played. Each redraw also redraws the views
+/// around the playlist, so this is kept slow, with the slow [`MARKER_PULSE_PERIOD`] keeping
+/// each step's colour change small.
+const PULSE_STEP: Duration = Duration::from_millis(100);
 
 /// How far into a pulse cycle (0.0 up to 1.0) the icon is, `elapsed` after the pulsing began.
 fn pulse_progress(elapsed: Duration) -> f32 {
@@ -2511,9 +2513,9 @@ mod tests {
 	#[test]
 	fn pulse_redraws_well_below_screen_refresh_rate() {
 		// The pulse redraws the whole playlist; at screen refresh rate (60-144 Hz) that cost
-		// about a fifth of a CPU core. Keep it to roughly 20 redraws a second or fewer.
-		assert!(PULSE_STEP >= Duration::from_millis(40));
-		// But often enough that a 1.6 s pulse still looks smooth.
+		// about a fifth of a CPU core. Keep it to roughly 10 redraws a second or fewer.
+		assert!(PULSE_STEP >= Duration::from_millis(90));
+		// But often enough that one pulse still looks smooth.
 		assert!(MARKER_PULSE_PERIOD.as_millis() / PULSE_STEP.as_millis() >= 20);
 	}
 
