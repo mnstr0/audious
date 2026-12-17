@@ -10,6 +10,7 @@ mod canyon;
 mod clock;
 mod colour_picker;
 mod cover;
+mod cover_picker;
 mod earth;
 mod earth_land;
 mod effects_dialog;

@@ -1,5 +1,6 @@
 //! User settings, `~/.config/audious/settings.json`.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -89,6 +90,11 @@ pub struct Settings {
 	/// Kept when a preset colour is chosen afterwards, so it stays one click away. `None`
 	/// until a colour has been picked.
 	pub blur_scope_custom_rgb: Option<u32>,
+	/// Colours picked from album covers with the now-playing eyedropper, as `0xRRGGBB`. The
+	/// Dynamic themes and visualizers are built around a cover's picked colour instead of the
+	/// colours they find in it. Keyed by the cover image's fingerprint written in hex (see
+	/// [`Settings::cover_colour`]), so every track showing that picture shares the colour.
+	pub cover_colours: BTreeMap<String, u32>,
 	/// Options for the Lines visualizers (Lines, Theme Lines, Dynamic Lines).
 	pub lines: LinesOptions,
 	/// Options for the Ribbons visualizers (Ribbons, Theme Ribbons, Dynamic Ribbons).
@@ -517,6 +523,7 @@ impl Default for Settings {
 			visualizer_60fps: true,
 			blur_scope_colour: VisualizerColour::default(),
 			blur_scope_custom_rgb: None,
+			cover_colours: BTreeMap::new(),
 			lines: LinesOptions::default(),
 			ribbons: LinesOptions::default(),
 			keep_full_screen_info: false,
@@ -530,6 +537,12 @@ impl Default for Settings {
 			resume: None,
 		}
 	}
+}
+
+/// How a cover's fingerprint is written in [`Settings::cover_colours`]: 16 hex digits. (JSON
+/// only allows text as the name of an entry, so the number is written out.)
+fn cover_key(cover: u64) -> String {
+	format!("{cover:016x}")
 }
 
 /// The magnifications the Appearance settings offer for the whole interface.
@@ -594,6 +607,26 @@ impl Settings {
 	pub fn set_blur_scope_custom_colour(&mut self, rgb: u32) {
 		self.blur_scope_custom_rgb = Some(rgb & 0xff_ffff);
 		self.blur_scope_colour = VisualizerColour::Custom;
+	}
+
+	/// The colour picked from the cover whose fingerprint is `cover`, as `0xRRGGBB`, or `None`
+	/// if the cover's own colours are used.
+	pub fn cover_colour(&self, cover: u64) -> Option<u32> {
+		self.cover_colours.get(&cover_key(cover)).copied()
+	}
+
+	/// Use `rgb` (`0xRRGGBB`) as the colour picked from the cover whose fingerprint is `cover`,
+	/// or with `None` go back to the cover's own colours.
+	pub fn set_cover_colour(&mut self, cover: u64, rgb: Option<u32>) {
+		let key = cover_key(cover);
+		match rgb {
+			Some(rgb) => {
+				self.cover_colours.insert(key, rgb & 0xff_ffff);
+			}
+			None => {
+				self.cover_colours.remove(&key);
+			}
+		}
 	}
 
 	/// Load settings. A missing file gives defaults. A corrupt file is moved aside (to
@@ -901,6 +934,38 @@ mod tests {
 		// A colour someone already chose is kept.
 		let chosen: Settings = serde_json::from_str(r#"{"blur_scope_colour": "green"}"#).unwrap();
 		assert_eq!(chosen.blur_scope_colour, VisualizerColour::Green);
+	}
+
+	#[test]
+	fn cover_colours_are_kept_per_cover_and_saved() {
+		let mut s = Settings::default();
+		assert_eq!(s.cover_colour(7), None);
+		s.set_cover_colour(7, Some(0xff_12_34_56));
+		s.set_cover_colour(0xdead_beef, Some(0x00_ff_00));
+		assert_eq!(
+			s.cover_colour(7),
+			Some(0x12_34_56),
+			"only the colour is kept"
+		);
+		assert_eq!(s.cover_colour(0xdead_beef), Some(0x00_ff_00));
+
+		let dir = tempfile::tempdir().unwrap();
+		let path = dir.path().join("settings.json");
+		s.save(&path).unwrap();
+		let text = std::fs::read_to_string(&path).unwrap();
+		assert!(
+			text.contains("\"0000000000000007\""),
+			"keys are hex: {text}"
+		);
+		assert_eq!(Settings::load(&path), s);
+
+		s.set_cover_colour(7, None);
+		assert_eq!(s.cover_colour(7), None, "back to the cover's own colours");
+		assert_eq!(
+			s.cover_colour(0xdead_beef),
+			Some(0x00_ff_00),
+			"others are untouched"
+		);
 	}
 
 	#[test]

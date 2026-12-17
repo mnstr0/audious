@@ -435,6 +435,12 @@ pub fn set_cover_colours(cover: Option<DynamicColours>, cx: &mut App) {
 	}
 }
 
+/// True while one of the Dynamic themes (picked, or being previewed) colours the window.
+pub fn dynamic_showing(cx: &App) -> bool {
+	cx.try_global::<DynamicState>()
+		.is_some_and(|state| state.showing.is_some())
+}
+
 /// Apply a theme (and the desktop's fonts) to the app. For the Dynamic themes, the colours
 /// come from the playing track's cover (see [`set_cover_colours`]).
 pub fn apply(theme: &ColorTheme, cx: &mut App) {

@@ -136,6 +136,32 @@ fn backdrop_size(width: u32, height: u32) -> (u32, u32) {
 	(scale(width), scale(height))
 }
 
+/// A fingerprint of a cover image's file bytes, the same in every run and every version of
+/// the app (unlike Rust's own hasher), so a colour picked from a cover can be saved under it.
+/// It is the 64-bit FNV-1a hash: simple, quick, and plenty to tell album covers apart.
+pub fn fingerprint(bytes: &[u8]) -> u64 {
+	const OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
+	const PRIME: u64 = 0x0000_0100_0000_01b3;
+	bytes.iter().fold(OFFSET, |hash, &byte| {
+		(hash ^ u64::from(byte)).wrapping_mul(PRIME)
+	})
+}
+
+/// The colour of the pixel at column `x`, row `y` of `image` as `0xRRGGBB`, or `None` if that
+/// is outside the image.
+pub fn pixel_rgb(image: &RenderImage, x: u32, y: u32) -> Option<u32> {
+	let size = image.size(0);
+	let (width, height) = (u32::from(size.width), u32::from(size.height));
+	if x >= width || y >= height {
+		return None;
+	}
+	let at = (y as usize * width as usize + x as usize) * 4;
+	// GPUI keeps decoded images as blue, green, red, alpha.
+	let pixel = image.as_bytes(0)?.get(at..at + 4)?;
+	let (b, g, r) = (pixel[0], pixel[1], pixel[2]);
+	Some(u32::from(r) << 16 | u32::from(g) << 8 | u32::from(b))
+}
+
 /// A cover boiled down to the colours the Dynamic visualizers and themes are drawn in.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ColourGrid {
@@ -214,19 +240,33 @@ pub struct ThemeColours {
 /// [`with_smaller_copies`] makes them). The smallest copy is at most a few thousand pixels,
 /// and was already smoothed when it was shrunk, so this is quick and gives the same colours as
 /// averaging the full cover. `None` if there are no copies or the image is empty.
-pub fn colour_grid_of(copies: &[Arc<RenderImage>]) -> Option<ColourGrid> {
+///
+/// `picked` is a colour the user picked from the cover with the eyedropper, if any: the
+/// colours are then built around it instead of the cover's strongest accent (see
+/// [`colour_grid`]).
+pub fn colour_grid_of(copies: &[Arc<RenderImage>], picked: Option<Hsla>) -> Option<ColourGrid> {
 	let smallest = copies.last()?;
 	let size = smallest.size(0);
 	let (width, height) = (
 		u32::from(size.width) as usize,
 		u32::from(size.height) as usize,
 	);
-	colour_grid(smallest.as_bytes(0)?, width, height)
+	colour_grid(smallest.as_bytes(0)?, width, height, picked)
 }
 
 /// Pick the Dynamic colours of an image (`bgra` bytes: blue, green, red, alpha for each pixel,
 /// row by row). `None` if the image is empty or the bytes don't match its size.
-fn colour_grid(bgra: &[u8], width: usize, height: usize) -> Option<ColourGrid> {
+///
+/// With a `picked` colour (from the eyedropper) the picture is drawn around it: it is the
+/// waveform of Dynamic Blur Scope, the wax of Dynamic Lava Lamp, and the Dynamic themes'
+/// accent, with their background a shade of it (see [`theme_colours`]). The backgrounds of the
+/// visualizers, the text and the status colours still come from the cover.
+fn colour_grid(
+	bgra: &[u8],
+	width: usize,
+	height: usize,
+	picked: Option<Hsla>,
+) -> Option<ColourGrid> {
 	if width == 0 || height == 0 || bgra.len() < width * height * 4 {
 		return None;
 	}
@@ -238,10 +278,14 @@ fn colour_grid(bgra: &[u8], width: usize, height: usize) -> Option<ColourGrid> {
 		.map(|&[b, g, r, _]| average_colour(&[b.into(), g.into(), r.into(), 1]))
 		.collect();
 	let (scope_wave, scope_background) = scope_colours(&pixels);
+	let scope_wave = match picked {
+		Some(picked) => stand_out_from(scope_background, picked),
+		None => scope_wave,
+	};
 	let scope_trail = scope_trail(&pixels, scope_background, scope_wave);
-	let (lamp_background, lamp_wax, lamp_rim) = lamp_colours(&pixels, scope_wave);
+	let (lamp_background, lamp_wax, lamp_rim) = lamp_colours(&pixels, scope_wave, picked);
 	Some(ColourGrid {
-		theme: dynamic_colours(&pixels),
+		theme: dynamic_colours(&pixels, picked),
 		scope_wave,
 		scope_background,
 		scope_trail,
@@ -372,7 +416,14 @@ impl HueFamily {
 /// scope's colours they keep their own saturation (a dusty purple stays dusty); only their
 /// lightness is moved to show up on the background ([`lamp_visible`]). A cover with no colours
 /// at all falls back to the scope's `scope_wave`, and no rim.
-fn lamp_colours(colours: &[Hsla], scope_wave: Hsla) -> (Hsla, Hsla, Option<Hsla>) {
+///
+/// A `picked` colour (from the eyedropper) is the wax instead, and the rim is then chosen to
+/// differ from it.
+fn lamp_colours(
+	colours: &[Hsla],
+	scope_wave: Hsla,
+	picked: Option<Hsla>,
+) -> (Hsla, Hsla, Option<Hsla>) {
 	let background = lamp_background(&colour_groups(colours));
 	let (families, browns) = hue_families(colours, background);
 	let background_has_hue = colourfulness(background) >= LAMP_GREY;
@@ -380,7 +431,10 @@ fn lamp_colours(colours: &[Hsla], scope_wave: Hsla) -> (Hsla, Hsla, Option<Hsla>
 		|colour: Hsla, apart: f32| !background_has_hue || hue_gap(colour, background) >= apart;
 
 	let wax_ok = |family: &HueFamily| apart_from_background(family.colour(), SAME_HUE);
-	let Some(wax) = strongest(&families, wax_ok).or_else(|| strongest(&browns, wax_ok)) else {
+	let wax = picked
+		.or_else(|| strongest(&families, wax_ok))
+		.or_else(|| strongest(&browns, wax_ok));
+	let Some(wax) = wax else {
 		return (background, lamp_visible(background, scope_wave), None);
 	};
 
@@ -514,13 +568,14 @@ fn strongest_accent(groups: &[ColourGroup], background: Hsla) -> Hsla {
 		.map_or_else(|| complementary(background), |group| group.colour)
 }
 
-/// The colours of all three Dynamic themes for a cover's pixel `colours`.
-fn dynamic_colours(colours: &[Hsla]) -> DynamicColours {
+/// The colours of all three Dynamic themes for a cover's pixel `colours`, built around the
+/// `picked` colour if the user picked one (see [`theme_colours`]).
+fn dynamic_colours(colours: &[Hsla], picked: Option<Hsla>) -> DynamicColours {
 	let groups = colour_groups(colours);
 	DynamicColours {
-		cover: theme_colours(&groups, Tone::Cover),
-		dark: theme_colours(&groups, Tone::Dark),
-		light: theme_colours(&groups, Tone::Light),
+		cover: theme_colours(&groups, Tone::Cover, picked),
+		dark: theme_colours(&groups, Tone::Dark, picked),
+		light: theme_colours(&groups, Tone::Light, picked),
 	}
 }
 
@@ -539,8 +594,19 @@ fn dynamic_colours(colours: &[Hsla]) -> DynamicColours {
 ///
 /// The text and accent are then made lighter or darker, if needed, until they reach
 /// [`TEXT_CONTRAST`] and [`ACCENT_CONTRAST`] against the background ([`with_contrast`]).
-fn theme_colours(groups: &[ColourGroup], tone: Tone) -> ThemeColours {
-	let cover_background = groups.first().map_or(gpui::black(), |group| group.colour);
+///
+/// With a `picked` colour (from the eyedropper) the theme is a range of shades of it: the
+/// background takes the picked colour's hue and saturation (still capped, and as light as the
+/// cover's most common colour for [`Tone::Cover`]), and the accent is the picked colour itself.
+fn theme_colours(groups: &[ColourGroup], tone: Tone, picked: Option<Hsla>) -> ThemeColours {
+	let most_common = groups.first().map_or(gpui::black(), |group| group.colour);
+	let cover_background = match picked {
+		Some(picked) => Hsla {
+			l: most_common.l,
+			..picked
+		},
+		None => most_common,
+	};
 	let l = match tone {
 		Tone::Cover => cover_background.l,
 		Tone::Dark => cover_background.l.min(DARK_BACKGROUND),
@@ -568,7 +634,7 @@ fn theme_colours(groups: &[ColourGroup], tone: Tone) -> ThemeColours {
 		a: 1.0,
 	});
 
-	let accent = strongest_accent(groups, cover_background);
+	let accent = picked.unwrap_or_else(|| strongest_accent(groups, cover_background));
 	let accent = if is_bold(accent) {
 		Hsla {
 			s: accent.s.max(ACCENT_SATURATION),
@@ -1014,7 +1080,7 @@ mod tests {
 				bgra[(y * width + x) * 4..][..4].copy_from_slice(&[30, 30, 220, 255]);
 			}
 		}
-		let grid = colour_grid(&bgra, width, height).expect("a grid");
+		let grid = colour_grid(&bgra, width, height, None).expect("a grid");
 		let red = rgb(0.86, 0.12, 0.12);
 		assert!(
 			grid.scope_background.l > 0.95,
@@ -1061,7 +1127,7 @@ mod tests {
 	/// The lamp's `(background, wax, rim)` for a cover's pixel `colours`.
 	fn all_lamp_colours(colours: &[Hsla]) -> (Hsla, Hsla, Option<Hsla>) {
 		let (wave, _) = scope_colours(colours);
-		lamp_colours(colours, wave)
+		lamp_colours(colours, wave, None)
 	}
 
 	#[test]
@@ -1137,7 +1203,7 @@ mod tests {
 		let grey = rgb(0.5, 0.5, 0.5);
 		let colours = cover(&[(white, 60), (grey, 40)]);
 		let (wave, _) = scope_colours(&colours);
-		let (background, wax, rim) = lamp_colours(&colours, wave);
+		let (background, wax, rim) = lamp_colours(&colours, wave, None);
 		assert!(hue_near(wax, wave), "the scope's wave, got {wax:?}");
 		assert!(background.l - wax.l >= LAMP_CONTRAST - 1e-4);
 		assert_eq!(rim, None);
@@ -1258,19 +1324,24 @@ mod tests {
 
 	#[test]
 	fn colour_grid_rejects_empty_or_short_images() {
-		assert_eq!(colour_grid(&[], 0, 0), None);
-		assert_eq!(colour_grid(&[0; 8], 2, 2), None, "4 pixels need 16 bytes");
+		assert_eq!(colour_grid(&[], 0, 0, None), None);
+		assert_eq!(
+			colour_grid(&[0; 8], 2, 2, None),
+			None,
+			"4 pixels need 16 bytes"
+		);
 	}
 
 	#[test]
 	fn colour_grid_of_uses_the_smallest_copy() {
-		let grid = colour_grid_of(&with_smaller_copies(solid_image(256, 256))).expect("a grid");
+		let grid =
+			colour_grid_of(&with_smaller_copies(solid_image(256, 256)), None).expect("a grid");
 		// The test image is blue 10, green 20, red 30 in every pixel, so that is its most common
 		// colour.
 		let colour = gpui::Rgba::from(grid.scope_background);
 		assert!((colour.r - 30.0 / 255.0).abs() < 0.01, "got {colour:?}");
 		assert!((colour.b - 10.0 / 255.0).abs() < 0.01, "got {colour:?}");
-		assert_eq!(colour_grid_of(&[]), None);
+		assert_eq!(colour_grid_of(&[], None), None);
 	}
 
 	#[test]
@@ -1288,7 +1359,7 @@ mod tests {
 		let white = rgb(0.96, 0.96, 0.95);
 		let black = rgb(0.05, 0.05, 0.05);
 		let red = rgb(0.85, 0.1, 0.1);
-		let theme = dynamic_colours(&cover(&[(white, 70), (black, 20), (red, 10)])).cover;
+		let theme = dynamic_colours(&cover(&[(white, 70), (black, 20), (red, 10)]), None).cover;
 		assert!(
 			theme.background.l > 0.9,
 			"white, got {:?}",
@@ -1302,7 +1373,7 @@ mod tests {
 	fn a_dark_cover_with_yellow_lettering_has_a_yellow_accent_and_light_text() {
 		let black = rgb(0.06, 0.06, 0.08);
 		let yellow = rgb(0.95, 0.8, 0.1);
-		let theme = dynamic_colours(&cover(&[(black, 90), (yellow, 10)])).cover;
+		let theme = dynamic_colours(&cover(&[(black, 90), (yellow, 10)]), None).cover;
 		assert!(is_dark(theme.background));
 		assert!(theme.text.l > 0.8, "light text, got {:?}", theme.text);
 		assert!(
@@ -1315,7 +1386,7 @@ mod tests {
 	#[test]
 	fn a_vivid_background_is_toned_down() {
 		let red = rgb(0.9, 0.05, 0.05);
-		let theme = dynamic_colours(&cover(&[(red, 100)])).cover;
+		let theme = dynamic_colours(&cover(&[(red, 100)]), None).cover;
 		assert!(theme.background.s <= THEME_BACKGROUND_SATURATION + 1e-3);
 		assert!(hue_near(theme.background, red), "still red");
 	}
@@ -1333,7 +1404,7 @@ mod tests {
 			cover(&[(rgb(1.0, 1.0, 1.0), 100)]),
 		];
 		for (i, pixels) in covers.iter().enumerate() {
-			let colours = dynamic_colours(pixels);
+			let colours = dynamic_colours(pixels, None);
 			for tone in [Tone::Cover, Tone::Dark, Tone::Light] {
 				let theme = colours.for_tone(tone);
 				let text = contrast(theme.text, theme.background);
@@ -1372,7 +1443,7 @@ mod tests {
 		let beige = rgb(0.84, 0.69, 0.53);
 		let moss = rgb(0.3, 0.55, 0.2);
 		let rust = rgb(0.8, 0.4, 0.1);
-		let theme = dynamic_colours(&cover(&[(beige, 70), (moss, 15), (rust, 15)])).cover;
+		let theme = dynamic_colours(&cover(&[(beige, 70), (moss, 15), (rust, 15)]), None).cover;
 		assert!(hue_near(theme.success, moss), "got {:?}", theme.success);
 		assert!(hue_near(theme.warning, rust), "got {:?}", theme.warning);
 	}
@@ -1384,7 +1455,7 @@ mod tests {
 	fn dynamic_status_colours_stay_coloured_on_a_mid_tone_cover() {
 		let dusty_red = rgb(0.66, 0.41, 0.38);
 		let salmon = rgb(0.9, 0.45, 0.4);
-		let theme = dynamic_colours(&cover(&[(dusty_red, 80), (salmon, 20)])).cover;
+		let theme = dynamic_colours(&cover(&[(dusty_red, 80), (salmon, 20)]), None).cover;
 		for status in [theme.success, theme.warning] {
 			assert!(
 				(STATUS_DARKEST..=STATUS_LIGHTEST).contains(&status.l),
@@ -1404,7 +1475,7 @@ mod tests {
 		let navy = rgb(0.05, 0.1, 0.4);
 		let yellow = rgb(0.9, 0.85, 0.1);
 		let teal = rgb(0.1, 0.6, 0.6);
-		let theme = dynamic_colours(&cover(&[(navy, 60), (yellow, 20), (teal, 20)])).cover;
+		let theme = dynamic_colours(&cover(&[(navy, 60), (yellow, 20), (teal, 20)]), None).cover;
 		assert!(
 			hue_near(theme.success, DEFAULT_SUCCESS),
 			"got {:?}",
@@ -1426,7 +1497,7 @@ mod tests {
 			cover(&[(white, 70), (black, 20), (red, 10)]),
 			cover(&[(black, 70), (white, 20), (red, 10)]),
 		] {
-			let colours = dynamic_colours(&pixels);
+			let colours = dynamic_colours(&pixels, None);
 			assert!(is_dark(colours.dark.background), "{:?}", colours.dark);
 			assert!(!is_dark(colours.light.background), "{:?}", colours.light);
 			for theme in [colours.dark, colours.light] {
@@ -1442,7 +1513,7 @@ mod tests {
 	#[test]
 	fn dynamic_dark_and_light_keep_the_covers_hue() {
 		let teal = rgb(0.2, 0.55, 0.55);
-		let colours = dynamic_colours(&cover(&[(teal, 100)]));
+		let colours = dynamic_colours(&cover(&[(teal, 100)]), None);
 		for theme in [colours.dark, colours.light] {
 			assert!(
 				hue_near(theme.background, teal),
@@ -1452,7 +1523,101 @@ mod tests {
 		}
 		// On a white cover, Dynamic Dark's text is the cover's own white.
 		let white = rgb(0.96, 0.96, 0.95);
-		let dark = dynamic_colours(&cover(&[(white, 100)])).dark;
+		let dark = dynamic_colours(&cover(&[(white, 100)]), None).dark;
 		assert!(dark.text.l > 0.9, "white text, got {:?}", dark.text);
+	}
+
+	/// A colour picked with the eyedropper leads every Dynamic theme: it is the accent, and the
+	/// background is a shade of it, while the text still reads well.
+	#[test]
+	fn a_picked_colour_leads_the_dynamic_themes() {
+		let navy = rgb(0.05, 0.1, 0.4);
+		let yellow = rgb(0.9, 0.85, 0.1);
+		let teal = rgb(0.1, 0.6, 0.6);
+		let pixels = cover(&[(navy, 60), (yellow, 20), (teal, 20)]);
+		let own = dynamic_colours(&pixels, None).dark;
+		assert!(hue_near(own.accent, yellow), "own accent: {:?}", own.accent);
+
+		let picked = dynamic_colours(&pixels, Some(teal));
+		for tone in [Tone::Cover, Tone::Dark, Tone::Light] {
+			let theme = picked.for_tone(tone);
+			assert!(
+				hue_near(theme.accent, teal),
+				"{tone:?} accent: {:?}",
+				theme.accent
+			);
+			assert!(
+				hue_near(theme.background, teal),
+				"{tone:?} background: {:?}",
+				theme.background
+			);
+			assert!(contrast(theme.text, theme.background) >= TEXT_CONTRAST - 0.01);
+			assert!(contrast(theme.accent, theme.background) >= ACCENT_CONTRAST - 0.01);
+		}
+		assert!(picked.dark.background.l <= DARK_BACKGROUND + 0.001);
+		assert!(picked.light.background.l >= LIGHT_BACKGROUND - 0.001);
+	}
+
+	/// The visualizers follow a picked colour too: the scope's waveform and the lamp's wax, on
+	/// the cover's own backgrounds.
+	#[test]
+	fn a_picked_colour_is_the_scope_wave_and_the_lamp_wax() {
+		let navy = rgb(0.05, 0.1, 0.4);
+		let green = rgb(0.1, 0.7, 0.2);
+		let red = rgb(0.85, 0.1, 0.1);
+		let pixels = cover(&[(navy, 60), (green, 30), (red, 10)]);
+		let (wave, background) = scope_colours(&pixels);
+		let (lamp_background, _, _) = lamp_colours(&pixels, wave, None);
+
+		let (picked_background, wax, rim) = lamp_colours(&pixels, wave, Some(red));
+		assert_eq!(
+			picked_background, lamp_background,
+			"the lamp keeps its background"
+		);
+		assert!(hue_near(wax, red), "red wax, got {wax:?}");
+		let rim = rim.expect("a rim colour");
+		assert!(
+			hue_near(rim, green),
+			"the rim is the cover's other colour, got {rim:?}"
+		);
+
+		let bgra: Vec<u8> = pixels
+			.iter()
+			.flat_map(|&colour| {
+				let c = gpui::Rgba::from(colour);
+				let byte = |v: f32| (v * 255.0).round() as u8;
+				[byte(c.b), byte(c.g), byte(c.r), 255]
+			})
+			.collect();
+		let grid = colour_grid(&bgra, 10, 10, Some(red)).expect("a grid");
+		assert!(hue_near(grid.scope_wave, red), "got {:?}", grid.scope_wave);
+		assert!(hue_near(grid.lamp_wax, red), "got {:?}", grid.lamp_wax);
+		assert!(hue_near(grid.scope_background, background));
+		assert!(hue_near(grid.theme.cover.accent, red));
+	}
+
+	#[test]
+	fn the_fingerprint_never_changes() {
+		// Saved settings depend on these exact values, so they must stay the same forever.
+		assert_eq!(fingerprint(b""), 0xcbf2_9ce4_8422_2325);
+		assert_eq!(fingerprint(b"a"), 0xaf63_dc4c_8601_ec8c);
+		assert_eq!(fingerprint(b"foobar"), 0x8594_4171_f739_67e8);
+	}
+
+	#[test]
+	fn pixel_rgb_reads_one_pixel() {
+		let buffer = ImageBuffer::from_fn(3, 2, |x, y| {
+			if (x, y) == (2, 1) {
+				Rgba([0x11, 0x22, 0x33, 255])
+			} else {
+				Rgba([0, 0, 0, 255])
+			}
+		});
+		// GPUI stores the bytes as blue, green, red, so the first byte is read as blue.
+		let image = RenderImage::new(vec![Frame::new(buffer)]);
+		assert_eq!(pixel_rgb(&image, 2, 1), Some(0x33_22_11));
+		assert_eq!(pixel_rgb(&image, 0, 0), Some(0));
+		assert_eq!(pixel_rgb(&image, 3, 0), None, "past the right edge");
+		assert_eq!(pixel_rgb(&image, 0, 2), None, "past the bottom");
 	}
 }
