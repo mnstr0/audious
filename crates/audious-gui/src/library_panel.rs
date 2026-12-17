@@ -1557,16 +1557,25 @@ impl LibraryPanel {
 						.into_any_element()
 					})
 					.when_some(detail, |d, text| {
-						d.child(
-							div()
-								.min_w_0()
-								.max_w(relative(0.5))
-								.truncate()
-								.text_sm()
-								.font_family(mono_font.clone())
-								.text_color(muted)
-								.child(text),
-						)
+						let cell = div()
+							.min_w_0()
+							.max_w(relative(0.5))
+							.text_sm()
+							.font_family(mono_font.clone())
+							.text_color(muted);
+						// Like the title, this cell slides a name that is too long to fit while
+						// the row is hovered or selected. Its own id: the two sliding cells of
+						// one row must not share one. The cell keeps its half-width cap, so the
+						// columns don't move when the text starts sliding.
+						d.child(if let Some(started) = slide_from {
+							cell.flex().child(marquee(
+								"marquee-detail",
+								div().flex_shrink_0().whitespace_nowrap().child(text),
+								started,
+							))
+						} else {
+							cell.truncate().child(text)
+						})
 					})
 					.when_some(year, |d, text| {
 						d.child(
