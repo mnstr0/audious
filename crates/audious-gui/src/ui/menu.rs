@@ -670,9 +670,12 @@ impl RenderOnce for DropdownMenu {
 		}
 		let open_menu = state.read(cx).menu.clone();
 		let opener = state.clone();
+		// Pressed-in while the menu is open, or when the caller asked for it (e.g. the library's
+		// sort pill while the keyboard is on it).
+		let selected = self.trigger.selected || open_menu.is_some();
 		let trigger = self
 			.trigger
-			.selected(open_menu.is_some())
+			.selected(selected)
 			.on_click(move |_, window, cx| open_dropdown(&build, &opener, false, window, cx));
 
 		// The menu hangs from a zero-size point at the button's bottom edge: its left corner

@@ -97,6 +97,10 @@ actions!(
 		ShowAlbums,
 		/// Library: show every track in one flat list.
 		ShowTracks,
+		/// Library: move the keyboard from the list to its search box.
+		FocusLibrarySearch,
+		/// Library: move the keyboard from the search box back to the list (like Esc).
+		LeaveLibrarySearch,
 		RemoveSelected,
 		/// Playlist: undo the last removal (the tracks come back) or paste (they go again).
 		UndoRemove,
@@ -156,12 +160,17 @@ pub const CONTEXT: &str = "Workspace";
 /// has the keyboard: there the keys mean something else, and a key the popup doesn't use must
 /// not fall through to the player (A seeking, X removing tracks out of sight).
 const NOT_TYPING: &str = "Workspace && !AudiousInput && !AudiousDialog && !AudiousMenu";
-/// Letter keys, with or without Shift, are also off in the library, where typing a letter
-/// starts a search. There only the arrow keys (and Ctrl/Alt combinations) work. The history
-/// view has its own context (`LibraryHistory`, not `Library`) because it has no search, so
-/// the letters work there.
+/// Letter keys, with or without Shift, are also off in the library, which binds its own
+/// W/A/S/D (`LIBRARY_LIST`) and leaves the other letters alone. The history view has its own
+/// context (`LibraryHistory`, not `Library`), so the letters work there as everywhere else.
 const NOT_TYPING_OR_LIBRARY: &str =
 	"Workspace && !AudiousInput && !AudiousDialog && !AudiousMenu && !Library";
+/// The library's list (not its search box, a popup or a menu) has the keyboard. W/A/S/D move
+/// through the list here and F plays (or uses a view button), instead of typing into the
+/// search; Alt+W goes to the search box.
+const LIBRARY_LIST: &str = "Library && !AudiousInput && !AudiousDialog && !AudiousMenu";
+/// The library's search box has the keyboard. Alt+S goes back down to the list.
+const LIBRARY_SEARCH: &str = "Library > AudiousInput";
 /// The library panel's key context, active while it has keyboard focus.
 pub const LIBRARY_CONTEXT: &str = "Library";
 /// The library panel's key context while the history view is shown instead of the library.
@@ -177,8 +186,9 @@ pub const FULL_VISUALIZER: &str = "VisualizerFullScreen";
 ///   W = ↑, A = ←, S = ↓, D = →.
 /// - On their own they move: W/S select up and down, A/D seek (or open and close rows in the
 ///   library). Shift makes them player controls: Shift+W/S volume, Shift+A/D previous/next
-///   track. Alt moves things: Alt+W/S move the selected tracks, Alt+A/D move the keyboard to
-///   the library or the playlist.
+///   track. Alt moves things: Alt+W/S move the selected tracks (in the library, Alt+W moves
+///   the keyboard up to the search box), Alt+A/D move the keyboard to the library or the
+///   playlist.
 /// - Q/E step through tabs, F (or Enter) activates, Space plays and pauses.
 /// - Ctrl+Shift+letter opens a popup.
 ///
@@ -186,7 +196,27 @@ pub const FULL_VISUALIZER: &str = "VisualizerFullScreen";
 /// box; the `no_binding_clashes_with_kde` test checks it. When you change a key here, update
 /// the list in `keybinds_dialog.rs` too.
 pub fn bind_keys(cx: &mut App) {
-	cx.bind_keys([
+	cx.bind_keys(app_bindings());
+	// The in-window menu bar only exists where the menus aren't in the system's menu bar. On
+	// macOS, Option+F types "ƒ", so it mustn't be taken there.
+	if !native_menu_bar() {
+		cx.bind_keys([
+			KeyBinding::new("f10", OpenMenuBar, Some(CONTEXT)),
+			KeyBinding::new("alt-f", OpenMenuBar, Some(CONTEXT)),
+		]);
+	}
+	if exclusive_output_supported() {
+		cx.bind_keys([
+			KeyBinding::new("secondary-shift-d", ChooseExclusiveCard, Some(CONTEXT)),
+			KeyBinding::new("secondary-shift-x", ToggleExclusive, Some(CONTEXT)),
+		]);
+	}
+}
+
+/// The keys bound on every platform (see `bind_keys`). Kept apart so tests can check which
+/// action a key runs where.
+fn app_bindings() -> Vec<KeyBinding> {
+	vec![
 		// Playback
 		KeyBinding::new("space", PlayPause, Some(NOT_TYPING)),
 		KeyBinding::new("shift-space", Stop, Some(NOT_TYPING)),
@@ -226,8 +256,15 @@ pub fn bind_keys(cx: &mut App) {
 		KeyBinding::new("c", ScrollToPlaying, Some(NOT_TYPING_OR_LIBRARY)),
 		KeyBinding::new("secondary-f", FindTrack, Some(CONTEXT)),
 		KeyBinding::new("secondary-shift-f", FindRelease, Some(CONTEXT)),
-		// Library. ←/→ open and close rows instead of seeking (the more specific context
-		// wins, so the playlist still seeks).
+		// Library. ←/→ (and A/D) open and close rows instead of seeking (the more specific
+		// context wins, so the playlist still seeks).
+		KeyBinding::new("w", SelectUp, Some(LIBRARY_LIST)),
+		KeyBinding::new("s", SelectDown, Some(LIBRARY_LIST)),
+		KeyBinding::new("d", ExpandSelected, Some(LIBRARY_LIST)),
+		KeyBinding::new("a", CollapseSelected, Some(LIBRARY_LIST)),
+		KeyBinding::new("f", PlaySelected, Some(LIBRARY_LIST)),
+		KeyBinding::new("alt-w", FocusLibrarySearch, Some(LIBRARY_LIST)),
+		KeyBinding::new("alt-s", LeaveLibrarySearch, Some(LIBRARY_SEARCH)),
 		KeyBinding::new("right", ExpandSelected, Some(LIBRARY_CONTEXT)),
 		KeyBinding::new("left", CollapseSelected, Some(LIBRARY_CONTEXT)),
 		KeyBinding::new("secondary-right", ExpandAll, Some(LIBRARY_CONTEXT)),
@@ -279,21 +316,7 @@ pub fn bind_keys(cx: &mut App) {
 		KeyBinding::new("secondary-shift-q", OpenEqualizer, Some(CONTEXT)),
 		KeyBinding::new("secondary-shift-g", OpenReplayGain, Some(CONTEXT)),
 		KeyBinding::new("secondary-q", Quit, None),
-	]);
-	// The in-window menu bar only exists where the menus aren't in the system's menu bar. On
-	// macOS, Option+F types "ƒ", so it mustn't be taken there.
-	if !native_menu_bar() {
-		cx.bind_keys([
-			KeyBinding::new("f10", OpenMenuBar, Some(CONTEXT)),
-			KeyBinding::new("alt-f", OpenMenuBar, Some(CONTEXT)),
-		]);
-	}
-	if exclusive_output_supported() {
-		cx.bind_keys([
-			KeyBinding::new("secondary-shift-d", ChooseExclusiveCard, Some(CONTEXT)),
-			KeyBinding::new("secondary-shift-x", ToggleExclusive, Some(CONTEXT)),
-		]);
-	}
+	]
 }
 
 /// Entries for the command palette: label and the action it runs. The exclusive-output
@@ -420,5 +443,79 @@ mod tests {
 	fn letters_work_in_history_but_not_in_the_library() {
 		assert!(!letters_work_in(LIBRARY_CONTEXT));
 		assert!(letters_work_in(HISTORY_CONTEXT));
+	}
+
+	/// Whether the library's own W/A/S/D rule matches for this stack of key contexts.
+	fn library_letters_work_in(stack: &[&str]) -> bool {
+		let rule = KeyBindingContextPredicate::parse(LIBRARY_LIST).expect("valid rule");
+		let stack: Vec<KeyContext> = stack
+			.iter()
+			.map(|context| KeyContext::parse(context).expect("valid context"))
+			.collect();
+		rule.depth_of(&stack).is_some()
+	}
+
+	#[test]
+	fn wasd_moves_through_the_library_list_but_types_in_its_search_box() {
+		assert!(library_letters_work_in(&[CONTEXT, LIBRARY_CONTEXT]));
+		assert!(!library_letters_work_in(&[
+			CONTEXT,
+			LIBRARY_CONTEXT,
+			crate::ui::text_input::INPUT_CONTEXT,
+		]));
+		assert!(!library_letters_work_in(&[CONTEXT, HISTORY_CONTEXT]));
+	}
+
+	/// Whether pressing `key` with this stack of key contexts runs `action`, going by the
+	/// app-wide bindings as GPUI picks between them (the most specific context wins).
+	fn key_runs(key: &str, stack: &[&str], action: &dyn gpui::Action) -> bool {
+		let keymap = gpui::Keymap::new(app_bindings());
+		let keystroke = gpui::Keystroke::parse(key).expect("valid key");
+		let stack: Vec<KeyContext> = stack
+			.iter()
+			.map(|context| KeyContext::parse(context).expect("valid context"))
+			.collect();
+		let (bindings, _) = keymap.bindings_for_input(&[keystroke], &stack);
+		bindings
+			.first()
+			.is_some_and(|binding| binding.action().partial_eq(action))
+	}
+
+	#[test]
+	fn wasd_and_f_act_on_the_library_list() {
+		let list = [CONTEXT, LIBRARY_CONTEXT];
+		assert!(key_runs("w", &list, &SelectUp));
+		assert!(key_runs("s", &list, &SelectDown));
+		assert!(key_runs("a", &list, &CollapseSelected));
+		assert!(key_runs("d", &list, &ExpandSelected));
+		// F confirms like Enter: plays a row, or uses the highlighted view button.
+		assert!(key_runs("f", &list, &PlaySelected));
+		assert!(key_runs("enter", &list, &PlaySelected));
+		// In the search box the letters type instead.
+		let search = [
+			CONTEXT,
+			LIBRARY_CONTEXT,
+			crate::ui::text_input::INPUT_CONTEXT,
+		];
+		assert!(!key_runs("f", &search, &PlaySelected));
+	}
+
+	/// Whether the Alt+S "leave the search box" rule matches for this stack of key contexts.
+	fn leave_search_works_in(stack: &[&str]) -> bool {
+		let rule = KeyBindingContextPredicate::parse(LIBRARY_SEARCH).expect("valid rule");
+		let stack: Vec<KeyContext> = stack
+			.iter()
+			.map(|context| KeyContext::parse(context).expect("valid context"))
+			.collect();
+		rule.depth_of(&stack).is_some()
+	}
+
+	#[test]
+	fn alt_s_leaves_only_the_library_search_box() {
+		let input = crate::ui::text_input::INPUT_CONTEXT;
+		assert!(leave_search_works_in(&[CONTEXT, LIBRARY_CONTEXT, input]));
+		// The list itself (Alt+S moves playlist tracks) and other text boxes are left alone.
+		assert!(!leave_search_works_in(&[CONTEXT, LIBRARY_CONTEXT]));
+		assert!(!leave_search_works_in(&[CONTEXT, input]));
 	}
 }

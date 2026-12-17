@@ -28,16 +28,16 @@ use crate::workspace::dock_heading;
 use audious_library::{AlbumNode, ArtistNode, Index};
 use gpui::{
 	App, AppContext, ClickEvent, Context, Corner, Entity, EventEmitter, FocusHandle, Focusable,
-	FontWeight, InteractiveElement, IntoElement, KeyDownEvent, Keystroke, MouseButton,
-	MouseDownEvent, MouseMoveEvent, ParentElement, Pixels, Point, Render, ScrollStrategy,
-	ScrollWheelEvent, SharedString, StatefulInteractiveElement, Styled, UniformListScrollHandle,
-	Window, div, prelude::FluentBuilder, px, relative, uniform_list,
+	FontWeight, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent,
+	MouseMoveEvent, ParentElement, Pixels, Point, Render, ScrollStrategy, ScrollWheelEvent,
+	SharedString, StatefulInteractiveElement, Styled, UniformListScrollHandle, Window, div,
+	prelude::FluentBuilder, px, relative, uniform_list,
 };
 
 use crate::actions::{
-	AppendSelected, CollapseAll, CollapseSelected, ExpandAll, ExpandSelected, FocusSelectionBar,
-	HISTORY_CONTEXT, LIBRARY_CONTEXT, PlaySelected, SelectAll, SelectDown, SelectUp, ShowAlbums,
-	ShowArtists, ShowFocus, ShowTracks, SortMenu,
+	AppendSelected, CollapseAll, CollapseSelected, ExpandAll, ExpandSelected, FocusLibrarySearch,
+	FocusSelectionBar, HISTORY_CONTEXT, LIBRARY_CONTEXT, LeaveLibrarySearch, PlaySelected,
+	SelectAll, SelectDown, SelectUp, ShowAlbums, ShowArtists, ShowFocus, ShowTracks, SortMenu,
 };
 use crate::format;
 use crate::script_fonts::{ScriptFonts, text_cell};
@@ -150,6 +150,9 @@ pub struct LibraryPanel {
 	/// Which button of the bar under the list has the keyboard, if any (see
 	/// `enter_selection_bar`). `None` while the keyboard is on the rows.
 	bar_focus: Option<BarButton>,
+	/// Which pill above the list (releases / artists / tracks / sort) has the keyboard, if
+	/// any. W on the top row moves up here; `None` while the keyboard is on the rows.
+	pill_focus: Option<Pill>,
 	scroll: UniformListScrollHandle,
 	/// True while the history button is on: the panel shows recently played tracks instead
 	/// of the library.
@@ -183,6 +186,36 @@ enum BarButton {
 	Add,
 	/// Put the picked tracks in a new playlist.
 	NewPlaylist,
+}
+
+/// The pills above the list, left to right, as the keyboard steps through them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Pill {
+	/// One of the "N releases / artists / tracks" buttons.
+	Level(ViewLevel),
+	/// The sort button at the right end.
+	Sort,
+}
+
+/// The pills in the order they are shown.
+const PILLS: [Pill; 4] = [
+	Pill::Level(ViewLevel::Albums),
+	Pill::Level(ViewLevel::Artists),
+	Pill::Level(ViewLevel::Tracks),
+	Pill::Sort,
+];
+
+/// The pill `delta` steps to the left (negative) or right of `pill`, stopping at the ends.
+fn step_pill(pill: Pill, delta: isize) -> Pill {
+	let at = PILLS.iter().position(|&p| p == pill).unwrap_or(0);
+	let next = at.saturating_add_signed(delta).min(PILLS.len() - 1);
+	PILLS[next]
+}
+
+/// Whether W (or ↑) should leave the list for the pills: on the top row, or with no row
+/// highlighted (for example right after switching views, or when nothing matches).
+fn up_leaves_the_list(selected: Option<usize>) -> bool {
+	selected.is_none_or(|index| index == 0)
 }
 
 /// Group names for the rows of the two lists, so a row's "+" button shows while it is hovered.
@@ -413,6 +446,7 @@ impl LibraryPanel {
 			anchor: None,
 			selection_tracks: 0,
 			bar_focus: None,
+			pill_focus: None,
 			scroll: UniformListScrollHandle::new(),
 			show_history: false,
 			scroll_history: UniformListScrollHandle::new(),
@@ -560,6 +594,7 @@ impl LibraryPanel {
 			.xsmall()
 			.rounded(px(999.))
 			.custom(level_button_style(current != SortOrder::Library, cx))
+			.selected(self.pill_focus == Some(Pill::Sort))
 			.tooltip("Sort")
 			.dropdown_menu_with_anchor(Corner::TopRight, move |menu: PopupMenu, _, _| {
 				SortOrder::ALL.into_iter().fold(menu, |menu, choice| {
@@ -595,6 +630,7 @@ impl LibraryPanel {
 			.xsmall()
 			.rounded(px(999.))
 			.custom(level_button_style(self.level == level, cx))
+			.selected(self.pill_focus == Some(Pill::Level(level)))
 			.on_click(cx.listener(move |this, _, _, cx| this.set_level(level, cx)))
 	}
 
@@ -1091,6 +1127,7 @@ impl LibraryPanel {
 		self.move_cursor(index);
 		self.selection.clear();
 		self.bar_focus = None;
+		self.pill_focus = None;
 		if let Some(&row) = self.rows.get(index) {
 			self.selection.insert(row);
 			self.anchor = Some(row);
@@ -1124,6 +1161,7 @@ impl LibraryPanel {
 		};
 		// A click puts the keyboard back on the rows.
 		self.bar_focus = None;
+		self.pill_focus = None;
 		let anchor = self
 			.anchor
 			.and_then(|anchor| self.rows.iter().position(|&r| r == anchor));
@@ -1240,7 +1278,51 @@ impl LibraryPanel {
 		}
 		self.keyboard_nav = true;
 		self.bar_focus = Some(BarButton::Add);
+		self.pill_focus = None;
 		cx.notify();
+	}
+
+	/// W (or ↑) on the top row: the keyboard moves up to the pills, starting on the view
+	/// shown now. The highlighted rows stay highlighted.
+	fn enter_pills(&mut self, cx: &mut Context<Self>) {
+		if self.show_history {
+			return;
+		}
+		self.keyboard_nav = true;
+		self.bar_focus = None;
+		self.pill_focus = Some(Pill::Level(self.level));
+		cx.notify();
+	}
+
+	/// S (or ↓) or Esc on the pills: the keyboard goes back to the list, highlighting the top
+	/// row if none is highlighted (switching views clears the highlight).
+	fn leave_pills(&mut self, cx: &mut Context<Self>) {
+		self.pill_focus = None;
+		if self.selected.is_none() && !self.rows.is_empty() {
+			self.select(0);
+			self.scroll.scroll_to_item(0, ScrollStrategy::Top);
+		}
+		cx.notify();
+	}
+
+	/// A / D (or ← / →) on the pills: highlight the pill `delta` steps away.
+	fn step_pills(&mut self, delta: isize, cx: &mut Context<Self>) {
+		if let Some(pill) = self.pill_focus {
+			self.pill_focus = Some(step_pill(pill, delta));
+			cx.notify();
+		}
+	}
+
+	/// F or Enter on a pill: switch to its view, or open the sort menu. The keyboard stays on
+	/// the pill, so S then goes down into the new list.
+	fn press_pill(&mut self, pill: Pill, cx: &mut Context<Self>) {
+		match pill {
+			Pill::Level(level) => self.set_level(level, cx),
+			Pill::Sort => {
+				self.open_sort_menu.set(true);
+				cx.notify();
+			}
+		}
 	}
 
 	/// ↑ or Esc in the bar: the keyboard goes back to the rows. The picked rows stay picked.
@@ -1817,6 +1899,7 @@ impl LibraryPanel {
 	/// is obvious where ↑/↓ and Enter will act.
 	pub fn take_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
 		window.focus(&self.focus);
+		self.pill_focus = None;
 		if self.show_history {
 			let empty = self.state.read(cx).history.entries().is_empty();
 			if self.history_selected.is_none() && !empty {
@@ -1834,66 +1917,38 @@ impl LibraryPanel {
 	}
 }
 
-/// What a key press in the library panel should do to the filter box.
-#[derive(Debug, PartialEq)]
-enum TypeAhead<'a> {
-	/// Add this text to the filter.
-	Insert(&'a str),
-	/// Delete the filter's last character.
-	Backspace,
-	/// Leave the key alone.
-	Ignore,
-}
-
-/// Decide whether a key press should start (or edit) a library search.
-/// Shift is fine (capital letters); Ctrl, Alt and Super mean a shortcut, not typing.
-fn type_ahead(keystroke: &Keystroke) -> TypeAhead<'_> {
-	let modifiers = &keystroke.modifiers;
-	if modifiers.control || modifiers.alt || modifiers.platform {
-		return TypeAhead::Ignore;
-	}
-	if keystroke.key == "backspace" {
-		return TypeAhead::Backspace;
-	}
-	match keystroke.key_char.as_deref() {
-		Some(text) if !text.is_empty() && !text.chars().any(char::is_control) => {
-			TypeAhead::Insert(text)
-		}
-		_ => TypeAhead::Ignore,
-	}
-}
-
 impl LibraryPanel {
-	/// Typing while the panel (not its filter box) has the keyboard moves the keyboard to the
-	/// filter and adds the key there, so a search can start without clicking the box.
+	/// Esc while the Add / New Playlist bar or the pills have the keyboard goes back to the list. Letters no
+	/// longer type into the search box from here: W/A/S/D move through the list instead (see
+	/// `actions.rs`), and Alt+W moves the keyboard to the search box.
 	fn on_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-		// Once the filter has the keyboard it does its own typing; the key still bubbles up
-		// to the panel, so step aside.
+		// The filter box handles its own keys; they still bubble up to the panel.
 		if self.show_history || self.filter.focus_handle(cx).is_focused(window) {
 			return;
 		}
-		if self.bar_focus.is_some() && event.keystroke.key == "escape" {
-			self.leave_selection_bar(cx);
-			cx.stop_propagation();
+		if event.keystroke.key != "escape" {
 			return;
 		}
-		match type_ahead(&event.keystroke) {
-			TypeAhead::Insert(text) => {
-				self.filter.update(cx, |filter, cx| {
-					filter.append(text, cx);
-					filter.focus(window);
-				});
-				cx.stop_propagation();
-			}
-			TypeAhead::Backspace if !self.filter.read(cx).value().is_empty() => {
-				self.filter.update(cx, |filter, cx| {
-					filter.backspace_at_end(cx);
-					filter.focus(window);
-				});
-				cx.stop_propagation();
-			}
-			TypeAhead::Backspace | TypeAhead::Ignore => {}
+		if self.bar_focus.is_some() {
+			self.leave_selection_bar(cx);
+			cx.stop_propagation();
+		} else if self.pill_focus.is_some() {
+			self.leave_pills(cx);
+			cx.stop_propagation();
 		}
+	}
+
+	/// Alt+W: move the keyboard from the list to the search box, ready to type.
+	fn focus_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+		if self.show_history {
+			return;
+		}
+		if self.bar_focus.is_some() {
+			self.leave_selection_bar(cx);
+		}
+		self.pill_focus = None;
+		self.filter.update(cx, |filter, _| filter.focus(window));
+		cx.notify();
 	}
 }
 
@@ -1923,6 +1978,15 @@ impl Render for LibraryPanel {
 			})
 			.on_key_down(cx.listener(Self::on_key_down))
 			.on_mouse_move(cx.listener(|this, _: &MouseMoveEvent, _, cx| this.end_keyboard_nav(cx)))
+			.on_action(
+				cx.listener(|this, _: &FocusLibrarySearch, window, cx| {
+					this.focus_search(window, cx)
+				}),
+			)
+			// Alt+S in the search box: back to the list, as Esc does.
+			.on_action(
+				cx.listener(|this, _: &LeaveLibrarySearch, window, cx| this.take_focus(window, cx)),
+			)
 			.on_action(cx.listener(|this, _: &ShowFocus, _, cx| {
 				this.focus_flash += 1;
 				cx.notify();
@@ -1930,9 +1994,15 @@ impl Render for LibraryPanel {
 			// ↓ in the filter box (it reports MoveDown, which bubbles up to here) moves into the
 			// list and highlights the first result.
 			.on_action(cx.listener(|this, _: &MoveDown, window, cx| this.take_focus(window, cx)))
+			// ↑ on the top row carries on up into the pills (not in the history view, which
+			// has none).
 			.on_action(cx.listener(|this, _: &SelectUp, _, cx| {
 				if this.bar_focus.is_some() {
 					this.leave_selection_bar(cx);
+				} else if this.pill_focus.is_some() {
+					// Already at the top.
+				} else if !this.show_history && up_leaves_the_list(this.selected) {
+					this.enter_pills(cx);
 				} else {
 					this.move_selection(-1, cx);
 				}
@@ -1941,6 +2011,8 @@ impl Render for LibraryPanel {
 			.on_action(cx.listener(|this, _: &ExpandSelected, _, cx| {
 				if this.bar_focus.is_some() {
 					this.focus_bar_button(BarButton::NewPlaylist, cx);
+				} else if this.pill_focus.is_some() {
+					this.step_pills(1, cx);
 				} else if !this.show_history {
 					this.keyboard_nav = true;
 					this.expand_selected(cx);
@@ -1949,6 +2021,8 @@ impl Render for LibraryPanel {
 			.on_action(cx.listener(|this, _: &CollapseSelected, _, cx| {
 				if this.bar_focus.is_some() {
 					this.focus_bar_button(BarButton::Add, cx);
+				} else if this.pill_focus.is_some() {
+					this.step_pills(-1, cx);
 				} else if !this.show_history {
 					this.keyboard_nav = true;
 					this.collapse_selected(cx);
@@ -1985,6 +2059,8 @@ impl Render for LibraryPanel {
 				let on_last_row = this.selected.is_some_and(|i| i + 1 == this.rows.len());
 				if this.bar_focus.is_some() {
 					// Already at the bottom.
+				} else if this.pill_focus.is_some() {
+					this.leave_pills(cx);
 				} else if !this.show_history && on_last_row && this.has_multiple() {
 					this.enter_selection_bar(cx);
 				} else {
@@ -1997,6 +2073,8 @@ impl Render for LibraryPanel {
 			.on_action(cx.listener(|this, _: &PlaySelected, _, cx| {
 				if let Some(button) = this.bar_focus {
 					this.press_bar_button(button, cx);
+				} else if let Some(pill) = this.pill_focus {
+					this.press_pill(pill, cx);
 				} else if this.show_history {
 					if let Some(index) = this.history_selected {
 						this.activate_history(index, cx);
@@ -2194,47 +2272,24 @@ mod tests {
 		assert_eq!(shift_for_new_play(None, 5), None);
 	}
 
-	/// A key press as the window would report it: `source` like "shift-a", plus the
-	/// character it types (`Keystroke::parse` doesn't fill that in).
-	fn key(source: &str, typed: Option<&str>) -> Keystroke {
-		let mut keystroke = Keystroke::parse(source).expect("valid keystroke in test");
-		keystroke.key_char = typed.map(str::to_owned);
-		keystroke
+	#[test]
+	fn pills_step_left_and_right_and_stop_at_the_ends() {
+		let releases = Pill::Level(ViewLevel::Albums);
+		let artists = Pill::Level(ViewLevel::Artists);
+		let tracks = Pill::Level(ViewLevel::Tracks);
+		assert_eq!(step_pill(releases, 1), artists);
+		assert_eq!(step_pill(artists, 1), tracks);
+		assert_eq!(step_pill(tracks, 1), Pill::Sort);
+		assert_eq!(step_pill(Pill::Sort, 1), Pill::Sort);
+		assert_eq!(step_pill(Pill::Sort, -1), tracks);
+		assert_eq!(step_pill(releases, -1), releases);
 	}
 
 	#[test]
-	fn letters_start_a_search() {
-		assert_eq!(type_ahead(&key("a", Some("a"))), TypeAhead::Insert("a"));
-		assert_eq!(
-			type_ahead(&key("shift-a", Some("A"))),
-			TypeAhead::Insert("A")
-		);
-		assert_eq!(type_ahead(&key("7", Some("7"))), TypeAhead::Insert("7"));
-	}
-
-	#[test]
-	fn letters_used_as_shortcuts_elsewhere_still_type() {
-		for letter in ["w", "a", "s", "d", "q", "e", "f", "r", "v", "x", "c"] {
-			assert_eq!(
-				type_ahead(&key(letter, Some(letter))),
-				TypeAhead::Insert(letter)
-			);
-		}
-	}
-
-	#[test]
-	fn shortcuts_and_control_keys_are_ignored() {
-		assert_eq!(type_ahead(&key("ctrl-a", None)), TypeAhead::Ignore);
-		assert_eq!(type_ahead(&key("alt-x", Some("x"))), TypeAhead::Ignore);
-		assert_eq!(type_ahead(&key("super-f", Some("f"))), TypeAhead::Ignore);
-		assert_eq!(type_ahead(&key("tab", Some("\t"))), TypeAhead::Ignore);
-		assert_eq!(type_ahead(&key("escape", None)), TypeAhead::Ignore);
-	}
-
-	#[test]
-	fn backspace_edits_the_search() {
-		assert_eq!(type_ahead(&key("backspace", None)), TypeAhead::Backspace);
-		assert_eq!(type_ahead(&key("ctrl-backspace", None)), TypeAhead::Ignore);
+	fn up_leaves_the_list_only_from_the_top_row() {
+		assert!(up_leaves_the_list(Some(0)));
+		assert!(up_leaves_the_list(None));
+		assert!(!up_leaves_the_list(Some(1)));
 	}
 
 	#[test]

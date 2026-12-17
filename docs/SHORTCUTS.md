@@ -52,14 +52,17 @@ On macOS, read `Ctrl` in these tables as `⌘ Cmd` (`⌘ O` opens files, `⌘ Q`
 
 ## Library
 
-Typing a letter in the library starts a search, so the library uses the arrow keys and `Ctrl` / `Alt` combinations instead of bare letters.
+In the library list, `W A S D` move around instead of seeking. To search, press `Alt + W` (or click the search box) and type; `Alt + S`, `Esc` or `↓` goes back to the list.
 
 | Shortcut | Action |
 |---|---|
-| `↑` / `↓` | Move the highlight |
-| `→` / `←` | Open an artist or release / close it, or go up a level |
+| `W` / `S` (`↑` / `↓`) | Move the highlight |
+| `D` / `A` (`→` / `←`) | Open an artist or release / close it, or go up a level |
+| `W` (`↑`) on the top row | Go up to the releases / artists / tracks / sort buttons: `A` / `D` (`←` / `→`) pick one, `F` or `Enter` uses it, `S` (`↓`) or `Esc` goes back to the list |
+| `Alt + W` | Go to the search box |
+| `Alt + S` | Leave the search box, back to the list |
 | `Ctrl + →` / `Ctrl + ←` | Open / close all of them |
-| `Enter` | Play |
+| `F` or `Enter` | Play |
 | `Alt + E` or `Ctrl + Enter` | Add to the current playlist (also in the history view) |
 | `Ctrl + ↓` | Go to the Add / New Playlist bar (when several rows are picked) |
 | `Alt + 1` / `2` / `3` | Show releases / artists / tracks |

@@ -274,7 +274,8 @@ pub struct Button {
 	variant: Variant,
 	size: Size,
 	radius: Pixels,
-	selected: bool,
+	/// Drawn pressed-in (see [`Button::selected`]); drop-downs add "my menu is open" to it.
+	pub(super) selected: bool,
 	disabled: bool,
 	/// Whether the button can take keyboard focus (see [`Button::focusable`]).
 	focusable: bool,

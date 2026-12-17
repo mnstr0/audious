@@ -132,10 +132,21 @@ const TRACKS: Group = Group {
 };
 
 const LIBRARY: Group = Group {
-	title: "Library (typing a letter searches)",
+	title: "Library",
 	keybinds: &[
-		kb(&["right"], "Open artist / release"),
-		kb(&["left"], "Close, or go up a level"),
+		kb(
+			&["w"],
+			"Move the highlight up (like ↑); from the top row, to the view buttons",
+		),
+		kb(&["s"], "Move the highlight down (like ↓)"),
+		kb(&["d", "right"], "Open artist / release"),
+		kb(&["a", "left"], "Close, or go up a level"),
+		kb(
+			&["f"],
+			"Play (like Enter), or use the highlighted view button",
+		),
+		kb(&["alt-w"], "Go to the search box"),
+		kb(&["alt-s"], "Leave the search box (like Esc)"),
 		kb(&["secondary-right"], "Open all"),
 		kb(&["secondary-left"], "Close all"),
 		kb(&["alt-e", "secondary-enter"], "Add to playlist"),
@@ -366,21 +377,26 @@ mod tests {
 		GROUPS.into_iter()
 	}
 
-	/// The key strings in `actions::bind_keys`, read straight from its source code so the test
-	/// notices when a shortcut is added there but not here.
+	/// The key strings in `actions::bind_keys` and `app_bindings`, read straight from the source
+	/// so the test notices when a shortcut is added there but not here.
 	fn bound_keys() -> Vec<&'static str> {
 		let source = include_str!("actions.rs");
-		let start = source
-			.find("pub fn bind_keys")
-			.expect("actions.rs has bind_keys");
-		let end = start
-			+ source[start..]
-				.find("\n}")
-				.expect("bind_keys has a closing brace");
-		source[start..end]
-			.split("KeyBinding::new(\"")
-			.skip(1)
-			.filter_map(|rest| rest.split('"').next())
+		// `bind_keys` binds the keys of `app_bindings` plus the platform-dependent ones.
+		["pub fn bind_keys", "fn app_bindings"]
+			.into_iter()
+			.flat_map(|function| {
+				let start = source
+					.find(function)
+					.unwrap_or_else(|| panic!("actions.rs has {function}"));
+				let end = start
+					+ source[start..]
+						.find("\n}")
+						.unwrap_or_else(|| panic!("{function} has a closing brace"));
+				source[start..end]
+					.split("KeyBinding::new(\"")
+					.skip(1)
+					.filter_map(|rest| rest.split('"').next())
+			})
 			.collect()
 	}
 
