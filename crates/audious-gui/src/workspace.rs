@@ -771,6 +771,16 @@ impl Workspace {
 		})
 		.detach();
 
+		// When the focused element disappears (e.g. Ctrl+B hides the library while it has the
+		// keyboard), GPUI leaves focus on nothing, so key presses never reach the workspace and
+		// its shortcuts stop working until something is clicked. Hand the keyboard to the
+		// playlist instead.
+		cx.on_focus_lost(window, |this, window, cx| {
+			window.focus(&this.playlist.focus_handle(cx));
+			cx.notify();
+		})
+		.detach();
+
 		let focus = cx.focus_handle();
 		window.focus(&playlist.focus_handle(cx));
 		Self {
