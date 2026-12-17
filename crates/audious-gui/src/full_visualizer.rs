@@ -1,9 +1,10 @@
 //! The full-screen visualizer's now-playing card (View → Full-Screen Visualizer, Shift+F11).
 //!
 //! While the visualizer fills the screen, a small card with the cover, title, artist, album,
-//! year and play time fades in at the bottom left, stays for a few seconds and fades away, so
-//! it never covers the picture for long. It shows again whenever the full-screen visualizer
-//! opens, whenever the track changes, and whenever the mouse moves (see [`CardClock`]). With
+//! year and play time fades in at a corner of the screen (bottom left unless Settings →
+//! Customization → Visualizer → "Track info corner" picks another), stays for a few seconds
+//! and fades away, so it never covers the picture for long. It shows again whenever the
+//! full-screen visualizer opens, whenever the track changes, and whenever the mouse moves (see [`CardClock`]). With
 //! Settings → Customization → Visualizer → "Keep track info on screen" on, it fades in and then
 //! stays (every method's `stays` argument).
 
@@ -14,6 +15,8 @@ use gpui::{
 	App, Div, FontWeight, ImageSource, IntoElement, ObjectFit, ParentElement, Pixels, RenderImage,
 	SharedString, Styled, StyledImage, div, img, prelude::FluentBuilder, px,
 };
+
+use audious_library::settings::ScreenCorner;
 
 use crate::layout::LayoutClass;
 use crate::script_fonts::{ScriptFonts, text_cell};
@@ -203,13 +206,14 @@ fn card_line(
 	))
 }
 
-/// The card, placed in the bottom left corner, drawn `opacity` visible (from
+/// The card, placed in the screen's `corner`, drawn `opacity` visible (from
 /// [`CardClock::opacity`]). It is as wide as its longest line, but never wider than
 /// `max_width` (see [`card_max_width`]); longer lines slide, starting at `slide_from`.
 pub fn card(
 	details: CardDetails,
 	opacity: f32,
 	max_width: Pixels,
+	corner: ScreenCorner,
 	slide_from: Instant,
 	cx: &App,
 ) -> impl IntoElement {
@@ -307,11 +311,15 @@ pub fn card(
 		.child(cover)
 		.child(text)
 		.opacity(opacity);
-	div()
-		.absolute()
-		.bottom(px(MARGIN))
-		.left(px(MARGIN))
-		.child(card)
+	let margin = px(MARGIN);
+	let placed = div().absolute();
+	let placed = match corner {
+		ScreenCorner::TopLeft => placed.top(margin).left(margin),
+		ScreenCorner::TopRight => placed.top(margin).right(margin),
+		ScreenCorner::BottomLeft => placed.bottom(margin).left(margin),
+		ScreenCorner::BottomRight => placed.bottom(margin).right(margin),
+	};
+	placed.child(card)
 }
 
 #[cfg(test)]

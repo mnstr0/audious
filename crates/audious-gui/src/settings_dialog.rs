@@ -39,7 +39,8 @@ use crate::theme::{self, ColorTheme};
 use crate::visualizer::{blur_scope_rgb, visualizer_rgb};
 use crate::workspace::{OUTPUT_MODE_TARGET, Workspace};
 use audious_library::settings::{
-	LinesOptions, Repeat, ReplayGain, Settings as AppSettings, UI_SCALES, VisualizerColour,
+	LinesOptions, Repeat, ReplayGain, ScreenCorner, Settings as AppSettings, UI_SCALES,
+	VisualizerColour,
 };
 
 /// Fraction of the window the popup covers, in each direction. Using the same fraction for
@@ -537,7 +538,8 @@ fn visualizer_page(ctx: &Ctx) -> SettingPage {
 			SettingGroup::new()
 				.title("General")
 				.description("Options for every visualizer.")
-				.item(keep_full_screen_info_item(ctx)),
+				.item(keep_full_screen_info_item(ctx))
+				.item(info_corner_item(ctx)),
 		)
 		.group(
 			SettingGroup::new()
@@ -573,6 +575,41 @@ fn keep_full_screen_info_item(ctx: &Ctx) -> SettingItem {
 		"In the full-screen visualizer, the cover, title, artist and release stay in the corner \
 		 instead of fading away after a few seconds.",
 	)
+}
+
+/// The drop-down that picks the corner of the screen the full-screen visualizer's track info
+/// card sits in.
+fn info_corner_item(ctx: &Ctx) -> SettingItem {
+	let options = ScreenCorner::ALL
+		.into_iter()
+		.map(|c| (option_key(&ScreenCorner::ALL, c), corner_label(c).into()))
+		.collect();
+	let (read, write) = (ctx.state.clone(), ctx.state.clone());
+	SettingItem::new(
+		"Track info corner",
+		SettingField::dropdown(
+			options,
+			move |cx| {
+				let corner = read.read(cx).settings.full_screen_info_corner;
+				option_key(&ScreenCorner::ALL, corner)
+			},
+			move |key, cx| {
+				if let Some(corner) = option_from_key(&ScreenCorner::ALL, &key) {
+					update_state(&write, cx, |s| s.settings.full_screen_info_corner = corner);
+				}
+			},
+		),
+	)
+	.description("Where the full-screen visualizer's track info card sits.")
+}
+
+fn corner_label(corner: ScreenCorner) -> &'static str {
+	match corner {
+		ScreenCorner::TopLeft => "Top left",
+		ScreenCorner::TopRight => "Top right",
+		ScreenCorner::BottomLeft => "Bottom left",
+		ScreenCorner::BottomRight => "Bottom right",
+	}
 }
 
 /// The row of swatches that picks the Blur Scope visualizer's colour, ending with a button

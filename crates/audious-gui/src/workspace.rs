@@ -1514,13 +1514,12 @@ impl Workspace {
 		};
 		// The card may cover at most part of the screen's width; longer lines slide.
 		let width = f32::from(window.bounds().size.width);
-		let max_width = px(full_visualizer::card_max_width(
-			width,
-			current_layout(window),
-		));
+		let layout = current_layout(window);
+		let max_width = px(full_visualizer::card_max_width(width, layout));
+		let corner = s.settings.full_screen_info_corner;
 		let slide_from = self.card.slide_started(now);
 		Some(full_visualizer::card(
-			details, opacity, max_width, slide_from, cx,
+			details, opacity, max_width, corner, slide_from, cx,
 		))
 	}
 
