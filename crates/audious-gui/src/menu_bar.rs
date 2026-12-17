@@ -11,8 +11,6 @@
 //!   to the menu on the left or right, and the menu's own keys (W/S, F, Enter, Esc) work.
 //!
 //! An entry runs an existing action (the same ones the keyboard and command palette use).
-//! Entries for features that don't exist yet are greyed out and run the do-nothing
-//! `Placeholder` action.
 
 use crate::ui::button::Button;
 use crate::ui::h_flex;
@@ -283,14 +281,8 @@ fn build_menu(
 	}
 }
 
-/// Adds a greyed-out entry for a feature that isn't built yet.
-fn placeholder(menu: PopupMenu, label: &'static str) -> PopupMenu {
-	menu.menu_with_disabled(label, Box::new(Placeholder), true)
-}
-
 fn file_menu(menu: PopupMenu) -> PopupMenu {
 	let menu = menu.menu("Open Files…", Box::new(OpenFiles));
-	let menu = placeholder(menu, "Open URL…");
 	let menu = menu
 		.menu("Import Playlist…", Box::new(ImportPlaylist))
 		.menu(
