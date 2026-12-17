@@ -296,17 +296,22 @@ fn themes_in_folder(dir: &Path) -> Vec<ColorTheme> {
 	themes
 }
 
-/// Choose a theme: `preferred` (from our settings) if it exists, else One Dark.
+/// Choose a theme: `preferred` (from our settings) if it exists, else Dynamic Dark (the
+/// out-of-the-box theme), else One Dark.
 pub fn resolve<'a>(themes: &'a [ColorTheme], preferred: Option<&str>) -> &'a ColorTheme {
 	let find = |name: &str| themes.iter().find(|t| t.name.eq_ignore_ascii_case(name));
 	preferred
 		.and_then(find)
+		.or_else(|| find(DEFAULT_NAME))
 		.or_else(|| find(FALLBACK_NAME))
 		.unwrap_or(&themes[0])
 }
 
-/// One Dark: the theme used until the user picks another, and what the Dynamic themes look like
-/// without a cover.
+/// Dynamic Dark: the theme used until the user picks another.
+const DEFAULT_NAME: &str = "Dynamic Dark";
+
+/// One Dark: what the Dynamic themes look like without a cover, and the theme used if Dynamic
+/// Dark is somehow missing.
 const FALLBACK_NAME: &str = "One Dark";
 
 /// A plain dark theme with no colours set (`ui::Theme::from_colors` fills them in), named like
@@ -684,9 +689,26 @@ mod tests {
 		assert_eq!(
 			resolve(&themes, None).name,
 			FALLBACK_NAME,
-			"One Dark until the user picks a theme, even though Dynamic is in the list"
+			"One Dark if Dynamic Dark is missing, even though Dynamic is in the list"
 		);
 		assert_eq!(resolve(&themes, Some("Missing")).name, FALLBACK_NAME);
+
+		themes.push(dynamic_theme(None, Tone::Dark));
+		assert_eq!(
+			resolve(&themes, None).name,
+			"Dynamic Dark",
+			"Dynamic Dark until the user picks a theme"
+		);
+		assert_eq!(resolve(&themes, Some("Missing")).name, "Dynamic Dark");
+		assert_eq!(resolve(&themes, Some("Night")).name, "Night");
+	}
+
+	#[test]
+	fn the_default_theme_is_installed() {
+		assert!(
+			installed_themes().iter().any(|t| t.name == DEFAULT_NAME),
+			"{DEFAULT_NAME} is always offered, so new installs start in it"
+		);
 	}
 
 	#[test]
@@ -754,7 +776,7 @@ mod tests {
 		}
 		assert!(
 			built_in_themes().iter().any(|t| t.name == FALLBACK_NAME),
-			"the default theme is a built-in one, so it is credited too"
+			"the fallback theme is a built-in one, so it is credited too"
 		);
 	}
 

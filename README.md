@@ -42,7 +42,7 @@ A local hi-res music player for Linux (with an early, experimental macOS build; 
 - Lyrics: when a track has them, click its cover in the now-playing panel (or press `L`) to read them in its place, over a blurred copy of the cover, in the serif version of your desktop's font. They come from the file's tags (`LYRICS` / `USLT`) or a `Song.lrc` / `Song.txt` next to `Song.flac`. Synced (timestamped) `.lrc` lyrics highlight the line being sung and scroll along with the song
 - A wide range of music visualizers, all drawn on the GPU: scopes, spectrum analysers, ASCII art and more, many of them able to take their colours from the playing track's release art
 - Playlist tabs with drag-to-reorder, find and search
-- Theming: built-in Catppuccin, Dracula, Nightfox, Tokyo Night, One Dark (the default) and One Light themes, plus the cover-coloured [Dynamic themes](#dynamic-theme), plus your own theme files in `~/.config/audious/themes/` (format: [`crates/audious-gui/assets/themes/README.md`](crates/audious-gui/assets/themes/README.md))
+- Theming: built-in Catppuccin, Dracula, Nightfox, Tokyo Night, One Dark and One Light themes, plus the cover-coloured [Dynamic themes](#dynamic-theme) (Dynamic Dark is the default), plus your own theme files in `~/.config/audious/themes/` (format: [`crates/audious-gui/assets/themes/README.md`](crates/audious-gui/assets/themes/README.md))
 - Fully keyboard-navigable: every arrow key has a `W A S D` twin, the menus and popups (Settings, Effects, Equalizer) work from the keyboard, and no shortcut clashes with KDE Plasma's own ([Keyboard shortcuts](#keyboard-shortcuts-gui))
 - MPRIS integration for KDE Plasma media controls and keyboard media keys (Linux)
 - Resumes where you left off
@@ -65,7 +65,7 @@ Every release repaints the player. With the Dynamic theme, Audious takes its col
 - **Three tones:** **Dynamic** follows the cover's own brightness, **Dynamic Dark** always uses a deep shade of it and **Dynamic Light** a pale tint.
 - **No cover?** Dynamic looks like One Dark (Dynamic Light like One Light) until a track with art plays.
 
-For the full effect, pair it with one of the Dynamic visualizers (Dynamic Blur Scope, Dynamic Lava Lamp, Dynamic Spectrum, Dynamic Lines, Dynamic Ribbons, Dynamic Canyon or Dynamic Earth), which take their colours from the same cover. Audious starts in One Dark; to turn Dynamic on, pick it under **View → Select Theme…** or **Settings → Appearance → Theme**.
+For the full effect, pair it with one of the Dynamic visualizers (Dynamic Blur Scope, Dynamic Lava Lamp, Dynamic Spectrum, Dynamic Lines, Dynamic Ribbons, Dynamic Canyon or Dynamic Earth), which take their colours from the same cover. A new install starts in **Dynamic Dark** (One Dark's colours until the first track with a cover plays); to switch to another tone or theme, pick it under **View → Select Theme…** or **Settings → Appearance → Theme**.
 
 <!-- Screenshots to add: the same window recoloured by two or three different covers. -->
 
