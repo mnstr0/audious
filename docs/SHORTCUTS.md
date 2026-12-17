@@ -8,7 +8,7 @@ The player is built to be used with the left hand resting on `W A S D`, with `Sh
 
 Help → View Keybinds… (`Shift + F1`) shows the full list inside the app.
 
-On macOS, read `Ctrl` in these tables as `⌘ Cmd` (`⌘ O` opens files, `⌘ Q` quits). `F10` and `Alt + F` don't open the menus there, since the menus live in the system menu bar (see [What's different on macOS](../README.md#whats-different-on-macos)).
+On macOS, read `Ctrl` in these tables as `⌘ Cmd` (`⌘ O` opens files, `⌘ Q` quits). `F10` and `Alt + F` don't open the menus there, since the menus live in the system menu bar (see [What's different on macOS](MACOS.md#whats-different-on-macos)).
 
 ## The WASD grid
 

@@ -7,7 +7,7 @@
 # `cp -R target/release/Audious.app /Applications/`).
 #
 # The app is signed "ad hoc" (no Apple developer account), which is enough to run it on the Mac
-# that built it. Copied to another Mac it is blocked at first; see the README.
+# that built it. Copied to another Mac it is blocked at first; see docs/MACOS.md.
 #
 # Runs on macOS only: it uses Apple's sips, iconutil and codesign.
 set -euo pipefail

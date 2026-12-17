@@ -111,76 +111,14 @@ ZED_DEVICE_ID=0x1234 cargo run --bin audious-gui      # force a specific GPU (PC
 
 ### Building on macOS
 
-The macOS version is **early and experimental**: it builds from source (no download yet) into a double-clickable `Audious.app`, and some Linux features are missing (see [What's different on macOS](#whats-different-on-macos)). These steps were worked out on an Apple Silicon Mac; run them in **Terminal**.
+The macOS version is **early and experimental**. There's no download yet: you build it from source on macOS 11 or newer (worked out on Apple Silicon), then optionally turn it into a double-clickable `Audious.app`. In outline:
 
-**1. Install Xcode from the Mac App Store** and open it once. The full Xcode is needed for its `metal` shader compiler; the Command Line Tools alone are not enough.
+1. Install the full **Xcode** and its Metal toolchain (the Command Line Tools alone aren't enough).
+2. Install **CMake** with [Homebrew](https://brew.sh) and **Rust** with rustup.
+3. `git clone` this repository, `cargo build`, then `cargo run --bin audious-gui`.
+4. Optionally run `./scripts/bundle-macos.sh` to make `Audious.app` for Launchpad, the Dock and Finder.
 
-**2. Point the system at Xcode and finish its setup:**
-
-```bash
-xcode-select -p
-# If that prints /Library/Developer/CommandLineTools, switch to the full Xcode:
-sudo xcode-select --switch /Applications/Xcode.app/Contents/Developer
-
-xcodebuild -runFirstLaunch                      # Xcode's one-time setup; needed before the next line works
-xcodebuild -downloadComponent MetalToolchain    # the Metal shader compiler, a separate download
-```
-
-Without the Metal toolchain the build stops with `cannot execute tool 'metal' due to missing Metal Toolchain`.
-
-**3. Install [Homebrew](https://brew.sh), then CMake** (used to build libopus into the program, so the finished app doesn't need Homebrew):
-
-```bash
-brew install cmake
-```
-
-**4. Install Rust with rustup** (not `brew install rust`; two Rust installs fight over which `cargo` you get):
-
-```bash
-curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh   # press Enter for the default install
-. "$HOME/.cargo/env"                                               # or open a new Terminal window
-```
-
-**5. Get the code, build and run:**
-
-```bash
-git clone https://github.com/mnstr0/audious.git
-cd audious
-cargo build                         # the first build takes a while: it compiles GPUI from scratch
-cargo run --bin audious-gui         # desktop player
-```
-
-To update later: `git pull`, then `cargo build` again. A few deprecation warnings from `vendor/xattr`, `block` and `proc-macro-error2` are expected and harmless.
-
-**6. Make the app (optional)**, to start Audious from Launchpad, the Dock or Spotlight and open audio files from Finder (**Open With**, or drop them on the Dock icon):
-
-```bash
-./scripts/bundle-macos.sh                          # builds target/release/Audious.app
-cp -R target/release/Audious.app /Applications/    # or drag it into Applications in Finder
-```
-
-Run the script again after `git pull` to update the app. To make it the default player, pick an audio file, **File → Get Info → Open with: Audious → Change All…**.
-
-The app is signed "ad hoc", which is fine on the Mac that built it. Copied to another Mac, it is blocked the first time: try to open it, then press **Open Anyway** under **System Settings → Privacy & Security**. Or remove the quarantine mark in Terminal:
-
-```bash
-xattr -dr com.apple.quarantine /Applications/Audious.app
-```
-
-#### Music folder permission
-
-macOS protects some folders, such as the Apple Music library in `~/Music/Music`; until you allow it, the scan skips them and logs `Operation not permitted`. Allow Terminal (or Audious, for the app) under **System Settings → Privacy & Security → Media & Apple Music** (or **Files and Folders**), then restart Audious.
-
-#### What's different on macOS
-
-- **Shortcuts:** `Ctrl` is `⌘ Cmd`; jumping a word in text fields uses `⌥ Option`.
-- **Sound** goes through Core Audio. Exclusive mode is Linux-only, so its controls are hidden.
-- **No media keys or Control Center** "Now Playing" controls yet (they come from MPRIS on Linux).
-- **Menus** are in the system menu bar. Mac menus can't show checkmarks or greyed-out entries, so on/off entries say what they will do ("Show Visualizer") and **Rescan Library** explains in a notification if a scan is already running. `F10` and `⌥ F` don't open menus.
-- **Window:** macOS's own traffic-light buttons; full screen is the green button or **View → Enter Full Screen**.
-- **Portrait mode:** move the now-playing strip with **Move Now Playing Top / Bottom** in the command palette (`F1`).
-- **Opening files** from Finder works once you've made `Audious.app` (step 6); folders don't, so drag those onto the playlist.
-- **Colour picker** is Apple's colour panel; **lyrics** use the New York serif font.
+**Follow the full guide, [docs/MACOS.md](docs/MACOS.md)**, for the exact commands, a check after each step, the folder permissions macOS asks for, updating, uninstalling, troubleshooting, and [what's different on macOS](docs/MACOS.md#whats-different-on-macos) (in short: `⌘` instead of `Ctrl`, the system menu bar, Core Audio with no exclusive mode, and no media keys yet).
 
 ## Keyboard shortcuts
 
