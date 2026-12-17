@@ -95,6 +95,18 @@ rustup default stable
 
 The GUI draws on the GPU through Vulkan, so you also need a Vulkan driver for your graphics card: `vulkan-radeon`, `vulkan-intel` or `nvidia-utils`. For sound through PipeWire, install `pipewire-alsa`. The file dialog needs `xdg-desktop-portal-kde`. The eyedropper button for the Blur Scope colour (Settings → Customization → Visualizer) opens KDE's colour picker, from `kcolorchooser` (optional).
 
+On Fedora:
+
+```bash
+sudo dnf install rustup gcc pkgconf-pkg-config alsa-lib-devel opus-devel libxkbcommon-x11-devel fontconfig-devel freetype-devel
+rustup-init                 # press Enter for the default install
+. "$HOME/.cargo/env"        # or open a new terminal
+```
+
+Fedora's `rustup` package only installs the installer; `rustup-init` then sets up Rust in your home folder. The `-devel` packages provide the files the build needs to link against the system's sound, Opus, keyboard and font libraries.
+
+For Vulkan, AMD and Intel graphics use `mesa-vulkan-drivers` (installed by default on Fedora Workstation and the KDE edition); NVIDIA needs the proprietary driver from [RPM Fusion](https://rpmfusion.org/Howto/NVIDIA). Fedora already plays sound through PipeWire, including `pipewire-alsa`. The file dialog needs `xdg-desktop-portal-kde` on KDE Plasma or `xdg-desktop-portal-gnome` on GNOME (both installed with their desktops). For the Blur Scope eyedropper, install `kcolorchooser` (optional).
+
 On macOS, see [Building on macOS](#building-on-macos) instead.
 
 ### Build
