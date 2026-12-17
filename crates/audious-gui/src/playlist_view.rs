@@ -1618,6 +1618,7 @@ impl PlaylistView {
 	fn render_header(&self, cx: &mut Context<Self>) -> impl IntoElement {
 		let theme = cx.theme();
 		let sort = self.sort;
+		let show_position = self.state.read(cx).settings.show_position_column;
 		let header =
 			|id: &'static str, label: &'static str, column: Column, cx: &mut Context<Self>| {
 				let arrow = match sort {
@@ -1661,12 +1662,14 @@ impl PlaylistView {
 			.bg(theme.table_head)
 			.border_b_1()
 			.border_color(theme.border)
-			.child(
-				header("h-num", "#", Column::Number, cx)
-					.w(rems_from_px(40.))
-					.flex_shrink_0()
-					.justify_end(),
-			)
+			.when(show_position, |row| {
+				row.child(
+					header("h-num", "#", Column::Number, cx)
+						.w(rems_from_px(40.))
+						.flex_shrink_0()
+						.justify_end(),
+				)
+			})
 			.child(
 				header("h-disc", "DISC", Column::Disc, cx)
 					.w(rems_from_px(DISC_WIDTH))
@@ -1742,7 +1745,8 @@ impl PlaylistView {
 				let playing = s.playing_row(*playlist) == Some(*grabbed);
 				// The see-through copy shows the playing icon steady (no pulse).
 				let pulse = playing.then_some(0.0);
-				let row = track_row(*grabbed, text, pulse, s.transport, theme, &fonts, None);
+				let number = s.settings.show_position_column.then_some(*grabbed);
+				let row = track_row(number, text, pulse, s.transport, theme, &fonts, None);
 				(row, rows.len())
 			}
 			Picked::Library(paths) => {
@@ -1828,6 +1832,7 @@ impl PlaylistView {
 		let playing_row = s.playing_row(playlist);
 		let left_row = s.left_row(playlist);
 		let transport = s.transport;
+		let show_position = s.settings.show_position_column;
 		let pulse = pulse_progress(self.pulse_started.elapsed());
 		let paths: &[PathBuf] = s
 			.session
@@ -1873,7 +1878,8 @@ impl PlaylistView {
 				} else {
 					(playing.then_some(pulse), transport)
 				};
-				track_row(row, text, pulse, transport, theme, &fonts, slide)
+				let number = show_position.then_some(row);
+				track_row(number, text, pulse, transport, theme, &fonts, slide)
 					.id(("row", row))
 					.relative()
 					.when(dragging, |d| d.cursor_grabbing())
@@ -1932,25 +1938,16 @@ impl PlaylistView {
 	}
 }
 
-/// One track row's contents: row number (or a play/pause icon on the playing track), disc,
-/// track, title, artist, album and length, in the header's columns. The list rows and the
-/// see-through copy that follows the mouse during a drag are both built with this, so they
-/// always look alike. With `slide` (when the mouse entered the row), titles, artists and albums
-/// too long for their column slide to their end and back. `pulse` is `None` for most rows; on
-/// the playing track (or the track a playlist was left on) it is how far (0.0 to 1.0) its icon
-/// is through a pulse.
-fn track_row(
-	row: usize,
-	text: RowText,
+/// A number cell's contents: `text`, or on the playing track a play or pause icon in its
+/// place. Used by the position (`#`) column, and by the disc column when `#` is hidden.
+/// `pulse` is as in [`track_row`].
+fn number_or_icon(
+	text: SharedString,
 	pulse: Option<f32>,
 	transport: Transport,
 	theme: &Theme,
-	fonts: &ScriptFonts,
-	slide: Option<Instant>,
-) -> gpui::Div {
-	let playing = pulse.is_some();
-	let row_number = format!("{}", row + 1);
-	let number: gpui::AnyElement = if let Some(pulse) = pulse {
+) -> gpui::AnyElement {
+	if let Some(pulse) = pulse {
 		let icon = if transport == Transport::Paused {
 			IconName::Pause
 		} else {
@@ -1976,11 +1973,64 @@ fn track_row(
 		};
 		div()
 			.relative()
-			.child(div().invisible().child(row_number))
+			.child(div().invisible().child(text))
 			.child(icon_box)
 			.into_any_element()
 	} else {
-		div().child(row_number).into_any_element()
+		div().child(text).into_any_element()
+	}
+}
+
+/// A right-aligned monospace cell holding [`number_or_icon`]'s contents.
+fn icon_number_cell(width: f32, content: gpui::AnyElement, theme: &Theme) -> gpui::Div {
+	h_flex()
+		.w(rems_from_px(width))
+		.flex_shrink_0()
+		.justify_end()
+		.text_sm()
+		.text_color(theme.muted_foreground)
+		.font_family(theme.mono_font_family.clone())
+		.child(content)
+}
+
+/// One track row's contents: row number (or a play/pause icon on the playing track), disc,
+/// track, title, artist, album and length, in the header's columns. The list rows and the
+/// see-through copy that follows the mouse during a drag are both built with this, so they
+/// always look alike. With `slide` (when the mouse entered the row), titles, artists and albums
+/// too long for their column slide to their end and back. `pulse` is `None` for most rows; on
+/// the playing track (or the track a playlist was left on) it is how far (0.0 to 1.0) its icon
+/// is through a pulse. `row` is `None` when the position (`#`) column is hidden; the playing
+/// track's icon then takes the disc number's place.
+fn track_row(
+	row: Option<usize>,
+	text: RowText,
+	pulse: Option<f32>,
+	transport: Transport,
+	theme: &Theme,
+	fonts: &ScriptFonts,
+	slide: Option<Instant>,
+) -> gpui::Div {
+	let playing = pulse.is_some();
+	let number = row.map(|row| {
+		let content = number_or_icon(format!("{}", row + 1).into(), pulse, transport, theme);
+		icon_number_cell(40., content, theme)
+	});
+	// With the `#` column hidden, the playing track's icon takes the disc number's place.
+	let disc = if row.is_none() && playing {
+		// The number stays hidden under the icon; a track without a disc tag gets a stand-in,
+		// so the icon still has something to centre on.
+		let hidden = if text.disc.is_empty() {
+			"0".into()
+		} else {
+			text.disc
+		};
+		icon_number_cell(
+			DISC_WIDTH,
+			number_or_icon(hidden, pulse, transport, theme),
+			theme,
+		)
+	} else {
+		number_cell(DISC_WIDTH, text.disc, theme)
 	};
 	// The monospaced cells of the playing row glow in the accent colour while playing and
 	// fade to muted when paused. Other rows keep them muted.
@@ -2017,18 +2067,8 @@ fn track_row(
 		.when(playing, |d| {
 			d.text_color(theme.primary).font_weight(FontWeight::MEDIUM)
 		})
-		.child(mono(
-			"number",
-			h_flex()
-				.w(rems_from_px(40.))
-				.flex_shrink_0()
-				.justify_end()
-				.text_sm()
-				.text_color(theme.muted_foreground)
-				.font_family(theme.mono_font_family.clone())
-				.child(number),
-		))
-		.child(mono("disc", number_cell(DISC_WIDTH, text.disc, theme)))
+		.when_some(number, |d, number| d.child(mono("number", number)))
+		.child(mono("disc", disc))
 		.child(mono("track", number_cell(TRACK_WIDTH, text.track, theme)))
 		.child(spun(
 			"title",

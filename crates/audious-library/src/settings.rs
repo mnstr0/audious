@@ -113,6 +113,9 @@ pub struct Settings {
 	pub portrait_library_height: Option<f32>,
 	/// Show the seek bar right under the toolbar instead of at the bottom of the window.
 	pub seek_bar_at_top: bool,
+	/// Show the playlist's position column (`#`: each track's place in the playlist, and the
+	/// play/pause icon on the playing track). On by default.
+	pub show_position_column: bool,
 	/// How big the cover art cache (`~/.cache/audious/covers/`) may grow, in megabytes.
 	pub cover_cache_mb: u32,
 	/// How much the whole interface is magnified: 1.0 is normal size, 2.0 twice as big.
@@ -531,6 +534,7 @@ impl Default for Settings {
 			now_playing_strip_height: None,
 			portrait_library_height: None,
 			seek_bar_at_top: false,
+			show_position_column: true,
 			cover_cache_mb: crate::cover_cache::DEFAULT_LIMIT_MB,
 			ui_scale: 1.0,
 			window: None,
@@ -782,6 +786,15 @@ mod tests {
 		assert!(!older.keep_full_screen_info);
 		let kept: Settings = serde_json::from_str(r#"{"keep_full_screen_info": true}"#).unwrap();
 		assert!(kept.keep_full_screen_info);
+	}
+
+	#[test]
+	fn position_column_shows_by_default_and_in_older_files() {
+		assert!(Settings::default().show_position_column);
+		let older: Settings = serde_json::from_str(r#"{"shuffle": true}"#).unwrap();
+		assert!(older.show_position_column);
+		let hidden: Settings = serde_json::from_str(r#"{"show_position_column": false}"#).unwrap();
+		assert!(!hidden.show_position_column);
 	}
 
 	#[test]

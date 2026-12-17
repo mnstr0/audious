@@ -255,6 +255,7 @@ fn build_settings(ctx: &Ctx, page: Option<&'static str>, cx: &App) -> Settings {
 		.page(appearance_page(ctx))
 		.page(visualizer_page(ctx))
 		.page(customize_library_page(ctx))
+		.page(customize_playlist_page(ctx))
 		.page(audio_page(ctx, cx))
 		.page(playlist_page(ctx))
 		.page(song_info_page())
@@ -525,7 +526,7 @@ fn dock_item(ctx: &Ctx, title: &'static str, side: DockSide) -> SettingItem {
 
 // ----- Customization -----
 
-/// The sidebar heading that the Visualizer and Library pages are listed under.
+/// The sidebar heading that the Visualizer, Library and Playlist pages are listed under.
 const CUSTOMIZATION: &str = "Customization";
 
 /// Customization → Visualizer: options for each kind of visualizer.
@@ -683,6 +684,33 @@ fn customize_library_page(ctx: &Ctx) -> SettingPage {
 		SettingGroup::new()
 			.title("History")
 			.item(history_limit_item(ctx)),
+	)
+}
+
+/// Customization → Playlist: options for how the playlist looks.
+fn customize_playlist_page(ctx: &Ctx) -> SettingPage {
+	SettingPage::new("Playlist")
+		.in_section(CUSTOMIZATION)
+		.group(
+			SettingGroup::new()
+				.title("Columns")
+				.item(position_column_item(ctx)),
+		)
+}
+
+/// The switch that shows or hides the playlist's position (`#`) column.
+fn position_column_item(ctx: &Ctx) -> SettingItem {
+	let (read, write) = (ctx.state.clone(), ctx.state.clone());
+	SettingItem::new(
+		"Show position column",
+		SettingField::switch(
+			move |cx| read.read(cx).settings.show_position_column,
+			move |on, cx| update_state(&write, cx, |s| s.settings.show_position_column = on),
+		),
+	)
+	.description(
+		"The # column with each track's place in the playlist, and the play or pause icon on \
+		 the playing track.",
 	)
 }
 
