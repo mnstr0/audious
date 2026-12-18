@@ -127,6 +127,10 @@ pub struct PlaylistView {
 	cursor_started: Instant,
 	/// The playlist tab under the mouse, if any.
 	hovered_tab: Option<usize>,
+	/// When the mouse entered the hovered tab; a long tab name there slides from this moment.
+	tab_hover_started: Instant,
+	/// When the shown tab was last activated; a long name on it slides from this moment.
+	tab_activated: Instant,
 	/// Opens the hovered tab after `HOVER_SWITCH_DELAY` while tracks are dragged over it.
 	/// Setting this to `None` drops the `Task`, which cancels the timer.
 	hover_switch: Option<Task<()>>,
@@ -164,6 +168,25 @@ struct TabRename {
 /// the name, within sensible limits. The field scrolls if the name is longer.
 fn rename_field_width(chars: usize) -> f32 {
 	(chars as f32 * 7.5 + 24.0).clamp(100.0, 320.0)
+}
+
+/// When the name of playlist tab `index` starts sliding, if it should: from when the mouse
+/// entered it while hovered, otherwise from when the shown tab was activated. `None` when the
+/// tab is neither hovered nor shown, so its name just truncates.
+fn tab_slide_started(
+	hovered: Option<usize>,
+	shown: usize,
+	index: usize,
+	hover_started: Instant,
+	activated: Instant,
+) -> Option<Instant> {
+	if hovered == Some(index) {
+		Some(hover_started)
+	} else if shown == index {
+		Some(activated)
+	} else {
+		None
+	}
 }
 
 /// The name to keep after editing a playlist name to `typed`: the typed text without spaces
@@ -576,6 +599,9 @@ impl PlaylistView {
 			let active = state.read(cx).session.active;
 			if active != this.shown {
 				this.shown = active;
+				// The name of the tab that just became shown slides from now on (if it
+				// doesn't fit); every way of switching tabs goes through here.
+				this.tab_activated = Instant::now();
 				// The selection belongs to the old tab. A drag in progress carries on: it
 				// remembers which playlist its rows came from.
 				this.clear_selection();
@@ -632,6 +658,8 @@ impl PlaylistView {
 			hover_started: Instant::now(),
 			cursor_started: Instant::now(),
 			hovered_tab: None,
+			tab_hover_started: Instant::now(),
+			tab_activated: Instant::now(),
 			hover_switch: None,
 			renaming: None,
 			bounds: Rc::new(Cell::new(Bounds::default())),
@@ -1020,6 +1048,8 @@ impl PlaylistView {
 		let TabHover { index, hovered } = hover;
 		if hovered {
 			self.hovered_tab = Some(index);
+			// A long tab name under the mouse slides from now on.
+			self.tab_hover_started = Instant::now();
 			self.hover_switch = None;
 			let dragging = self.press.as_ref().is_some_and(|p| p.dragging);
 			if dragging && index != self.state.read(cx).session.active {
@@ -1579,7 +1609,36 @@ impl PlaylistView {
 								.child(Input::new(&rename.input).small()),
 						)
 					}
-					None => tab.label(p.name.clone()).suffix(close),
+					None => {
+						// A name too long for a squeezed tab slides while the tab is hovered or
+						// shown, like a long track title does; otherwise it truncates. Only the
+						// sliding name is wrapped: a plain one keeps the ellipsis.
+						let name = p.name.clone();
+						let label = match tab_slide_started(
+							self.hovered_tab,
+							active,
+							i,
+							self.tab_hover_started,
+							self.tab_activated,
+						) {
+							Some(started) => marquee(
+								("tab-marquee", i),
+								div().flex_shrink_0().whitespace_nowrap().child(name),
+								started,
+							)
+							.into_any_element(),
+							None => div()
+								// The tab is only as wide as this name (capped), so the
+								// close button already sits at its right edge. The name
+								// is left-aligned: a name longer than the cap truncates
+								// from its end, so the start stays visible.
+								.min_w_0()
+								.truncate()
+								.child(name)
+								.into_any_element(),
+						};
+						tab.label_element(label).suffix(close)
+					}
 				}
 			})
 			.collect();
@@ -2402,6 +2461,39 @@ mod tests {
 		assert_eq!(rename_field_width(0), 100.0, "never too narrow to click");
 		assert!(rename_field_width(20) > rename_field_width(15));
 		assert_eq!(rename_field_width(500), 320.0, "long names scroll instead");
+	}
+
+	#[test]
+	fn only_the_hovered_or_shown_tab_label_slides() {
+		let hover_started = Instant::now();
+		let activated = hover_started + Duration::from_secs(1);
+		// Hovering wins over being shown.
+		assert_eq!(
+			tab_slide_started(Some(1), 1, 1, hover_started, activated),
+			Some(hover_started)
+		);
+		assert_eq!(
+			tab_slide_started(Some(1), 0, 1, hover_started, activated),
+			Some(hover_started)
+		);
+		// The shown tab slides from its activation, hovered or not.
+		assert_eq!(
+			tab_slide_started(None, 1, 1, hover_started, activated),
+			Some(activated)
+		);
+		assert_eq!(
+			tab_slide_started(Some(0), 1, 1, hover_started, activated),
+			Some(activated)
+		);
+		// Neither hovered nor shown: the name just truncates.
+		assert_eq!(
+			tab_slide_started(None, 0, 1, hover_started, activated),
+			None
+		);
+		assert_eq!(
+			tab_slide_started(Some(0), 0, 1, hover_started, activated),
+			None
+		);
 	}
 
 	/// A library track with only a path, disc and track number.

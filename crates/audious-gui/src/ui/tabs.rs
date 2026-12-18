@@ -3,7 +3,7 @@
 //! ```ignore
 //! TabBar::new("playlist-tabs")
 //! .selected_index(active)
-//! .children(names.iter().map(|name| Tab::new().label(name.clone())))
+//! .children(names.iter().map(|name| Tab::new().label_element(name.clone())))
 //! .on_click(|index, _window, cx| { /* switch to tab `index` */ })
 //! .on_double_click(|index, _window, cx| { /* rename tab `index` */ })
 //! .on_double_click_blank(|index, _window, cx| { /* play tab `index` */ })
@@ -25,8 +25,8 @@ use std::time::Instant;
 use gpui::{
 	AnyElement, App, ClickEvent, DispatchPhase, ElementId, Entity, Hsla, InteractiveElement,
 	IntoElement, MouseButton, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point,
-	RenderOnce, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Window, canvas,
-	div, point, prelude::FluentBuilder, px, transparent_black,
+	RenderOnce, ScrollHandle, StatefulInteractiveElement, Styled, Window, canvas, div, point,
+	prelude::FluentBuilder, px, transparent_black,
 };
 
 use super::{ActiveTheme, Theme, h_flex, rems_from_px};
@@ -35,6 +35,9 @@ use super::{ActiveTheme, Theme, h_flex, rems_from_px};
 const TAB_HEIGHT: f32 = 30.0;
 /// Space left and right inside a tab, in pixels.
 const TAB_PADDING_X: f32 = 12.0;
+/// Widest a tab gets, in pixels: a longer name truncates (or slides) inside it. Shorter names
+/// get a tab exactly as wide as their content, so no empty space is left over.
+const TAB_MAX_WIDTH: f32 = 128.0;
 /// How far, in pixels, the mouse must move sideways with the button held before a press on a
 /// tab becomes a drag. Smaller wobbles still count as a click.
 pub(crate) const DRAG_THRESHOLD: f32 = 5.0;
@@ -62,12 +65,6 @@ impl Tab {
 	/// An empty tab.
 	pub fn new() -> Self {
 		Self::default()
-	}
-
-	/// The tab's text.
-	pub fn label(mut self, label: impl Into<SharedString>) -> Self {
-		self.label = Some(label.into().into_any_element());
-		self
 	}
 
 	/// An element drawn where the text label would go, instead of the text.
@@ -585,6 +582,12 @@ impl RenderOnce for TabBar {
 				let label = match (tab.label, on_double_click_blank.is_some()) {
 					(Some(label), true) => Some(
 						div()
+							// The wrapper must be allowed to shrink inside a capped tab:
+							// its automatic min size is the label's min-content, the whole
+							// unwrapped name, which would spill it over neighbouring tabs.
+							// A tab is only as wide as its content, so there is no spare
+							// width for the label to grow into here.
+							.min_w_0()
 							.on_mouse_down(MouseButton::Left, move |event, _, cx| {
 								let at = event.position;
 								label_state.update(cx, |s, _| s.label_press = Some(at));
@@ -597,7 +600,12 @@ impl RenderOnce for TabBar {
 				h_flex()
 					.id(("tab", index))
 					.relative()
+					// Each tab is exactly as wide as its content, capped at
+					// `TAB_MAX_WIDTH`: a short name gets a snug tab, a long name a
+					// capped one (the label truncates or slides). The bar scrolls when
+					// the tabs together are wider than the row.
 					.flex_shrink_0()
+					.max_w(rems_from_px(TAB_MAX_WIDTH))
 					.h(rems_from_px(TAB_HEIGHT))
 					.px(rems_from_px(TAB_PADDING_X))
 					.gap_1()
