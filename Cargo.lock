@@ -575,6 +575,7 @@ dependencies = [
  "log",
  "mpris-server",
  "serde_json",
+ "zbus 6.6.0",
 ]
 
 [[package]]

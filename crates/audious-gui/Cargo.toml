@@ -26,3 +26,5 @@ env_logger.workspace = true
 [target.'cfg(target_os = "linux")'.dependencies]
 # MPRIS: KDE/GNOME media controls over D-Bus. Linux only; macOS has no D-Bus.
 mpris-server.workspace = true
+# Desktop notifications on track change (freedesktop Notifications over D-Bus).
+zbus.workspace = true

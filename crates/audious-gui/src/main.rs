@@ -27,7 +27,10 @@ mod menu_bar;
 // MPRIS (media keys, Plasma's media controls) talks D-Bus, which only Linux has.
 #[cfg(target_os = "linux")]
 mod mpris;
+// Desktop notifications on track change also talk D-Bus, Linux only.
 mod native_menus;
+#[cfg(target_os = "linux")]
+mod notifications;
 mod now_playing;
 mod opened_files;
 mod palette;
@@ -111,6 +114,8 @@ fn main() {
 		bridge::start_library(&state, cx);
 		#[cfg(target_os = "linux")]
 		mpris::start(&state, cx);
+		#[cfg(target_os = "linux")]
+		notifications::start(&state, cx);
 		if native_menus::native_menu_bar() {
 			native_menus::install(&state, cx);
 		}
