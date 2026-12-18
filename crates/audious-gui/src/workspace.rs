@@ -1609,9 +1609,9 @@ impl Workspace {
 			))
 	}
 
-	/// Portrait windows: (if opened) the library, then the playlist, stacked top to bottom so
-	/// the playlist keeps the full width. The now-playing strip goes above them, or below them
-	/// (just above the seek bar) when View > Now Playing at Bottom is checked.
+	/// Portrait windows: the playlist, with the library (if opened) below it, stacked top to
+	/// bottom so the playlist keeps the full width. The now-playing strip goes above them, or
+	/// below them (just above the seek bar) when View > Now Playing at Bottom is checked.
 	fn render_stacked(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
 		let theme = cx.theme().clone();
 		let settings = &self.state.read(cx).settings;
@@ -1635,13 +1635,14 @@ impl Workspace {
 			.when(show_now_playing && !at_bottom, |d| {
 				d.child(self.render_now_playing_strip(strip_height, false, cx))
 			})
+			.child(self.render_playlist_area(cx))
 			.when(self.portrait_library_open, |d| {
 				d.child(
 					dock_frame(cx)
 						.relative()
 						.w_full()
 						.h(px(library_height))
-						.border_b_1()
+						.border_t_1()
 						.border_color(theme.sidebar_border)
 						// Listened for here so the event carries this strip's position (see
 						// `resize_portrait_library`).
@@ -1649,13 +1650,12 @@ impl Workspace {
 						.child(self.render_library_drop(cx))
 						.child(height_resize_handle(
 							"resize-portrait-library",
-							false,
+							true,
 							LibraryResize,
 							cx,
 						)),
 				)
 			})
-			.child(self.render_playlist_area(cx))
 			.when(show_now_playing && at_bottom, |d| {
 				d.child(self.render_now_playing_strip(strip_height, true, cx))
 			})
@@ -1722,15 +1722,15 @@ impl Workspace {
 		});
 	}
 
-	/// The portrait library strip's bottom edge is being dragged: make the strip reach the
-	/// mouse. The event's `bounds` are the strip's own, so its top edge is `bounds.origin.y`.
+	/// The portrait library strip's top edge is being dragged: make the strip reach the mouse.
+	/// The event's `bounds` are the strip's own, so its bottom edge is `bounds.bottom()`.
 	fn resize_portrait_library(
 		&mut self,
 		event: &DragMoveEvent<LibraryResize>,
 		window: &mut Window,
 		cx: &mut Context<Self>,
 	) {
-		let wanted = f32::from(event.event.position.y - event.bounds.origin.y);
+		let wanted = f32::from(event.bounds.bottom() - event.event.position.y);
 		let window_height = f32::from(window.bounds().size.height);
 		let height = layout::portrait_library_height(Some(wanted), window_height);
 		update_state(&self.state, cx, |s| {
