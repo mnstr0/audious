@@ -125,6 +125,9 @@ pub struct PlaylistView {
 	hover_started: Instant,
 	/// When the keyboard cursor reached its row; a long name there slides from this moment.
 	cursor_started: Instant,
+	/// When the shown playlist's playing track last changed; a long title, artist or album on
+	/// that row slides from this moment, even when the row is neither selected nor hovered.
+	playing_row_started: Instant,
 	/// The playlist tab under the mouse, if any.
 	hovered_tab: Option<usize>,
 	/// When the mouse entered the hovered tab; a long tab name there slides from this moment.
@@ -184,6 +187,30 @@ fn tab_slide_started(
 		Some(hover_started)
 	} else if shown == index {
 		Some(activated)
+	} else {
+		None
+	}
+}
+
+/// When the long text of a row starts sliding, if it should: from when the keyboard cursor
+/// arrived if the cursor is on that row (`cursor_row`), otherwise from when the mouse entered
+/// it while hovered (`hover_row`), otherwise from when the playing track started. `None` when
+/// the row is none of those, so its text just truncates.
+fn row_slide_started(
+	cursor_row: Option<usize>,
+	hover_row: Option<usize>,
+	playing_row: Option<usize>,
+	row: usize,
+	cursor_started: Instant,
+	hover_started: Instant,
+	playing_started: Instant,
+) -> Option<Instant> {
+	if cursor_row == Some(row) {
+		Some(cursor_started)
+	} else if hover_row == Some(row) {
+		Some(hover_started)
+	} else if playing_row == Some(row) {
+		Some(playing_started)
 	} else {
 		None
 	}
@@ -615,6 +642,12 @@ impl PlaylistView {
 			if playback_started(&this.drawn, &drawn) {
 				this.scroll_to_marked_row(cx);
 			}
+			// The shown playlist's playing track changed: its long title, artist and album
+			// slide from now on, whether or not the row is selected or hovered (see
+			// `render_rows`).
+			if drawn.playing_row != this.drawn.playing_row {
+				this.playing_row_started = Instant::now();
+			}
 			// A playlist opened or closed: the renamed tab's position may now belong to another
 			// playlist, so stop editing rather than rename the wrong one.
 			if drawn.playlist_count != this.drawn.playlist_count {
@@ -657,6 +690,7 @@ impl PlaylistView {
 			hovered_row: None,
 			hover_started: Instant::now(),
 			cursor_started: Instant::now(),
+			playing_row_started: Instant::now(),
 			hovered_tab: None,
 			tab_hover_started: Instant::now(),
 			tab_activated: Instant::now(),
@@ -1937,17 +1971,25 @@ impl PlaylistView {
 				// the last row has no row below it, so it goes along that row's bottom.
 				let line_above = drop_gap == Some(row);
 				let line_below = drop_gap == Some(row_count) && row + 1 == row_count;
-				// The highlighted cursor row slides from when the cursor arrived, even if the
-				// mouse is on it too (hovering must not restart it). Another hovered row
-				// slides from when the mouse arrived, unless the keyboard is driving.
+				// Which moment a row's long text slides from, if any (see
+				// `row_slide_started`): the keyboard cursor's row wins, then a hovered row,
+				// then the playing track, even when it is neither selected nor hovered.
 				let slide = if dragging || self.scrollbar_drag.get() {
 					None
-				} else if self.cursor == Some(row) && selected {
-					Some(self.cursor_started)
-				} else if self.hovered_row == Some(row) && !self.keyboard_nav {
-					Some(self.hover_started)
 				} else {
-					None
+					row_slide_started(
+						self.cursor.filter(|_| selected),
+						if self.keyboard_nav {
+							None
+						} else {
+							self.hovered_row
+						},
+						playing_row,
+						row,
+						self.cursor_started,
+						self.hover_started,
+						self.playing_row_started,
+					)
 				};
 				// The playing row's icon pulses while playing; tell the pulse timer it is on screen.
 				if playing && transport == Transport::Playing {
@@ -2492,6 +2534,65 @@ mod tests {
 		);
 		assert_eq!(
 			tab_slide_started(Some(0), 0, 1, hover_started, activated),
+			None
+		);
+	}
+
+	#[test]
+	fn only_the_cursor_hovered_or_playing_row_slides() {
+		let cursor_started = Instant::now();
+		let hover_started = cursor_started + Duration::from_secs(1);
+		let playing_started = cursor_started + Duration::from_secs(2);
+		// The keyboard cursor's row wins over hover and playback.
+		assert_eq!(
+			row_slide_started(
+				Some(2),
+				Some(2),
+				Some(2),
+				2,
+				cursor_started,
+				hover_started,
+				playing_started
+			),
+			Some(cursor_started)
+		);
+		// Hovered but not on the keyboard: it slides from the hover.
+		assert_eq!(
+			row_slide_started(
+				None,
+				Some(1),
+				None,
+				1,
+				cursor_started,
+				hover_started,
+				playing_started
+			),
+			Some(hover_started)
+		);
+		// The playing track slides from when it started, with no cursor or hover on it.
+		assert_eq!(
+			row_slide_started(
+				None,
+				None,
+				Some(3),
+				3,
+				cursor_started,
+				hover_started,
+				playing_started
+			),
+			Some(playing_started)
+		);
+		// None of the three: the text just truncates.
+		assert_eq!(
+			row_slide_started(
+				None,
+				None,
+				None,
+				0,
+				cursor_started,
+				hover_started,
+				playing_started
+			),
 			None
 		);
 	}
