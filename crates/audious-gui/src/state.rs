@@ -648,6 +648,7 @@ impl AppState {
 					self.transport = Transport::Playing;
 				}
 				self.network_warned = false;
+				self.reroll_true_shuffle();
 			}
 			Event::PathChanged(path) => {
 				if let Some(now) = self.now.as_mut() {
@@ -887,6 +888,50 @@ impl AppState {
 		};
 		self.queue = self.play_order(playlist, row);
 		let index = self.queue.iter().position(|&r| r == row).unwrap_or(0);
+		let paths = self.queue_paths(playlist);
+		self.send(Command::UpdateQueue {
+			paths,
+			playing: PlayingIndex::At(index),
+		});
+		if let Some(now) = self.now.as_mut() {
+			now.index = index;
+		}
+	}
+
+	/// Turn True Shuffle (see [`Settings::true_shuffle`]) on or off. With shuffle on, the
+	/// queue after the playing track is rebuilt at once, so the change applies to the very next
+	/// track; turning it off also drops the earlier tracks kept for Previous.
+	pub fn set_true_shuffle(&mut self, on: bool) {
+		self.settings.true_shuffle = on;
+		if self.settings.shuffle {
+			self.set_shuffle(true);
+		}
+	}
+
+	/// With True Shuffle on, re-roll the play order after the track that just started, so the
+	/// next track is any track of the playlist but this one, picked at random, however
+	/// recently it played. The tracks played before it stay in front of it in the queue (up to
+	/// [`TRUE_SHUFFLE_BACK_LIMIT`]), so Previous still goes back through them.
+	fn reroll_true_shuffle(&mut self) {
+		if !(self.settings.shuffle && self.settings.true_shuffle) {
+			return;
+		}
+		let (Some(playlist), Some(index)) =
+			(self.playing_playlist, self.now.as_ref().map(|n| n.index))
+		else {
+			return;
+		};
+		let Some(&row) = self.queue.get(index) else {
+			return;
+		};
+		if self.session.playlists.get(playlist).is_none() {
+			return;
+		}
+		let back = recent_rows(&self.queue[..index], row, TRUE_SHUFFLE_BACK_LIMIT);
+		let index = back.len();
+		// `play_order` gives the playing row first, then every other playable row shuffled.
+		let ahead = self.play_order(playlist, row);
+		self.queue = back.into_iter().chain(ahead).collect();
 		let paths = self.queue_paths(playlist);
 		self.send(Command::UpdateQueue {
 			paths,
@@ -2004,6 +2049,27 @@ pub fn neighbour_tab(index: usize, count: usize, forward: bool) -> Option<usize>
 	} else {
 		index.checked_sub(1).filter(|&left| left < count)
 	}
+}
+
+/// How many earlier tracks Previous can go back through with True Shuffle on (see
+/// [`AppState::reroll_true_shuffle`]). Keeps the queue from growing without end.
+const TRUE_SHUFFLE_BACK_LIMIT: usize = 100;
+
+/// The rows of `played` (oldest first) to keep in front of the playing row `current`, for
+/// Previous: at most `limit` of the latest ones, oldest first, each row once (its latest play)
+/// and without `current`, so the playing row is in the queue only once.
+fn recent_rows(played: &[usize], current: usize, limit: usize) -> Vec<usize> {
+	let mut recent: Vec<usize> = Vec::new();
+	for &row in played.iter().rev() {
+		if recent.len() == limit {
+			break;
+		}
+		if row != current && !recent.contains(&row) {
+			recent.push(row);
+		}
+	}
+	recent.reverse();
+	recent
 }
 
 /// Translate the engine queue through a playlist edit.
@@ -3480,6 +3546,106 @@ mod tests {
 		assert_eq!(s.queue, (0..20).collect::<Vec<_>>());
 		assert_eq!(s.playing_row(p), Some(7));
 		assert_eq!(s.now.as_ref().map(|n| n.index), Some(7));
+	}
+
+	#[test]
+	fn recent_rows_keeps_the_latest_plays_once_without_the_playing_row() {
+		assert_eq!(recent_rows(&[], 3, 100), Vec::<usize>::new());
+		assert_eq!(recent_rows(&[1, 2, 3, 4], 3, 100), [1, 2, 4]);
+		// Row 1 played twice: only its latest play is kept.
+		assert_eq!(recent_rows(&[1, 2, 1, 4], 3, 100), [2, 1, 4]);
+		assert_eq!(recent_rows(&[1, 2, 5, 4], 3, 2), [5, 4]);
+	}
+
+	/// Plays the queue entry after the playing one (what the engine does when a track ends)
+	/// and returns the row that started.
+	fn play_next_entry(s: &mut AppState, p: usize) -> usize {
+		let index = s.now.as_ref().map_or(0, |n| n.index + 1);
+		let row = s.queue[index];
+		let track = s.session.playlists[p].tracks[row].clone();
+		s.apply_event(Event::TrackStarted {
+			index,
+			info: Box::new(info(&track.to_string_lossy())),
+			output: output(),
+			path: path(),
+		});
+		row
+	}
+
+	#[test]
+	fn true_shuffle_picks_any_other_track_next() {
+		let mut s = AppState::new(
+			Settings {
+				shuffle: true,
+				true_shuffle: true,
+				..Settings::default()
+			},
+			Session::default(),
+			"x".into(),
+		);
+		let paths: Vec<PathBuf> = (0..4).map(|i| PathBuf::from(format!("/{i}"))).collect();
+		let p = s.new_playlist("A", paths);
+		s.start_queue(p, 0, None, false);
+		let mut previous = play_next_entry(&mut s, p);
+		let mut followed = std::collections::BTreeSet::new();
+		let mut repeats_before_all_played = false;
+		let mut played_since_reset = std::collections::BTreeSet::from([previous]);
+		for _ in 0..300 {
+			let row = play_next_entry(&mut s, p);
+			assert_ne!(row, previous, "never the track that was playing");
+			if previous == 0 {
+				followed.insert(row);
+			}
+			if !played_since_reset.insert(row) {
+				repeats_before_all_played = true;
+			}
+			if played_since_reset.len() == 4 {
+				played_since_reset.clear();
+			}
+			previous = row;
+			assert_eq!(s.playing_row(p), Some(row));
+			// The playing row is in the queue once, so it can be found again by row.
+			assert_eq!(s.queue.iter().filter(|&&r| r == row).count(), 1);
+		}
+		assert_eq!(
+			followed,
+			[1, 2, 3].into(),
+			"every other track can follow: {followed:?}"
+		);
+		assert!(
+			repeats_before_all_played,
+			"a track can come back before every track has played"
+		);
+		assert!(s.queue.len() <= TRUE_SHUFFLE_BACK_LIMIT + 4);
+	}
+
+	#[test]
+	fn true_shuffle_keeps_earlier_tracks_for_previous() {
+		let mut s = AppState::new(
+			Settings {
+				shuffle: true,
+				true_shuffle: true,
+				..Settings::default()
+			},
+			Session::default(),
+			"x".into(),
+		);
+		let paths: Vec<PathBuf> = (0..10).map(|i| PathBuf::from(format!("/{i}"))).collect();
+		let p = s.new_playlist("A", paths);
+		s.start_queue(p, 7, None, false);
+		let first = play_next_entry(&mut s, p);
+		let second = play_next_entry(&mut s, p);
+		let index = s.now.as_ref().map(|n| n.index).expect("playing");
+		assert_eq!(index, 1);
+		assert_eq!(s.queue[0], first, "Previous goes back to the first track");
+		assert_eq!(s.queue[1], second);
+
+		// Turning True Shuffle off leaves a plain shuffle: every track once.
+		s.set_true_shuffle(false);
+		let mut sorted = s.queue.clone();
+		sorted.sort();
+		assert_eq!(sorted, (0..10).collect::<Vec<_>>());
+		assert_eq!(s.playing_row(p), Some(second));
 	}
 
 	#[test]

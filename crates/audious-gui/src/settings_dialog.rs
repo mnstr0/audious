@@ -1794,16 +1794,38 @@ fn song_info_page() -> SettingPage {
 // ----- Advanced -----
 
 fn advanced_page(ctx: &Ctx) -> SettingPage {
-	SettingPage::new("Advanced").group(
-		SettingGroup::new()
-			.title("Cover art cache")
-			.description(
-				"Audious keeps a copy of each release's cover on this computer, so a cover it has \
+	SettingPage::new("Advanced")
+		.group(
+			SettingGroup::new()
+				.title("Playback")
+				.item(true_shuffle_item(ctx)),
+		)
+		.group(
+			SettingGroup::new()
+				.title("Cover art cache")
+				.description(
+					"Audious keeps a copy of each release's cover on this computer, so a cover it has \
 				 shown before appears straight away, even when your music is on a network share. \
 				 The copies are kept in ~/.cache/audious/covers; when they reach the limit, the \
 				 covers that haven't been shown for the longest are removed.",
-			)
-			.item(cover_cache_limit_item(ctx)),
+				)
+				.item(cover_cache_limit_item(ctx)),
+		)
+}
+
+fn true_shuffle_item(ctx: &Ctx) -> SettingItem {
+	let (read, write) = (ctx.state.clone(), ctx.state.clone());
+	SettingItem::new(
+		"True Shuffle",
+		SettingField::switch(
+			move |cx| read.read(cx).settings.true_shuffle,
+			move |on, cx| update_state(&write, cx, |s| s.set_true_shuffle(on)),
+		),
+	)
+	.description(
+		"With shuffle on, each next track is picked at random from the whole playlist, even \
+		 one that has just played; only the track playing now is left out. When this is off, \
+		 shuffle plays every track once before any of them comes round again.",
 	)
 }
 
