@@ -33,7 +33,7 @@ use crate::format;
 use crate::script_fonts::{ScriptFonts, text_cell};
 use crate::state::{AppState, RowsChanged, Transport, index_after_move, neighbour_tab};
 use crate::track_popup::TrackPopup;
-use crate::workspace::glow;
+use crate::workspace::{glow, half_lit};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Column {
@@ -498,17 +498,6 @@ fn number_cell(width: f32, text: SharedString, theme: &Theme) -> gpui::Div {
 		.font_family(theme.mono_font_family.clone())
 		.text_color(theme.muted_foreground)
 		.child(text)
-}
-
-/// Fades `element`'s text from `dim` up to `lit` once, when it first appears. Used on the playing
-/// row's text, which is only drawn as "playing" after a track switch, so every switch spins the
-/// values up to the glow. Because the animation's id never changes, pausing and resuming doesn't
-/// replay it. `name` must differ between the cells of one row.
-fn spin_up<E>(element: E, name: &'static str, lit: Hsla, dim: Hsla) -> impl IntoElement
-where
-	E: Styled + IntoElement + 'static,
-{
-	glow(element, name, true, lit, dim)
 }
 
 /// How long one pulse of the playing tab's icon takes, from normal brightness up and back.
@@ -1633,6 +1622,13 @@ impl PlaylistView {
 		let transport = s.transport;
 		let active = s.session.active;
 		let primary = cx.theme().primary;
+		// The tab's play, pause or stop icon dims halfway while music isn't playing, like the
+		// playing row's icon.
+		let marker_color = if transport == Transport::Playing {
+			primary
+		} else {
+			half_lit(primary, cx.theme().muted_foreground)
+		};
 		let dark = cx.theme().dark;
 		let pulse = pulse_progress(self.pulse_started.elapsed());
 		// The tab itself lightens on hover, so the close button darkens instead; a ghost button's
@@ -1671,7 +1667,7 @@ impl PlaylistView {
 						.ml(px(-3.))
 						.size_4()
 						.justify_center()
-						.text_color(primary)
+						.text_color(marker_color)
 						.child(icon);
 					if pulses {
 						self.pulse_drawn.set(true);
@@ -2145,8 +2141,13 @@ fn number_or_icon(
 			.left_0()
 			.size_full()
 			.justify_center()
-			// The icon keeps glowing while paused, unlike the other mono cells.
-			.text_color(theme.primary)
+			// Full accent while playing; dimmed halfway while paused or stopped, like the
+			// title, artist and album.
+			.text_color(if transport == Transport::Playing {
+				theme.primary
+			} else {
+				half_lit(theme.primary, theme.muted_foreground)
+			})
 			.child(icon);
 		let icon_box = if transport == Transport::Playing {
 			// While playing, the icon pulses, like the playing playlist's tab does when another
@@ -2226,7 +2227,10 @@ fn track_row(
 			cell.into_any_element()
 		}
 	};
-	// Title, artist and album of the playing row spin up to the glow on every track switch.
+	// Title, artist and album of the playing row glow in the accent colour while playing and
+	// dim halfway towards muted while paused or stopped. A track switch draws a new row, so
+	// they also fade up to the glow then.
+	let half = half_lit(theme.primary, theme.muted_foreground);
 	let spun = |name: &'static str, cell: gpui::Div, text: SharedString| -> gpui::AnyElement {
 		let cell = match slide {
 			// The text keeps its natural width inside a sliding cell that clips it.
@@ -2238,7 +2242,7 @@ fn track_row(
 			None => text_cell(cell, text, fonts),
 		};
 		if playing {
-			spin_up(cell, name, theme.primary, theme.muted_foreground).into_any_element()
+			glow(cell, name, lit, theme.primary, half).into_any_element()
 		} else {
 			cell.into_any_element()
 		}

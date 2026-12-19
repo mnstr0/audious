@@ -176,25 +176,73 @@ fn now_playing_text(
 	)
 }
 
+/// The accent colour dimmed halfway towards `rest` (the colour the element has when it isn't
+/// lit), for accent-coloured toolbar and playlist pieces while music is paused or stopped.
+pub(crate) fn half_lit(accent: Hsla, rest: Hsla) -> Hsla {
+	mix(accent, rest, 0.5)
+}
+
+/// The two ends of a play/pause fade: from the dimmed colour up to `lit` when `playing`, or
+/// from `lit` down to `dim` when not (see [`glow`]).
+fn fade_ends(playing: bool, lit: Hsla, dim: Hsla) -> (Hsla, Hsla) {
+	if playing { (dim, lit) } else { (lit, dim) }
+}
+
 /// Makes a toolbar toggle button glow in the accent colour (the colour of the track title
-/// and time) while it is on. When off it keeps the plain ghost look.
-fn glow_when_on(button: Button, on: bool, cx: &App) -> Button {
+/// and time) while it is on. While music is paused or stopped the glow fades to halfway
+/// towards the normal text colour, like the seek bar. When off it keeps the plain ghost look.
+fn glow_when_on(
+	button: Button,
+	name: &'static str,
+	on: bool,
+	playing: bool,
+	cx: &App,
+) -> AnyElement {
 	if !on {
-		return button;
+		return button.into_any_element();
 	}
 	let theme = cx.theme();
-	button.custom(
-		ButtonCustomVariant::new()
-			.foreground(theme.primary)
-			.hover(theme.list_hover.opacity(if theme.dark { 0.5 } else { 1.0 }))
-			.active(theme.list_active),
-	)
+	let hover = theme.list_hover.opacity(if theme.dark { 0.5 } else { 1.0 });
+	let active = theme.list_active;
+	let (from, to) = fade_ends(
+		playing,
+		theme.primary,
+		half_lit(theme.primary, theme.foreground),
+	);
+	// A new id on each play/pause switch restarts the fade (see `glow`).
+	button
+		.with_animation(
+			(name, usize::from(playing)),
+			Animation::new(ELAPSED_FADE).with_easing(ease_in_out),
+			move |button, progress| {
+				button.custom(
+					ButtonCustomVariant::new()
+						.foreground(mix(from, to, progress))
+						.hover(hover)
+						.active(active),
+				)
+			},
+		)
+		.into_any_element()
 }
 
 /// Wraps a toolbar button and, when `active` is true, draws a small accent-coloured dot
 /// centred under its icon. Used by toggle buttons (shuffle, repeat) whose icon
-/// alone doesn't show whether they are on.
-fn with_active_dot(button: Button, active: bool, cx: &App) -> impl IntoElement {
+/// alone doesn't show whether they are on. The dot dims with the button while music isn't
+/// playing.
+fn with_active_dot(
+	button: AnyElement,
+	name: &'static str,
+	active: bool,
+	playing: bool,
+	cx: &App,
+) -> impl IntoElement {
+	let theme = cx.theme();
+	let (from, to) = fade_ends(
+		playing,
+		theme.primary,
+		half_lit(theme.primary, theme.foreground),
+	);
 	// `relative` makes the wrapper the anchor for the `absolute` dot below.
 	div().relative().child(button).when(active, |wrapper| {
 		wrapper.child(
@@ -207,7 +255,11 @@ fn with_active_dot(button: Button, active: bool, cx: &App) -> impl IntoElement {
 				.right_0()
 				.flex()
 				.justify_center()
-				.child(div().size(px(4.)).rounded_full().bg(cx.theme().primary)),
+				.child(div().size(px(4.)).rounded_full().with_animation(
+					(name, usize::from(playing)),
+					Animation::new(ELAPSED_FADE).with_easing(ease_in_out),
+					move |dot, progress| dot.bg(mix(from, to, progress)),
+				)),
 		)
 	})
 }
@@ -977,8 +1029,8 @@ impl Workspace {
 							}),
 						),
 					)
-					.child(self.render_shuffle_button(s.settings.shuffle, cx))
-					.child(self.render_repeat_button(s.settings.repeat, cx))
+					.child(self.render_shuffle_button(s.settings.shuffle, playing, cx))
+					.child(self.render_repeat_button(s.settings.repeat, playing, cx))
 					.child(
 						div()
 							.id("now-title")
@@ -1047,7 +1099,11 @@ impl Workspace {
 							// volume half of it sticks out past this box. The margin keeps
 							// it clear of the window edge, matching the left-hand padding.
 							.mr_2()
-							.child(Slider::new(&self.volume).disabled(volume_locked)),
+							.child(
+								Slider::new(&self.volume)
+									.disabled(volume_locked)
+									.dim_unless_playing(playing),
+							),
 					),
 			)
 	}
@@ -1055,7 +1111,12 @@ impl Workspace {
 	/// The toolbar's repeat button. `Repeat::One` swaps to the "repeat 1" icon;
 	/// `Repeat::All` keeps the plain icon but adds a small accent-coloured dot under it, so it
 	/// doesn't look the same as `Repeat::Off`.
-	fn render_repeat_button(&self, repeat: Repeat, cx: &Context<Self>) -> impl IntoElement {
+	fn render_repeat_button(
+		&self,
+		repeat: Repeat,
+		playing: bool,
+		cx: &Context<Self>,
+	) -> impl IntoElement {
 		let button = Button::new("repeat")
 			.icon(if repeat == Repeat::One {
 				IconName::Repeat1
@@ -1070,12 +1131,17 @@ impl Workspace {
 				Repeat::One => "Repeat: track (R)",
 			})
 			.on_click(cx.listener(|this, _, _, cx| this.cycle_repeat(cx)));
-		let button = glow_when_on(button, repeat != Repeat::Off, cx);
-		with_active_dot(button, repeat == Repeat::All, cx)
+		let button = glow_when_on(button, "repeat-glow", repeat != Repeat::Off, playing, cx);
+		with_active_dot(button, "repeat-dot", repeat == Repeat::All, playing, cx)
 	}
 
 	/// The toolbar's shuffle button, with a small accent-coloured dot under it while shuffle is on.
-	fn render_shuffle_button(&self, on: bool, cx: &Context<Self>) -> impl IntoElement {
+	fn render_shuffle_button(
+		&self,
+		on: bool,
+		playing: bool,
+		cx: &Context<Self>,
+	) -> impl IntoElement {
 		let button = Button::new("shuffle")
 			.icon(IconName::Shuffle)
 			.ghost()
@@ -1088,8 +1154,8 @@ impl Workspace {
 			.on_click(cx.listener(|this, _, _, cx| {
 				update_state(&this.state, cx, |s| s.set_shuffle(!s.settings.shuffle))
 			}));
-		let button = glow_when_on(button, on, cx);
-		with_active_dot(button, on, cx)
+		let button = glow_when_on(button, "shuffle-glow", on, playing, cx);
+		with_active_dot(button, "shuffle-dot", on, playing, cx)
 	}
 
 	/// The seek bar row. `at_top` puts its border below it instead of above it.
