@@ -14,14 +14,20 @@
 //! Slider::new(&self.volume)
 //! ```
 
+use std::time::Duration;
+
 use gpui::{
-	AnyElement, App, Bounds, Context, DispatchPhase, Entity, EventEmitter, Hsla,
-	InteractiveElement, IntoElement, MouseButton, MouseMoveEvent, MouseUpEvent, ParentElement,
-	Pixels, Point, RenderOnce, ScrollDelta, Styled, Window, canvas, div, prelude::FluentBuilder,
-	px, relative,
+	Animation, AnimationExt, AnyElement, App, Bounds, Context, DispatchPhase, Entity, EventEmitter,
+	Hsla, InteractiveElement, IntoElement, MouseButton, MouseMoveEvent, MouseUpEvent,
+	ParentElement, Pixels, Point, RenderOnce, ScrollDelta, Styled, Window, canvas, div,
+	ease_in_out, prelude::FluentBuilder, px, relative,
 };
 
-use super::{ActiveTheme, h_flex, rems_from_px, v_flex};
+use super::{ActiveTheme, h_flex, mix, rems_from_px, v_flex};
+
+/// How long the filled part takes to fade when playback starts or pauses (the same as the
+/// elapsed time's fade next to the seek bar).
+const FILL_FADE: Duration = Duration::from_millis(400);
 
 /// What a slider reports to whoever subscribes to its state.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -306,6 +312,8 @@ fn fraction(value: f32, min: f32, max: f32) -> f32 {
 pub struct Slider {
 	state: Entity<SliderState>,
 	disabled: bool,
+	/// `Some(playing)`: the filled part dims while not playing. `None`: it never dims.
+	playing: Option<bool>,
 }
 
 impl Slider {
@@ -314,7 +322,15 @@ impl Slider {
 		Self {
 			state: state.clone(),
 			disabled: false,
+			playing: None,
 		}
+	}
+
+	/// Makes the filled part fade halfway between its colour and the unfilled part's when
+	/// `playing` is false, and back when it is true (like the seek bar's elapsed time).
+	pub fn dim_unless_playing(mut self, playing: bool) -> Self {
+		self.playing = Some(playing);
+		self
 	}
 
 	/// A disabled slider shows its value but has no handle and ignores the mouse.
@@ -333,7 +349,7 @@ impl RenderOnce for Slider {
 		let track = if s.vertical {
 			vertical_track(filled, bar, rest, thumb, self.disabled)
 		} else {
-			horizontal_track(filled, bar, rest, thumb, self.disabled)
+			horizontal_track(filled, bar, rest, thumb, self.disabled, self.playing)
 		};
 		let slider = if s.vertical {
 			v_flex()
@@ -393,7 +409,42 @@ fn handle(bar: Hsla, thumb: Hsla) -> gpui::Div {
 }
 
 /// A left-to-right track, filled up to `filled` (0.0 to 1.0), with the handle on the value.
-fn horizontal_track(filled: f32, bar: Hsla, rest: Hsla, thumb: Hsla, disabled: bool) -> AnyElement {
+fn horizontal_track(
+	filled: f32,
+	bar: Hsla,
+	rest: Hsla,
+	thumb: Hsla,
+	disabled: bool,
+	playing: Option<bool>,
+) -> AnyElement {
+	let fill = div()
+		.absolute()
+		.left_0()
+		.top_0()
+		.h_full()
+		.w(relative(filled))
+		.rounded_full()
+		.bg(bar);
+	// Dimmed is halfway between the bar and the unplayed track.
+	let dimmed = mix(bar, rest, 0.5);
+	let fill = match playing {
+		None => fill.into_any_element(),
+		Some(playing) => {
+			let (from, to) = if playing {
+				(dimmed, bar)
+			} else {
+				(bar, dimmed)
+			};
+			// A new id on each play/pause switch restarts the fade from the other colour; the
+			// position moving every frame keeps the same id, so it doesn't.
+			fill.with_animation(
+				("slider-fill-fade", usize::from(playing)),
+				Animation::new(FILL_FADE).with_easing(ease_in_out),
+				move |d, progress| d.bg(mix(from, to, progress)),
+			)
+			.into_any_element()
+		}
+	};
 	div()
 		.relative()
 		.w_full()
@@ -401,16 +452,7 @@ fn horizontal_track(filled: f32, bar: Hsla, rest: Hsla, thumb: Hsla, disabled: b
 		.rounded_full()
 		.bg(rest)
 		// The part left of the handle.
-		.child(
-			div()
-				.absolute()
-				.left_0()
-				.top_0()
-				.h_full()
-				.w(relative(filled))
-				.rounded_full()
-				.bg(bar),
-		)
+		.child(fill)
 		// Centred on the value: start at the value, then move back half the handle's width.
 		.when(!disabled, |track| {
 			track.child(

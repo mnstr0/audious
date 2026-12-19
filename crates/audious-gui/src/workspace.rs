@@ -1142,9 +1142,11 @@ impl Workspace {
 				theme.muted_foreground,
 			))
 			.child(
-				div()
-					.flex_1()
-					.child(Slider::new(&self.seek).disabled(!enabled)),
+				div().flex_1().child(
+					Slider::new(&self.seek)
+						.disabled(!enabled)
+						.dim_unless_playing(playing),
+				),
 			)
 			.child(
 				div()
