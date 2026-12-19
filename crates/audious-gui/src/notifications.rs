@@ -3,18 +3,19 @@
 //! Mirrors Audacious' notify plugin: the freedesktop `org.freedesktop.Notifications`
 //! interface on the session bus. The summary line is the track title, the body is the
 //! artist over the album and the cover joins them through the `image-data` hint, the
-//! same way Audacious' notify plugin does. Each notification replaces the previous one
-//! (`replaces_id`), so skipping quickly through tracks updates one popup instead of
-//! stacking popups. Once the server has taken a notification away, though — expired or
-//! dismissed — its id is dead: replacing a dead id is silently swallowed by the server
-//! (KDE Plasma does this on purpose since 6.4), so the watch on the server's
-//! `NotificationClosed` signal resets to a new notification after every close.
+//! same way Audacious' notify plugin does.
+//!
+//! Every track gets a brand-new notification, and the previous one is closed first
+//! (`CloseNotification`), so popups never stack. We deliberately never *replace* a
+//! notification (`replaces_id`): replacing one the server has already taken off the
+//! screen is silently swallowed (KDE Plasma does this on purpose since 6.4), and the
+//! server doesn't always tell us when it has done so (Do Not Disturb, full-screen
+//! apps, a restarted plasmashell). Guessing wrong once left every later notification
+//! swallowed. A fresh notification per track needs no guessing.
 //!
 //! The notification carries two buttons, Pause and Next, like Audacious': clicking one
 //! applies the same command the media keys drive, through the server's
-//! `ActionInvoked` signal. The server closes a notification the moment a button is
-//! clicked, and the close signal can arrive before that click's own — the click
-//! bookkeeping in [`Ids`] is built to survive either order.
+//! `ActionInvoked` signal.
 //!
 //! macOS has no D-Bus, so `main.rs` only compiles this module on Linux.
 
@@ -38,11 +39,6 @@ use audious_library::CoverCache;
 const DESTINATION: &str = "org.freedesktop.Notifications";
 const OBJECT_PATH: &str = "/org/freedesktop/Notifications";
 const INTERFACE: &str = "org.freedesktop.Notifications";
-
-/// The D-Bus match rule for the server's `NotificationClosed` signal: it fires
-/// whenever a notification leaves the screen, expired or dismissed.
-const CLOSED_RULE: &str =
-	"type='signal',interface='org.freedesktop.Notifications',member='NotificationClosed'";
 
 /// The D-Bus match rule for the server's `ActionInvoked` signal: it fires when the
 /// user clicks one of the notification's buttons.
@@ -92,45 +88,6 @@ fn actions() -> Vec<String> {
 	]
 }
 
-/// The notification ids the server has handed us, and which are ours to react to.
-///
-/// Two ids matter and they move differently on purpose:
-/// - `replaces`: the id the next notification should replace, so skipping through
-///   tracks updates one popup instead of stacking them. The close watch resets it
-///   to 0 when the server closes that notification, because replacing a closed
-///   id is silently swallowed (see the module docs).
-/// - `on_screen`: the id of the notification we sent last. The close watch never
-///   clears it: the server closes a notification the moment a button is clicked,
-///   and the close signal can arrive before that click's own `ActionInvoked`.
-///   Clicks are matched against this id, so a click survives its own close.
-#[derive(Default)]
-struct Ids {
-	replaces: u32,
-	on_screen: u32,
-}
-
-impl Ids {
-	/// The server accepted a new notification with this id.
-	fn note_sent(&mut self, id: u32) {
-		self.replaces = id;
-		self.on_screen = id;
-	}
-
-	/// The server closed the notification with this id: its id is dead, so the
-	/// next one goes out as a new notification instead of a replacement.
-	fn note_closed(&mut self, closed_id: u32) {
-		if closed_id == self.replaces {
-			self.replaces = 0;
-		}
-	}
-
-	/// Whether a button click belongs to the notification we sent last; another
-	/// application's notification carries its own id and is ignored.
-	fn is_ours(&self, clicked_id: u32) -> bool {
-		clicked_id == self.on_screen
-	}
-}
-
 /// Start showing a desktop notification whenever the playing track changes.
 pub fn start(state: &Entity<AppState>, cx: &mut App) {
 	let (content_tx, mut content_rx) = unbounded::<Content>();
@@ -159,17 +116,6 @@ pub fn start(state: &Entity<AppState>, cx: &mut App) {
 				return;
 			}
 		};
-		// The server announces every notification that leaves the screen, expired or
-		// dismissed, with `NotificationClosed`. When ours does, its id is dead:
-		// replacing a dead id is silently swallowed by the server, so the next track
-		// must go out as a new notification instead.
-		let mut closed = match MessageStream::for_match_rule(CLOSED_RULE, &connection, None).await {
-			Ok(closed) => closed.fuse(),
-			Err(e) => {
-				log::warn!("cannot watch for closed notifications: {e}");
-				return;
-			}
-		};
 		// The server announces every button click on a notification with
 		// `ActionInvoked`; that is how the Pause and Next buttons reach the player.
 		let mut clicked = match MessageStream::for_match_rule(ACTION_RULE, &connection, None).await
@@ -181,8 +127,9 @@ pub fn start(state: &Entity<AppState>, cx: &mut App) {
 			}
 		};
 		let mut last: Option<Content> = None;
-		// Which notification ids are ours, and which to replace or click.
-		let mut ids = Ids::default();
+		// The id of the notification we sent last (0: none yet). It is closed before the
+		// next one goes out, and only its buttons drive the player.
+		let mut shown: u32 = 0;
 		loop {
 			futures::select! {
 				content = content_rx.next().fuse() => {
@@ -212,33 +159,19 @@ pub fn start(state: &Entity<AppState>, cx: &mut App) {
 						}
 						None => None,
 					};
-					match notify(&connection, &content, art.as_deref(), ids.replaces).await {
+					// Take the previous track's notification down, so popups don't stack.
+					// It may already be gone (expired or dismissed); that is fine.
+					if shown != 0
+						&& let Err(e) = close(&connection, shown).await
+					{
+						log::debug!("closing notification {shown}: {e}");
+					}
+					match notify(&connection, &content, art.as_deref()).await {
 						Ok(id) => {
-							ids.note_sent(id);
+							shown = id;
 							last = Some(content);
 						}
 						Err(e) => log::warn!("notification failed: {e}"),
-					}
-				}
-				closed_msg = closed.next().fuse() => {
-					match closed_msg {
-						Some(Ok(message)) => {
-							let (closed_id, _): (u32, u32) =
-								match message.body().deserialize() {
-									Ok(pair) => pair,
-									Err(e) => {
-										log::warn!("unreadable NotificationClosed signal: {e}");
-										continue;
-									}
-								};
-							// The server closed the notification we hold: its id is
-							// dead, the next one goes out new.
-							ids.note_closed(closed_id);
-						}
-						Some(Err(e)) => {
-							log::warn!("watching for closed notifications failed: {e}");
-						}
-						None => break,
 					}
 				}
 				clicked_msg = clicked.next().fuse() => {
@@ -253,12 +186,8 @@ pub fn start(state: &Entity<AppState>, cx: &mut App) {
 									}
 								};
 							// Only our notification's buttons drive the player; another
-							// application's notification carries its own id. The click
-							// is matched against the last id we sent, which the close
-							// watch never clears: the server closes a notification the
-							// moment a button is clicked, and the close can arrive
-							// before the click itself.
-							if !ids.is_ours(clicked_id) {
+							// application's notification carries its own id.
+							if clicked_id != shown {
 								continue;
 							}
 							// The state being gone means the app is closing.
@@ -292,14 +221,21 @@ fn apply_action(state: &WeakEntity<AppState>, key: &str, cx: &mut AsyncApp) -> a
 	})
 }
 
-/// Send one notification over the session bus and return its id, to replace it when the
-/// next track starts.
-async fn notify(
-	connection: &Connection,
-	content: &Content,
-	art: Option<&[u8]>,
-	replaces_id: u32,
-) -> zbus::Result<u32> {
+/// The arguments of one freedesktop `Notify` call, in the order the method takes them.
+type NotifyArgs = (
+	String,
+	u32,
+	String,
+	String,
+	String,
+	Vec<String>,
+	HashMap<String, OwnedVariant>,
+	i32,
+);
+
+/// The `Notify` arguments for `content` with optional cover pixels. `replaces_id` is
+/// always 0, a brand-new notification: see the module docs for why we never replace.
+fn notify_args(content: &Content, art: Option<&[u8]>) -> NotifyArgs {
 	let mut hints = HashMap::new();
 	// The desktop entry tells the server which application to show; low urgency keeps
 	// the notification out of the way, like Audacious.
@@ -320,28 +256,51 @@ async fn notify(
 			OwnedVariant::try_from(hint).expect("an owned variant is always ownable"),
 		);
 	}
-
-	let args = (
+	(
 		"audious".to_string(),   // app name
-		replaces_id,             // replaces the notification with this id
+		0,                       // replaces_id: none, always a new notification
 		String::new(),           // app icon
 		content.summary.clone(), // summary
 		content.body.clone(),    // body
 		actions(),               // buttons: Pause and Next, like Audacious'
 		hints,                   // hints
-		-1i32,                   // expire: never, like Audacious' notification
-	);
+		-1i32,                   // expire: the server's default timeout
+	)
+}
+
+/// Send one new notification over the session bus and return its id, so it can be
+/// closed when the next track starts and its button clicks recognised.
+async fn notify(
+	connection: &Connection,
+	content: &Content,
+	art: Option<&[u8]>,
+) -> zbus::Result<u32> {
 	let reply = connection
 		.call_method(
 			Some(DESTINATION),
 			OBJECT_PATH,
 			Some(INTERFACE),
 			"Notify",
-			&args,
+			&notify_args(content, art),
 		)
 		.await?;
 	let (id,): (u32,) = reply.body().deserialize()?;
 	Ok(id)
+}
+
+/// Ask the server to take the notification with this `id` off the screen and out of
+/// its history. Closing one that is already gone is harmless.
+async fn close(connection: &Connection, id: u32) -> zbus::Result<()> {
+	connection
+		.call_method(
+			Some(DESTINATION),
+			OBJECT_PATH,
+			Some(INTERFACE),
+			"CloseNotification",
+			&(id,),
+		)
+		.await?;
+	Ok(())
 }
 
 /// The cover in a notification is this many pixels square: the square Audacious' notify
@@ -412,19 +371,6 @@ mod tests {
 	}
 
 	#[test]
-	fn closed_rule_watches_the_servers_close_signal() {
-		// The fix for notifications vanishing after they expire hinges on this rule:
-		// a typo here means the close signals never arrive and the bug returns.
-		let rule: OwnedMatchRule = CLOSED_RULE.try_into().expect("the rule is well-formed");
-		let rule = rule.inner();
-		assert_eq!(
-			rule.member().map(|m| m.as_str()),
-			Some("NotificationClosed")
-		);
-		assert_eq!(rule.interface().map(|i| i.as_str()), Some(INTERFACE));
-	}
-
-	#[test]
 	fn action_rule_watches_the_servers_button_signal() {
 		// The Pause and Next buttons only reach the player through this rule:
 		// a typo here means clicks are never heard.
@@ -451,30 +397,25 @@ mod tests {
 	}
 
 	#[test]
-	fn a_click_survives_the_close_that_comes_with_it() {
-		// The server closes a notification the moment a button is clicked, and
-		// the close signal can arrive before that click's own ActionInvoked.
-		// Filtering the click against the replace id alone dropped it in that
-		// order; the click is matched against the last id we sent, which the
-		// close watch never clears.
-		let mut ids = Ids::default();
-		ids.note_sent(72);
-		ids.note_closed(72); // the close first: the race that dropped clicks
-		assert!(ids.is_ours(72));
-		assert_eq!(ids.replaces, 0); // ...and the next notification goes out new
-		assert!(!ids.is_ours(73)); // another application's notification is ignored
-	}
-
-	#[test]
-	fn the_next_notification_replaces_the_last_one_until_it_is_closed() {
-		let mut ids = Ids::default();
-		ids.note_sent(72);
-		assert_eq!(ids.replaces, 72);
-		ids.note_sent(73); // replaced in place while 72 was on screen
-		assert_eq!(ids.replaces, 73);
-		ids.note_closed(73);
-		assert_eq!(ids.replaces, 0);
-		assert!(ids.is_ours(73)); // the click on the closed one still counts
+	fn every_notification_is_new_never_a_replacement() {
+		// Replacing a notification the server has already taken away is silently
+		// swallowed (Plasma 6.4+), which left notifications stuck off for good.
+		// Each track must go out with replaces_id 0.
+		let content = Content {
+			summary: "Title".to_string(),
+			body: "Artist".to_string(),
+			path: None,
+		};
+		let args = notify_args(&content, None);
+		assert_eq!(args.1, 0);
+		assert_eq!(args.3, "Title");
+		assert_eq!(args.4, "Artist");
+		assert!(!args.6.contains_key("image-data"));
+		assert!(
+			notify_args(&content, Some(&[0; 4]))
+				.6
+				.contains_key("image-data")
+		);
 	}
 
 	#[test]
