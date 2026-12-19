@@ -5,7 +5,10 @@
 //! artist over the album and the cover joins them through the `image-data` hint, the
 //! same way Audacious' notify plugin does. Each notification replaces the previous one
 //! (`replaces_id`), so skipping quickly through tracks updates one popup instead of
-//! stacking popups.
+//! stacking popups. Once the server has taken a notification away, though — expired or
+//! dismissed — its id is dead: replacing a dead id is silently swallowed by the server
+//! (KDE Plasma does this on purpose since 6.4), so the watch on the server's
+//! `NotificationClosed` signal resets to a new notification after every close.
 //!
 //! macOS has no D-Bus, so `main.rs` only compiles this module on Linux.
 
@@ -13,13 +16,13 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use futures::StreamExt;
 use futures::channel::mpsc::unbounded;
+use futures::{FutureExt, StreamExt};
 use gpui::{App, Entity, Image, RenderImage};
 use image::imageops::{self, FilterType};
 use image::{ImageBuffer, Rgba};
 use zbus::connection::Builder;
-use zbus::{Connection, OwnedVariant, Variant};
+use zbus::{Connection, MessageStream, OwnedVariant, Variant};
 
 use crate::now_playing::image_format;
 use crate::state::AppState;
@@ -29,6 +32,11 @@ use audious_library::CoverCache;
 const DESTINATION: &str = "org.freedesktop.Notifications";
 const OBJECT_PATH: &str = "/org/freedesktop/Notifications";
 const INTERFACE: &str = "org.freedesktop.Notifications";
+
+/// The D-Bus match rule for the server's `NotificationClosed` signal: it fires
+/// whenever a notification leaves the screen, expired or dismissed.
+const CLOSED_RULE: &str =
+	"type='signal',interface='org.freedesktop.Notifications',member='NotificationClosed'";
 
 /// What a notification shows, captured from the state on each change.
 #[derive(Clone, PartialEq)]
@@ -85,43 +93,81 @@ pub fn start(state: &Entity<AppState>, cx: &mut App) {
 				return;
 			}
 		};
+		// The server announces every notification that leaves the screen, expired or
+		// dismissed, with `NotificationClosed`. When ours does, its id is dead:
+		// replacing a dead id is silently swallowed by the server, so the next track
+		// must go out as a new notification instead.
+		let mut closed = match MessageStream::for_match_rule(CLOSED_RULE, &connection, None).await {
+			Ok(closed) => closed.fuse(),
+			Err(e) => {
+				log::warn!("cannot watch for closed notifications: {e}");
+				return;
+			}
+		};
 		let mut last: Option<Content> = None;
 		// The id of the notification we sent last, so the next track replaces it
-		// instead of adding another popup.
+		// instead of adding another popup. Zero means "send a new one".
 		let mut replaces_id = 0;
-		while let Some(content) = content_rx.next().await {
-			// Only the newest content matters.
-			let mut content = content;
-			while let Ok(newer) = content_rx.try_recv() {
-				content = newer;
-			}
-			// The same track again (a pause, a seek, a restart) is not a change.
-			if Some(&content) == last.as_ref() {
-				continue;
-			}
-			// The cover joins the notification. Reading and shrinking it happens on a
-			// background thread (the file may be on a network share); this task waits
-			// for the pixels, then sends them.
-			let art = match content.path.as_deref() {
-				Some(path) => {
-					// The background task needs an owned path; `content` outlives the
-					// task (it is kept to spot the same track again), so this clones.
-					let path = path.to_path_buf();
-					let cache = CoverCache::new(cache_mb);
-					let renderer = renderer.clone();
-					let decode = move |image: Image| image.to_image_data(renderer);
-					cx.background_executor()
-						.spawn(async move { art_pixels(&cache, &path, decode) })
-						.await
+		loop {
+			futures::select! {
+				content = content_rx.next().fuse() => {
+					let Some(mut content) = content else { break };
+					// Only the newest content matters.
+					while let Ok(newer) = content_rx.try_recv() {
+						content = newer;
+					}
+					// The same track again (a pause, a seek, a restart) is not a change.
+					if Some(&content) == last.as_ref() {
+						continue;
+					}
+					// The cover joins the notification. Reading and shrinking it happens on a
+					// background thread (the file may be on a network share); this task waits
+					// for the pixels, then sends them.
+					let art = match content.path.as_deref() {
+						Some(path) => {
+							// The background task needs an owned path; `content` outlives the
+							// task (it is kept to spot the same track again), so this clones.
+							let path = path.to_path_buf();
+							let cache = CoverCache::new(cache_mb);
+							let renderer = renderer.clone();
+							let decode = move |image: Image| image.to_image_data(renderer);
+							cx.background_executor()
+								.spawn(async move { art_pixels(&cache, &path, decode) })
+								.await
+						}
+						None => None,
+					};
+					match notify(&connection, &content, art.as_deref(), replaces_id).await {
+						Ok(id) => {
+							replaces_id = id;
+							last = Some(content);
+						}
+						Err(e) => log::warn!("notification failed: {e}"),
+					}
 				}
-				None => None,
-			};
-			match notify(&connection, &content, art.as_deref(), replaces_id).await {
-				Ok(id) => {
-					replaces_id = id;
-					last = Some(content);
+				closed_msg = closed.next().fuse() => {
+					match closed_msg {
+						Some(Ok(message)) => {
+							let (closed_id, _reason): (u32, u32) =
+								match message.body().deserialize() {
+									Ok(ids) => ids,
+									Err(e) => {
+										log::warn!("unreadable NotificationClosed signal: {e}");
+										continue;
+									}
+								};
+							// The server closed the notification we hold: its id is dead,
+							// the next one goes out new.
+							if closed_id == replaces_id {
+								replaces_id = 0;
+							}
+						}
+						Some(Err(e)) => {
+							log::warn!("watching for closed notifications failed: {e}");
+						}
+						None => break,
+					}
 				}
-				Err(e) => log::warn!("notification failed: {e}"),
 			}
 		}
 	})
@@ -237,6 +283,7 @@ fn swap_blue_red(pixels: &mut [u8]) {
 #[cfg(test)]
 mod tests {
 	use super::*;
+	use zbus::OwnedMatchRule;
 
 	#[test]
 	fn body_lists_artist_then_album() {
@@ -244,6 +291,19 @@ mod tests {
 		assert_eq!(body_text(Some("Artist"), None), "Artist");
 		assert_eq!(body_text(None, Some("Album")), "Album");
 		assert_eq!(body_text(None, None), "");
+	}
+
+	#[test]
+	fn closed_rule_watches_the_servers_close_signal() {
+		// The fix for notifications vanishing after they expire hinges on this rule:
+		// a typo here means the close signals never arrive and the bug returns.
+		let rule: OwnedMatchRule = CLOSED_RULE.try_into().expect("the rule is well-formed");
+		let rule = rule.inner();
+		assert_eq!(
+			rule.member().map(|m| m.as_str()),
+			Some("NotificationClosed")
+		);
+		assert_eq!(rule.interface().map(|i| i.as_str()), Some(INTERFACE));
 	}
 
 	#[test]
