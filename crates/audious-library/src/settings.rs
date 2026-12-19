@@ -119,6 +119,8 @@ pub struct Settings {
 	/// Show the playlist's position column (`#`: each track's place in the playlist, and the
 	/// play/pause icon on the playing track). On by default.
 	pub show_position_column: bool,
+	/// Show a desktop notification when a new track starts playing (Linux). On by default.
+	pub track_notifications: bool,
 	/// How big the cover art cache (`~/.cache/audious/covers/`) may grow, in megabytes.
 	pub cover_cache_mb: u32,
 	/// How much the whole interface is magnified: 1.0 is normal size, 2.0 twice as big.
@@ -561,6 +563,7 @@ impl Default for Settings {
 			portrait_library_height: None,
 			seek_bar_at_top: false,
 			show_position_column: true,
+			track_notifications: true,
 			cover_cache_mb: crate::cover_cache::DEFAULT_LIMIT_MB,
 			ui_scale: 1.0,
 			window: None,
@@ -834,6 +837,15 @@ mod tests {
 		assert!(older.show_position_column);
 		let hidden: Settings = serde_json::from_str(r#"{"show_position_column": false}"#).unwrap();
 		assert!(!hidden.show_position_column);
+	}
+
+	#[test]
+	fn track_notifications_are_on_by_default_and_in_older_files() {
+		assert!(Settings::default().track_notifications);
+		let older: Settings = serde_json::from_str(r#"{"shuffle": true}"#).unwrap();
+		assert!(older.track_notifications);
+		let off: Settings = serde_json::from_str(r#"{"track_notifications": false}"#).unwrap();
+		assert!(!off.track_notifications);
 	}
 
 	#[test]

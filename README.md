@@ -36,10 +36,11 @@ A local hi-res music player for Linux, written in Rust, with an early, experimen
 - **Portrait mode:** a window taller than it is wide stacks visualizer, playlist and now-playing strip, so the playlist keeps its full width
 - Fully keyboard-navigable, with no clashes with KDE Plasma's shortcuts ([Keyboard shortcuts](#keyboard-shortcuts))
 - KDE Plasma media controls and media keys via MPRIS (Linux)
+- A desktop notification with the cover and Pause / Next buttons when the track changes (Linux; can be turned off)
 - Resumes where you left off
 
 <p align="center">
-	<img src="assets/screenshots/audious-gui-portrait.png" alt="Audious in a tall portrait window: a Dynamic visualizer tinted from the release cover across the top, the library strip, playlist tabs and the track list in the middle, and the now-playing strip with the release cover and bit-perfect output details along the bottom, above the seek bar" width="400">
+	<img src="assets/screenshots/audious-gui-portrait.png" alt="Audious in a tall portrait window: a Dynamic visualizer tinted from the release cover across the top, playlist tabs and the track list with the library strip below them, and the now-playing strip with the release cover and bit-perfect output details along the bottom, above the seek bar" width="400">
 </p>
 
 **Terminal player**

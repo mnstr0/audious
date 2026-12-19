@@ -1330,6 +1330,35 @@ fn playlist_page(ctx: &Ctx) -> SettingPage {
 					"Advance when the current track is removed",
 				)),
 		)
+		.when(track_notifications_supported(), |page| {
+			page.group(
+				SettingGroup::new()
+					.title("Notifications")
+					.item(track_notifications_item(ctx)),
+			)
+		})
+}
+
+/// Whether Audious can show a desktop notification when the track changes: Linux only, as
+/// it goes over D-Bus (see `notifications.rs`), which macOS doesn't have.
+fn track_notifications_supported() -> bool {
+	cfg!(target_os = "linux")
+}
+
+/// The switch for the desktop notification shown when a new track starts.
+fn track_notifications_item(ctx: &Ctx) -> SettingItem {
+	let (read, write) = (ctx.state.clone(), ctx.state.clone());
+	SettingItem::new(
+		"Show a notification when the track changes",
+		SettingField::switch(
+			move |cx| read.read(cx).settings.track_notifications,
+			move |on, cx| update_state(&write, cx, |s| s.settings.track_notifications = on),
+		),
+	)
+	.description(
+		"A desktop notification with the cover and Pause and Next buttons. It isn't shown \
+		 while the Audious window is in front, since the track is on screen already.",
+	)
 }
 
 fn shuffle_item(ctx: &Ctx) -> SettingItem {

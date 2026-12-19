@@ -2,8 +2,8 @@
 //!
 //! Mirrors Audacious' notify plugin: the freedesktop `org.freedesktop.Notifications`
 //! interface on the session bus. The summary line is the track title, the body is the
-//! artist over the album and the cover joins them through the `image-data` hint, the
-//! same way Audacious' notify plugin does.
+//! artist over the album and the cover joins them through the `image-path` hint: the
+//! same cached cover file the desktop's media controls get from `mpris.rs`.
 //!
 //! Every track gets a brand-new notification, and the previous one is closed first
 //! (`CloseNotification`), so popups never stack. We deliberately never *replace* a
@@ -17,22 +17,23 @@
 //! applies the same command the media keys drive, through the server's
 //! `ActionInvoked` signal.
 //!
+//! Settings → Playlist can turn the notifications off (`Settings::track_notifications`),
+//! and none pops up while the Audious window has the keyboard focus: the track is on
+//! screen already. A track that starts then still counts as announced, so switching to
+//! another window later doesn't pop up an old track.
+//!
 //! macOS has no D-Bus, so `main.rs` only compiles this module on Linux.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 
 use futures::channel::mpsc::unbounded;
 use futures::{FutureExt, StreamExt};
-use gpui::{App, AsyncApp, Entity, Image, RenderImage, WeakEntity};
-use image::imageops::{self, FilterType};
-use image::{ImageBuffer, Rgba};
+use gpui::{App, AsyncApp, Entity, WeakEntity};
 use zbus::connection::Builder;
 use zbus::{Connection, MessageStream, OwnedVariant, Variant};
 
-use crate::now_playing::image_format;
-use crate::state::AppState;
+use crate::state::{AppState, NowLabels, Transport};
 use audious_library::CoverCache;
 
 /// The notification server's D-Bus destination, object path and interface.
@@ -44,6 +45,19 @@ const INTERFACE: &str = "org.freedesktop.Notifications";
 /// user clicks one of the notification's buttons.
 const ACTION_RULE: &str =
 	"type='signal',interface='org.freedesktop.Notifications',member='ActionInvoked'";
+
+/// A state change for the notification task: the track's content, and whether to show a
+/// notification for it if it is a new track.
+struct Change {
+	content: Content,
+	announce: bool,
+}
+
+/// Whether a new track gets a notification: when the user has them on, and the Audious
+/// window isn't in front (the track is on screen there already).
+fn should_announce(enabled: bool, window_focused: bool) -> bool {
+	enabled && !window_focused
+}
 
 /// What a notification shows, captured from the state on each change.
 #[derive(Clone, PartialEq)]
@@ -65,13 +79,31 @@ fn body_text(artist: Option<&str>, album: Option<&str>) -> String {
 	}
 }
 
-/// The content for the currently loaded track, if one is loaded.
+/// The content to announce for the loaded track, if there is one to announce.
 fn content_of(s: &AppState) -> Option<Content> {
-	let labels = s.now_labels()?;
+	content_for(
+		s.transport,
+		s.now_labels(),
+		s.now.as_ref().map(|now| now.info.path.clone()),
+	)
+}
+
+/// The content to announce for a track with these `labels` (`None`: no track loaded) at
+/// `path`, or `None` while it isn't playing. A track loaded paused, as the last session's is
+/// at startup, is announced once it starts playing.
+fn content_for(
+	transport: Transport,
+	labels: Option<NowLabels>,
+	path: Option<PathBuf>,
+) -> Option<Content> {
+	if transport != Transport::Playing {
+		return None;
+	}
+	let labels = labels?;
 	Some(Content {
 		summary: labels.title.unwrap_or_default(),
 		body: body_text(labels.artist.as_deref(), labels.album.as_deref()),
-		path: s.now.as_ref().map(|now| now.info.path.clone()),
+		path,
 	})
 }
 
@@ -90,19 +122,20 @@ fn actions() -> Vec<String> {
 
 /// Start showing a desktop notification whenever the playing track changes.
 pub fn start(state: &Entity<AppState>, cx: &mut App) {
-	let (content_tx, mut content_rx) = unbounded::<Content>();
+	let (change_tx, mut change_rx) = unbounded::<Change>();
 
-	// Publish state changes; the task below keeps only the newest content.
+	// Publish state changes; the task below keeps only the newest one.
 	cx.observe(state, move |state, cx| {
-		if let Some(content) = content_of(state.read(cx)) {
-			let _ = content_tx.unbounded_send(content);
+		let s = state.read(cx);
+		if let Some(content) = content_of(s) {
+			// `active_window` is whichever of our windows has the keyboard focus, if any.
+			let announce =
+				should_announce(s.settings.track_notifications, cx.active_window().is_some());
+			let _ = change_tx.unbounded_send(Change { content, announce });
 		}
 	})
 	.detach();
 
-	// GPUI decodes images with its SVG renderer, which it lends us but doesn't let us
-	// name; a closure carries it to the background thread (see `now_playing.rs`).
-	let renderer = cx.svg_renderer();
 	let cache_mb = state.read(cx).settings.cover_cache_mb;
 	// Button clicks arrive on the background task below; a weak handle lets it apply
 	// them to the state without keeping the app alive.
@@ -132,40 +165,47 @@ pub fn start(state: &Entity<AppState>, cx: &mut App) {
 		let mut shown: u32 = 0;
 		loop {
 			futures::select! {
-				content = content_rx.next().fuse() => {
-					let Some(mut content) = content else { break };
-					// Only the newest content matters.
-					while let Ok(newer) = content_rx.try_recv() {
-						content = newer;
+				change = change_rx.next().fuse() => {
+					let Some(mut change) = change else { break };
+					// Only the newest change matters.
+					while let Ok(newer) = change_rx.try_recv() {
+						change = newer;
 					}
+					let Change { content, announce } = change;
 					// The same track again (a pause, a seek, a restart) is not a change.
 					if Some(&content) == last.as_ref() {
 						continue;
 					}
-					// The cover joins the notification. Reading and shrinking it happens on a
-					// background thread (the file may be on a network share); this task waits
-					// for the pixels, then sends them.
+					// Take the previous track's notification down, so popups don't stack and
+					// an old track's popup doesn't linger. It may already be gone (expired or
+					// dismissed); that is fine.
+					if shown != 0 {
+						if let Err(e) = close(&connection, shown).await {
+							log::debug!("closing notification {shown}: {e}");
+						}
+						shown = 0;
+					}
+					// Turned off, or the window is in front: this track counts as announced
+					// without a popup.
+					if !announce {
+						last = Some(content);
+						continue;
+					}
+					// The cover joins the notification as a file on the local disk. Finding it
+					// may read the music file's tags (perhaps on a network share), so it
+					// happens on a background thread; this task waits for the answer.
 					let art = match content.path.as_deref() {
 						Some(path) => {
 							// The background task needs an owned path; `content` outlives the
 							// task (it is kept to spot the same track again), so this clones.
 							let path = path.to_path_buf();
 							let cache = CoverCache::new(cache_mb);
-							let renderer = renderer.clone();
-							let decode = move |image: Image| image.to_image_data(renderer);
 							cx.background_executor()
-								.spawn(async move { art_pixels(&cache, &path, decode) })
+								.spawn(async move { cache.cover_file(&path) })
 								.await
 						}
 						None => None,
 					};
-					// Take the previous track's notification down, so popups don't stack.
-					// It may already be gone (expired or dismissed); that is fine.
-					if shown != 0
-						&& let Err(e) = close(&connection, shown).await
-					{
-						log::debug!("closing notification {shown}: {e}");
-					}
 					let sent = notify(&connection, &content, art.as_deref()).await;
 					// Remembered even when sending failed: otherwise every later state
 					// change (about once a second while playing) would read the cover and
@@ -235,9 +275,9 @@ type NotifyArgs = (
 	i32,
 );
 
-/// The `Notify` arguments for `content` with optional cover pixels. `replaces_id` is
+/// The `Notify` arguments for `content` with an optional cover file. `replaces_id` is
 /// always 0, a brand-new notification: see the module docs for why we never replace.
-fn notify_args(content: &Content, art: Option<&[u8]>) -> NotifyArgs {
+fn notify_args(content: &Content, art: Option<&Path>) -> NotifyArgs {
 	let mut hints = HashMap::new();
 	// The desktop entry tells the server which application to show; low urgency keeps
 	// the notification out of the way, like Audacious.
@@ -248,14 +288,14 @@ fn notify_args(content: &Content, art: Option<&[u8]>) -> NotifyArgs {
 	);
 	hints.insert("urgency".to_string(), OwnedVariant::from(0u8));
 	if let Some(art) = art {
-		// The cover, in the layout the freedesktop `image-data` hint describes and
-		// Audacious' notify plugin sends: width, height, rowstride, has alpha, bits per
-		// sample, channels, then the pixels.
-		let side = ART_SIZE as i32;
-		let hint = Variant::from((side, side, 4 * side, true, 8i32, 4i32, art.to_vec()));
+		// The cover, as a `file://` address (the form the freedesktop `image-path` hint
+		// takes, and the one `mpris.rs` gives the media controls). The server reads and
+		// scales the picture itself.
+		let uri = format!("file://{}", art.display());
 		hints.insert(
-			"image-data".to_string(),
-			OwnedVariant::try_from(hint).expect("an owned variant is always ownable"),
+			"image-path".to_string(),
+			OwnedVariant::try_from(Variant::from(uri.as_str()))
+				.expect("a string variant is always ownable"),
 		);
 	}
 	(
@@ -275,7 +315,7 @@ fn notify_args(content: &Content, art: Option<&[u8]>) -> NotifyArgs {
 async fn notify(
 	connection: &Connection,
 	content: &Content,
-	art: Option<&[u8]>,
+	art: Option<&Path>,
 ) -> zbus::Result<u32> {
 	let reply = connection
 		.call_method(
@@ -305,59 +345,6 @@ async fn close(connection: &Connection, id: u32) -> zbus::Result<()> {
 	Ok(())
 }
 
-/// The cover in a notification is this many pixels square: the square Audacious' notify
-/// plugin sends, small enough to keep the message light.
-const ART_SIZE: u32 = 96;
-
-/// The cover of the track at `path` shrunk to an [`ART_SIZE`] square, as the raw pixels
-/// for the notification's `image-data` hint, or `None` when the track has no cover or it
-/// can't be read. Runs on a background thread: reading a cover means reading the music
-/// file's tags, which may be on a network share.
-fn art_pixels(
-	cache: &CoverCache,
-	path: &Path,
-	decode: impl FnOnce(Image) -> anyhow::Result<Arc<RenderImage>>,
-) -> Option<Vec<u8>> {
-	let art = cache.cover_art(path)?;
-	let format = image_format(art.mime.as_deref());
-	let image = match decode(Image::from_bytes(format, art.data)) {
-		Ok(image) => image,
-		Err(e) => {
-			log::warn!("cover art for {}: {e}", path.display());
-			return None;
-		}
-	};
-	let size = image.size(0);
-	shrink_to_notification(
-		u32::from(size.width),
-		u32::from(size.height),
-		image.as_bytes(0)?,
-	)
-}
-
-/// The pixels of a `width` × `height` cover, in GPUI's blue, green, red, alpha order,
-/// shrunk to an [`ART_SIZE`] square and turned into the red, green, blue, alpha order
-/// the freedesktop `image-data` hint wants. `None` when the image is empty.
-fn shrink_to_notification(width: u32, height: u32, pixels: &[u8]) -> Option<Vec<u8>> {
-	if width == 0 || height == 0 {
-		return None;
-	}
-	// "RGBA" here means GPUI's blue, green, red, alpha, as in `cover.rs`: the resize
-	// filter treats every channel alike, so the order comes out unchanged.
-	let buffer = ImageBuffer::<Rgba<u8>, &[u8]>::from_raw(width, height, pixels)?;
-	let mut bytes = imageops::resize(&buffer, ART_SIZE, ART_SIZE, FilterType::Triangle).into_vec();
-	swap_blue_red(&mut bytes);
-	Some(bytes)
-}
-
-/// Swap the blue and red channel of every pixel: `pixels` is a multiple of 4 bytes, each
-/// blue, green, red, alpha in GPUI's order, and comes out red, green, blue, alpha.
-fn swap_blue_red(pixels: &mut [u8]) {
-	for chunk in pixels.as_chunks_mut::<4>().0 {
-		chunk.swap(0, 2);
-	}
-}
-
 // This whole module is Linux-only (D-Bus notifications), so its tests only run there.
 #[cfg(test)]
 mod tests {
@@ -370,6 +357,37 @@ mod tests {
 		assert_eq!(body_text(Some("Artist"), None), "Artist");
 		assert_eq!(body_text(None, Some("Album")), "Album");
 		assert_eq!(body_text(None, None), "");
+	}
+
+	#[test]
+	fn only_a_playing_track_is_announced() {
+		let labels = || {
+			Some(NowLabels {
+				title: Some("Title".to_string()),
+				artist: Some("Artist".to_string()),
+				album: None,
+			})
+		};
+		// The last session's track is loaded paused at startup: no popup for it.
+		assert!(content_for(Transport::Paused, labels(), None).is_none());
+		assert!(content_for(Transport::Stopped, labels(), None).is_none());
+		// Playing, it is announced.
+		let content = content_for(Transport::Playing, labels(), None).expect("playing");
+		assert_eq!(content.summary, "Title");
+		assert_eq!(content.body, "Artist");
+		// Nothing loaded: nothing to announce.
+		assert!(content_for(Transport::Playing, None, None).is_none());
+	}
+
+	#[test]
+	fn no_popup_when_turned_off_or_the_window_is_in_front() {
+		assert!(should_announce(true, false));
+		assert!(
+			!should_announce(true, true),
+			"the window shows the track already"
+		);
+		assert!(!should_announce(false, false), "turned off in Settings");
+		assert!(!should_announce(false, true));
 	}
 
 	#[test]
@@ -412,28 +430,13 @@ mod tests {
 		assert_eq!(args.1, 0);
 		assert_eq!(args.3, "Title");
 		assert_eq!(args.4, "Artist");
-		assert!(!args.6.contains_key("image-data"));
-		assert!(
-			notify_args(&content, Some(&[0; 4]))
-				.6
-				.contains_key("image-data")
-		);
-	}
-
-	#[test]
-	fn swap_blue_red_turns_bgra_into_rgba() {
-		let mut pixels = vec![10u8, 20, 30, 255, 200, 100, 50, 0];
-		swap_blue_red(&mut pixels);
-		assert_eq!(pixels, vec![30, 20, 10, 255, 50, 100, 200, 0]);
-	}
-
-	#[test]
-	fn notification_pixels_are_square_swapped_rgba() {
-		// One blue, green, red, alpha pixel (GPUI's order), enlarged to the square.
-		let pixels = shrink_to_notification(1, 1, &[10, 20, 30, 255]).expect("not empty");
-		let side = usize::try_from(ART_SIZE).expect("a square fits in memory");
-		assert_eq!(pixels.len(), side * side * 4);
-		assert!(pixels.chunks(4).all(|pixel| pixel == [30, 20, 10, 255]));
-		assert!(shrink_to_notification(0, 1, &[]).is_none());
+		assert!(!args.6.contains_key("image-path"));
+		let cover = notify_args(&content, Some(Path::new("/covers/ab.jpg")));
+		let path: String = cover.6["image-path"]
+			.try_clone()
+			.expect("a string clones")
+			.try_into()
+			.expect("the cover is a string");
+		assert_eq!(path, "file:///covers/ab.jpg");
 	}
 }
