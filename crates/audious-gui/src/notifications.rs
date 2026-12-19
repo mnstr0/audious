@@ -13,7 +13,7 @@
 //! apps, a restarted plasmashell). Guessing wrong once left every later notification
 //! swallowed. A fresh notification per track needs no guessing.
 //!
-//! The notification carries two buttons, Pause and Next, like Audacious': clicking one
+//! The notification carries two buttons, Skip and Pause, like Audacious': clicking one
 //! applies the same command the media keys drive, through the server's
 //! `ActionInvoked` signal.
 //!
@@ -113,10 +113,10 @@ fn content_for(
 /// as an `ActionInvoked` signal carrying the key, which [`apply_action`] matches.
 fn actions() -> Vec<String> {
 	vec![
+		"media-skip-forward".to_string(),
+		"Skip".to_string(),
 		"media-playback-pause".to_string(),
 		"Pause".to_string(),
-		"media-skip-forward".to_string(),
-		"Next".to_string(),
 	]
 }
 
@@ -150,7 +150,7 @@ pub fn start(state: &Entity<AppState>, cx: &mut App) {
 			}
 		};
 		// The server announces every button click on a notification with
-		// `ActionInvoked`; that is how the Pause and Next buttons reach the player.
+		// `ActionInvoked`; that is how the Skip and Pause buttons reach the player.
 		let mut clicked = match MessageStream::for_match_rule(ACTION_RULE, &connection, None).await
 		{
 			Ok(clicked) => clicked.fuse(),
@@ -304,7 +304,7 @@ fn notify_args(content: &Content, art: Option<&Path>) -> NotifyArgs {
 		String::new(),           // app icon
 		content.summary.clone(), // summary
 		content.body.clone(),    // body
-		actions(),               // buttons: Pause and Next, like Audacious'
+		actions(),               // buttons: Skip and Pause, like Audacious'
 		hints,                   // hints
 		-1i32,                   // expire: the server's default timeout
 	)
@@ -392,7 +392,7 @@ mod tests {
 
 	#[test]
 	fn action_rule_watches_the_servers_button_signal() {
-		// The Pause and Next buttons only reach the player through this rule:
+		// The Skip and Pause buttons only reach the player through this rule:
 		// a typo here means clicks are never heard.
 		let rule: OwnedMatchRule = ACTION_RULE.try_into().expect("the rule is well-formed");
 		let rule = rule.inner();
@@ -408,10 +408,10 @@ mod tests {
 		assert_eq!(
 			actions(),
 			vec![
+				"media-skip-forward",
+				"Skip",
 				"media-playback-pause",
 				"Pause",
-				"media-skip-forward",
-				"Next",
 			]
 		);
 	}
