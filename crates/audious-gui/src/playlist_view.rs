@@ -173,20 +173,51 @@ fn rename_field_width(chars: usize) -> f32 {
 	(chars as f32 * 7.5 + 24.0).clamp(100.0, 320.0)
 }
 
+/// How many times the playing track's (or the shown tab's) long text slides to its end and
+/// back before resting. Those stay on screen for minutes, and every sliding step redraws the
+/// whole list, so they stop after a few passes; a hover or the keyboard cursor slides on.
+const RESTING_SLIDE_PASSES: u32 = 3;
+
+/// When long text starts sliding, and how many times it slides before resting.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Slide {
+	started: Instant,
+	/// `None`: slides for as long as it is drawn.
+	passes: Option<u32>,
+}
+
+impl Slide {
+	/// Slides for as long as it is drawn (hover, keyboard cursor).
+	fn endless(started: Instant) -> Self {
+		Self {
+			started,
+			passes: None,
+		}
+	}
+
+	/// Slides [`RESTING_SLIDE_PASSES`] times, then rests (playing track, shown tab).
+	fn limited(started: Instant) -> Self {
+		Self {
+			started,
+			passes: Some(RESTING_SLIDE_PASSES),
+		}
+	}
+}
+
 /// When the name of playlist tab `index` starts sliding, if it should: from when the mouse
-/// entered it while hovered, otherwise from when the shown tab was activated. `None` when the
-/// tab is neither hovered nor shown, so its name just truncates.
+/// entered it while hovered, otherwise from when the shown tab was activated (a few passes
+/// only). `None` when the tab is neither hovered nor shown, so its name just truncates.
 fn tab_slide_started(
 	hovered: Option<usize>,
 	shown: usize,
 	index: usize,
 	hover_started: Instant,
 	activated: Instant,
-) -> Option<Instant> {
+) -> Option<Slide> {
 	if hovered == Some(index) {
-		Some(hover_started)
+		Some(Slide::endless(hover_started))
 	} else if shown == index {
-		Some(activated)
+		Some(Slide::limited(activated))
 	} else {
 		None
 	}
@@ -194,8 +225,8 @@ fn tab_slide_started(
 
 /// When the long text of a row starts sliding, if it should: from when the keyboard cursor
 /// arrived if the cursor is on that row (`cursor_row`), otherwise from when the mouse entered
-/// it while hovered (`hover_row`), otherwise from when the playing track started. `None` when
-/// the row is none of those, so its text just truncates.
+/// it while hovered (`hover_row`), otherwise from when the playing track started (a few passes
+/// only). `None` when the row is none of those, so its text just truncates.
 fn row_slide_started(
 	cursor_row: Option<usize>,
 	hover_row: Option<usize>,
@@ -204,13 +235,13 @@ fn row_slide_started(
 	cursor_started: Instant,
 	hover_started: Instant,
 	playing_started: Instant,
-) -> Option<Instant> {
+) -> Option<Slide> {
 	if cursor_row == Some(row) {
-		Some(cursor_started)
+		Some(Slide::endless(cursor_started))
 	} else if hover_row == Some(row) {
-		Some(hover_started)
+		Some(Slide::endless(hover_started))
 	} else if playing_row == Some(row) {
-		Some(playing_started)
+		Some(Slide::limited(playing_started))
 	} else {
 		None
 	}
@@ -1655,11 +1686,12 @@ impl PlaylistView {
 							self.tab_hover_started,
 							self.tab_activated,
 						) {
-							Some(started) => marquee(
+							Some(slide) => marquee(
 								("tab-marquee", i),
 								div().flex_shrink_0().whitespace_nowrap().child(name),
-								started,
+								slide.started,
 							)
+							.passes(slide.passes)
 							.into_any_element(),
 							None => div()
 								// The tab is only as wide as this name (capped), so the
@@ -2120,8 +2152,8 @@ fn icon_number_cell(width: f32, content: gpui::AnyElement, theme: &Theme) -> gpu
 /// One track row's contents: row number (or a play/pause icon on the playing track), disc,
 /// track, title, artist, album and length, in the header's columns. The list rows and the
 /// see-through copy that follows the mouse during a drag are both built with this, so they
-/// always look alike. With `slide` (when the mouse entered the row), titles, artists and albums
-/// too long for their column slide to their end and back. `pulse` is `None` for most rows; on
+/// always look alike. With `slide` (when and how often), titles, artists and albums too long
+/// for their column slide to their end and back. `pulse` is `None` for most rows; on
 /// the playing track (or the track a playlist was left on) it is how far (0.0 to 1.0) its icon
 /// is through a pulse. `row` is `None` when the position (`#`) column is hidden; the playing
 /// track's icon then takes the disc number's place.
@@ -2132,7 +2164,7 @@ fn track_row(
 	transport: Transport,
 	theme: &Theme,
 	fonts: &ScriptFonts,
-	slide: Option<Instant>,
+	slide: Option<Slide>,
 ) -> gpui::Div {
 	let playing = pulse.is_some();
 	let number = row.map(|row| {
@@ -2170,9 +2202,10 @@ fn track_row(
 	let spun = |name: &'static str, cell: gpui::Div, text: SharedString| -> gpui::AnyElement {
 		let cell = match slide {
 			// The text keeps its natural width inside a sliding cell that clips it.
-			Some(started) => {
+			Some(slide) => {
 				let label = text_cell(div().flex_shrink_0().whitespace_nowrap(), text, fonts);
-				cell.flex().child(marquee(name, label, started))
+				cell.flex()
+					.child(marquee(name, label, slide.started).passes(slide.passes))
 			}
 			None => text_cell(cell, text, fonts),
 		};
@@ -2512,20 +2545,20 @@ mod tests {
 		// Hovering wins over being shown.
 		assert_eq!(
 			tab_slide_started(Some(1), 1, 1, hover_started, activated),
-			Some(hover_started)
+			Some(Slide::endless(hover_started))
 		);
 		assert_eq!(
 			tab_slide_started(Some(1), 0, 1, hover_started, activated),
-			Some(hover_started)
+			Some(Slide::endless(hover_started))
 		);
-		// The shown tab slides from its activation, hovered or not.
+		// The shown tab slides from its activation, hovered or not, a few passes only.
 		assert_eq!(
 			tab_slide_started(None, 1, 1, hover_started, activated),
-			Some(activated)
+			Some(Slide::limited(activated))
 		);
 		assert_eq!(
 			tab_slide_started(Some(0), 1, 1, hover_started, activated),
-			Some(activated)
+			Some(Slide::limited(activated))
 		);
 		// Neither hovered nor shown: the name just truncates.
 		assert_eq!(
@@ -2554,7 +2587,7 @@ mod tests {
 				hover_started,
 				playing_started
 			),
-			Some(cursor_started)
+			Some(Slide::endless(cursor_started))
 		);
 		// Hovered but not on the keyboard: it slides from the hover.
 		assert_eq!(
@@ -2567,9 +2600,10 @@ mod tests {
 				hover_started,
 				playing_started
 			),
-			Some(hover_started)
+			Some(Slide::endless(hover_started))
 		);
-		// The playing track slides from when it started, with no cursor or hover on it.
+		// The playing track slides from when it started, with no cursor or hover on it,
+		// and only a few passes: it is on screen for the whole song.
 		assert_eq!(
 			row_slide_started(
 				None,
@@ -2580,7 +2614,7 @@ mod tests {
 				hover_started,
 				playing_started
 			),
-			Some(playing_started)
+			Some(Slide::limited(playing_started))
 		);
 		// None of the three: the text just truncates.
 		assert_eq!(

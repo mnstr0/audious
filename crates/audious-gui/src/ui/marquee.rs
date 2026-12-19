@@ -32,6 +32,7 @@ pub fn marquee(id: impl Into<ElementId>, child: impl IntoElement, started: Insta
 		child: child.into_any_element(),
 		copy: None,
 		started,
+		passes: None,
 	}
 }
 
@@ -58,6 +59,19 @@ pub struct Marquee {
 	/// The second copy of the text, for a looping cell.
 	copy: Option<AnyElement>,
 	started: Instant,
+	/// How many times the text slides to its end and back before it rests at its start for
+	/// good. `None`: it keeps sliding for as long as it is drawn.
+	passes: Option<u32>,
+}
+
+impl Marquee {
+	/// Stop sliding after `passes` trips to the end and back (`None`: never stop), so a cell
+	/// that stays on screen for a long time doesn't keep redrawing its view. Only for a
+	/// [`marquee`]; a [`looping_marquee`] ignores it.
+	pub fn passes(mut self, passes: Option<u32>) -> Self {
+		self.passes = passes;
+		self
+	}
 }
 
 impl IntoElement for Marquee {
@@ -131,6 +145,8 @@ impl Element for Marquee {
 		// Keep drawing, so the text keeps moving while the mouse is still.
 		let elapsed = self.started.elapsed();
 		let shift = match &mut self.copy {
+			// Done with its passes: it rests at its start and asks for no more redraws.
+			None if slid_enough(elapsed, f32::from(overflow), self.passes) => 0.0,
 			None => {
 				if let Some(id) = id {
 					redraw_in(id, next_redraw(elapsed, f32::from(overflow)), window, cx);
@@ -241,6 +257,18 @@ fn slide(elapsed: Duration, overflow: f32) -> f32 {
 	}
 }
 
+/// Whether text `overflow` pixels wider than its cell has made all of its `passes` (trips to
+/// its end and back) by `elapsed` after sliding began. Each trip ends resting at the start, so
+/// the text stops exactly where it began. Always `false` when `passes` is `None`.
+fn slid_enough(elapsed: Duration, overflow: f32, passes: Option<u32>) -> bool {
+	let (Some(passes), Some(moving)) = (passes, elapsed.checked_sub(FIRST_WAIT)) else {
+		return false;
+	};
+	let travel = Duration::from_secs_f32(overflow / SPEED);
+	let cycle = (travel + PAUSE) * 2;
+	moving >= cycle * passes
+}
+
 /// The time one lap of a looping cell takes: sliding `distance` pixels (the text's width plus
 /// [`LOOP_GAP`]), then resting for [`PAUSE`].
 fn loop_lap(distance: f32) -> (Duration, Duration) {
@@ -299,6 +327,22 @@ mod tests {
 			OVERFLOW,
 		);
 		assert!((back - SPEED).abs() < 0.1, "halfway back: {back}");
+	}
+
+	#[test]
+	fn limited_text_stops_after_its_passes() {
+		let round = (Duration::from_secs(2) + PAUSE) * 2; // travel is 2 s
+		// Still on its third trip just before the third round ends, done right after.
+		assert!(!slid_enough(
+			FIRST_WAIT + round * 3 - Duration::from_millis(1),
+			OVERFLOW,
+			Some(3)
+		));
+		assert!(slid_enough(FIRST_WAIT + round * 3, OVERFLOW, Some(3)));
+		// It stops at its start, where the last round left it.
+		assert_eq!(slide(FIRST_WAIT + round * 3, OVERFLOW), 0.0);
+		// Without a limit it never stops.
+		assert!(!slid_enough(FIRST_WAIT + round * 100, OVERFLOW, None));
 	}
 
 	#[test]
