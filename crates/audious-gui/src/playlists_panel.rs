@@ -18,6 +18,7 @@ use crate::actions::{
 use crate::state::{AppState, Transport};
 use crate::state_update::update_state;
 use crate::ui::button::Button;
+use crate::ui::text_input::{Input, InputEvent, InputState, MoveDown};
 use crate::ui::{ActiveTheme, IconName, Scrollbar, focus_line, h_flex, rems_from_px, v_flex};
 use crate::workspace::dock_heading;
 use gpui::{
@@ -40,6 +41,10 @@ pub struct PlaylistsPanel {
 	/// The highlighted row (a tab position). The keys act on it.
 	selected: Option<usize>,
 	scroll: UniformListScrollHandle,
+	/// The filter box at the top. Only playlists whose name contains its text are listed.
+	filter: Entity<InputState>,
+	/// The filter text, trimmed and lower-case (empty: every playlist is listed).
+	query: String,
 	/// True while the scrollbar is being dragged.
 	scrollbar_drag: Rc<Cell<bool>>,
 	/// What the panel showed when it last drew, to skip redrawing when nothing it shows
@@ -124,6 +129,12 @@ fn drop_line(from: usize, over: usize) -> DropLine {
 	}
 }
 
+/// Whether a playlist called `name` passes the filter `query` (already trimmed and
+/// lower-case). An empty filter lets everything through.
+fn matches_query(name: &str, query: &str) -> bool {
+	query.is_empty() || name.to_lowercase().contains(query)
+}
+
 /// The row `delta` rows away from `current` among `len` rows, stopping at the ends. With no
 /// row highlighted yet, the first row (or the last, going up).
 fn step_highlight(current: Option<usize>, delta: isize, len: usize) -> Option<usize> {
@@ -157,7 +168,22 @@ fn scroll_towards(delta: isize) -> ScrollStrategy {
 
 impl PlaylistsPanel {
 	/// A playlists panel showing the playlists in `state`.
-	pub fn new(state: Entity<AppState>, cx: &mut Context<Self>) -> Self {
+	pub fn new(state: Entity<AppState>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+		let filter = cx.new(|cx| InputState::new(cx).placeholder("Filter playlists…"));
+		cx.subscribe_in(
+			&filter,
+			window,
+			|this, input, event: &InputEvent, window, cx| match event {
+				InputEvent::Change => {
+					this.query = input.read(cx).value().trim().to_lowercase();
+					cx.notify();
+				}
+				// Esc leaves the filter but keeps its text; the list gets the keyboard back.
+				InputEvent::Escape => this.take_focus(window, cx),
+				InputEvent::PressEnter { .. } => {}
+			},
+		)
+		.detach();
 		// Only redraw when something the panel shows changed, not on every position tick.
 		cx.observe(&state, |this, state, cx| {
 			let drawn = Drawn::of(state.read(cx));
@@ -174,43 +200,77 @@ impl PlaylistsPanel {
 			focus_flash: 0,
 			selected: None,
 			scroll: UniformListScrollHandle::new(),
+			filter,
+			query: String::new(),
 			scrollbar_drag: Rc::new(Cell::new(false)),
 			drawn,
 		}
 	}
 
 	/// Give the panel the keyboard (Tab, Alt+A). If no row is highlighted yet, highlight the
-	/// shown playlist, so it is obvious where the keys will act.
+	/// shown playlist (or the first one listed, if the filter hides it), so it is obvious
+	/// where the keys will act.
 	pub fn take_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
 		window.focus(&self.focus);
-		let s = self.state.read(cx);
-		let len = s.session.playlists.len();
-		if self.highlight(len).is_none() && len > 0 {
-			let active = s.session.active.min(len - 1);
-			self.selected = Some(active);
-			self.scroll.scroll_to_item(active, ScrollStrategy::Center);
+		if self.highlight(cx).is_none() {
+			let visible = self.visible_rows(cx);
+			let active = self.state.read(cx).session.active;
+			let first = if visible.contains(&active) {
+				Some(active)
+			} else {
+				visible.first().copied()
+			};
+			if let Some(row) = first {
+				self.selected = Some(row);
+				self.scroll_to_row(row, ScrollStrategy::Center, &visible);
+			}
 		}
 		cx.notify();
 	}
 
-	/// The highlighted row, if it is still a playlist (one may have been deleted elsewhere).
-	fn highlight(&self, len: usize) -> Option<usize> {
-		self.selected
-			.map(|row| row.min(len.saturating_sub(1)))
-			.filter(|_| len > 0)
+	/// The playlists that pass the filter, as tab positions in tab order.
+	fn visible_rows(&self, cx: &App) -> Vec<usize> {
+		self.state
+			.read(cx)
+			.session
+			.playlists
+			.iter()
+			.enumerate()
+			.filter(|(_, p)| matches_query(&p.name, &self.query))
+			.map(|(i, _)| i)
+			.collect()
+	}
+
+	/// Scroll the list so playlist `row` (a tab position) is in view. `visible` is the list
+	/// as `visible_rows` gave it.
+	fn scroll_to_row(&self, row: usize, strategy: ScrollStrategy, visible: &[usize]) {
+		if let Some(position) = visible.iter().position(|&r| r == row) {
+			self.scroll.scroll_to_item(position, strategy);
+		}
+	}
+
+	/// The highlighted row, if it is still a playlist (one may have been deleted elsewhere)
+	/// and the filter doesn't hide it.
+	fn highlight(&self, cx: &App) -> Option<usize> {
+		let playlists = &self.state.read(cx).session.playlists;
+		let row = self.selected?.min(playlists.len().checked_sub(1)?);
+		matches_query(&playlists[row].name, &self.query).then_some(row)
 	}
 
 	fn playlist_count(&self, cx: &App) -> usize {
 		self.state.read(cx).session.playlists.len()
 	}
 
-	/// W/S, ↑/↓: move the highlight by `delta` rows and keep it in view.
+	/// W/S, ↑/↓: move the highlight by `delta` listed rows and keep it in view.
 	fn move_highlight(&mut self, delta: isize, cx: &mut Context<Self>) {
-		let len = self.playlist_count(cx);
-		let Some(next) = step_highlight(self.highlight(len), delta, len) else {
+		let visible = self.visible_rows(cx);
+		let current = self
+			.highlight(cx)
+			.and_then(|row| visible.iter().position(|&r| r == row));
+		let Some(next) = step_highlight(current, delta, visible.len()) else {
 			return;
 		};
-		self.selected = Some(next);
+		self.selected = Some(visible[next]);
 		self.scroll.scroll_to_item(next, scroll_towards(delta));
 		cx.notify();
 	}
@@ -273,15 +333,15 @@ impl PlaylistsPanel {
 	fn move_playlist(&mut self, from: usize, to: usize, cx: &mut Context<Self>) {
 		update_state(&self.state, cx, |s| s.move_playlist(from, to));
 		self.selected = Some(to);
-		self.scroll
-			.scroll_to_item(to, scroll_towards(to as isize - from as isize));
+		let visible = self.visible_rows(cx);
+		self.scroll_to_row(to, scroll_towards(to as isize - from as isize), &visible);
 		cx.notify();
 	}
 
 	/// Alt+W / Alt+S: move the highlighted playlist one place up (`-1`) or down (`1`).
 	fn move_highlighted(&mut self, delta: isize, cx: &mut Context<Self>) {
 		let len = self.playlist_count(cx);
-		let Some(row) = self.highlight(len) else {
+		let Some(row) = self.highlight(cx) else {
 			return;
 		};
 		if let Some(to) = moved_row(row, delta, len) {
@@ -308,7 +368,9 @@ impl PlaylistsPanel {
 		// below need to borrow again.
 		let (rows, active, playing) = {
 			let s = self.state.read(cx);
+			let visible = self.visible_rows(cx);
 			let rows: Vec<(usize, SharedString, usize)> = range
+				.filter_map(|position| visible.get(position).copied())
 				.filter_map(|i| s.session.playlists.get(i).map(|p| (i, p)))
 				.map(|(i, p)| (i, SharedString::from(p.name.clone()), p.tracks.len()))
 				.collect();
@@ -317,7 +379,7 @@ impl PlaylistsPanel {
 				.filter(|_| s.transport != Transport::Stopped);
 			(rows, s.session.active, playing)
 		};
-		let highlight = self.highlight(self.playlist_count(cx));
+		let highlight = self.highlight(cx);
 		let scrolling = self.scrollbar_drag.get();
 		rows.into_iter()
 			.map(|(i, name, tracks)| {
@@ -407,7 +469,8 @@ impl Render for PlaylistsPanel {
 	fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
 		let theme = cx.theme().clone();
 		let focused = self.focus.contains_focused(window, cx);
-		let count = self.playlist_count(cx);
+		let total = self.playlist_count(cx);
+		let count = self.visible_rows(cx).len();
 
 		v_flex()
 			.size_full()
@@ -426,28 +489,41 @@ impl Render for PlaylistsPanel {
 				cx.listener(|this, _: &MoveSelectionDown, _, cx| this.move_highlighted(1, cx)),
 			)
 			.on_action(cx.listener(|this, _: &PlaySelected, _, cx| {
-				if let Some(row) = this.highlight(this.playlist_count(cx)) {
+				if let Some(row) = this.highlight(cx) {
 					this.show_and_play(row, cx);
 				}
 			}))
 			// Shift+F: elsewhere it plays the shown playlist; here, the highlighted one.
 			.on_action(cx.listener(|this, _: &PlayShownPlaylist, _, cx| {
-				if let Some(row) = this.highlight(this.playlist_count(cx)) {
+				if let Some(row) = this.highlight(cx) {
 					this.show_and_play(row, cx);
 				}
 			}))
 			.on_action(cx.listener(|this, _: &RemoveSelected, _, cx| {
-				if let Some(row) = this.highlight(this.playlist_count(cx)) {
+				if let Some(row) = this.highlight(cx) {
 					this.delete(row, cx);
 				}
 			}))
+			// ↓ in the filter box (it reports MoveDown, which bubbles up to here) moves into
+			// the list and highlights a row.
+			.on_action(cx.listener(|this, _: &MoveDown, window, cx| this.take_focus(window, cx)))
 			.child(dock_heading("PLAYLISTS", cx))
+			.child(
+				div()
+					.px_2()
+					.pb_2()
+					.child(Input::new(&self.filter).small().cleanable(true)),
+			)
 			.child(if count == 0 {
 				div()
 					.px_3()
 					.text_sm()
 					.text_color(theme.muted_foreground)
-					.child("No playlists")
+					.child(if total == 0 {
+						"No playlists"
+					} else {
+						"No matching playlists"
+					})
 					.into_any_element()
 			} else {
 				div()
@@ -477,6 +553,14 @@ impl Render for PlaylistsPanel {
 #[cfg(test)]
 mod tests {
 	use super::*;
+
+	#[test]
+	fn the_filter_matches_part_of_a_name_in_any_case() {
+		assert!(matches_query("Road Trip", ""));
+		assert!(matches_query("Road Trip", "trip"));
+		assert!(matches_query("Road Trip", "d tr"));
+		assert!(!matches_query("Road Trip", "jazz"));
+	}
 
 	#[test]
 	fn the_drop_line_sits_on_the_side_the_playlist_will_land() {

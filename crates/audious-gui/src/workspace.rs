@@ -743,7 +743,7 @@ impl Workspace {
 			},
 		)
 		.detach();
-		let playlists = cx.new(|cx| PlaylistsPanel::new(state.clone(), cx));
+		let playlists = cx.new(|cx| PlaylistsPanel::new(state.clone(), window, cx));
 		// A playlist started from the playlists panel: bring its tab and track into view.
 		cx.subscribe(&playlists, |this, _, event: &RevealPlaylist, cx| {
 			let playlist = event.playlist;
