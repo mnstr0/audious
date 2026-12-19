@@ -1099,6 +1099,7 @@ impl Workspace {
 		let position = self.seek_preview.unwrap_or(s.position);
 		let duration = s.duration;
 		let enabled = s.now.is_some() && duration.is_some_and(|d| !d.is_zero());
+		let playing = s.transport == Transport::Playing;
 		// The label right of the seek bar: the time left, or the track's length.
 		let remaining = if self.show_remaining && s.now.is_some() {
 			format::remaining_time(position, duration)
@@ -1122,7 +1123,7 @@ impl Workspace {
 			// Clicking here must not move keyboard focus off the playlist or library (which
 			// would hide their accent line and replay its flash when focus returns).
 			.on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-			.child(
+			.child(glow(
 				div()
 					.w(rems_from_px(48.))
 					.text_right()
@@ -1131,7 +1132,15 @@ impl Workspace {
 					} else {
 						"0:00".into()
 					}),
-			)
+				"seek-elapsed-time",
+				playing,
+				if s.now.is_some() {
+					theme.primary
+				} else {
+					theme.muted_foreground
+				},
+				theme.muted_foreground,
+			))
 			.child(
 				div()
 					.flex_1()
