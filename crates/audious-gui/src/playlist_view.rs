@@ -1391,9 +1391,16 @@ impl PlaylistView {
 
 	fn move_cursor(&mut self, delta: isize, extend: bool, cx: &mut Context<Self>) {
 		let len = self.len(cx);
-		// Up from the first row (or from an empty list) moves to the tabs; the selection is
-		// cleared so Enter and Delete can't act on a row while the tabs have the keyboard.
-		if delta < 0 && !extend && !self.tabs_focused && matches!(self.cursor, None | Some(0)) {
+		// Up from the first row (or from an empty list) moves to the tabs, if they're shown;
+		// the selection is cleared so Enter and Delete can't act on a row while the tabs have
+		// the keyboard.
+		let tabs_shown = self.state.read(cx).settings.show_playlist_tabs;
+		if delta < 0
+			&& !extend
+			&& tabs_shown
+			&& !self.tabs_focused
+			&& matches!(self.cursor, None | Some(0))
+		{
 			self.clear_selection();
 			self.tabs_focused = true;
 			cx.notify();
@@ -2335,6 +2342,7 @@ impl Render for PlaylistView {
 		let theme = cx.theme().clone();
 		let count = self.len(cx);
 		let has_playlists = !self.state.read(cx).session.playlists.is_empty();
+		let show_tabs = has_playlists && self.state.read(cx).settings.show_playlist_tabs;
 
 		let body: gpui::AnyElement = if count == 0 {
 			let hint = if has_playlists {
@@ -2416,7 +2424,7 @@ impl Render for PlaylistView {
 			.on_action(
 				cx.listener(|this, _: &SortMenu, window, cx| this.open_sort_menu(window, cx)),
 			)
-			.when(has_playlists, |d| d.child(self.render_tabs(cx)))
+			.when(show_tabs, |d| d.child(self.render_tabs(cx)))
 			.when(count > 0, |d| d.child(self.render_header(cx)))
 			.child(body)
 			.children(self.render_drag_copy(cx))

@@ -119,6 +119,8 @@ pub struct Settings {
 	/// Show the playlist's position column (`#`: each track's place in the playlist, and the
 	/// play/pause icon on the playing track). On by default.
 	pub show_position_column: bool,
+	/// Show the tab bar above the playlist, with a tab for each playlist. On by default.
+	pub show_playlist_tabs: bool,
 	/// Show a desktop notification when a new track starts playing (Linux). On by default.
 	pub track_notifications: bool,
 	/// How big the cover art cache (`~/.cache/audious/covers/`) may grow, in megabytes.
@@ -575,6 +577,7 @@ impl Default for Settings {
 			portrait_library_height: None,
 			seek_bar_at_top: false,
 			show_position_column: true,
+			show_playlist_tabs: true,
 			track_notifications: true,
 			cover_cache_mb: crate::cover_cache::DEFAULT_LIMIT_MB,
 			ui_scale: 1.0,
@@ -849,6 +852,15 @@ mod tests {
 		assert!(older.show_position_column);
 		let hidden: Settings = serde_json::from_str(r#"{"show_position_column": false}"#).unwrap();
 		assert!(!hidden.show_position_column);
+	}
+
+	#[test]
+	fn playlist_tabs_show_by_default_and_in_older_files() {
+		assert!(Settings::default().show_playlist_tabs);
+		let older: Settings = serde_json::from_str(r#"{"shuffle": true}"#).unwrap();
+		assert!(older.show_playlist_tabs);
+		let hidden: Settings = serde_json::from_str(r#"{"show_playlist_tabs": false}"#).unwrap();
+		assert!(!hidden.show_playlist_tabs);
 	}
 
 	#[test]

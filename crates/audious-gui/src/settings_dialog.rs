@@ -733,6 +733,27 @@ fn customize_playlist_page(ctx: &Ctx) -> SettingPage {
 				.title("Columns")
 				.item(position_column_item(ctx)),
 		)
+		.group(
+			SettingGroup::new()
+				.title("Tabs")
+				.item(playlist_tabs_item(ctx)),
+		)
+}
+
+/// The switch that shows or hides the tab bar above the playlist.
+fn playlist_tabs_item(ctx: &Ctx) -> SettingItem {
+	let (read, write) = (ctx.state.clone(), ctx.state.clone());
+	SettingItem::new(
+		"Show playlist tabs",
+		SettingField::switch(
+			move |cx| read.read(cx).settings.show_playlist_tabs,
+			move |on, cx| update_state(&write, cx, |s| s.settings.show_playlist_tabs = on),
+		),
+	)
+	.description(
+		"The bar above the playlist with a tab for each playlist. When hidden, switch \
+		 playlists from the Playlist menu or with the keyboard.",
+	)
 }
 
 /// The switch that shows or hides the playlist's position (`#`) column.
