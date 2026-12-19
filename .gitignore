@@ -20,6 +20,6 @@ Thumbs.db
 
 # AI coding agent setup (Claude Code and others): kept on this computer, not published
 /.claude/
-/CLAUDE.md
+/CLAUDE*.md
 /.agents/
-/AGENTS.md
+/AGENTS*.md
