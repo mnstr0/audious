@@ -159,9 +159,9 @@ impl TrackPopup {
 }
 
 impl Render for TrackPopup {
-	fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-		if !self.shown {
-			// An empty box: no size, no background, so nothing appears yet.
+	fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+		if !is_visible(self.shown, window.is_window_hovered()) {
+			// An empty box: no size, no background, so nothing appears.
 			return div().into_any_element();
 		}
 		// Fonts for titles in scripts the UI font lacks (Japanese, Arabic, ...).
@@ -226,6 +226,17 @@ impl Render for TrackPopup {
 	}
 }
 
+/// Whether the popup draws itself: only once [`EXTRA_DELAY`] has passed (`shown`) and while
+/// the mouse pointer is inside the Audious window (`pointer_in_window`).
+///
+/// GPUI decides whether a row is still hovered from the last mouse position it saw. When the
+/// pointer leaves for another window no more moves arrive, so that position stays on the row
+/// and GPUI would keep (or even first open) the popup. GPUI does notice the pointer leaving and
+/// redraws the window then, so checking it here hides the popup.
+fn is_visible(shown: bool, pointer_in_window: bool) -> bool {
+	shown && pointer_in_window
+}
+
 /// The popup's `(label, value)` rows for the track at `path`: album first, then the other
 /// tags, and the file's format and size. Title, artist, disc, track number and length are
 /// left out (the row itself shows them), and so is anything the track lacks. A file the library
@@ -284,6 +295,14 @@ fn library_format(t: &Track) -> Option<String> {
 #[cfg(test)]
 mod tests {
 	use super::*;
+
+	#[test]
+	fn hidden_until_the_delay_and_while_the_pointer_is_in_another_window() {
+		assert!(!is_visible(false, true));
+		assert!(!is_visible(true, false));
+		assert!(!is_visible(false, false));
+		assert!(is_visible(true, true));
+	}
 
 	#[test]
 	fn album_comes_first_and_what_the_row_shows_is_left_out() {
