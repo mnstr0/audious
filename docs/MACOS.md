@@ -188,7 +188,6 @@ Xcode, Homebrew, CMake and Rust stay installed for other uses; remove them separ
 - **No desktop notification when a track changes** (Linux-only: it uses D-Bus, which macOS doesn't have), so its switch under **Settings → Playlist** is hidden.
 - **Menus** are in the menu bar at the top of the screen: About, Settings and Quit under **Audious**, and the playlist (tab) commands under **File**. Mac menus can't show checkmarks, so on/off entries say what they will do ("Hide Visualizer" / "Show Visualizer", "Turn Shuffle On"). They can't be greyed out either: **Rescan Library** stays in the menu while a library or ReplayGain scan runs, and choosing it shows a notification saying which scan is in progress. `F10` and `⌥ F` don't open menus (`⌥ F` types `ƒ`, as usual).
 - **Window:** macOS's own close, minimise and full-screen buttons (the "traffic lights") replace Audious's window buttons; full screen is the green button or **View → Enter Full Screen**.
-- **Portrait mode:** **View → Now Playing at Bottom** isn't in the Mac menus; use **Move Now Playing Top / Bottom** in the command palette (`F1`).
 - **Importing from Audacious** looks in `~/.config/audacious/` on a Mac too, as Audacious keeps its playlists and settings there on every system.
 - **Colour picker:** the eyedropper for the Blur Scope colour (Settings → Customization → Visualizer) opens Apple's standard colour panel.
 - **Lyrics** use New York, the serif sister of the Mac's system font (or Georgia if New York can't be found).

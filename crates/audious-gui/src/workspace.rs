@@ -1604,15 +1604,9 @@ impl Workspace {
 			.into_any_element()
 	}
 
-	/// The now-playing strip for portrait windows. It sits either at the top (border below it)
-	/// or at the bottom just above the seek bar (border above it). The edge facing the playlist
-	/// can be dragged to change its height.
-	fn render_now_playing_strip(
-		&self,
-		height: f32,
-		at_bottom: bool,
-		cx: &mut Context<Self>,
-	) -> impl IntoElement {
+	/// The now-playing strip for portrait windows. It always sits at the bottom, just above
+	/// the seek bar, with its top edge (facing the playlist) draggable to change its height.
+	fn render_now_playing_strip(&self, height: f32, cx: &mut Context<Self>) -> impl IntoElement {
 		let theme = cx.theme();
 		let strip = div()
 			.relative()
@@ -1621,12 +1615,8 @@ impl Workspace {
 			.flex_shrink_0()
 			.overflow_hidden()
 			.bg(theme.sidebar)
+			.border_t_1()
 			.border_color(theme.sidebar_border);
-		let strip = if at_bottom {
-			strip.border_t_1()
-		} else {
-			strip.border_b_1()
-		};
 		strip
 			// Listened for here so the event carries this strip's position (see
 			// `resize_strip`).
@@ -1637,20 +1627,18 @@ impl Workspace {
 			.child(cached_now_playing(&self.now_playing))
 			.child(height_resize_handle(
 				"resize-now-playing-strip",
-				at_bottom,
+				true,
 				StripResize,
 				cx,
 			))
 	}
 
 	/// Portrait windows: the playlist, with the library (if opened) below it, stacked top to
-	/// bottom so the playlist keeps the full width. The now-playing strip goes above them, or
-	/// below them (just above the seek bar) when View > Now Playing at Bottom is checked.
+	/// bottom so the playlist keeps the full width. The now-playing strip always goes below them (just above the seek bar).
 	fn render_stacked(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
 		let theme = cx.theme().clone();
 		let settings = &self.state.read(cx).settings;
 		let show_now_playing = settings.right_dock.visible;
-		let at_bottom = settings.now_playing_at_bottom;
 		let window_height = f32::from(window.bounds().size.height);
 		let strip_height =
 			layout::portrait_strip_height(settings.now_playing_strip_height, window_height);
@@ -1666,9 +1654,6 @@ impl Workspace {
 			.flex_1()
 			.min_h_0()
 			.overflow_hidden()
-			.when(show_now_playing && !at_bottom, |d| {
-				d.child(self.render_now_playing_strip(strip_height, false, cx))
-			})
 			.child(self.render_playlist_area(cx))
 			.when(self.portrait_library_open, |d| {
 				d.child(
@@ -1690,8 +1675,8 @@ impl Workspace {
 						)),
 				)
 			})
-			.when(show_now_playing && at_bottom, |d| {
-				d.child(self.render_now_playing_strip(strip_height, true, cx))
+			.when(show_now_playing, |d| {
+				d.child(self.render_now_playing_strip(strip_height, cx))
 			})
 			.into_any_element()
 	}
@@ -1734,21 +1719,14 @@ impl Workspace {
 	}
 
 	/// The portrait now-playing strip's edge is being dragged: make the strip reach the mouse.
-	/// At the top its bottom edge moves; at the bottom its top edge moves. The event's `bounds`
-	/// are the strip's own.
+	/// The strip is at the bottom, so its top edge moves. The event's `bounds` are the strip's own.
 	fn resize_strip(
 		&mut self,
 		event: &DragMoveEvent<StripResize>,
 		window: &mut Window,
 		cx: &mut Context<Self>,
 	) {
-		let mouse_y = event.event.position.y;
-		let bounds = event.bounds;
-		let wanted = if self.state.read(cx).settings.now_playing_at_bottom {
-			f32::from(bounds.bottom() - mouse_y)
-		} else {
-			f32::from(mouse_y - bounds.origin.y)
-		};
+		let wanted = f32::from(event.bounds.bottom() - event.event.position.y);
 		let window_height = f32::from(window.bounds().size.height);
 		let height = layout::portrait_strip_height(Some(wanted), window_height);
 		update_state(&self.state, cx, |s| {
@@ -2461,18 +2439,6 @@ impl Workspace {
 		});
 	}
 
-	/// Portrait windows: move the now-playing strip between the top and the bottom.
-	fn toggle_now_playing_position(
-		&mut self,
-		_: &ToggleNowPlayingPosition,
-		_: &mut Window,
-		cx: &mut Context<Self>,
-	) {
-		update_state(&self.state, cx, |s| {
-			s.settings.now_playing_at_bottom = !s.settings.now_playing_at_bottom
-		});
-	}
-
 	/// Move the seek bar between the bottom of the window and just under the toolbar.
 	fn toggle_seek_bar_position(
 		&mut self,
@@ -2805,7 +2771,6 @@ impl Render for Workspace {
 			.on_action(cx.listener(Self::focus_playlist))
 			.on_action(cx.listener(Self::open_menu_bar))
 			.on_action(cx.listener(Self::toggle_now_playing))
-			.on_action(cx.listener(Self::toggle_now_playing_position))
 			.on_action(cx.listener(Self::toggle_seek_bar_position))
 			.on_action(cx.listener(Self::toggle_visualizer))
 			.on_action(cx.listener(Self::toggle_visualizer_fps_limit))

@@ -23,10 +23,8 @@ use gpui::{
 };
 
 use crate::actions::*;
-use crate::layout::LayoutClass;
 use crate::sound_server::exclusive_output_supported;
 use crate::state::{AppState, rescan_blocked};
-use crate::workspace::current_layout;
 use audious_library::settings::{LeftPanel, Repeat};
 
 actions!(audious_menu_bar, [PreviousMenu, NextMenu]);
@@ -364,11 +362,9 @@ fn output_menu(menu: PopupMenu, state: &Entity<AppState>, cx: &App) -> PopupMenu
 		.menu("Effects…", Box::new(OpenEffects))
 }
 
-/// The View menu. "Now Playing at Bottom" only appears in portrait windows, the only layout
-/// where the now-playing strip can move.
+/// The View menu.
 fn view_menu(menu: PopupMenu, state: &Entity<AppState>, window: &Window, cx: &App) -> PopupMenu {
 	let s = &state.read(cx).settings;
-	let portrait = current_layout(window) == LayoutClass::Portrait;
 	menu.menu_with_check(
 		"Library Panel",
 		s.left_dock.visible && s.left_panel == LeftPanel::Library,
@@ -384,13 +380,6 @@ fn view_menu(menu: PopupMenu, state: &Entity<AppState>, window: &Window, cx: &Ap
 		s.right_dock.visible,
 		Box::new(ToggleNowPlaying),
 	)
-	.when(portrait, |menu| {
-		menu.menu_with_check(
-			"Now Playing at Bottom",
-			s.now_playing_at_bottom,
-			Box::new(ToggleNowPlayingPosition),
-		)
-	})
 	.menu_with_check(
 		"Seek Bar at Top",
 		s.seek_bar_at_top,

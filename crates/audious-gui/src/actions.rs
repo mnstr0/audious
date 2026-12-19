@@ -52,8 +52,6 @@ actions!(
 		/// Show the focus line again on the panel that has the keyboard (it fades after a moment).
 		ShowFocus,
 		ToggleNowPlaying,
-		/// Portrait windows: move the now-playing strip between the top and the bottom.
-		ToggleNowPlayingPosition,
 		/// Move the seek bar between the bottom of the window and just under the toolbar.
 		ToggleSeekBarPosition,
 		/// Show or hide the visualizer band under the toolbar.
@@ -409,10 +407,6 @@ fn all_palette_commands() -> Vec<(&'static str, Box<dyn gpui::Action>)> {
 			Box::new(SwitchPanelFocus),
 		),
 		("Toggle Now Playing Panel", Box::new(ToggleNowPlaying)),
-		(
-			"Move Now Playing Top / Bottom",
-			Box::new(ToggleNowPlayingPosition),
-		),
 		(
 			"Move Seek Bar Top / Bottom",
 			Box::new(ToggleSeekBarPosition),

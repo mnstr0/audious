@@ -9,8 +9,6 @@
 //!   doesn't). [`install`] rebuilds the menus whenever one of those settings changes.
 //! - Entries for features that don't exist yet are left out rather than greyed out.
 //! - Exclusive output is left out: it is Linux-only (see `sound_server`).
-//! - "Now Playing at Bottom" is left out: it only applies to portrait windows, and a native
-//!   menu can't hide it in landscape ones.
 //! - Full screen is left out of View: macOS adds its own "Enter Full Screen" there.
 //! - Mac conventions: About, Settings and Quit sit in the app menu (the bold one titled with
 //!   the app's name), and the playlist (tab) commands sit in File, like New Tab and Close
@@ -356,7 +354,6 @@ mod tests {
 			"Placeholder",
 			"ToggleExclusive",
 			"ChooseExclusiveCard",
-			"ToggleNowPlayingPosition",
 			"ToggleFullScreen",
 		];
 		let expected: BTreeSet<String> = in_window_actions()

@@ -108,9 +108,6 @@ pub struct Settings {
 	/// Full-screen visualizer: the corner of the screen the now-playing card sits in, in every
 	/// window layout. Bottom left by default.
 	pub full_screen_info_corner: ScreenCorner,
-	/// Portrait windows only: show the now-playing strip above the seek bar instead of at
-	/// the top.
-	pub now_playing_at_bottom: bool,
 	/// Portrait windows only: now-playing strip height in pixels, once the user has dragged
 	/// it. `None` uses the default height.
 	pub now_playing_strip_height: Option<f32>,
@@ -574,7 +571,6 @@ impl Default for Settings {
 			ribbons: LinesOptions::default(),
 			keep_full_screen_info: false,
 			full_screen_info_corner: ScreenCorner::default(),
-			now_playing_at_bottom: false,
 			now_playing_strip_height: None,
 			portrait_library_height: None,
 			seek_bar_at_top: false,
@@ -919,7 +915,6 @@ mod tests {
 			VisualizerPreset::ThemeBlurScope,
 			"theme blur scope unless another preset was chosen"
 		);
-		assert!(!s.now_playing_at_bottom, "now playing starts at the top");
 		assert!(!s.seek_bar_at_top, "the seek bar starts at the bottom");
 		assert_eq!(s.cover_cache_mb, 500, "500 MB cover cache by default");
 		assert_eq!(s.ui_scale(), 1.0, "the interface starts at normal size");

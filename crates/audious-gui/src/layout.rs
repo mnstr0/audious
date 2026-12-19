@@ -6,7 +6,7 @@
 
 /// Narrowest a side dock may be dragged (pixels).
 pub const DOCK_MIN: f32 = 180.0;
-/// Default height of the now-playing strip shown above the playlist in portrait windows
+/// Default height of the now-playing strip shown below the playlist in portrait windows
 /// (pixels).
 pub const PORTRAIT_STRIP_HEIGHT: f32 = 180.0;
 /// Shortest the portrait now-playing strip may be dragged (pixels).
