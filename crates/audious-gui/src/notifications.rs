@@ -68,6 +68,25 @@ struct Content {
 	path: Option<PathBuf>,
 }
 
+/// Remembers the content last sent to the notification task, so repeats of the same
+/// track (a pause, a seek, the time label ticking) don't wake it.
+#[derive(Default)]
+struct RepeatFilter {
+	last: Option<Content>,
+}
+
+impl RepeatFilter {
+	/// True when `content` differs from what was sent last; remembers it if so.
+	fn is_new(&mut self, content: &Content) -> bool {
+		if self.last.as_ref() == Some(content) {
+			return false;
+		}
+		// Kept to compare the next change against; the caller still sends its own copy.
+		self.last = Some(content.clone());
+		true
+	}
+}
+
 /// The notification body: the artist on the first line and the album under it, like
 /// Audacious. Missing pieces are left out; a track with neither gets an empty body.
 fn body_text(artist: Option<&str>, album: Option<&str>) -> String {
@@ -124,10 +143,12 @@ fn actions() -> Vec<String> {
 pub fn start(state: &Entity<AppState>, cx: &mut App) {
 	let (change_tx, mut change_rx) = unbounded::<Change>();
 
-	// Publish state changes; the task below keeps only the newest one.
+	// Publish state changes; the task below keeps only the newest one. Repeats of the same
+	// track are dropped here, so the task only wakes when there is something new.
+	let mut filter = RepeatFilter::default();
 	cx.observe(state, move |state, cx| {
 		let s = state.read(cx);
-		if let Some(content) = content_of(s) {
+		if let Some(content) = content_of(s).filter(|content| filter.is_new(content)) {
 			// `active_window` is whichever of our windows has the keyboard focus, if any.
 			let announce =
 				should_announce(s.settings.track_notifications, cx.active_window().is_some());
@@ -172,7 +193,9 @@ pub fn start(state: &Entity<AppState>, cx: &mut App) {
 						change = newer;
 					}
 					let Change { content, announce } = change;
-					// The same track again (a pause, a seek, a restart) is not a change.
+					// The same track again is not a change. The observer drops most repeats,
+					// but keeping only the newest change can still land back on the track
+					// already handled (A, then B, then A again before this task woke).
 					if Some(&content) == last.as_ref() {
 						continue;
 					}
@@ -377,6 +400,23 @@ mod tests {
 		assert_eq!(content.body, "Artist");
 		// Nothing loaded: nothing to announce.
 		assert!(content_for(Transport::Playing, None, None).is_none());
+	}
+
+	#[test]
+	fn repeat_filter_passes_only_changes() {
+		let content = |summary: &str| Content {
+			summary: summary.to_string(),
+			body: "Artist".to_string(),
+			path: None,
+		};
+		let mut filter = RepeatFilter::default();
+		assert!(filter.is_new(&content("A")), "the first track is new");
+		assert!(!filter.is_new(&content("A")), "the same track again is not");
+		assert!(filter.is_new(&content("B")), "another track is new");
+		assert!(
+			filter.is_new(&content("A")),
+			"going back to the first is new too"
+		);
 	}
 
 	#[test]
