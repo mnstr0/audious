@@ -130,6 +130,9 @@ pub struct TabBar {
 	drop_target: Option<usize>,
 	/// Whether the keyboard is on the tab bar, which marks the selected tab.
 	focused: bool,
+	/// A count the owner raises to bring the selected tab into view even though the selection
+	/// didn't move (see [`TabBar::reveal`]).
+	reveal: u64,
 	suffix: Option<AnyElement>,
 }
 
@@ -148,6 +151,7 @@ impl TabBar {
 			on_hover: None,
 			drop_target: None,
 			focused: false,
+			reveal: 0,
 			suffix: None,
 		}
 	}
@@ -155,6 +159,14 @@ impl TabBar {
 	/// Which tab is drawn as selected (0 = first).
 	pub fn selected_index(mut self, index: usize) -> Self {
 		self.selected = Some(index);
+		self
+	}
+
+	/// The bar scrolls to the selected tab when the selection moves. Passing a higher `count`
+	/// than last frame scrolls to it as well, for when the tab is already selected but has
+	/// been scrolled out of sight.
+	pub fn reveal(mut self, count: u64) -> Self {
+		self.reveal = count;
 		self
 	}
 
@@ -297,6 +309,8 @@ struct TabBarState {
 	last_edge_scroll: Option<Instant>,
 	/// The tab that was selected last frame, to notice when the selection moves.
 	last_selected: Option<usize>,
+	/// The [`TabBar::reveal`] count of last frame, to notice when it goes up.
+	last_reveal: u64,
 	/// Where the left button last went down on a tab's label, to tell a click on the text from
 	/// a click on the empty space around it.
 	label_press: Option<Point<Pixels>>,
@@ -516,11 +530,19 @@ impl RenderOnce for TabBar {
 		let tab_count = self.tabs.len();
 		// When the selection moves (e.g. with the arrow keys), scroll the bar the least that
 		// brings the selected tab into view. Nothing happens if it is already visible.
-		if state.read(cx).last_selected != self.selected {
+		// The owner can ask for the same with a new reveal count.
+		let (last_selected, last_reveal) = {
+			let s = state.read(cx);
+			(s.last_selected, s.last_reveal)
+		};
+		if last_selected != self.selected || last_reveal != self.reveal {
 			if let Some(selected) = self.selected {
 				scroll.scroll_to_item(selected);
 			}
-			state.update(cx, |s, _| s.last_selected = self.selected);
+			state.update(cx, |s, _| {
+				s.last_selected = self.selected;
+				s.last_reveal = self.reveal;
+			});
 		}
 		// The press in progress, if it has become a drag of one of today's tabs.
 		let drag = state

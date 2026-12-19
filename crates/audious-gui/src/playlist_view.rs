@@ -134,6 +134,8 @@ pub struct PlaylistView {
 	tab_hover_started: Instant,
 	/// When the shown tab was last activated; a long name on it slides from this moment.
 	tab_activated: Instant,
+	/// Raised to make the tab bar scroll to the shown tab (see [`Self::reveal_playlist`]).
+	tab_reveal: u64,
 	/// Opens the hovered tab after `HOVER_SWITCH_DELAY` while tracks are dragged over it.
 	/// Setting this to `None` drops the `Task`, which cancels the timer.
 	hover_switch: Option<Task<()>>,
@@ -725,6 +727,7 @@ impl PlaylistView {
 			hovered_tab: None,
 			tab_hover_started: Instant::now(),
 			tab_activated: Instant::now(),
+			tab_reveal: 0,
 			hover_switch: None,
 			renaming: None,
 			bounds: Rc::new(Cell::new(Bounds::default())),
@@ -840,6 +843,15 @@ impl PlaylistView {
 			// Non-strict scrolling: GPUI leaves the list alone if the row is already visible.
 			self.scroll.scroll_to_item(row, ScrollStrategy::Center);
 		}
+	}
+
+	/// Show playlist `playlist` and bring it into view: its tab in the tab bar, and its
+	/// playing (or paused) track in the list. Used by Shift+F in the playlists panel.
+	pub fn reveal_playlist(&mut self, playlist: usize, cx: &mut Context<Self>) {
+		self.open_tab(playlist, cx);
+		self.tab_reveal += 1;
+		self.scroll_to_marked_row(cx);
+		cx.notify();
 	}
 
 	pub fn scroll_to_playing(&mut self, cx: &mut Context<Self>) {
@@ -1488,20 +1500,32 @@ impl PlaylistView {
 		self.anchor = self.cursor;
 	}
 
-	/// Ctrl+Z: undo the last removal or paste.
+	/// Ctrl+Z: undo the last removal, paste, deleted playlist or moved playlist.
 	fn undo_edit(&mut self, _: &UndoRemove, _: &mut Window, cx: &mut Context<Self>) {
+		self.undo(cx);
+	}
+
+	/// Ctrl+Shift+Z: redo the last undone step.
+	fn redo_edit(&mut self, _: &RedoRemove, _: &mut Window, cx: &mut Context<Self>) {
+		self.redo(cx);
+	}
+
+	/// Undo the last step and show what changed. Public so Ctrl+Z also works while the
+	/// keyboard is on the playlists panel.
+	pub fn undo(&mut self, cx: &mut Context<Self>) {
 		let changed = update_state(&self.state, cx, |s| s.undo_edit());
 		self.show_rows_changed(changed, cx);
 	}
 
-	/// Ctrl+Shift+Z: redo the last undone removal or paste.
-	fn redo_edit(&mut self, _: &RedoRemove, _: &mut Window, cx: &mut Context<Self>) {
+	/// Redo the last undone step and show what changed (see [`Self::undo`]).
+	pub fn redo(&mut self, cx: &mut Context<Self>) {
 		let changed = update_state(&self.state, cx, |s| s.redo_edit());
 		self.show_rows_changed(changed, cx);
 	}
 
 	/// After an undo or redo: open the playlist it changed (it may be another tab), then select
-	/// the tracks that came back, or put the cursor where the removed ones were.
+	/// the tracks that came back, or put the cursor where the removed ones were. For a deleted,
+	/// restored or moved playlist, the state has already picked the tab to show.
 	fn show_rows_changed(&mut self, changed: Option<RowsChanged>, cx: &mut Context<Self>) {
 		let Some(changed) = changed else {
 			return;
@@ -1510,9 +1534,12 @@ impl PlaylistView {
 			RowsChanged::Added { playlist, .. } | RowsChanged::Removed { playlist, .. } => {
 				*playlist
 			}
+			RowsChanged::Tabs { shown } => *shown,
 		};
 		update_state(&self.state, cx, |s| s.session.active = playlist);
 		match changed {
+			// The tab observer in `new` clears the selection if another tab is now shown.
+			RowsChanged::Tabs { .. } => return,
 			RowsChanged::Added { rows, .. } => {
 				self.selection = rows.iter().copied().collect();
 				self.cursor = rows.first().copied();
@@ -1710,6 +1737,7 @@ impl PlaylistView {
 			.collect();
 		TabBar::new("playlist-tabs")
 			.selected_index(s.session.active)
+			.reveal(self.tab_reveal)
 			.focused(self.tabs_focused)
 			.children(tabs)
 			.on_click(cx.listener(|this, index: &usize, _, cx| {

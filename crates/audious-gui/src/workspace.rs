@@ -51,6 +51,7 @@ use crate::native_menus::native_menu_bar;
 use crate::now_playing::{NowPlayingPanel, PanelShape, signal_path_tooltip};
 use crate::palette::{Mode, Palette, PaletteEvent};
 use crate::playlist_view::PlaylistView;
+use crate::playlists_panel::{PlaylistsPanel, RevealPlaylist};
 use crate::settings_dialog;
 use crate::sound_server::exclusive_output_supported;
 use crate::state::{
@@ -60,7 +61,7 @@ use crate::state::{
 use crate::visualizer::VisualizerPanel;
 use audious_library::export;
 use audious_library::import::{self, ImportedPlaylist};
-use audious_library::settings::Repeat;
+use audious_library::settings::{LeftPanel, Repeat};
 
 const SEEK_JUMP: Duration = Duration::from_secs(5);
 const VOLUME_STEP: f32 = 0.05;
@@ -240,6 +241,11 @@ fn dock(title: &'static str, cx: &App) -> gpui::Div {
 /// of its dock. The panel draws its own "LIBRARY" heading so its focus line can sit above it.
 fn cached_library(library: &Entity<LibraryPanel>) -> impl IntoElement {
 	AnyView::from(library.clone()).cached(StyleRefinement::default().flex_1().min_h_0().w_full())
+}
+
+/// The playlists panel, cached like the library (it redraws itself when the playlists change).
+fn cached_playlists(playlists: &Entity<PlaylistsPanel>) -> impl IntoElement {
+	AnyView::from(playlists.clone()).cached(StyleRefinement::default().flex_1().min_h_0().w_full())
 }
 
 /// Splits dropped paths into folders (kept) and a count of everything else (loose files).
@@ -577,6 +583,8 @@ pub struct Workspace {
 	playlist: Entity<PlaylistView>,
 	menu_bar: Entity<MenuBar>,
 	library: Entity<LibraryPanel>,
+	/// The list of playlists, shown where the library goes when chosen instead of it.
+	playlists: Entity<PlaylistsPanel>,
 	now_playing: Entity<NowPlayingPanel>,
 	visualizer: Entity<VisualizerPanel>,
 	palette: Option<Entity<Palette>>,
@@ -599,8 +607,9 @@ pub struct Workspace {
 	scan_notice: ProgressNotice,
 	/// The window's current shape; decides where the docks go.
 	layout: LayoutClass,
-	/// Portrait windows only: whether the library strip is open. Not saved, so a tall window
-	/// never changes the side-dock preference used by normal windows.
+	/// Portrait windows only: whether the library strip (showing the library or the playlists
+	/// panel) is open. Not saved, so a tall window never changes the side-dock preference used
+	/// by normal windows.
 	portrait_library_open: bool,
 	/// Whether the label right of the seek bar shows the time left (`-1:13`) instead of the
 	/// track's length. Clicking the label flips it.
@@ -648,6 +657,14 @@ impl Workspace {
 				});
 			},
 		)
+		.detach();
+		let playlists = cx.new(|cx| PlaylistsPanel::new(state.clone(), cx));
+		// A playlist started from the playlists panel: bring its tab and track into view.
+		cx.subscribe(&playlists, |this, _, event: &RevealPlaylist, cx| {
+			let playlist = event.playlist;
+			this.playlist
+				.update(cx, |view, cx| view.reveal_playlist(playlist, cx));
+		})
 		.detach();
 		let now_playing = cx.new(|cx| NowPlayingPanel::new(state.clone(), cx));
 		let visualizer = cx.new(|cx| VisualizerPanel::new(state.clone(), now_playing.clone(), cx));
@@ -789,6 +806,7 @@ impl Workspace {
 			playlist,
 			menu_bar,
 			library,
+			playlists,
 			now_playing,
 			visualizer,
 			palette: None,
@@ -1175,6 +1193,8 @@ impl Workspace {
 		} else {
 			s.settings.left_dock.visible
 		};
+		// The button opens and closes whichever panel the left dock shows.
+		let left_panel = s.settings.left_panel;
 		let right_visible = s.settings.right_dock.visible;
 
 		h_flex()
@@ -1199,9 +1219,15 @@ impl Workspace {
 					})
 					.ghost()
 					.xsmall()
-					.tooltip_for_action("Toggle library", &ToggleLibrary, CONTEXT)
-					.on_click(cx.listener(|this, _, window, cx| {
-						this.toggle_library(&ToggleLibrary, window, cx)
+					.when(left_panel == LeftPanel::Library, |b| {
+						b.tooltip_for_action("Toggle library", &ToggleLibrary, CONTEXT)
+					})
+					.when(left_panel == LeftPanel::Playlists, |b| {
+						b.tooltip_for_action("Toggle playlists", &TogglePlaylists, CONTEXT)
+					})
+					.on_click(cx.listener(move |this, _, window, cx| {
+						// A click down here leaves the keyboard where it was (see above).
+						this.toggle_left_panel(left_panel, false, window, cx)
 					})),
 			)
 			// Narrow portrait windows skip the stream format (it is in the now-playing strip),
@@ -1313,6 +1339,14 @@ impl Workspace {
 			.child(
 				AnyView::from(self.playlist.clone()).cached(StyleRefinement::default().size_full()),
 			)
+	}
+
+	/// What the left dock (or the portrait strip) shows: the library or the playlists panel.
+	fn render_left_panel(&self, cx: &mut Context<Self>) -> AnyElement {
+		match self.state.read(cx).settings.left_panel {
+			LeftPanel::Library => self.render_library_drop(cx).into_any_element(),
+			LeftPanel::Playlists => cached_playlists(&self.playlists).into_any_element(),
+		}
 	}
 
 	/// The library panel, which also accepts folders dragged in from Dolphin (or any file
@@ -1550,7 +1584,7 @@ impl Workspace {
 						.w(px(left_width))
 						.border_r_1()
 						.border_color(theme.sidebar_border)
-						.child(self.render_library_drop(cx)),
+						.child(self.render_left_panel(cx)),
 				)
 				.child(resize_handle(DockSide::Left, cx))
 			})
@@ -1647,7 +1681,7 @@ impl Workspace {
 						// Listened for here so the event carries this strip's position (see
 						// `resize_portrait_library`).
 						.on_drag_move(cx.listener(Self::resize_portrait_library))
-						.child(self.render_library_drop(cx))
+						.child(self.render_left_panel(cx))
 						.child(height_resize_handle(
 							"resize-portrait-library",
 							true,
@@ -2268,19 +2302,62 @@ impl Workspace {
 		update_state(&self.state, cx, |s| s.set_volume(target));
 	}
 
-	fn toggle_library(&mut self, _: &ToggleLibrary, _: &mut Window, cx: &mut Context<Self>) {
-		if self.layout == LayoutClass::Portrait {
-			self.portrait_library_open = !self.portrait_library_open;
-			cx.notify();
-			return;
-		}
-		update_state(&self.state, cx, |s| {
-			s.settings.left_dock.visible = !s.settings.left_dock.visible
-		});
+	fn toggle_library(&mut self, _: &ToggleLibrary, window: &mut Window, cx: &mut Context<Self>) {
+		self.toggle_left_panel(LeftPanel::Library, true, window, cx);
 	}
 
-	/// Whether the library panel is on screen (portrait windows track this separately).
-	fn library_visible(&self, cx: &App) -> bool {
+	fn toggle_playlists(
+		&mut self,
+		_: &TogglePlaylists,
+		window: &mut Window,
+		cx: &mut Context<Self>,
+	) {
+		self.toggle_left_panel(LeftPanel::Playlists, true, window, cx);
+	}
+
+	/// Ctrl+B (library) and Ctrl+P (playlists): both panels live in the left dock, one at a
+	/// time. If `panel` is already showing, the dock closes; otherwise the dock opens (if
+	/// closed) showing `panel`, replacing the other one.
+	///
+	/// Once shown, `panel` gets the keyboard if `take_keyboard` (the shortcuts and menus:
+	/// whatever was just opened is what the user wants to use) or if the other side panel had
+	/// it (otherwise the keyboard would land on the playlist). It never takes the keyboard
+	/// from a popup.
+	fn toggle_left_panel(
+		&mut self,
+		panel: LeftPanel,
+		take_keyboard: bool,
+		window: &mut Window,
+		cx: &mut Context<Self>,
+	) {
+		let side_had_keyboard = self.library.focus_handle(cx).contains_focused(window, cx)
+			|| self.playlists.focus_handle(cx).contains_focused(window, cx);
+		let focus_after =
+			side_had_keyboard || (take_keyboard && self.panels_have_keyboard(window, cx));
+		let open = self.left_dock_open(cx);
+		let showing = self.state.read(cx).settings.left_panel;
+		let open_after = !(open && showing == panel);
+		// Portrait windows keep their own open/closed state (see `portrait_library_open`).
+		let portrait = self.layout == LayoutClass::Portrait;
+		if portrait {
+			self.portrait_library_open = open_after;
+			cx.notify();
+		}
+		update_state(&self.state, cx, |s| {
+			s.settings.left_panel = panel;
+			if !portrait {
+				s.settings.left_dock.visible = open_after;
+			}
+		});
+		// When the other side panel had the keyboard, it is gone now. Without this, the
+		// keyboard would fall back to the playlist (see `on_focus_lost` in `new`).
+		if focus_after && open_after {
+			self.focus_side_panel(window, cx);
+		}
+	}
+
+	/// Whether the left dock is on screen (portrait windows track this separately).
+	fn left_dock_open(&self, cx: &App) -> bool {
 		if self.layout == LayoutClass::Portrait {
 			self.portrait_library_open
 		} else {
@@ -2288,46 +2365,71 @@ impl Workspace {
 		}
 	}
 
-	/// Tab: move keyboard focus from the playlist to the library, or back again.
-	/// Does nothing while a popup (palette, dialog) has the keyboard, so it can't steal focus
-	/// from it, and stays on the playlist while the library is hidden.
+	/// Whether the library panel is on screen.
+	fn library_visible(&self, cx: &App) -> bool {
+		self.left_dock_open(cx) && self.state.read(cx).settings.left_panel == LeftPanel::Library
+	}
+
+	/// Whether the playlists panel is on screen.
+	fn playlists_visible(&self, cx: &App) -> bool {
+		self.left_dock_open(cx) && self.state.read(cx).settings.left_panel == LeftPanel::Playlists
+	}
+
+	/// Tab: move keyboard focus from the playlist to the side panel (library or playlists), or
+	/// back again. Does nothing while a popup (palette, dialog) has the keyboard, so it can't
+	/// steal focus from it, and stays on the playlist while the side panel is hidden.
 	fn switch_panel_focus(
 		&mut self,
 		_: &SwitchPanelFocus,
 		window: &mut Window,
 		cx: &mut Context<Self>,
 	) {
-		let library_focus = self.library.focus_handle(cx);
+		let side_focused = self.library.focus_handle(cx).contains_focused(window, cx)
+			|| self.playlists.focus_handle(cx).contains_focused(window, cx);
 		let playlist_focus = self.playlist.focus_handle(cx);
-		if library_focus.contains_focused(window, cx) {
-			window.focus(&playlist_focus);
-		} else if playlist_focus.contains_focused(window, cx) || self.focus.is_focused(window) {
-			if self.library_visible(cx) {
-				self.library
-					.update(cx, |library, cx| library.take_focus(window, cx));
-			} else {
+		let playlist_focused =
+			playlist_focus.contains_focused(window, cx) || self.focus.is_focused(window);
+		if side_focused || playlist_focused {
+			// From the playlist, go to the side panel if one is shown. Otherwise (from a side
+			// panel, or with no side panel shown) the playlist gets the keyboard.
+			let went_to_side = playlist_focused && self.focus_side_panel(window, cx);
+			if !went_to_side {
 				window.focus(&playlist_focus);
 			}
 		}
 		cx.notify();
 	}
 
-	/// Whether the keyboard is on the playlist, the library or the workspace itself, rather
+	/// Whether the keyboard is on the playlist, a side panel or the workspace itself, rather
 	/// than in a popup (palette, dialog, menu) that panel shortcuts must not take it from.
 	fn panels_have_keyboard(&self, window: &Window, cx: &App) -> bool {
 		self.focus.is_focused(window)
 			|| self.playlist.focus_handle(cx).contains_focused(window, cx)
 			|| self.library.focus_handle(cx).contains_focused(window, cx)
+			|| self.playlists.focus_handle(cx).contains_focused(window, cx)
 	}
 
-	/// Alt+A / Alt+←: move keyboard focus to the library, which sits on the left. Does nothing
-	/// while the library is hidden or a popup has the keyboard.
+	/// Alt+A / Alt+←: move keyboard focus to the side panel (library or playlists), which sits
+	/// on the left. Does nothing while it is hidden or a popup has the keyboard.
 	fn focus_library(&mut self, _: &FocusLibrary, window: &mut Window, cx: &mut Context<Self>) {
-		if self.panels_have_keyboard(window, cx) && self.library_visible(cx) {
+		if self.panels_have_keyboard(window, cx) {
+			self.focus_side_panel(window, cx);
+		}
+	}
+
+	/// Give the keyboard to the side panel that is shown. Returns false if neither is.
+	fn focus_side_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+		if self.library_visible(cx) {
 			self.library
 				.update(cx, |library, cx| library.take_focus(window, cx));
-			cx.notify();
+		} else if self.playlists_visible(cx) {
+			self.playlists
+				.update(cx, |playlists, cx| playlists.take_focus(window, cx));
+		} else {
+			return false;
 		}
+		cx.notify();
+		true
 	}
 
 	/// Alt+D / Alt+→: move keyboard focus to the playlist. Does nothing while a popup has the
@@ -2688,6 +2790,16 @@ impl Render for Workspace {
 			}))
 			// Panels, palette, app
 			.on_action(cx.listener(Self::toggle_library))
+			.on_action(cx.listener(Self::toggle_playlists))
+			// Ctrl+Z / Ctrl+Shift+Z while the keyboard is outside the playlist (the playlist
+			// handles them itself): undo there too, e.g. a playlist deleted in the playlists
+			// panel.
+			.on_action(cx.listener(|this, _: &UndoRemove, _, cx| {
+				this.playlist.update(cx, |playlist, cx| playlist.undo(cx));
+			}))
+			.on_action(cx.listener(|this, _: &RedoRemove, _, cx| {
+				this.playlist.update(cx, |playlist, cx| playlist.redo(cx));
+			}))
 			.on_action(cx.listener(Self::switch_panel_focus))
 			.on_action(cx.listener(Self::focus_library))
 			.on_action(cx.listener(Self::focus_playlist))

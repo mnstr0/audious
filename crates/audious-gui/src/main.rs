@@ -35,6 +35,7 @@ mod now_playing;
 mod opened_files;
 mod palette;
 mod playlist_view;
+mod playlists_panel;
 mod script_fonts;
 mod settings_dialog;
 mod sound_server;

@@ -71,6 +71,9 @@ pub struct Settings {
 	/// switched off again. `None` when bit-perfect mode is off.
 	pub bit_perfect_restore: Option<BitPerfectRestore>,
 	pub left_dock: Dock,
+	/// Which panel the left dock shows: the library or the list of playlists. Only one of
+	/// them is open at a time.
+	pub left_panel: LeftPanel,
 	pub right_dock: Dock,
 	/// Whether the visualizer band under the toolbar is shown.
 	pub visualizer: bool,
@@ -179,6 +182,18 @@ impl ReplayGain {
 		ReplayGain::Album,
 		ReplayGain::Automatic,
 	];
+}
+
+/// The panel shown in the left dock (or, in portrait windows, the strip under the playlist),
+/// saved as `"library"` or `"playlists"`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum LeftPanel {
+	/// The music library (artists, albums, tracks).
+	#[default]
+	Library,
+	/// Every playlist, one per row, in tab order.
+	Playlists,
 }
 
 /// A corner of the screen, saved as `"top-left"`, `"top-right"`, `"bottom-left"` or
@@ -543,6 +558,7 @@ impl Default for Settings {
 				visible: true,
 				width: 260.0,
 			},
+			left_panel: LeftPanel::default(),
 			right_dock: Dock {
 				visible: true,
 				width: 300.0,
@@ -874,6 +890,7 @@ mod tests {
 			background_music: true,
 			soft_clipping: true,
 			visualizer_preset: VisualizerPreset::LavaLamp,
+			left_panel: LeftPanel::Playlists,
 			resume: Some(Resume {
 				playlist: 1,
 				track: 3,
@@ -889,6 +906,11 @@ mod tests {
 		let s = Settings::load(&path);
 		assert_eq!(s.volume, 0.5);
 		assert_eq!(s.left_dock, Settings::default().left_dock);
+		assert_eq!(
+			s.left_panel,
+			LeftPanel::Library,
+			"the left dock shows the library"
+		);
 		assert!(!s.visualizer, "visualizer is off unless turned on");
 		assert_eq!(s.visualizer_height, None, "never resized: default height");
 		assert!(s.visualizer_60fps, "limited to 60 FPS unless turned off");

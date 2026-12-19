@@ -16,7 +16,7 @@ On macOS, read `Ctrl` in these tables as `⌘ Cmd` (`⌘ O` opens files, `⌘ Q`
 |---|---|---|
 | **On its own** | Select the track above / below | Seek backward / forward 5 s |
 | **`Shift`** | Volume up / down | Previous / next track |
-| **`Alt`** | Move the selected tracks up / down | Focus the library / the playlist |
+| **`Alt`** | Move the selected tracks up / down | Focus the side panel (library or playlists) / the playlist |
 
 ## Playback
 
@@ -24,7 +24,7 @@ On macOS, read `Ctrl` in these tables as `⌘ Cmd` (`⌘ O` opens files, `⌘ Q`
 |---|---|
 | `Space` | Play / pause |
 | `Shift + Space` | Stop |
-| `Shift + F` | Play the shown playlist: from the track it was left on (marked with a pause icon), otherwise from the top (from a random track with shuffle on). Does nothing on the playlist already playing |
+| `Shift + F` | Play the shown playlist: from the track it was left on (marked with a pause icon), otherwise from the top (from a random track with shuffle on). Does nothing on the playlist already playing. In the playlists panel it plays the highlighted playlist instead (see [Playlists panel](#playlists-panel)) |
 | `V` | Mute / unmute |
 | `R` | Repeat: off, playlist, track |
 | `Shift + R` | Shuffle on / off (with shuffle on, a playlist started from the top opens on a random track) |
@@ -35,7 +35,7 @@ On macOS, read `Ctrl` in these tables as `⌘ Cmd` (`⌘ O` opens files, `⌘ Q`
 |---|---|
 | `F` or `Enter` | Play the selected track |
 | `X` or `Delete` | Remove the selected tracks |
-| `Ctrl + Z` / `Ctrl + Shift + Z` | Undo / redo removing or pasting tracks |
+| `Ctrl + Z` / `Ctrl + Shift + Z` | Undo / redo removing or pasting tracks, and deleting or moving a playlist (with its tab's ✕, `Ctrl + W`, a drag or the playlists panel), newest first |
 | `Ctrl + C` / `Ctrl + V` | Copy the selected tracks / paste them into any playlist |
 | `Ctrl + A` | Select all (in the library: every row shown) |
 | `C` | Scroll to the playing track |
@@ -45,7 +45,7 @@ On macOS, read `Ctrl` in these tables as `⌘ Cmd` (`⌘ O` opens files, `⌘ Q`
 | `Q` / `E` (`Ctrl + PgUp` / `PgDn`) | Previous / next playlist |
 | `Shift + Q` / `Shift + E` (`Ctrl + Shift + PgUp` / `PgDn`) | Move the playlist tab left / right |
 | `Ctrl + T` | New playlist |
-| `Ctrl + W` | Close playlist |
+| `Ctrl + W` | Close playlist (`Ctrl + Z` brings it back) |
 | `Ctrl + Shift + T` | Reopen the last closed playlist |
 | `F2` | Rename playlist |
 | `Ctrl + E` or `Ctrl + Shift + P` | Find a playlist by name |
@@ -70,16 +70,29 @@ In the library list, `W A S D` move around instead of seeking. To search, press 
 | `Alt + O` | Sort menu: library order, A–Z or Z–A |
 | `Esc` | Leave the search box |
 
+## Playlists panel
+
+`Ctrl + P` shows every playlist, one per row in tab order, where the library goes (only one of the two is open at a time). The usual track keys act on its rows. A row can also be dragged up or down to move the playlist, and its ✕ deletes it. Opening either panel with its shortcut (`Ctrl + B` or `Ctrl + P`) gives it the keyboard straight away.
+
+| Shortcut | Action |
+|---|---|
+| `W` / `S` (`↑` / `↓`) | Move the highlight |
+| `Alt + W` / `Alt + S` (`Alt + ↑` / `↓`) | Move the highlighted playlist up / down (its tab moves left / right) |
+| `F`, `Enter` or `Shift + F` | Play the highlighted playlist from where it was paused (carries on if it is already playing, otherwise from the top), and scroll to its tab and track |
+| `X` or `Delete` | Delete the highlighted playlist (`Ctrl + Z` brings it back) |
+
 ## Focus, view and popups
 
 | Shortcut | Action |
 |---|---|
-| `Tab` | Switch focus between the playlist and the library |
+| `Tab` | Switch focus between the playlist and the side panel (library or playlists) |
+| `Alt + A` / `Alt + D` (`Alt + ←` / `→`) | Focus the side panel / the playlist |
 | `Shift + Tab` | Show which panel has focus |
 | `F10` or `Alt + F` | Open the menus |
 | `F1` | Command palette |
 | `Shift + F1` | List of every shortcut |
-| `Ctrl + B` | Show / hide the library |
+| `Ctrl + B` | Show / hide the library (in place of the playlists panel) |
+| `Ctrl + P` | Show / hide the playlists panel (in place of the library) |
 | `Ctrl + Shift + B` | Show / hide the now-playing panel |
 | `Ctrl + Shift + V` | Show / hide the visualizer |
 | `F11` | Full screen |

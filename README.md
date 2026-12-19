@@ -129,7 +129,7 @@ The player is built for the left hand resting on `W A S D`: every arrow key has 
 |---|---|---|
 | **On its own** | Select the track above / below | Seek backward / forward 5 s |
 | **`Shift`** | Volume up / down | Previous / next track |
-| **`Alt`** | Move the selected tracks up / down | Focus the library / the playlist |
+| **`Alt`** | Move the selected tracks up / down | Focus the side panel (library or playlists) / the playlist |
 
 `Space` plays and pauses, `F1` opens the command palette, and `Shift + F1` lists every shortcut inside the app. The full list is also in [docs/SHORTCUTS.md](docs/SHORTCUTS.md).
 

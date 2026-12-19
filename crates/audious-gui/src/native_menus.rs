@@ -20,7 +20,7 @@
 //! A test checks that these menus and `menu_bar.rs` offer the same actions.
 
 use audious_library::Settings;
-use audious_library::settings::Repeat;
+use audious_library::settings::{LeftPanel, Repeat};
 use gpui::{App, Entity, Menu, MenuItem, SystemMenuType};
 
 use crate::actions::*;
@@ -39,6 +39,7 @@ pub fn native_menu_bar() -> bool {
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct MenuState {
 	library: bool,
+	playlists: bool,
 	now_playing: bool,
 	seek_bar_at_top: bool,
 	visualizer: bool,
@@ -51,7 +52,8 @@ struct MenuState {
 impl MenuState {
 	fn from_settings(s: &Settings) -> Self {
 		MenuState {
-			library: s.left_dock.visible,
+			library: s.left_dock.visible && s.left_panel == LeftPanel::Library,
+			playlists: s.left_dock.visible && s.left_panel == LeftPanel::Playlists,
 			now_playing: s.right_dock.visible,
 			seek_bar_at_top: s.seek_bar_at_top,
 			visualizer: s.visualizer,
@@ -156,8 +158,8 @@ fn playlist_menu() -> Menu {
 			MenuItem::action("Find Track…", FindTrack),
 			MenuItem::action("Find Release…", FindRelease),
 			MenuItem::action("Remove Selected Tracks", RemoveSelected),
-			MenuItem::action("Undo Remove / Paste Tracks", UndoRemove),
-			MenuItem::action("Redo Remove / Paste Tracks", RedoRemove),
+			MenuItem::action("Undo", UndoRemove),
+			MenuItem::action("Redo", RedoRemove),
 			MenuItem::action("Copy Selected Tracks", CopyTracks),
 			MenuItem::action("Paste Tracks", PasteTracks),
 			MenuItem::action(
@@ -205,6 +207,14 @@ fn view_menu(state: MenuState) -> Menu {
 			MenuItem::action(
 				show_hide(state.library, "Hide Library Panel", "Show Library Panel"),
 				ToggleLibrary,
+			),
+			MenuItem::action(
+				show_hide(
+					state.playlists,
+					"Hide Playlists Panel",
+					"Show Playlists Panel",
+				),
+				TogglePlaylists,
 			),
 			MenuItem::action(
 				show_hide(
@@ -268,6 +278,7 @@ mod tests {
 	fn all_off() -> MenuState {
 		MenuState {
 			library: false,
+			playlists: false,
 			now_playing: false,
 			seek_bar_at_top: false,
 			visualizer: false,
@@ -282,6 +293,7 @@ mod tests {
 	fn all_on() -> MenuState {
 		MenuState {
 			library: true,
+			playlists: true,
 			now_playing: true,
 			seek_bar_at_top: true,
 			visualizer: true,
@@ -360,6 +372,14 @@ mod tests {
 	fn on_off_entries_say_what_choosing_them_does() {
 		assert_eq!(name_for(all_on(), "ToggleLibrary"), "Hide Library Panel");
 		assert_eq!(name_for(all_off(), "ToggleLibrary"), "Show Library Panel");
+		assert_eq!(
+			name_for(all_on(), "TogglePlaylists"),
+			"Hide Playlists Panel"
+		);
+		assert_eq!(
+			name_for(all_off(), "TogglePlaylists"),
+			"Show Playlists Panel"
+		);
 		assert_eq!(name_for(all_on(), "ToggleVisualizer"), "Hide Visualizer");
 		assert_eq!(name_for(all_off(), "ToggleVisualizer"), "Show Visualizer");
 		assert_eq!(
@@ -385,6 +405,7 @@ mod tests {
 			.collect();
 		let expected: BTreeSet<&str> = [
 			"ToggleLibrary",
+			"TogglePlaylists",
 			"ToggleNowPlaying",
 			"ToggleSeekBarPosition",
 			"ToggleVisualizer",

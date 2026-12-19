@@ -155,10 +155,11 @@ pub struct AppState {
 	/// Recently closed playlist tabs, most recent last, each with the tab position it had.
 	/// Ctrl+Shift+T reopens them. Kept only while the app runs.
 	closed_playlists: Vec<(usize, Playlist)>,
-	/// Removals and pastes that Ctrl+Z can undo, most recent last. Kept only while the app runs.
-	undo_edits: Vec<RowEdit>,
-	/// Edits that were undone and Ctrl+Shift+Z can repeat. Emptied by any new removal or paste.
-	redo_edits: Vec<RowEdit>,
+	/// Removals, pastes, deleted playlists and moved playlists that Ctrl+Z can undo, most
+	/// recent last. Kept only while the app runs.
+	undo_edits: Vec<UndoStep>,
+	/// Steps that were undone and Ctrl+Shift+Z can repeat. Emptied by any new step.
+	redo_edits: Vec<UndoStep>,
 	/// Tracks copied with Ctrl+C, in playlist order, waiting for Ctrl+V. Each comes with
 	/// whether it was a library track in the playlist it was copied from. Kept only while the
 	/// app runs.
@@ -178,6 +179,18 @@ struct RowEdit {
 	rows: Vec<(usize, PathBuf)>,
 }
 
+/// One change Ctrl+Z can undo. The steps refer to playlists by tab position, which is safe
+/// because they are undone newest first: each one sees the tabs as they were right after it.
+#[derive(Debug, Clone)]
+enum UndoStep {
+	/// Tracks taken out of, or pasted into, a playlist.
+	Rows(RowEdit),
+	/// A playlist was deleted from tab position `position`.
+	PlaylistDeleted { position: usize, playlist: Playlist },
+	/// A playlist tab was moved from position `from` to position `to`.
+	PlaylistMoved { from: usize, to: usize },
+}
+
 /// What a [`RowEdit`] did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum EditKind {
@@ -194,6 +207,8 @@ pub enum RowsChanged {
 	Added { playlist: usize, rows: Vec<usize> },
 	/// Tracks left `playlist`; `first` is the row the first of them had.
 	Removed { playlist: usize, first: usize },
+	/// A playlist was deleted, brought back or moved; `shown` is the tab to show now.
+	Tabs { shown: usize },
 }
 
 const MAX_ERRORS: usize = 20;
@@ -1323,9 +1338,14 @@ impl AppState {
 		rows.len()
 	}
 
-	/// Add an edit to the undo history.
+	/// Add a removal or paste to the undo history.
 	fn remember_edit(&mut self, edit: RowEdit) {
-		self.undo_edits.push(edit);
+		self.remember_step(UndoStep::Rows(edit));
+	}
+
+	/// Add a step to the undo history.
+	fn remember_step(&mut self, step: UndoStep) {
+		self.undo_edits.push(step);
 		if self.undo_edits.len() > MAX_EDIT_HISTORY {
 			self.undo_edits.remove(0);
 		}
@@ -1380,29 +1400,71 @@ impl AppState {
 		}
 	}
 
-	/// Ctrl+Z: undo the latest removal or paste. Removed tracks return to the rows they had
-	/// (or the end of the list if it has shrunk since); pasted tracks are taken out again.
-	/// Playback is not resumed. Returns what changed, or `None` if there is nothing to undo.
+	/// Ctrl+Z: undo the latest removal, paste, deleted playlist or moved playlist. Removed
+	/// tracks return to the rows they had (or the end of the list if it has shrunk since);
+	/// pasted tracks are taken out again; a deleted playlist comes back at its old tab
+	/// position; a moved one goes back where it was. Playback is not resumed. Returns what
+	/// changed, or `None` if there is nothing to undo.
 	pub fn undo_edit(&mut self) -> Option<RowsChanged> {
-		let edit = self.undo_edits.pop()?;
-		let changed = match edit.kind {
-			EditKind::Removed => self.put_rows_back(&edit),
-			EditKind::Pasted => self.take_rows_out(&edit),
+		let step = self.undo_edits.pop()?;
+		let changed = match &step {
+			UndoStep::Rows(edit) => match edit.kind {
+				EditKind::Removed => self.put_rows_back(edit),
+				EditKind::Pasted => self.take_rows_out(edit),
+			},
+			UndoStep::PlaylistDeleted { position, playlist } => {
+				Some(self.undelete_playlist(*position, playlist))
+			}
+			UndoStep::PlaylistMoved { from, to } => self.move_playlist_untracked(*to, *from),
 		}?;
-		self.redo_edits.push(edit);
+		self.redo_edits.push(step);
 		Some(changed)
 	}
 
-	/// Ctrl+Shift+Z: repeat the edit that [`Self::undo_edit`] undid. Returns what changed, or
+	/// Ctrl+Shift+Z: repeat the step that [`Self::undo_edit`] undid. Returns what changed, or
 	/// `None` if there is nothing to redo.
 	pub fn redo_edit(&mut self) -> Option<RowsChanged> {
-		let edit = self.redo_edits.pop()?;
-		let changed = match edit.kind {
-			EditKind::Removed => self.take_rows_out(&edit),
-			EditKind::Pasted => self.put_rows_back(&edit),
+		let step = self.redo_edits.pop()?;
+		let changed = match &step {
+			UndoStep::Rows(edit) => match edit.kind {
+				EditKind::Removed => self.take_rows_out(edit),
+				EditKind::Pasted => self.put_rows_back(edit),
+			},
+			UndoStep::PlaylistDeleted { position, playlist } => {
+				self.redelete_playlist(*position, playlist)
+			}
+			UndoStep::PlaylistMoved { from, to } => self.move_playlist_untracked(*from, *to),
 		}?;
-		self.undo_edits.push(edit);
+		self.undo_edits.push(step);
 		Some(changed)
+	}
+
+	/// Undo a deleted playlist: put it back at tab `position` (or last, if there are fewer
+	/// tabs now) and show it. It also leaves the Ctrl+Shift+T list, so it can't come back twice.
+	fn undelete_playlist(&mut self, position: usize, playlist: &Playlist) -> RowsChanged {
+		let reopenable = self
+			.closed_playlists
+			.iter()
+			.rposition(|(at, closed)| *at == position && same_playlist(closed, playlist));
+		if let Some(i) = reopenable {
+			self.closed_playlists.remove(i);
+		}
+		// Cloned because the undo step keeps its copy for a redo.
+		let shown = self.insert_playlist(position, playlist.clone());
+		RowsChanged::Tabs { shown }
+	}
+
+	/// Redo a deleted playlist: delete it again, but only if tab `position` still holds it
+	/// (so a redo never deletes the wrong playlist).
+	fn redelete_playlist(&mut self, position: usize, playlist: &Playlist) -> Option<RowsChanged> {
+		let there = self.session.playlists.get(position)?;
+		if !same_playlist(there, playlist) {
+			return None;
+		}
+		self.close_playlist_untracked(position)?;
+		Some(RowsChanged::Tabs {
+			shown: self.session.active,
+		})
 	}
 
 	/// Insert the tracks of `edit` at their rows (or the end, if the list is shorter now).
@@ -1441,8 +1503,8 @@ impl AppState {
 		Some(RowsChanged::Removed { playlist, first })
 	}
 
-	/// Forget the undo history. Called when tab positions change, because the history
-	/// refers to playlists by position.
+	/// Forget the undo history. Called when tab positions change without an undo step of their
+	/// own (reopening a closed tab), because the history refers to playlists by position.
 	fn clear_edit_history(&mut self) {
 		self.undo_edits.clear();
 		self.redo_edits.clear();
@@ -1645,11 +1707,22 @@ impl AppState {
 		self.session.active
 	}
 
-	/// Close a playlist tab. Closing the playing tab stops playback; closing any other tab
-	/// leaves it alone.
+	/// Close (delete) a playlist tab. Closing the playing tab stops playback; closing any
+	/// other tab leaves it alone. Ctrl+Z brings it back, as does Ctrl+Shift+T.
 	pub fn close_playlist(&mut self, playlist: usize) {
+		if let Some(closed) = self.close_playlist_untracked(playlist) {
+			self.remember_step(UndoStep::PlaylistDeleted {
+				position: playlist,
+				playlist: closed,
+			});
+		}
+	}
+
+	/// The closing itself, without adding an undo step. Returns a copy of the closed playlist,
+	/// or `None` if there is no tab `playlist`.
+	fn close_playlist_untracked(&mut self, playlist: usize) -> Option<Playlist> {
 		if playlist >= self.session.playlists.len() {
-			return;
+			return None;
 		}
 		if self.playing_playlist == Some(playlist) {
 			// The engine answers with `Event::Stopped`, which clears the now-playing display.
@@ -1657,8 +1730,9 @@ impl AppState {
 			self.queue.clear();
 		}
 		let closed = self.session.playlists.remove(playlist);
-		self.remember_closed(playlist, closed);
-		self.clear_edit_history();
+		// Two copies: one for Ctrl+Shift+T and one for Ctrl+Z. Each list can drop or use its
+		// copy on its own, so they can't share one.
+		self.remember_closed(playlist, closed.clone());
 		self.edits += 1;
 		self.playing_playlist = match self.playing_playlist {
 			Some(p) if p == playlist => None,
@@ -1672,23 +1746,33 @@ impl AppState {
 			.session
 			.active
 			.min(self.session.playlists.len().saturating_sub(1));
+		Some(closed)
 	}
 
 	/// Move the playlist tab at `from` so it ends up at position `to` (both 0 = first), e.g.
 	/// after the user drags a tab. The active and playing tabs keep pointing at the same
-	/// playlists, wherever those end up.
+	/// playlists, wherever those end up. Ctrl+Z moves it back.
 	pub fn move_playlist(&mut self, from: usize, to: usize) {
+		if self.move_playlist_untracked(from, to).is_some() {
+			self.remember_step(UndoStep::PlaylistMoved { from, to });
+		}
+	}
+
+	/// The move itself, without adding an undo step. `None` if nothing moved.
+	fn move_playlist_untracked(&mut self, from: usize, to: usize) -> Option<RowsChanged> {
 		let count = self.session.playlists.len();
 		if from >= count || to >= count || from == to {
-			return;
+			return None;
 		}
 		let playlist = self.session.playlists.remove(from);
 		self.session.playlists.insert(to, playlist);
-		self.clear_edit_history();
 		// Tab positions changed, so caches keyed by position must recompute.
 		self.edits += 1;
 		self.session.active = index_after_move(self.session.active, from, to);
 		self.playing_playlist = self.playing_playlist.map(|p| index_after_move(p, from, to));
+		Some(RowsChanged::Tabs {
+			shown: self.session.active,
+		})
 	}
 
 	/// Keep a closed tab so it can be reopened, dropping the oldest if there are too many.
@@ -1703,19 +1787,27 @@ impl AppState {
 	/// Returns its index, or `None` if no tab has been closed.
 	pub fn reopen_closed_playlist(&mut self) -> Option<usize> {
 		let (position, playlist) = self.closed_playlists.pop()?;
-		// Other tabs may have closed since, so the old position might be past the end.
+		let index = self.insert_playlist(position, playlist);
+		// The undo history refers to tabs by position, and this shifts them without a step of
+		// its own, so the history no longer fits.
+		self.clear_edit_history();
+		Some(index)
+	}
+
+	/// Put `playlist` back at tab `position` (or last, if other tabs have closed since) and
+	/// make it the active tab. Returns where it went.
+	fn insert_playlist(&mut self, position: usize, playlist: Playlist) -> usize {
 		let index = position.min(self.session.playlists.len());
 		self.session.playlists.insert(index, playlist);
-		self.clear_edit_history();
 		self.edits += 1;
-		// The playing tab moves right if the reopened tab lands before it.
+		// The playing tab moves right if the playlist lands before it.
 		if let Some(p) = self.playing_playlist
 			&& p >= index
 		{
 			self.playing_playlist = Some(p + 1);
 		}
 		self.session.active = index;
-		Some(index)
+		index
 	}
 
 	/// Save settings and playlists if they changed since the last save. Called periodically,
@@ -1895,6 +1987,12 @@ pub fn index_after_move(index: usize, from: usize, to: usize) -> usize {
 	} else {
 		index
 	}
+}
+
+/// Whether two playlists are the same one, going by name and tracks. Other details (where it
+/// was last playing) may have changed in between without making it a different playlist.
+fn same_playlist(a: &Playlist, b: &Playlist) -> bool {
+	a.name == b.name && a.tracks == b.tracks
 }
 
 /// The tab next to `index` among `count` tabs: the one on the right if `forward`, otherwise the
@@ -3728,18 +3826,91 @@ mod tests {
 		assert_eq!(s.undo_edit(), None);
 	}
 
+	/// The playlist names, in tab order.
+	fn tab_names(s: &AppState) -> Vec<&str> {
+		s.session
+			.playlists
+			.iter()
+			.map(|p| p.name.as_str())
+			.collect()
+	}
+
 	#[test]
-	fn changing_tabs_clears_the_removal_history() {
+	fn reopening_a_closed_tab_clears_the_undo_history() {
 		let (mut s, p) = five_track_state();
 		let q = s.new_playlist("B", vec![PathBuf::from("/z")]);
-		s.remove_rows(p, &[0]);
 		s.close_playlist(q);
-		assert_eq!(s.undo_edit(), None);
-
 		s.remove_rows(p, &[0]);
-		s.new_playlist("C", Vec::new());
-		s.move_playlist(0, 1);
+		s.reopen_closed_playlist();
 		assert_eq!(s.undo_edit(), None);
+	}
+
+	#[test]
+	fn undo_brings_a_deleted_playlist_back_and_redo_deletes_it_again() {
+		let mut s = AppState::new(Settings::default(), Session::default(), "x".into());
+		s.new_playlist("A", vec![]);
+		let b = s.new_playlist("B", vec![PathBuf::from("/b")]);
+		s.new_playlist("C", vec![]);
+		s.close_playlist(b);
+		assert_eq!(tab_names(&s), ["A", "C"]);
+
+		assert_eq!(s.undo_edit(), Some(RowsChanged::Tabs { shown: 1 }));
+		assert_eq!(tab_names(&s), ["A", "B", "C"]);
+		assert_eq!(s.session.playlists[1].tracks, [PathBuf::from("/b")]);
+		assert_eq!(s.session.active, 1, "the restored playlist is shown");
+		// It is back, so Ctrl+Shift+T has nothing left to reopen.
+		assert_eq!(s.reopen_closed_playlist(), None);
+
+		assert!(s.redo_edit().is_some());
+		assert_eq!(tab_names(&s), ["A", "C"]);
+	}
+
+	#[test]
+	fn undo_moves_a_playlist_back() {
+		let mut s = AppState::new(Settings::default(), Session::default(), "x".into());
+		s.new_playlist("A", vec![]);
+		s.new_playlist("B", vec![]);
+		s.new_playlist("C", vec![]);
+		s.move_playlist(0, 2);
+		assert_eq!(tab_names(&s), ["B", "C", "A"]);
+		assert!(s.undo_edit().is_some());
+		assert_eq!(tab_names(&s), ["A", "B", "C"]);
+		assert!(s.redo_edit().is_some());
+		assert_eq!(tab_names(&s), ["B", "C", "A"]);
+	}
+
+	#[test]
+	fn undo_steps_back_through_track_and_playlist_changes_in_order() {
+		let (mut s, p) = five_track_state();
+		let q = s.new_playlist("B", vec![PathBuf::from("/z")]);
+		s.remove_rows(q, &[0]);
+		// Moving B in front of the first playlist changes both their positions.
+		s.move_playlist(q, 0);
+		s.remove_rows(1, &[0]);
+		s.close_playlist(0);
+
+		s.undo_edit(); // B comes back, in front
+		s.undo_edit(); // the first playlist's track comes back
+		assert_eq!(s.session.playlists[1].tracks.len(), 5);
+		s.undo_edit(); // B moves back behind it
+		assert_eq!(s.session.playlists[p].tracks.len(), 5);
+		assert_eq!(s.session.playlists[q].name, "B");
+		s.undo_edit(); // B's track comes back
+		assert_eq!(s.session.playlists[q].tracks, [PathBuf::from("/z")]);
+		assert_eq!(s.undo_edit(), None);
+	}
+
+	#[test]
+	fn redo_never_deletes_a_different_playlist() {
+		let mut s = AppState::new(Settings::default(), Session::default(), "x".into());
+		s.new_playlist("A", vec![]);
+		let b = s.new_playlist("B", vec![]);
+		s.close_playlist(b);
+		s.undo_edit();
+		// B is renamed in place, so tab 1 no longer holds the playlist that was deleted.
+		s.session.playlists[b].name = "Renamed".into();
+		assert_eq!(s.redo_edit(), None);
+		assert_eq!(tab_names(&s), ["A", "Renamed"]);
 	}
 
 	#[test]

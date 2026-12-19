@@ -4,7 +4,8 @@
 //! The list lives in the groups below. When you add or change a shortcut in
 //! `actions::bind_keys`, update it here too; the `every_binding_is_listed` test checks they
 //! still match. The "Menus and popups" group describes the keys bound in `ui/` (dialogs,
-//! settings rows, menus); the test leaves it out.
+//! settings rows, menus), and the "Playlists panel" group what the track keys do in that
+//! panel; the test leaves both out.
 
 use crate::native_menus::native_menu_bar;
 use crate::sound_server::exclusive_output_supported;
@@ -103,7 +104,7 @@ const PLAYLISTS: Group = Group {
 			"Move playlist right",
 		),
 		kb(&["secondary-t"], "New playlist"),
-		kb(&["secondary-w"], "Close playlist"),
+		kb(&["secondary-w"], "Close playlist (undo brings it back)"),
 		kb(&["secondary-shift-t"], "Reopen closed playlist"),
 		kb(&["f2"], "Rename playlist"),
 		kb(
@@ -124,8 +125,11 @@ const TRACKS: Group = Group {
 		kb(&["alt-e"], "Move to next playlist"),
 		kb(&["f", "enter"], "Play the selected track"),
 		kb(&["x", "delete"], "Remove selected tracks"),
-		kb(&["secondary-z"], "Undo removing / pasting tracks"),
-		kb(&["secondary-shift-z"], "Redo removing / pasting tracks"),
+		kb(
+			&["secondary-z"],
+			"Undo (removed / pasted tracks, deleted / moved playlists)",
+		),
+		kb(&["secondary-shift-z"], "Redo"),
 		kb(&["secondary-c"], "Copy selected tracks"),
 		kb(&["secondary-v"], "Paste tracks (any playlist)"),
 		kb(&["secondary-a"], "Select all (library: every row shown)"),
@@ -164,18 +168,43 @@ const LIBRARY: Group = Group {
 	],
 };
 
+const PLAYLISTS_PANEL: Group = Group {
+	title: "Playlists panel",
+	keybinds: &[
+		kb(&["w", "up"], "Move the highlight up"),
+		kb(&["s", "down"], "Move the highlight down"),
+		kb(
+			&["alt-w", "alt-up"],
+			"Move the playlist up (tab to the left)",
+		),
+		kb(
+			&["alt-s", "alt-down"],
+			"Move the playlist down (tab to the right)",
+		),
+		kb(
+			&["f", "enter", "shift-f"],
+			"Play it from where it was paused, scrolled to its tab and track",
+		),
+		kb(&["x", "delete"], "Delete the playlist"),
+	],
+};
+
 const VIEW: Group = Group {
 	title: "Focus and view",
 	keybinds: &[
-		kb(&["alt-a", "alt-left"], "Focus the library"),
+		kb(
+			&["alt-a", "alt-left"],
+			"Focus the library / playlists panel",
+		),
 		kb(&["alt-d", "alt-right"], "Focus the playlist"),
-		kb(&["tab"], "Focus playlist / library"),
+		kb(&["tab"], "Focus playlist / side panel"),
 		kb(&["shift-tab"], "Show which panel has focus"),
 		kb(&["alt-o"], "Sort menu (playlist columns / library order)"),
 		menu_bar_kb(&["f10", "alt-f"], "Open the menus"),
 		kb(&["f1"], "Command palette"),
 		kb(&["shift-f1"], "Keyboard shortcuts"),
 		kb(&["secondary-b"], "Show / hide library"),
+		kb(&["secondary-p"], "Show / hide playlists panel"),
 		kb(&["secondary-shift-b"], "Show / hide now playing"),
 		kb(&["secondary-shift-v"], "Show / hide visualizer"),
 		kb(&["f11"], "Full screen"),
@@ -217,8 +246,15 @@ const POPUPS: Group = Group {
 };
 
 /// Every group of the popup, in reading order.
-const GROUPS: [&Group; 7] = [
-	&PLAYBACK, &PLAYLISTS, &TRACKS, &LIBRARY, &VIEW, &APP, &POPUPS,
+const GROUPS: [&Group; 8] = [
+	&PLAYBACK,
+	&PLAYLISTS,
+	&TRACKS,
+	&LIBRARY,
+	&PLAYLISTS_PANEL,
+	&VIEW,
+	&APP,
+	&POPUPS,
 ];
 
 /// How many columns fit a window `window_width` pixels wide, in pixels at normal size. Wide,
@@ -369,8 +405,11 @@ mod tests {
 	/// Every app-wide key string listed in the popup, in order (the menus-and-popups group's
 	/// keys come from `ui/`, not `actions::bind_keys`, so they are left out).
 	fn listed_keys() -> Vec<&'static str> {
+		// These two describe keys bound elsewhere (the track keys, as the playlists panel and
+		// popups use them), so they would list those keys twice.
+		let described_elsewhere = [POPUPS.title, PLAYLISTS_PANEL.title];
 		all_groups()
-			.filter(|group| group.title != POPUPS.title)
+			.filter(|group| !described_elsewhere.contains(&group.title))
 			.flat_map(|group| group.keybinds.iter())
 			.flat_map(|keybind| keybind.keys.iter().copied())
 			.collect()

@@ -27,7 +27,7 @@ use crate::layout::LayoutClass;
 use crate::sound_server::exclusive_output_supported;
 use crate::state::{AppState, rescan_blocked};
 use crate::workspace::current_layout;
-use audious_library::settings::Repeat;
+use audious_library::settings::{LeftPanel, Repeat};
 
 actions!(audious_menu_bar, [PreviousMenu, NextMenu]);
 
@@ -315,8 +315,8 @@ fn playlist_menu(menu: PopupMenu, state: &Entity<AppState>, cx: &App) -> PopupMe
 		.menu("Find Track…", Box::new(FindTrack))
 		.menu("Find Release…", Box::new(FindRelease))
 		.menu("Remove Selected Tracks", Box::new(RemoveSelected))
-		.menu("Undo Remove / Paste Tracks", Box::new(UndoRemove))
-		.menu("Redo Remove / Paste Tracks", Box::new(RedoRemove))
+		.menu("Undo", Box::new(UndoRemove))
+		.menu("Redo", Box::new(RedoRemove))
 		.menu("Copy Selected Tracks", Box::new(CopyTracks))
 		.menu("Paste Tracks", Box::new(PasteTracks))
 		.menu(
@@ -371,8 +371,13 @@ fn view_menu(menu: PopupMenu, state: &Entity<AppState>, window: &Window, cx: &Ap
 	let portrait = current_layout(window) == LayoutClass::Portrait;
 	menu.menu_with_check(
 		"Library Panel",
-		s.left_dock.visible,
+		s.left_dock.visible && s.left_panel == LeftPanel::Library,
 		Box::new(ToggleLibrary),
+	)
+	.menu_with_check(
+		"Playlists Panel",
+		s.left_dock.visible && s.left_panel == LeftPanel::Playlists,
+		Box::new(TogglePlaylists),
 	)
 	.menu_with_check(
 		"Now Playing Panel",

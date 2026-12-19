@@ -38,9 +38,12 @@ actions!(
 		/// Playlist: take out every extra copy of a file, keeping one of each.
 		RemoveDuplicates,
 		ToggleLibrary,
-		/// Move keyboard focus between the playlist and the library panel.
+		/// Show the playlists panel (the list of every playlist) where the library panel goes,
+		/// or hide it. Only one of the two is open at a time.
+		TogglePlaylists,
+		/// Move keyboard focus between the playlist and the side panel (library or playlists).
 		SwitchPanelFocus,
-		/// Move keyboard focus to the library panel (if it is shown).
+		/// Move keyboard focus to the side panel (library or playlists), if it is shown.
 		FocusLibrary,
 		/// Move keyboard focus to the playlist.
 		FocusPlaylist,
@@ -105,9 +108,10 @@ actions!(
 		/// Library: move the keyboard from the search box back to the list (like Esc).
 		LeaveLibrarySearch,
 		RemoveSelected,
-		/// Playlist: undo the last removal (the tracks come back) or paste (they go again).
+		/// Undo the last removal (the tracks come back), paste (they go again), deleted
+		/// playlist (it comes back) or moved playlist (it goes back).
 		UndoRemove,
-		/// Playlist: redo the removal or paste that the last undo undid.
+		/// Redo the step that the last undo undid.
 		RedoRemove,
 		/// Playlist: remember the selected tracks so they can be pasted into any playlist.
 		CopyTracks,
@@ -178,6 +182,9 @@ const LIBRARY_SEARCH: &str = "Library > AudiousInput";
 pub const LIBRARY_CONTEXT: &str = "Library";
 /// The library panel's key context while the history view is shown instead of the library.
 pub const HISTORY_CONTEXT: &str = "LibraryHistory";
+/// The playlists panel's key context, active while it has keyboard focus. The usual track
+/// keys (W/S, Alt+W/S, F, X) act on its rows there.
+pub const PLAYLISTS_CONTEXT: &str = "Playlists";
 /// Either of the two: for keys that work in the library and in the history view.
 const LIBRARY_OR_HISTORY: &str = "Library || LibraryHistory";
 /// The full-screen visualizer's key context, active while it is shown.
@@ -307,6 +314,7 @@ fn app_bindings() -> Vec<KeyBinding> {
 		KeyBinding::new("f1", CommandPalette, Some(CONTEXT)),
 		KeyBinding::new("shift-f1", OpenKeybinds, Some(CONTEXT)),
 		KeyBinding::new("secondary-b", ToggleLibrary, Some(CONTEXT)),
+		KeyBinding::new("secondary-p", TogglePlaylists, Some(CONTEXT)),
 		KeyBinding::new("secondary-shift-b", ToggleNowPlaying, Some(CONTEXT)),
 		KeyBinding::new("secondary-shift-v", ToggleVisualizer, Some(CONTEXT)),
 		KeyBinding::new("f11", ToggleFullScreen, Some(CONTEXT)),
@@ -390,13 +398,14 @@ fn all_palette_commands() -> Vec<(&'static str, Box<dyn gpui::Action>)> {
 		("Sort…", Box::new(SortMenu)),
 		("Remove Duplicates", Box::new(RemoveDuplicates)),
 		("Remove Selected Tracks", Box::new(RemoveSelected)),
-		("Undo Remove / Paste Tracks", Box::new(UndoRemove)),
-		("Redo Remove / Paste Tracks", Box::new(RedoRemove)),
+		("Undo", Box::new(UndoRemove)),
+		("Redo", Box::new(RedoRemove)),
 		("Copy Selected Tracks", Box::new(CopyTracks)),
 		("Paste Tracks", Box::new(PasteTracks)),
 		("Toggle Library Panel", Box::new(ToggleLibrary)),
+		("Toggle Playlists Panel", Box::new(TogglePlaylists)),
 		(
-			"Switch Focus: Playlist / Library",
+			"Switch Focus: Playlist / Side Panel",
 			Box::new(SwitchPanelFocus),
 		),
 		("Toggle Now Playing Panel", Box::new(ToggleNowPlaying)),
@@ -515,6 +524,24 @@ mod tests {
 			crate::ui::text_input::INPUT_CONTEXT,
 		];
 		assert!(!key_runs("f", &search, &PlaySelected));
+	}
+
+	#[test]
+	fn the_track_keys_act_on_the_playlists_panel() {
+		let panel = [CONTEXT, PLAYLISTS_CONTEXT];
+		assert!(key_runs("w", &panel, &SelectUp));
+		assert!(key_runs("s", &panel, &SelectDown));
+		assert!(key_runs("alt-w", &panel, &MoveSelectionUp));
+		assert!(key_runs("alt-s", &panel, &MoveSelectionDown));
+		assert!(key_runs("f", &panel, &PlaySelected));
+		assert!(key_runs("enter", &panel, &PlaySelected));
+		assert!(key_runs("shift-f", &panel, &PlayShownPlaylist));
+		assert!(key_runs("x", &panel, &RemoveSelected));
+		assert!(key_runs("delete", &panel, &RemoveSelected));
+		assert!(key_runs("secondary-z", &panel, &UndoRemove));
+		assert!(key_runs("secondary-shift-z", &panel, &RedoRemove));
+		assert!(key_runs("secondary-p", &panel, &TogglePlaylists));
+		assert!(key_runs("secondary-p", &[CONTEXT], &TogglePlaylists));
 	}
 
 	/// Whether the Alt+S "leave the search box" rule matches for this stack of key contexts.
