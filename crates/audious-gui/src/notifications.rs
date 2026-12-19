@@ -10,6 +10,12 @@
 //! (KDE Plasma does this on purpose since 6.4), so the watch on the server's
 //! `NotificationClosed` signal resets to a new notification after every close.
 //!
+//! The notification carries two buttons, Pause and Next, like Audacious': clicking one
+//! applies the same command the media keys drive, through the server's
+//! `ActionInvoked` signal. The server closes a notification the moment a button is
+//! clicked, and the close signal can arrive before that click's own — the click
+//! bookkeeping in [`Ids`] is built to survive either order.
+//!
 //! macOS has no D-Bus, so `main.rs` only compiles this module on Linux.
 
 use std::collections::HashMap;
@@ -18,7 +24,7 @@ use std::sync::Arc;
 
 use futures::channel::mpsc::unbounded;
 use futures::{FutureExt, StreamExt};
-use gpui::{App, Entity, Image, RenderImage};
+use gpui::{App, AsyncApp, Entity, Image, RenderImage, WeakEntity};
 use image::imageops::{self, FilterType};
 use image::{ImageBuffer, Rgba};
 use zbus::connection::Builder;
@@ -37,6 +43,11 @@ const INTERFACE: &str = "org.freedesktop.Notifications";
 /// whenever a notification leaves the screen, expired or dismissed.
 const CLOSED_RULE: &str =
 	"type='signal',interface='org.freedesktop.Notifications',member='NotificationClosed'";
+
+/// The D-Bus match rule for the server's `ActionInvoked` signal: it fires when the
+/// user clicks one of the notification's buttons.
+const ACTION_RULE: &str =
+	"type='signal',interface='org.freedesktop.Notifications',member='ActionInvoked'";
 
 /// What a notification shows, captured from the state on each change.
 #[derive(Clone, PartialEq)]
@@ -68,6 +79,58 @@ fn content_of(s: &AppState) -> Option<Content> {
 	})
 }
 
+/// The notification's buttons, as the freedesktop `actions` parameter wants them:
+/// alternating action key and label, in the order they appear. The keys are the
+/// standard media action names Audacious' notify plugin uses; a click comes back
+/// as an `ActionInvoked` signal carrying the key, which [`apply_action`] matches.
+fn actions() -> Vec<String> {
+	vec![
+		"media-playback-pause".to_string(),
+		"Pause".to_string(),
+		"media-skip-forward".to_string(),
+		"Next".to_string(),
+	]
+}
+
+/// The notification ids the server has handed us, and which are ours to react to.
+///
+/// Two ids matter and they move differently on purpose:
+/// - `replaces`: the id the next notification should replace, so skipping through
+///   tracks updates one popup instead of stacking them. The close watch resets it
+///   to 0 when the server closes that notification, because replacing a closed
+///   id is silently swallowed (see the module docs).
+/// - `on_screen`: the id of the notification we sent last. The close watch never
+///   clears it: the server closes a notification the moment a button is clicked,
+///   and the close signal can arrive before that click's own `ActionInvoked`.
+///   Clicks are matched against this id, so a click survives its own close.
+#[derive(Default)]
+struct Ids {
+	replaces: u32,
+	on_screen: u32,
+}
+
+impl Ids {
+	/// The server accepted a new notification with this id.
+	fn note_sent(&mut self, id: u32) {
+		self.replaces = id;
+		self.on_screen = id;
+	}
+
+	/// The server closed the notification with this id: its id is dead, so the
+	/// next one goes out as a new notification instead of a replacement.
+	fn note_closed(&mut self, closed_id: u32) {
+		if closed_id == self.replaces {
+			self.replaces = 0;
+		}
+	}
+
+	/// Whether a button click belongs to the notification we sent last; another
+	/// application's notification carries its own id and is ignored.
+	fn is_ours(&self, clicked_id: u32) -> bool {
+		clicked_id == self.on_screen
+	}
+}
+
 /// Start showing a desktop notification whenever the playing track changes.
 pub fn start(state: &Entity<AppState>, cx: &mut App) {
 	let (content_tx, mut content_rx) = unbounded::<Content>();
@@ -84,6 +147,9 @@ pub fn start(state: &Entity<AppState>, cx: &mut App) {
 	// name; a closure carries it to the background thread (see `now_playing.rs`).
 	let renderer = cx.svg_renderer();
 	let cache_mb = state.read(cx).settings.cover_cache_mb;
+	// Button clicks arrive on the background task below; a weak handle lets it apply
+	// them to the state without keeping the app alive.
+	let weak = state.downgrade();
 
 	cx.spawn(async move |cx| {
 		let connection = match Builder::session().build().await {
@@ -104,10 +170,19 @@ pub fn start(state: &Entity<AppState>, cx: &mut App) {
 				return;
 			}
 		};
+		// The server announces every button click on a notification with
+		// `ActionInvoked`; that is how the Pause and Next buttons reach the player.
+		let mut clicked = match MessageStream::for_match_rule(ACTION_RULE, &connection, None).await
+		{
+			Ok(clicked) => clicked.fuse(),
+			Err(e) => {
+				log::warn!("cannot watch for clicked buttons: {e}");
+				return;
+			}
+		};
 		let mut last: Option<Content> = None;
-		// The id of the notification we sent last, so the next track replaces it
-		// instead of adding another popup. Zero means "send a new one".
-		let mut replaces_id = 0;
+		// Which notification ids are ours, and which to replace or click.
+		let mut ids = Ids::default();
 		loop {
 			futures::select! {
 				content = content_rx.next().fuse() => {
@@ -137,9 +212,9 @@ pub fn start(state: &Entity<AppState>, cx: &mut App) {
 						}
 						None => None,
 					};
-					match notify(&connection, &content, art.as_deref(), replaces_id).await {
+					match notify(&connection, &content, art.as_deref(), ids.replaces).await {
 						Ok(id) => {
-							replaces_id = id;
+							ids.note_sent(id);
 							last = Some(content);
 						}
 						Err(e) => log::warn!("notification failed: {e}"),
@@ -148,22 +223,51 @@ pub fn start(state: &Entity<AppState>, cx: &mut App) {
 				closed_msg = closed.next().fuse() => {
 					match closed_msg {
 						Some(Ok(message)) => {
-							let (closed_id, _reason): (u32, u32) =
+							let (closed_id, _): (u32, u32) =
 								match message.body().deserialize() {
-									Ok(ids) => ids,
+									Ok(pair) => pair,
 									Err(e) => {
 										log::warn!("unreadable NotificationClosed signal: {e}");
 										continue;
 									}
 								};
-							// The server closed the notification we hold: its id is dead,
-							// the next one goes out new.
-							if closed_id == replaces_id {
-								replaces_id = 0;
-							}
+							// The server closed the notification we hold: its id is
+							// dead, the next one goes out new.
+							ids.note_closed(closed_id);
 						}
 						Some(Err(e)) => {
 							log::warn!("watching for closed notifications failed: {e}");
+						}
+						None => break,
+					}
+				}
+				clicked_msg = clicked.next().fuse() => {
+					match clicked_msg {
+						Some(Ok(message)) => {
+							let (clicked_id, key): (u32, String) =
+								match message.body().deserialize() {
+									Ok(pair) => pair,
+									Err(e) => {
+										log::warn!("unreadable ActionInvoked signal: {e}");
+										continue;
+									}
+								};
+							// Only our notification's buttons drive the player; another
+							// application's notification carries its own id. The click
+							// is matched against the last id we sent, which the close
+							// watch never clears: the server closes a notification the
+							// moment a button is clicked, and the close can arrive
+							// before the click itself.
+							if !ids.is_ours(clicked_id) {
+								continue;
+							}
+							// The state being gone means the app is closing.
+							if apply_action(&weak, &key, cx).is_err() {
+								break;
+							}
+						}
+						Some(Err(e)) => {
+							log::warn!("watching for clicked buttons failed: {e}");
 						}
 						None => break,
 					}
@@ -172,6 +276,20 @@ pub fn start(state: &Entity<AppState>, cx: &mut App) {
 		}
 	})
 	.detach();
+}
+
+/// A notification button was clicked: apply the command the media keys and the MPRIS
+/// interface drive. The keys are the ones [`actions`] sends; an unknown key does
+/// nothing. The error means the state entity is gone — the app is closing.
+fn apply_action(state: &WeakEntity<AppState>, key: &str, cx: &mut AsyncApp) -> anyhow::Result<()> {
+	state.update(cx, |s, cx| {
+		match key {
+			"media-playback-pause" => s.toggle_pause(),
+			"media-skip-forward" => s.next(),
+			_ => {}
+		}
+		cx.notify();
+	})
 }
 
 /// Send one notification over the session bus and return its id, to replace it when the
@@ -209,7 +327,7 @@ async fn notify(
 		String::new(),           // app icon
 		content.summary.clone(), // summary
 		content.body.clone(),    // body
-		Vec::<String>::new(),    // actions
+		actions(),               // buttons: Pause and Next, like Audacious'
 		hints,                   // hints
 		-1i32,                   // expire: never, like Audacious' notification
 	);
@@ -304,6 +422,59 @@ mod tests {
 			Some("NotificationClosed")
 		);
 		assert_eq!(rule.interface().map(|i| i.as_str()), Some(INTERFACE));
+	}
+
+	#[test]
+	fn action_rule_watches_the_servers_button_signal() {
+		// The Pause and Next buttons only reach the player through this rule:
+		// a typo here means clicks are never heard.
+		let rule: OwnedMatchRule = ACTION_RULE.try_into().expect("the rule is well-formed");
+		let rule = rule.inner();
+		assert_eq!(rule.member().map(|m| m.as_str()), Some("ActionInvoked"));
+		assert_eq!(rule.interface().map(|i| i.as_str()), Some(INTERFACE));
+	}
+
+	#[test]
+	fn actions_alternates_each_key_with_its_label() {
+		// The freedesktop `actions` parameter is alternating key and label, and a
+		// click comes back as an ActionInvoked signal carrying the key, so the
+		// pairs must stay in step with what `apply_action` matches.
+		assert_eq!(
+			actions(),
+			vec![
+				"media-playback-pause",
+				"Pause",
+				"media-skip-forward",
+				"Next",
+			]
+		);
+	}
+
+	#[test]
+	fn a_click_survives_the_close_that_comes_with_it() {
+		// The server closes a notification the moment a button is clicked, and
+		// the close signal can arrive before that click's own ActionInvoked.
+		// Filtering the click against the replace id alone dropped it in that
+		// order; the click is matched against the last id we sent, which the
+		// close watch never clears.
+		let mut ids = Ids::default();
+		ids.note_sent(72);
+		ids.note_closed(72); // the close first: the race that dropped clicks
+		assert!(ids.is_ours(72));
+		assert_eq!(ids.replaces, 0); // ...and the next notification goes out new
+		assert!(!ids.is_ours(73)); // another application's notification is ignored
+	}
+
+	#[test]
+	fn the_next_notification_replaces_the_last_one_until_it_is_closed() {
+		let mut ids = Ids::default();
+		ids.note_sent(72);
+		assert_eq!(ids.replaces, 72);
+		ids.note_sent(73); // replaced in place while 72 was on screen
+		assert_eq!(ids.replaces, 73);
+		ids.note_closed(73);
+		assert_eq!(ids.replaces, 0);
+		assert!(ids.is_ours(73)); // the click on the closed one still counts
 	}
 
 	#[test]
