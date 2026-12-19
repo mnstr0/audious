@@ -166,11 +166,13 @@ pub fn start(state: &Entity<AppState>, cx: &mut App) {
 					{
 						log::debug!("closing notification {shown}: {e}");
 					}
-					match notify(&connection, &content, art.as_deref()).await {
-						Ok(id) => {
-							shown = id;
-							last = Some(content);
-						}
+					let sent = notify(&connection, &content, art.as_deref()).await;
+					// Remembered even when sending failed: otherwise every later state
+					// change (about once a second while playing) would read the cover and
+					// try again, logging a warning each time. The next track tries afresh.
+					last = Some(content);
+					match sent {
+						Ok(id) => shown = id,
 						Err(e) => log::warn!("notification failed: {e}"),
 					}
 				}
