@@ -95,6 +95,7 @@ In the library list, `W A S D` move around instead of seeking. To search, press 
 | `Ctrl + P` | Show / hide the playlists panel (in place of the library) |
 | `Ctrl + Shift + B` | Show / hide the now-playing panel |
 | `Ctrl + Shift + V` | Show / hide the visualizer |
+| `Shift + V` | Change the visualizer (opens the list, scrolled to the one in use; needs the visualizer shown) |
 | `F11` | Full screen |
 | `Shift + F11` | Full-screen visualizer |
 | `Esc` | Leave the full-screen visualizer |
