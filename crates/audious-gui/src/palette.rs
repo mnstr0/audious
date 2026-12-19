@@ -107,7 +107,7 @@ pub struct Palette {
 	scroll: ScrollHandle,
 	/// Scroll the selected row into view once the list has been laid out (see
 	/// `scroll_to_selected_once_laid_out`). Set when the palette opens on a row other than the
-	/// first, such as the visualizer in use.
+	/// first, such as the visualizer or theme in use.
 	scroll_on_open: bool,
 	commands: Vec<(&'static str, Box<dyn Action>)>,
 	/// Theme mode: the available themes, the theme to restore on cancel, and whether a choice
@@ -214,6 +214,7 @@ impl Palette {
 					|item| matches!(item.kind, ItemKind::Theme(t) if this.themes[t].name == *current),
 				) {
 					this.selected = i;
+					this.scroll_on_open = true;
 				}
 				cx.notify();
 			});

@@ -316,6 +316,7 @@ fn app_bindings() -> Vec<KeyBinding> {
 		KeyBinding::new("secondary-shift-b", ToggleNowPlaying, Some(CONTEXT)),
 		KeyBinding::new("secondary-shift-v", ToggleVisualizer, Some(CONTEXT)),
 		KeyBinding::new("shift-v", ChangeVisualizer, Some(NOT_TYPING_OR_LIBRARY)),
+		KeyBinding::new("shift-t", SelectTheme, Some(NOT_TYPING_OR_LIBRARY)),
 		KeyBinding::new("f11", ToggleFullScreen, Some(CONTEXT)),
 		KeyBinding::new("shift-f11", ToggleVisualizerFullScreen, Some(CONTEXT)),
 		KeyBinding::new("escape", LeaveVisualizerFullScreen, Some(FULL_VISUALIZER)),
@@ -548,6 +549,23 @@ mod tests {
 			"shift-v",
 			&[CONTEXT, LIBRARY_CONTEXT],
 			&ChangeVisualizer
+		));
+	}
+
+	#[test]
+	fn shift_t_selects_a_theme_but_not_in_the_library() {
+		assert!(key_runs("shift-t", &[CONTEXT], &SelectTheme));
+		// Ctrl+Shift+T still reopens a closed playlist.
+		assert!(key_runs(
+			"secondary-shift-t",
+			&[CONTEXT],
+			&ReopenClosedPlaylist
+		));
+		// The library's search box and list keep their letters.
+		assert!(!key_runs(
+			"shift-t",
+			&[CONTEXT, LIBRARY_CONTEXT],
+			&SelectTheme
 		));
 	}
 
