@@ -180,7 +180,7 @@ It also includes work from:
 And takes inspiration from (only the ideas are borrowed; no code was copied):
 
 - **[meltform](https://github.com/BDesBrisay/meltform)** by BDesBrisay: the Lava Lamp visualizers' movement, lettering and colouring.
-- **[audacious-plugins](https://github.com/audacious-media-player/audacious-plugins/tree/master/src)** by John Lindgren, William Pitcock, Ariadne Conill, Thomas Lange, Johan Levin and the other Audacious, BMP and XMMS developers: where lyrics are looked for, playlist import and export, the Audacious import, the Blur Scope visualizers, Silence Removal and Extra Stereo (full credits in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)).
+- **[audacious-plugins](https://github.com/audacious-media-player/audacious-plugins/tree/master/src)** by John Lindgren, William Pitcock, Ariadne Conill, Thomas Lange, Johan Levin, Maximilian Bogner, Jean-Alexandre Anglès d'Auriac and the other Audacious, BMP and XMMS developers: where lyrics are looked for, playlist import and export, the Audacious import, the Blur Scope visualizers, Silence Removal, Extra Stereo and the track notifications on Linux (full credits in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)).
 - **[CAVA](https://github.com/karlstav/cava)** by Karl Stavestrand: the Spectrum visualizer's bar movement, autosens and Monstercat smoothing.
 - **The PlayStation 3's music visualizers** by Sony: the Lines, Ribbons, Canyon and Earth visualizers. No shaders, settings or images were copied either; every scene is drawn from scratch. PlayStation is a trademark of Sony Interactive Entertainment; Audious is not affiliated with or endorsed by Sony.
 

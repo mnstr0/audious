@@ -1,7 +1,7 @@
 //! The About popup (About → About Audious…): what the app is, that it's vibecoded, the two
 //! projects it's built on (Audacious and Zed), the projects that inspired features (the
 //! Audacious lyrics plugin, its playlist plugins and Search Tool, its Blur Scope, Silence
-//! Removal and Extra Stereo plugins, meltform, CAVA and the
+//! Removal and Extra Stereo plugins, its Desktop Notifications plugin, meltform, CAVA and the
 //! PlayStation 3's music visualizers), the map
 //! data of the Earth
 //! visualizers (Natural Earth), the built-in colour themes with their licences,
@@ -96,6 +96,18 @@ const EFFECT_PLUGINS_TEXT: &str = "The Blur Scope visualizers (Blur Scope, Theme
 	while the picture behind it blurs and darkens, so old waveforms spread out like smoke. The \
 	Silence Removal threshold and the Extra Stereo effect follow the plugins of the same names. \
 	Only the ideas are borrowed; no code was copied.";
+
+const NOTIFY_PLUGIN_URL: &str =
+	"https://github.com/audacious-media-player/audacious-plugins/tree/master/src/notify";
+const NOTIFY_PLUGIN_TITLE: &str = "Desktop Notifications plugin from audacious-plugins by \
+	Maximilian Bogner, John Lindgren and Jean-Alexandre Anglès d'Auriac";
+/// The plugin is under the GPL, but none of its code is used (Audious talks to the
+/// notification server itself instead of using libnotify), so it is credited here rather than
+/// in [`NOTICES`], which holds the licences of code Audious includes.
+const NOTIFY_PLUGIN_TEXT: &str = "The track notifications on Linux follow Audacious's Desktop \
+	Notifications plugin: a quiet popup when a new track starts, with the title over the artist \
+	and album, the cover art, and Pause and Next buttons. Only the ideas are borrowed; no code \
+	was copied.";
 
 const MELTFORM_URL: &str = "https://github.com/BDesBrisay/meltform";
 const MELTFORM_TITLE: &str = "meltform by BDesBrisay (ASCII lava lamp)";
@@ -331,6 +343,15 @@ pub fn body(scroll: &ScrollHandle, window: &mut Window, cx: &mut App) -> impl In
 					EFFECT_PLUGINS_TITLE,
 					EFFECT_PLUGINS_TEXT,
 					EFFECT_PLUGINS_URL,
+					scroll,
+					window,
+					cx,
+				))
+				.child(project_section(
+					"notify-plugin-link",
+					NOTIFY_PLUGIN_TITLE,
+					NOTIFY_PLUGIN_TEXT,
+					NOTIFY_PLUGIN_URL,
 					scroll,
 					window,
 					cx,
@@ -761,6 +782,27 @@ mod tests {
 			);
 		}
 		assert!(EFFECT_PLUGINS_TEXT.contains("no code was copied"));
+	}
+
+	#[test]
+	fn credits_the_audacious_notify_plugin() {
+		assert_eq!(
+			NOTIFY_PLUGIN_URL,
+			"https://github.com/audacious-media-player/audacious-plugins/tree/master/src/notify"
+		);
+		for author in [
+			"audacious-plugins",
+			"Maximilian Bogner",
+			"John Lindgren",
+			"Jean-Alexandre Anglès d'Auriac",
+		] {
+			assert!(
+				NOTIFY_PLUGIN_TITLE.contains(author),
+				"{author} is not credited"
+			);
+		}
+		assert!(NOTIFY_PLUGIN_TEXT.contains("notifications"));
+		assert!(NOTIFY_PLUGIN_TEXT.contains("no code was copied"));
 	}
 
 	#[test]

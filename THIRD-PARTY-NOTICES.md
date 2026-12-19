@@ -281,6 +281,12 @@ written from scratch, so no licence terms apply. They are listed for credit:
   The look (a new waveform every 30 ms over a picture that is blurred and darkened each time,
   so old waveforms spread out like smoke) is recreated on the GPU from a model of what the
   plugin's blur does; none of its code is used.
+- Track notifications on Linux (`audious-gui/src/notifications.rs`): a low-urgency popup when
+  a new track starts, with the title, artist and album, the cover, and Pause and Next buttons,
+  after the Desktop Notifications plugin in audacious-plugins (`src/notify`, Copyright 2010
+  Maximilian Bogner; 2011-2013 John Lindgren and Jean-Alexandre Anglès d'Auriac; GPL, version 3
+  or later). Audious talks to the freedesktop notification server over D-Bus itself rather than
+  through libnotify; none of the plugin's code is used.
 - Spectrum visualizer (`spectrum.rs`): its smoothing, gravity fall, autosens, bar count and
   Monstercat smoothing follow [CAVA](https://github.com/karlstav/cava) by Karl Stavestrand.
   CAVA is under the MIT licence; none of its code is used.
