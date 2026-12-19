@@ -33,7 +33,7 @@ use gpui::{
 	Focusable, FontWeight, HighlightStyle, Hsla, InteractiveElement, IntoElement, MouseButton,
 	MouseMoveEvent, NavigationDirection, ParentElement, PathPromptOptions, Pixels, Point, Render,
 	SharedString, StatefulInteractiveElement, StyleRefinement, Styled, StyledText, Task, Window,
-	canvas, div, ease_in_out, prelude::FluentBuilder, px, transparent_black,
+	black, canvas, div, ease_in_out, prelude::FluentBuilder, px, transparent_black,
 };
 
 use crate::about_dialog;
@@ -174,6 +174,39 @@ fn now_playing_text(
 			text.with_highlights([(0..title_end, title_style)])
 		},
 	)
+}
+
+/// How much darker the whole window gets while music is paused or stopped: 0.1 lays black at
+/// 10% opacity over everything, which keeps 90% of each colour's brightness.
+const PAUSED_DIM: f32 = 0.1;
+
+/// The two ends of the whole-window dim layer's fade, as the black layer's opacity: from dark to
+/// clear when `playing`, or from clear to dark when not.
+fn dim_layer_ends(playing: bool) -> (f32, f32) {
+	if playing {
+		(PAUSED_DIM, 0.)
+	} else {
+		(0., PAUSED_DIM)
+	}
+}
+
+/// A see-through black layer over the whole window that darkens the interface by
+/// [`PAUSED_DIM`] while music is paused or stopped, fading in and out with the elapsed time
+/// ([`ELAPSED_FADE`]). It has no mouse handlers, so clicks and hovers go straight through it to
+/// the buttons underneath.
+fn paused_dim_layer(playing: bool) -> impl IntoElement {
+	let (from, to) = dim_layer_ends(playing);
+	// A new id on each play/pause switch restarts the fade (see `glow`).
+	div()
+		.absolute()
+		.top_0()
+		.left_0()
+		.size_full()
+		.with_animation(
+			("paused-dim", usize::from(playing)),
+			Animation::new(ELAPSED_FADE).with_easing(ease_in_out),
+			move |layer, progress| layer.bg(black().opacity(from + (to - from) * progress)),
+		)
 }
 
 /// The accent colour dimmed halfway towards `rest` (the colour the element has when it isn't
@@ -2694,6 +2727,7 @@ impl Render for Workspace {
 		// anything is laid out, so the whole frame uses the new size.
 		let ui_scale = self.state.read(cx).settings.ui_scale();
 		window.set_rem_size(px(BASE_REM_PX * ui_scale));
+		let playing = self.state.read(cx).transport == Transport::Playing;
 		let full_visualizer = self.full_visualizer.is_some();
 		if full_visualizer {
 			// Full screen has no top bars, so notifications go back to the top corner.
@@ -2923,6 +2957,9 @@ impl Render for Workspace {
 			.when(full_visualizer, |d| {
 				d.child(self.render_full_visualizer(window, cx))
 			})
+			// Over the player (the full-screen visualizer included) but under the palette, dialogs
+			// and notifications, so whatever the user has just opened stays readable.
+			.child(paused_dim_layer(playing))
 			.when_some(self.palette.clone(), |d, palette| {
 				d.child(
 					div()
@@ -2963,6 +3000,12 @@ fn duplicates_removed_message(removed: usize, playlist: &str) -> String {
 #[cfg(test)]
 mod tests {
 	use super::*;
+
+	#[test]
+	fn dim_layer_darkens_by_a_tenth_when_not_playing() {
+		assert_eq!(dim_layer_ends(false), (0.0, 0.1));
+		assert_eq!(dim_layer_ends(true), (0.1, 0.0));
+	}
 
 	#[test]
 	fn duplicates_removed_message_counts_tracks() {
