@@ -105,6 +105,10 @@ pub struct Palette {
 	selected: usize,
 	/// Scroll position of the list, so the arrow keys can keep the selected row in view.
 	scroll: ScrollHandle,
+	/// Scroll the selected row into view once the list has been laid out (see
+	/// `scroll_to_selected_once_laid_out`). Set when the palette opens on a row other than the
+	/// first, such as the visualizer in use.
+	scroll_on_open: bool,
 	commands: Vec<(&'static str, Box<dyn Action>)>,
 	/// Theme mode: the available themes, the theme to restore on cancel, and whether a choice
 	/// was confirmed.
@@ -160,6 +164,7 @@ impl Palette {
 			items: Vec::new(),
 			selected: 0,
 			scroll: ScrollHandle::new(),
+			scroll_on_open: false,
 			commands: palette_commands(),
 			themes: Vec::new(),
 			cards: Vec::new(),
@@ -179,7 +184,7 @@ impl Palette {
 			this.load_releases(cx);
 		}
 		this.refresh(cx);
-		// Start on the preset in use.
+		// Start on the preset in use, scrolled into view.
 		if mode == Mode::VisualizerPreset {
 			let current = this.state.read(cx).settings.visualizer_preset;
 			if let Some(i) = this
@@ -188,6 +193,7 @@ impl Palette {
 				.position(|item| matches!(item.kind, ItemKind::Preset(p) if p == current))
 			{
 				this.selected = i;
+				this.scroll_on_open = true;
 			}
 		}
 		this
@@ -604,8 +610,30 @@ impl Focusable for Palette {
 	}
 }
 
+impl Palette {
+	/// Scroll the selected row into view, once the list has a size. On the palette's first
+	/// frame GPUI handles a scroll request before it has measured the list, so the request is
+	/// used up without moving anything. So this waits: it asks for another frame until the
+	/// list has been measured, then sends the request.
+	fn scroll_to_selected_once_laid_out(&mut self, window: &mut Window) {
+		if !self.scroll_on_open {
+			return;
+		}
+		// With no rows the list isn't drawn at all, so it would never get a size.
+		if self.items.is_empty() {
+			self.scroll_on_open = false;
+		} else if self.scroll.bounds().size.height > px(0.) {
+			self.scroll.scroll_to_item(self.selected);
+			self.scroll_on_open = false;
+		} else {
+			window.request_animation_frame();
+		}
+	}
+}
+
 impl Render for Palette {
-	fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+	fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+		self.scroll_to_selected_once_laid_out(window);
 		let theme = cx.theme().clone();
 		let fonts = ScriptFonts::current(cx);
 		let list = v_flex()

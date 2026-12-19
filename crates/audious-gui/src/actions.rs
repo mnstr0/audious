@@ -315,6 +315,7 @@ fn app_bindings() -> Vec<KeyBinding> {
 		KeyBinding::new("secondary-p", TogglePlaylists, Some(CONTEXT)),
 		KeyBinding::new("secondary-shift-b", ToggleNowPlaying, Some(CONTEXT)),
 		KeyBinding::new("secondary-shift-v", ToggleVisualizer, Some(CONTEXT)),
+		KeyBinding::new("shift-v", ChangeVisualizer, Some(NOT_TYPING_OR_LIBRARY)),
 		KeyBinding::new("f11", ToggleFullScreen, Some(CONTEXT)),
 		KeyBinding::new("shift-f11", ToggleVisualizerFullScreen, Some(CONTEXT)),
 		KeyBinding::new("escape", LeaveVisualizerFullScreen, Some(FULL_VISUALIZER)),
@@ -536,6 +537,18 @@ mod tests {
 		assert!(key_runs("secondary-shift-z", &panel, &RedoRemove));
 		assert!(key_runs("secondary-p", &panel, &TogglePlaylists));
 		assert!(key_runs("secondary-p", &[CONTEXT], &TogglePlaylists));
+	}
+
+	#[test]
+	fn shift_v_changes_the_visualizer_but_v_still_mutes() {
+		assert!(key_runs("shift-v", &[CONTEXT], &ChangeVisualizer));
+		assert!(key_runs("v", &[CONTEXT], &ToggleMute));
+		// The library's search box and list keep their letters.
+		assert!(!key_runs(
+			"shift-v",
+			&[CONTEXT, LIBRARY_CONTEXT],
+			&ChangeVisualizer
+		));
 	}
 
 	/// Whether the Alt+S "leave the search box" rule matches for this stack of key contexts.

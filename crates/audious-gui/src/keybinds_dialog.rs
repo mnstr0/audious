@@ -207,6 +207,7 @@ const VIEW: Group = Group {
 		kb(&["secondary-p"], "Show / hide playlists panel"),
 		kb(&["secondary-shift-b"], "Show / hide now playing"),
 		kb(&["secondary-shift-v"], "Show / hide visualizer"),
+		kb(&["shift-v"], "Change visualizer"),
 		kb(&["f11"], "Full screen"),
 		kb(&["shift-f11"], "Full-screen visualizer"),
 		kb(&["escape"], "Leave the full-screen visualizer"),
