@@ -187,6 +187,18 @@ impl SliderState {
 		}
 	}
 
+	/// The mouse moved anywhere in the window. While the left button is held it drags (see
+	/// [`SliderState::follow`]). If a drag is still recorded but the button is up, the
+	/// mouse-up was lost (released outside the window, say), so end the drag now. Otherwise
+	/// the slider would stay stuck in "dragging" and ignore the mouse wheel.
+	fn mouse_moved(&mut self, position: Point<Pixels>, left_held: bool, cx: &mut Context<Self>) {
+		if left_held {
+			self.follow(position, cx);
+		} else if drag_was_lost(self.drag.is_some(), left_held) {
+			self.release(cx);
+		}
+	}
+
 	/// The mouse wheel turned over the slider by `notches` (positive raises the value, see
 	/// [`wheel_notches`]). Each whole notch moves the value by the wheel step and reports it as
 	/// final.
@@ -224,6 +236,12 @@ impl SliderState {
 /// it. Hands are rarely perfectly still while clicking; without this, a click could nudge the
 /// value by a step or two just after landing.
 const DRAG_THRESHOLD: f32 = 4.0;
+
+/// Whether a recorded drag is stale: the slider thinks it is being dragged, but the left
+/// button is no longer held, so the mouse-up never arrived.
+fn drag_was_lost(dragging: bool, left_held: bool) -> bool {
+	dragging && !left_held
+}
 
 /// One press-and-drag on a slider. Positions are measured along the slider (see
 /// [`SliderState::along`]), so this works the same either way up.
@@ -502,9 +520,14 @@ fn vertical_track(filled: f32, bar: Hsla, rest: Hsla, thumb: Hsla, disabled: boo
 fn follow_mouse(state: &Entity<SliderState>, window: &mut Window) {
 	let moving = state.clone();
 	window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
-		if phase == DispatchPhase::Bubble && event.pressed_button == Some(MouseButton::Left) {
-			moving.update(cx, |s, cx| s.follow(event.position, cx));
-			window.refresh();
+		if phase == DispatchPhase::Bubble {
+			let left_held = event.pressed_button == Some(MouseButton::Left);
+			let dragging = moving.read(cx).drag.is_some();
+			// Plain mouse moves with no drag involved change nothing: skip the redraw.
+			if left_held || dragging {
+				moving.update(cx, |s, cx| s.mouse_moved(event.position, left_held, cx));
+				window.refresh();
+			}
 		}
 	});
 	let releasing = state.clone();
@@ -519,6 +542,13 @@ fn follow_mouse(state: &Entity<SliderState>, window: &mut Window) {
 #[cfg(test)]
 mod tests {
 	use super::*;
+
+	#[test]
+	fn a_drag_with_the_button_up_is_stale() {
+		assert!(drag_was_lost(true, false));
+		assert!(!drag_was_lost(true, true), "still dragging");
+		assert!(!drag_was_lost(false, false), "nothing to end");
+	}
 
 	#[test]
 	fn small_wobbles_after_a_click_are_ignored() {
