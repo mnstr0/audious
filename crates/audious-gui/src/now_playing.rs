@@ -586,6 +586,7 @@ impl Render for NowPlayingPanel {
 		// drawing never has to touch the disk. A file outside the library just skips those rows.
 		let library_track = s.track(&info.path);
 		let year = library_track.and_then(|t| t.year);
+		let position = library_track.and_then(|t| format::track_position(t.track_no, t.disc_no));
 		let genre = library_track.and_then(|t| t.genre.clone());
 		let size = library_track.map(|t| t.size).filter(|&bytes| bytes > 0);
 		let title = labels.title.unwrap_or_default();
@@ -748,6 +749,9 @@ impl Render for NowPlayingPanel {
 			.gap_1()
 			.child(label_value("Output", output, true, cx))
 			.child(label_value("Format", format::track_format(info), true, cx))
+			.when_some(position, |d, (label, value)| {
+				d.child(label_value(label, value, true, cx))
+			})
 			.when_some(genre, |d, g| d.child(label_value("Genre", g, false, cx)))
 			.when_some(info.duration, |d, length| {
 				d.child(label_value("Length", format::time(length), true, cx))

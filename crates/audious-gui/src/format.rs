@@ -33,6 +33,18 @@ pub fn bitrate(kbps: u32) -> String {
 	format!("{kbps} kbit/s")
 }
 
+/// Where a track sits on its release, as a label and a value for the now-playing panel:
+/// `("Track", "6 · Disc 1")`, `("Track", "6")`, or `("Disc", "2")` when only the disc is
+/// tagged. `None` when neither number is known.
+pub fn track_position(track: Option<u32>, disc: Option<u32>) -> Option<(&'static str, String)> {
+	match (track, disc) {
+		(Some(t), Some(d)) => Some(("Track", format!("{t} · Disc {d}"))),
+		(Some(t), None) => Some(("Track", t.to_string())),
+		(None, Some(d)) => Some(("Disc", d.to_string())),
+		(None, None) => None,
+	}
+}
+
 /// A file size: `850 bytes`, `512.0 KB`, `38.2 MB`, `1.40 GB`. Uses 1 KB = 1,000 bytes.
 pub fn file_size(bytes: u64) -> String {
 	const KB: f64 = 1_000.0;
@@ -549,6 +561,23 @@ mod tests {
 		assert_eq!(file_size(512_000), "512.0 KB");
 		assert_eq!(file_size(38_212_345), "38.2 MB");
 		assert_eq!(file_size(1_400_000_000), "1.40 GB");
+	}
+
+	#[test]
+	fn track_position_shows_whichever_numbers_are_tagged() {
+		assert_eq!(
+			track_position(Some(6), Some(1)),
+			Some(("Track", "6 · Disc 1".to_string()))
+		);
+		assert_eq!(
+			track_position(Some(6), None),
+			Some(("Track", "6".to_string()))
+		);
+		assert_eq!(
+			track_position(None, Some(2)),
+			Some(("Disc", "2".to_string()))
+		);
+		assert_eq!(track_position(None, None), None);
 	}
 
 	#[test]
