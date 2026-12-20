@@ -177,7 +177,7 @@ mod tests {
 	const MOUNTS: &str = "\
 /dev/nvme0n1p2 / ext4 rw,relatime 0 0
 tmpfs /tmp tmpfs rw 0 0
-//10.0.0.87/media/Music /home/me/Music/Artists_SMB cifs rw,soft 0 0
+//192.0.2.10/media/Music /home/me/Music/Artists_SMB cifs rw,soft 0 0
 server:/export /mnt/my\\040nfs nfs4 rw 0 0
 ";
 
@@ -186,7 +186,7 @@ server:/export /mnt/my\\040nfs nfs4 rw 0 0
 # <file system> <dir> <type> <options> <dump> <pass>
 UUID=1234 / btrfs rw 0 0
 
-//10.0.0.87/media/Music /home/me/Music/Artists_SMB cifs _netdev,x-systemd.automount 0 0
+//192.0.2.10/media/Music /home/me/Music/Artists_SMB cifs _netdev,x-systemd.automount 0 0
 ";
 
 	/// The live table while that share is connected: the real share is mounted on top of
@@ -194,7 +194,7 @@ UUID=1234 / btrfs rw 0 0
 	const MOUNTS_CONNECTED: &str = "\
 /dev/nvme0n1p2 / btrfs rw 0 0
 systemd-1 /home/me/Music/Artists_SMB autofs rw 0 0
-//10.0.0.87/media/Music /home/me/Music/Artists_SMB cifs rw,soft 0 0
+//192.0.2.10/media/Music /home/me/Music/Artists_SMB cifs rw,soft 0 0
 ";
 
 	/// The live table while it isn't connected: only the placeholder is there.
