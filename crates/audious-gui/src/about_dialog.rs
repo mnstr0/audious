@@ -4,7 +4,7 @@
 //! Removal and Extra Stereo plugins, its Desktop Notifications plugin, meltform, CAVA and the
 //! PlayStation 3's music visualizers), the map
 //! data of the Earth
-//! visualizers (Natural Earth), the built-in colour themes with their licences,
+//! visualizers (Natural Earth), the built-in color themes with their licences,
 //! plus the licence notices for code taken from other projects. "Show licence texts" opens the
 //! full licence text of every theme and of everything in [`NOTICES`].
 //!
@@ -114,9 +114,9 @@ const MELTFORM_TITLE: &str = "meltform by BDesBrisay (ASCII lava lamp)";
 /// meltform has no licence and none of its code is used, so it is credited here rather than in
 /// [`NOTICES`], which holds the licences of code Audious includes.
 const MELTFORM_TEXT: &str = "The Lava Lamp visualizer's movement and lettering, and the \
-	Dynamic Lava Lamp's colouring, are inspired by meltform, an ASCII-art lava lamp for the \
+	Dynamic Lava Lamp's coloring, are inspired by meltform, an ASCII-art lava lamp for the \
 	browser: oval blobs that breathe and melt together, a heat-haze ripple, a bold character \
-	ramp with shimmering edges, and wax shaded along a colour ramp from a cool rim to a \
+	ramp with shimmering edges, and wax shaded along a color ramp from a cool rim to a \
 	glowing core. Only the ideas are borrowed; no code was copied.";
 
 const CAVA_URL: &str = "https://github.com/karlstav/cava";
@@ -158,7 +158,7 @@ const NATURAL_EARTH_TEXT: &str = "The Earth visualizers draw the real planet fro
 	GitHub and thinned out by scripts/gen-earth-land.py.";
 
 const THEMES_HEADING: &str = "Built-in themes";
-const THEMES_TEXT: &str = "These colour themes come with Audious, converted from their \
+const THEMES_TEXT: &str = "These color themes come with Audious, converted from their \
 	versions for the Zed editor to Audious's own theme format. Each is used under the MIT \
 	licence, which allows copying and changing it as long as its copyright notice and licence \
 	text come along.";
@@ -589,7 +589,7 @@ fn scroll_text(scroll: &ScrollHandle, distance: f32, window: &mut Window) {
 }
 
 /// The tinted box at the top that says the app is vibecoded. It uses the theme's warning
-/// colour so it stands out in any theme.
+/// color so it stands out in any theme.
 fn vibecoded_banner(cx: &App) -> impl IntoElement + use<> {
 	let theme = cx.theme();
 	v_flex()

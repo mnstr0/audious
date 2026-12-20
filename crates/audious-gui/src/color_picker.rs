@@ -1,9 +1,9 @@
-//! Asks the desktop's own colour picker for a colour: KDE's `kcolorchooser` on Linux, and on
-//! macOS Apple's standard colour panel, opened through AppleScript's `choose color` (so no
+//! Asks the desktop's own color picker for a color: KDE's `kcolorchooser` on Linux, and on
+//! macOS Apple's standard color panel, opened through AppleScript's `choose color` (so no
 //! Objective-C or `unsafe` code is needed).
 //!
-//! Both are separate programs that print the chosen colour when they close. Running one waits
-//! until the user is done, so [`pick_colour`] does it on its own thread and hands the answer
+//! Both are separate programs that print the chosen color when they close. Running one waits
+//! until the user is done, so [`pick_color`] does it on its own thread and hands the answer
 //! back through a channel; the window keeps drawing meanwhile.
 
 use std::io::ErrorKind;
@@ -11,7 +11,7 @@ use std::process::Command;
 
 use futures::channel::oneshot;
 
-/// Which colour picker to talk to. A parameter rather than a `cfg!` inside each function, so
+/// Which color picker to talk to. A parameter rather than a `cfg!` inside each function, so
 /// the tests can check both on Linux.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PickerStyle {
@@ -40,7 +40,7 @@ impl PickerStyle {
 	}
 }
 
-/// Why no colour came back.
+/// Why no color came back.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PickError {
 	/// The picker program isn't installed (see [`not_installed_message`]).
@@ -54,10 +54,10 @@ pub enum PickError {
 /// macOS `osascript` is part of the system, so it missing is a plain error.
 pub fn not_installed_message(style: PickerStyle) -> String {
 	match style {
-		PickerStyle::Kde => "To pick any colour, please install kcolorchooser (the \
+		PickerStyle::Kde => "To pick any color, please install kcolorchooser (the \
 			 \"kcolorchooser\" package), then click the button again."
 			.into(),
-		PickerStyle::Mac => "Can't open the colour picker: osascript is missing.".into(),
+		PickerStyle::Mac => "Can't open the color picker: osascript is missing.".into(),
 	}
 }
 
@@ -70,7 +70,7 @@ pub fn picker_args(style: PickerStyle, start: u32) -> Vec<String> {
 			"--color".into(),
 			format!("#{r:02x}{g:02x}{b:02x}"),
 		],
-		// AppleScript colours use 0–65535 a channel; 255 × 257 = 65535.
+		// AppleScript colors use 0–65535 a channel; 255 × 257 = 65535.
 		PickerStyle::Mac => vec![
 			"-e".into(),
 			format!(
@@ -83,18 +83,18 @@ pub fn picker_args(style: PickerStyle, start: u32) -> Vec<String> {
 	}
 }
 
-/// The colour (`0xRRGGBB`) in what `style`'s picker printed, or `None` if there is none
+/// The color (`0xRRGGBB`) in what `style`'s picker printed, or `None` if there is none
 /// (e.g. the user cancelled).
 pub fn parse_picker_output(style: PickerStyle, text: &str) -> Option<u32> {
 	match style {
-		PickerStyle::Kde => parse_hex_colour(text),
-		PickerStyle::Mac => parse_applescript_colour(text),
+		PickerStyle::Kde => parse_hex_color(text),
+		PickerStyle::Mac => parse_applescript_color(text),
 	}
 }
 
-/// Opens the desktop's colour picker with `start` chosen and waits, off the UI thread, for
+/// Opens the desktop's color picker with `start` chosen and waits, off the UI thread, for
 /// the user to close it. `Ok(None)` means they cancelled.
-pub async fn pick_colour(start: u32) -> Result<Option<u32>, PickError> {
+pub async fn pick_color(start: u32) -> Result<Option<u32>, PickError> {
 	let style = PickerStyle::current();
 	// A oneshot channel carries exactly one message: the thread sends the answer, this task
 	// waits for it without blocking anything.
@@ -105,7 +105,7 @@ pub async fn pick_colour(start: u32) -> Result<Option<u32>, PickError> {
 	});
 	receive
 		.await
-		.unwrap_or_else(|_| Err(PickError::Failed("the colour picker stopped".into())))
+		.unwrap_or_else(|_| Err(PickError::Failed("the color picker stopped".into())))
 }
 
 /// Runs the picker and waits for it (blocking: call it on its own thread).
@@ -135,7 +135,7 @@ fn run_picker(style: PickerStyle, start: u32) -> Result<Option<u32>, PickError> 
 ///
 /// - kcolorchooser exits with a code other than 0 when closed without choosing (Cancel or the
 ///   window's close button), printing nothing to explain it. That is a cancel, not a failure,
-///   and anything it printed is ignored, so a cancel never changes the colour.
+///   and anything it printed is ignored, so a cancel never changes the color.
 /// - AppleScript reports Cancel as error -128; any other error is a failure.
 pub fn picker_outcome(
 	style: PickerStyle,
@@ -160,7 +160,7 @@ fn channels(rgb: u32) -> (u8, u8, u8) {
 }
 
 /// The last `#rrggbb` word in `text`.
-fn parse_hex_colour(text: &str) -> Option<u32> {
+fn parse_hex_color(text: &str) -> Option<u32> {
 	text.split_whitespace()
 		.filter_map(|word| word.strip_prefix('#'))
 		.filter(|hex| hex.len() == 6)
@@ -168,8 +168,8 @@ fn parse_hex_colour(text: &str) -> Option<u32> {
 		.next_back()
 }
 
-/// `r, g, b` with 0–65535 a channel (AppleScript's colour), as `0xRRGGBB`.
-fn parse_applescript_colour(text: &str) -> Option<u32> {
+/// `r, g, b` with 0–65535 a channel (AppleScript's color), as `0xRRGGBB`.
+fn parse_applescript_color(text: &str) -> Option<u32> {
 	let text = text.trim().trim_start_matches('{').trim_end_matches('}');
 	let values: Vec<u32> = text
 		.split(',')
@@ -188,7 +188,7 @@ mod tests {
 	use super::*;
 
 	#[test]
-	fn kde_picker_opens_on_the_current_colour_and_prints_it() {
+	fn kde_picker_opens_on_the_current_color_and_prints_it() {
 		assert_eq!(
 			picker_args(PickerStyle::Kde, 0xff8800),
 			["--print", "--color", "#ff8800"]
@@ -204,14 +204,14 @@ mod tests {
 	}
 
 	#[test]
-	fn kde_picker_output_without_a_colour_is_none() {
+	fn kde_picker_output_without_a_color_is_none() {
 		assert_eq!(parse_picker_output(PickerStyle::Kde, ""), None);
 		assert_eq!(parse_picker_output(PickerStyle::Kde, "#12345\n"), None);
 		assert_eq!(parse_picker_output(PickerStyle::Kde, "#zzzzzz\n"), None);
 	}
 
 	#[test]
-	fn mac_picker_opens_on_the_current_colour_in_16_bit_channels() {
+	fn mac_picker_opens_on_the_current_color_in_16_bit_channels() {
 		assert_eq!(
 			picker_args(PickerStyle::Mac, 0xff8000),
 			["-e", "choose color default color {65535, 32896, 0}"]
@@ -237,7 +237,7 @@ mod tests {
 	fn closing_kcolorchooser_without_choosing_is_a_cancel_not_a_failure() {
 		// Closed without choosing: a non-zero exit and no explanation.
 		assert_eq!(picker_outcome(PickerStyle::Kde, Some(1), "", ""), Ok(None));
-		// Even if it printed the colour it opened on, a cancel changes nothing.
+		// Even if it printed the color it opened on, a cancel changes nothing.
 		assert_eq!(
 			picker_outcome(PickerStyle::Kde, Some(1), "#30d158\n", ""),
 			Ok(None)
@@ -275,12 +275,12 @@ mod tests {
 	fn a_missing_picker_asks_for_kcolorchooser_on_linux_only() {
 		assert_eq!(
 			not_installed_message(PickerStyle::Kde),
-			"To pick any colour, please install kcolorchooser (the \"kcolorchooser\" package), \
+			"To pick any color, please install kcolorchooser (the \"kcolorchooser\" package), \
 			 then click the button again."
 		);
 		assert_eq!(
 			not_installed_message(PickerStyle::Mac),
-			"Can't open the colour picker: osascript is missing."
+			"Can't open the color picker: osascript is missing."
 		);
 	}
 

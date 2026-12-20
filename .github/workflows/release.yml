@@ -1,0 +1,121 @@
+# Publishes a GitHub Release whenever a pull request is merged into main, if the version in
+# Cargo.toml ([workspace.package] version) hasn't been released yet. To make a release, bump
+# that version in the pull request; merging a PR without a bump does nothing (the run ends
+# with a notice). See docs/RELEASING.md.
+#
+# Downloads: Linux AppImage, .deb and tar.gz (x86_64). The macOS .dmg will be added once the
+# repository is public (Mac runner minutes are expensive on private repositories).
+name: Release
+
+on:
+  pull_request:
+    types: [closed]
+    branches: [main]
+  # Lets a release be started by hand from the Actions tab (e.g. after a failed run).
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+# Never build two releases at once.
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  version:
+    name: Check version
+    if: github.event_name == 'workflow_dispatch' || github.event.pull_request.merged == true
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.check.outputs.version }}
+      release: ${{ steps.check.outputs.release }}
+      sha: ${{ steps.check.outputs.sha }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.merge_commit_sha || github.sha }}
+
+      - name: Read version and look for an existing tag
+        id: check
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          if git ls-remote --exit-code --tags origin "refs/tags/v$version" >/dev/null; then
+            echo "::notice::v$version is already released. Bump version in Cargo.toml to make a new release."
+            echo "release=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "Will release v$version"
+            echo "release=true" >> "$GITHUB_OUTPUT"
+          fi
+
+  linux:
+    name: Linux release
+    needs: version
+    if: needs.version.outputs.release == 'true'
+    # The oldest supported runner: binaries built against its older glibc run on more distros.
+    runs-on: ubuntu-22.04
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.version.outputs.sha }}
+
+      # Libraries the app links against (same as ci.yml), plus `file` (used by linuxdeploy)
+      # and dpkg-dev (cargo-deb uses its dpkg-shlibdeps to work out the .deb's dependencies).
+      - name: Install system packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config libasound2-dev libopus-dev \
+            libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev \
+            file dpkg-dev
+
+      - name: Install Rust stable
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustc --version
+
+      - name: Cache Cargo downloads and build files
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: release-${{ runner.os }}-22.04-${{ hashFiles('Cargo.lock') }}
+          restore-keys: release-${{ runner.os }}-22.04-
+
+      - name: Build
+        run: cargo build --release --locked --bin audious-gui --bin audious
+
+      - name: Make tar.gz and AppImage
+        run: scripts/package-linux.sh
+
+      - name: Make .deb
+        run: |
+          cargo install cargo-deb --locked
+          cargo deb -p audious-gui --no-build --output dist/
+
+      - name: Checksums
+        working-directory: dist
+        run: |
+          sha256sum -- * > SHA256SUMS
+          cat SHA256SUMS
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "v$VERSION" dist/* \
+            --target "${{ needs.version.outputs.sha }}" \
+            --title "Audious $VERSION" \
+            --generate-notes

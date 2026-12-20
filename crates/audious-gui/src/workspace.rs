@@ -101,12 +101,12 @@ pub(crate) fn current_layout(window: &Window) -> LayoutClass {
 	LayoutClass::from_size(f32::from(size.width), f32::from(size.height))
 }
 
-/// How long the elapsed time (and the now-playing title) takes to fade between colours on play
+/// How long the elapsed time (and the now-playing title) takes to fade between colors on play
 /// and pause.
 const ELAPSED_FADE: Duration = Duration::from_millis(400);
 
-/// The toolbar's elapsed time: it fades to the accent colour when playback starts and back to
-/// the normal text colour when it pauses or stops (see [`glow`]). The time ticking every second
+/// The toolbar's elapsed time: it fades to the accent color when playback starts and back to
+/// the normal text color when it pauses or stops (see [`glow`]). The time ticking every second
 /// keeps the same id, so it doesn't restart the fade.
 fn elapsed_time(elapsed: String, playing: bool, theme: &Theme) -> impl IntoElement {
 	glow(
@@ -118,12 +118,12 @@ fn elapsed_time(elapsed: String, playing: bool, theme: &Theme) -> impl IntoEleme
 	)
 }
 
-/// Fades `element`'s text colour to `lit` while `playing` and to `dim` when not. Used for the
+/// Fades `element`'s text color to `lit` while `playing` and to `dim` when not. Used for the
 /// toolbar's elapsed time and title, the playing row of a playlist, and the title on the
 /// full-screen visualizer's card.
 ///
 /// GPUI keeps an animation's progress per element id. The id includes `playing`, so each
-/// play/pause switch gives a new id and the fade starts over from the other colour. `name` must
+/// play/pause switch gives a new id and the fade starts over from the other color. `name` must
 /// differ between the cells of one row.
 pub(crate) fn glow<E>(
 	element: E,
@@ -144,7 +144,7 @@ where
 }
 
 /// The toolbar's playing track: the title, then the artist (with its " — " separator). Only
-/// the title fades between `lit` and `dim` (like [`glow`]); the artist keeps the text colour
+/// the title fades between `lit` and `dim` (like [`glow`]); the artist keeps the text color
 /// set around it.
 ///
 /// Title and artist are one piece of text so they share a baseline. GPUI centres each line by
@@ -177,7 +177,7 @@ fn now_playing_text(
 }
 
 /// The two ends of the whole-window dim layer's fade, as the black layer's opacity: from dark
-/// (`strength`, e.g. 0.2 for black at 20% opacity, which keeps 80% of each colour's brightness)
+/// (`strength`, e.g. 0.2 for black at 20% opacity, which keeps 80% of each color's brightness)
 /// to clear when `playing`, or from clear to dark when not.
 fn dim_layer_ends(playing: bool, strength: f32) -> (f32, f32) {
 	if playing {
@@ -206,21 +206,21 @@ fn paused_dim_layer(playing: bool, strength: f32) -> impl IntoElement {
 		)
 }
 
-/// The accent colour dimmed halfway towards `rest` (the colour the element has when it isn't
-/// lit), for accent-coloured toolbar and playlist pieces while music is paused or stopped.
+/// The accent color dimmed halfway towards `rest` (the color the element has when it isn't
+/// lit), for accent-colored toolbar and playlist pieces while music is paused or stopped.
 pub(crate) fn half_lit(accent: Hsla, rest: Hsla) -> Hsla {
 	mix(accent, rest, 0.5)
 }
 
-/// The two ends of a play/pause fade: from the dimmed colour up to `lit` when `playing`, or
+/// The two ends of a play/pause fade: from the dimmed color up to `lit` when `playing`, or
 /// from `lit` down to `dim` when not (see [`glow`]).
 fn fade_ends(playing: bool, lit: Hsla, dim: Hsla) -> (Hsla, Hsla) {
 	if playing { (dim, lit) } else { (lit, dim) }
 }
 
-/// Makes a toolbar toggle button glow in the accent colour (the colour of the track title
+/// Makes a toolbar toggle button glow in the accent color (the color of the track title
 /// and time) while it is on. While music is paused or stopped the glow fades to halfway
-/// towards the normal text colour, like the seek bar. When off it keeps the plain ghost look.
+/// towards the normal text color, like the seek bar. When off it keeps the plain ghost look.
 fn glow_when_on(
 	button: Button,
 	name: &'static str,
@@ -256,7 +256,7 @@ fn glow_when_on(
 		.into_any_element()
 }
 
-/// Wraps a toolbar button and, when `active` is true, draws a small accent-coloured dot
+/// Wraps a toolbar button and, when `active` is true, draws a small accent-colored dot
 /// centred under its icon. Used by toggle buttons (shuffle, repeat) whose icon
 /// alone doesn't show whether they are on. The dot dims with the button while music isn't
 /// playing.
@@ -840,7 +840,7 @@ impl Workspace {
 					window.push_notification(Notification::error(message), cx);
 				}
 			}
-			// Warnings (e.g. a network share went offline) show the same way, in warning colours.
+			// Warnings (e.g. a network share went offline) show the same way, in warning colors.
 			let (count, last) = {
 				let s = state.read(cx);
 				(s.warning_count, s.last_warning.clone())
@@ -979,8 +979,8 @@ impl Workspace {
 		} else {
 			IconName::Play
 		};
-		// Only the title gets the playback colour; the artist, with its " — " separator,
-		// follows after it in the normal text colour (see `now_playing_text`).
+		// Only the title gets the playback color; the artist, with its " — " separator,
+		// follows after it in the normal text color (see `now_playing_text`).
 		let (now_title, now_artist): (SharedString, Option<SharedString>) = match s.now_labels() {
 			Some(labels) => (
 				labels.title.unwrap_or_default().into(),
@@ -996,7 +996,7 @@ impl Workspace {
 			(elapsed, total)
 		});
 		let playing = s.transport == Transport::Playing;
-		// The title follows the elapsed time's colours (see `elapsed_time`); with nothing loaded
+		// The title follows the elapsed time's colors (see `elapsed_time`); with nothing loaded
 		// it stays muted.
 		let (title_lit, title_dim) = if s.now.is_some() {
 			(theme.primary, theme.foreground)
@@ -1139,7 +1139,7 @@ impl Workspace {
 	}
 
 	/// The toolbar's repeat button. `Repeat::One` swaps to the "repeat 1" icon;
-	/// `Repeat::All` keeps the plain icon but adds a small accent-coloured dot under it, so it
+	/// `Repeat::All` keeps the plain icon but adds a small accent-colored dot under it, so it
 	/// doesn't look the same as `Repeat::Off`.
 	fn render_repeat_button(
 		&self,
@@ -1165,7 +1165,7 @@ impl Workspace {
 		with_active_dot(button, "repeat-dot", repeat == Repeat::All, playing, cx)
 	}
 
-	/// The toolbar's shuffle button, with a small accent-coloured dot under it while shuffle is on.
+	/// The toolbar's shuffle button, with a small accent-colored dot under it while shuffle is on.
 	fn render_shuffle_button(
 		&self,
 		on: bool,

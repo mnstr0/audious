@@ -80,7 +80,7 @@ pub fn keyed_focus(key: impl Into<ElementId>, window: &mut Window, cx: &mut App)
 
 /// Makes a clickable element that isn't a [`Button`] (a link, an entry in a list) work like
 /// a [`Button::focusable`] one: Tab and W/S stop on it (`focus` must be a tab stop, e.g. from
-/// [`keyed_focus`]), a ring in the accent colour shows it has focus, and a click or F, Space
+/// [`keyed_focus`]), a ring in the accent color shows it has focus, and a click or F, Space
 /// or Enter runs `on_press`. Use it instead of the element's own `on_click`.
 pub fn pressable(
 	element: Stateful<Div>,
@@ -150,11 +150,11 @@ enum Variant {
 	Ghost,
 	/// A thin border and no fill.
 	Outline,
-	/// Colours chosen by the caller.
+	/// Colors chosen by the caller.
 	Custom(ButtonCustomVariant),
 }
 
-/// The colours one button state uses.
+/// The colors one button state uses.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Colors {
 	bg: Hsla,
@@ -169,13 +169,13 @@ struct Colors {
 }
 
 impl Variant {
-	/// The colours for this look in `theme`.
+	/// The colors for this look in `theme`.
 	fn colors(self, theme: &Theme) -> Colors {
 		match self {
 			Variant::Ghost => Colors {
 				bg: transparent_black(),
 				fg: theme.foreground,
-				// A softer hover on dark themes, where the hover colour stands out more.
+				// A softer hover on dark themes, where the hover color stands out more.
 				hover_bg: theme.list_hover.opacity(if theme.dark { 0.5 } else { 1.0 }),
 				hover_fg: theme.foreground,
 				pressed_bg: theme.list_active,
@@ -204,7 +204,7 @@ impl Variant {
 	}
 }
 
-/// Caller-chosen colours for [`Button::custom`].
+/// Caller-chosen colors for [`Button::custom`].
 #[derive(Clone, Copy, Debug, Default)]
 pub struct ButtonCustomVariant {
 	color: Hsla,
@@ -215,18 +215,18 @@ pub struct ButtonCustomVariant {
 }
 
 impl ButtonCustomVariant {
-	/// All colours transparent; set the ones you need.
+	/// All colors transparent; set the ones you need.
 	pub fn new() -> Self {
 		Self::default()
 	}
 
-	/// Fill colour. It is drawn at 20% strength, so pass a full-strength colour.
+	/// Fill color. It is drawn at 20% strength, so pass a full-strength color.
 	pub fn color(mut self, color: Hsla) -> Self {
 		self.color = color;
 		self
 	}
 
-	/// Text and icon colour.
+	/// Text and icon color.
 	pub fn foreground(mut self, color: Hsla) -> Self {
 		self.foreground = color;
 		self
@@ -244,7 +244,7 @@ impl ButtonCustomVariant {
 		self
 	}
 
-	/// Text and icon colour while hovered (default: unchanged).
+	/// Text and icon color while hovered (default: unchanged).
 	pub fn hover_foreground(mut self, color: Hsla) -> Self {
 		self.hover_foreground = Some(color);
 		self
@@ -358,7 +358,7 @@ impl Button {
 		self
 	}
 
-	/// Use the caller's colours.
+	/// Use the caller's colors.
 	pub fn custom(mut self, colors: ButtonCustomVariant) -> Self {
 		self.variant = Variant::Custom(colors);
 		self
@@ -476,7 +476,7 @@ impl RenderOnce for Button {
 			})
 			.text_color(colors.fg)
 			// A focusable button always has a border (see-through unless it has one anyway), so
-			// colouring it to show keyboard focus doesn't change the button's size.
+			// coloring it to show keyboard focus doesn't change the button's size.
 			.map(|b| match (focused, colors.border) {
 				(true, _) => b.border_1().border_color(ring),
 				(false, Some(border)) => b.border_1().border_color(border),

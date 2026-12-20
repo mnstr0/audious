@@ -8,7 +8,7 @@ mod blur_scope;
 mod bridge;
 mod canyon;
 mod clock;
-mod colour_picker;
+mod color_picker;
 mod cover;
 mod cover_picker;
 mod earth;

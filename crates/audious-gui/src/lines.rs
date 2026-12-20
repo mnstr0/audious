@@ -1,12 +1,12 @@
 //! The Lines and Ribbons visualizers: thin, glowing lines sweeping through 3D space over a soft
 //! gradient, seen through a perspective camera. Lines draws one wide, springy ribbon; Ribbons
 //! three narrower ones waving at different depths (see [`LinesShape`]). Everything else here
-//! (the sky, the colours, the particles, the bloom) is shared between them.
+//! (the sky, the colors, the particles, the bloom) is shared between them.
 //!
 //! The idea comes from the PS3's menu background wave: a single ribbon of lines, moving like
-//! springy strings, swept across the screen on a long curve, with glowing edges over a colour
+//! springy strings, swept across the screen on a long curve, with glowing edges over a color
 //! gradient. Only those ideas are borrowed: none of Sony's code, shaders or settings are used,
-//! and the shapes, numbers and colours here are our own.
+//! and the shapes, numbers and colors here are our own.
 //!
 //! **How the 3D works.** GPUI draws flat shapes; it has no 3D engine. So the scene is kept in
 //! 3D here, and every frame each point on each line is *projected*: moved to where it would
@@ -35,23 +35,23 @@
 //! - *Edge-on glow* (like a Fresnel effect, where a surface seen side-on reflects more light):
 //!   a ribbon's surface is brighter where it twists to face the camera edge-on, which is where
 //!   its strands pinch together (see [`fresnel`]).
-//! - *Sheen*: in Lines' own colours, the surface's colour also shifts a little as it turns,
+//! - *Sheen*: in Lines' own colors, the surface's color also shifts a little as it turns,
 //!   like the shimmer on a soap bubble.
 //! - *Edge lines*: each ribbon's front and back strands are drawn bolder than the ones inside.
-//! - *A colour for every month*: Lines' own colours change with the calendar month (see
+//! - *A color for every month*: Lines' own colors change with the calendar month (see
 //!   [`MONTH_HUES`]).
 //! - *Time of day*: Lines' own sky is darker at night, with whiter lines, and brighter by day;
 //!   at dawn and dusk the glow and the right of the sky warm towards orange (see [`daylight`],
 //!   which reads the local time through `crate::clock`).
-//! - *A four-colour sky*: the background fades from one colour at the top to another at the
+//! - *A four-color sky*: the background fades from one color at the top to another at the
 //!   bottom, with a tint over each side.
-//! - *Bloom*: where the ribbon pinches edge-on, light spills round it, with a faint coloured
+//! - *Bloom*: where the ribbon pinches edge-on, light spills round it, with a faint colored
 //!   fringe, as bright things look through a camera lens (see [`paint_bloom`]).
 //! - *Particles with a life*: each particle is thrown out, mostly upwards, then sinks slowly as
 //!   the wind carries it along, wandering a little like dust in the air (see [`blown`] and
 //!   [`fallen`]). It fades out and comes back somewhere new. Each is a slowly turning flake of
 //!   glitter: dim for most of its turn, it flashes for a moment as it faces the light (see
-//!   [`glint`]), and its colour runs round the rainbow as it turns (see [`shimmer`]).
+//!   [`glint`]), and its color runs round the rainbow as it turns (see [`shimmer`]).
 //! - *Depth of field*: particles range from just in front of the camera to far behind the last
 //!   ribbon. Like a camera lens focused on the middle ribbon, those near the focus are crisp
 //!   points and the rest go soft, the nearest becoming large out-of-focus blobs (see
@@ -64,9 +64,9 @@
 //! it rises quickly when the music gets louder and falls slowly when it gets quieter, so the
 //! ribbon breathes with the music instead of jittering with every drum hit.
 //!
-//! Lines draws in its own colours (a sky in the month's colour, following the time of day); Theme
-//! Lines takes the theme's band and accent colours instead, and Dynamic Lines the playing
-//! track's cover colours (see [`LinesColours`]).
+//! Lines draws in its own colors (a sky in the month's color, following the time of day); Theme
+//! Lines takes the theme's band and accent colors instead, and Dynamic Lines the playing
+//! track's cover colors (see [`LinesColors`]).
 
 use std::f32::consts::{PI, TAU};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -175,7 +175,7 @@ const GLOW_PASSES: [(f32, f32); 2] = [(5.0, 0.06), (2.5, 0.15)];
 /// spills round it. The spill starts once the ribbon is this edge-on (0 wide open, 1 side-on).
 const BLOOM_FROM: f32 = 0.7;
 /// How wide the spill is (world units, so it shrinks with distance), and how far the faint
-/// coloured fringe round it reaches (times that).
+/// colored fringe round it reaches (times that).
 const BLOOM_SIZE: f32 = 0.32;
 const BLOOM_FRINGE: f32 = 1.9;
 /// How visible the spill and its fringe are at the brightest pinch.
@@ -186,8 +186,8 @@ const BLOOM_EVERY: usize = 2;
 /// How much brighter the spill is in loud music (0.5 is half as bright again).
 const BLOOM_LOUD: f32 = 0.5;
 /// The hue (degrees) the fringe leans towards, as a camera lens tints light spilling round
-/// something bright, and how far it leans in Lines' own colours and in the others (where it
-/// stays close to the palette's colour).
+/// something bright, and how far it leans in Lines' own colors and in the others (where it
+/// stays close to the palette's color).
 const FRINGE_HUE: f32 = 8.0;
 const FRINGE_LEAN: (f32, f32) = (0.55, 0.15);
 /// How visible the ribbon's see-through surface is, before fog.
@@ -200,19 +200,19 @@ const SHEET_PIECES: usize = 64;
 /// brighter it gets where it is fully edge-on (times [`SHEET_ALPHA`]).
 const FRESNEL_BASE: f32 = 0.35;
 const FRESNEL_PEAK: f32 = 2.4;
-/// How far the surface's colour shifts as the ribbon turns (degrees round the colour wheel,
-/// in Lines' own colours only).
+/// How far the surface's color shifts as the ribbon turns (degrees round the color wheel,
+/// in Lines' own colors only).
 const SHEEN: f32 = 30.0;
 /// The ribbon's front and back strands are this many times wider than the inner ones, and the
 /// inner ones this visible compared with the edges.
 const EDGE_WIDTH: f32 = 1.4;
 const INNER_ALPHA: f32 = 0.7;
-/// Lines' own colours: the hue (degrees round the colour wheel, 0 red, 120 green, 240 blue)
+/// Lines' own colors: the hue (degrees round the color wheel, 0 red, 120 green, 240 blue)
 /// of each month's background, January first. Our own picks, one mood per month.
 const MONTH_HUES: [f32; 12] = [
 	210.0, 250.0, 170.0, 135.0, 90.0, 45.0, 190.0, 25.0, 280.0, 12.0, 330.0, 222.0,
 ];
-/// When the sun rises and sets in Lines' own colours (see [`sun_times`]): worked out for a
+/// When the sun rises and sets in Lines' own colors (see [`sun_times`]): worked out for a
 /// typical latitude in the northern half of the world (degrees), with the sun highest at
 /// this local clock hour (a little after 12, splitting the difference between winter time
 /// and summer time).
@@ -227,13 +227,13 @@ const DUSK_HOURS: f32 = 3.5;
 /// How dark Lines' own sky is at the top and bottom of the band, at night and by day.
 const SKY_TOP: (f32, f32) = (0.04, 0.13);
 const SKY_BOTTOM: (f32, f32) = (0.08, 0.22);
-/// How strongly the line colour shows at night and by day (lower is whiter): pale, almost
-/// white lines on a dark night, more colourful ones by day.
-const LINE_COLOUR: (f32, f32) = (0.3, 0.7);
+/// How strongly the line color shows at night and by day (lower is whiter): pale, almost
+/// white lines on a dark night, more colorful ones by day.
+const LINE_COLOR: (f32, f32) = (0.3, 0.7);
 /// The hue (degrees) the sunrise and sunset glow warms towards, and how far it goes.
 const TWILIGHT_HUE: f32 = 28.0;
 const TWILIGHT_WARMTH: f32 = 0.65;
-/// How far round the colour wheel the left and right of the sky lean from the month's hue,
+/// How far round the color wheel the left and right of the sky lean from the month's hue,
 /// and how strongly the tint shows.
 const SIDE_TURN: (f32, f32) = (35.0, -45.0);
 const SIDE_TINT: f32 = 0.22;
@@ -283,8 +283,8 @@ const JIGGLE: f32 = 0.02;
 const JIGGLE_RATE: (f32, f32) = (0.7, 1.9);
 /// How far up and down particles are spread when they are born (share of the half-height).
 const PARTICLE_HEIGHT: f32 = 0.8;
-/// Iridescence: a flake's colour runs round the rainbow as it turns, this many times a turn,
-/// and leans this far from the line colour towards it, in Lines' own colours and in the others
+/// Iridescence: a flake's color runs round the rainbow as it turns, this many times a turn,
+/// and leans this far from the line color towards it, in Lines' own colors and in the others
 /// (where it stays close to the palette). Most when the flake flashes, least between.
 const IRIDESCENT_TURNS: f32 = 0.31;
 const IRIDESCENCE: (f32, f32) = (0.6, 0.18);
@@ -395,7 +395,7 @@ const RIBBONS: [Ribbon; 3] = [
 ];
 
 /// Which ribbons are drawn: Lines' one sweeping, springy ribbon, or Ribbons' three waving at
-/// different depths. Everything else (the sky, the colours, the particles, the bloom) is
+/// different depths. Everything else (the sky, the colors, the particles, the bloom) is
 /// shared.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LinesShape {
@@ -415,17 +415,17 @@ impl LinesShape {
 	}
 }
 
-/// The colours Lines is drawn in.
+/// The colors Lines is drawn in.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub enum LinesColours {
-	/// Lines' own colours: a sky in the colour of `month` (1 to 12, see [`MONTH_HUES`]) with
+pub enum LinesColors {
+	/// Lines' own colors: a sky in the color of `month` (1 to 12, see [`MONTH_HUES`]) with
 	/// lines of a nearby shade, darker at night and brighter by day: `daylight` runs from 0
 	/// (night) to 1 (day), see [`daylight`].
 	Classic { month: u8, daylight: f32 },
-	/// Theme Lines: the theme's band colour behind, its accent colour for the lines.
+	/// Theme Lines: the theme's band color behind, its accent color for the lines.
 	Theme { band: Hsla, accent: Hsla },
-	/// Dynamic Lines: colours from the playing track's cover. `background` fills the band,
-	/// `line` draws the lines, and `sheen` (a third cover colour, if it has one) lights the
+	/// Dynamic Lines: colors from the playing track's cover. `background` fills the band,
+	/// `line` draws the lines, and `sheen` (a third cover color, if it has one) lights the
 	/// ribbons' surfaces where they turn edge-on and the glow rising from the bottom.
 	Dynamic {
 		background: Hsla,
@@ -434,12 +434,12 @@ pub enum LinesColours {
 	},
 }
 
-impl LinesColours {
+impl LinesColors {
 	/// The sky at the top and the bottom of the band (the background fades from one to the
 	/// other).
 	fn sky(self) -> (Hsla, Hsla) {
 		match self {
-			LinesColours::Classic { month, daylight } => {
+			LinesColors::Classic { month, daylight } => {
 				let base = month_hue(month);
 				let top = between(SKY_TOP, daylight);
 				let bottom = between(SKY_BOTTOM, daylight);
@@ -448,65 +448,65 @@ impl LinesColours {
 					hsla(hue(base - 10.0), 0.6, bottom, 1.0),
 				)
 			}
-			LinesColours::Theme { band, accent } => (band, mix(band, accent.opacity(1.0), 0.08)),
-			LinesColours::Dynamic {
+			LinesColors::Theme { band, accent } => (band, mix(band, accent.opacity(1.0), 0.08)),
+			LinesColors::Dynamic {
 				background, line, ..
 			} => (background, mix(background, line.opacity(1.0), 0.08)),
 		}
 	}
 
-	/// The tints laid over the left and right of the sky (see-through colours, so the sky shows
-	/// through). In Lines' own colours the right warms at dawn and dusk, as if the sun were
+	/// The tints laid over the left and right of the sky (see-through colors, so the sky shows
+	/// through). In Lines' own colors the right warms at dawn and dusk, as if the sun were
 	/// just off to that side.
 	fn sides(self) -> (Hsla, Hsla) {
 		match self {
-			LinesColours::Classic { month, daylight } => {
+			LinesColors::Classic { month, daylight } => {
 				let base = month_hue(month);
 				let left = hsla(hue(base + SIDE_TURN.0), 0.7, 0.45, SIDE_TINT);
 				let right = hsla(hue(base + SIDE_TURN.1), 0.7, 0.45, SIDE_TINT);
 				let sun = hsla(hue(TWILIGHT_HUE), 0.9, 0.5, 0.4);
 				(left, mix(right, sun, twilight(daylight)))
 			}
-			LinesColours::Theme { accent, .. } => (accent.opacity(0.0), accent.opacity(0.07)),
-			LinesColours::Dynamic { line, sheen, .. } => {
+			LinesColors::Theme { accent, .. } => (accent.opacity(0.0), accent.opacity(0.07)),
+			LinesColors::Dynamic { line, sheen, .. } => {
 				(sheen.unwrap_or(line).opacity(0.08), line.opacity(0.0))
 			}
 		}
 	}
 
 	/// The soft glow rising from the bottom of the band over the background: warmer at dawn
-	/// and dusk in Lines' own colours.
+	/// and dusk in Lines' own colors.
 	fn glow(self) -> Hsla {
 		match self {
-			LinesColours::Classic { month, daylight } => {
+			LinesColors::Classic { month, daylight } => {
 				let glow = hsla(hue(month_hue(month) - 17.0), 0.8, 0.45, 0.45);
 				let sun = hsla(hue(TWILIGHT_HUE), 0.9, 0.5, 0.45);
 				mix(glow, sun, TWILIGHT_WARMTH * twilight(daylight))
 			}
-			LinesColours::Theme { accent, .. } => accent.opacity(0.2),
-			LinesColours::Dynamic { line, sheen, .. } => sheen.unwrap_or(line).opacity(0.25),
+			LinesColors::Theme { accent, .. } => accent.opacity(0.2),
+			LinesColors::Dynamic { line, sheen, .. } => sheen.unwrap_or(line).opacity(0.25),
 		}
 	}
 
 	/// The fringe of the light spilling round the ribbon's bright pinches (see
-	/// [`paint_bloom`]): the line colour leaning towards [`FRINGE_HUE`], a long way in Lines'
-	/// own colours and only a little in the theme's or the cover's.
+	/// [`paint_bloom`]): the line color leaning towards [`FRINGE_HUE`], a long way in Lines'
+	/// own colors and only a little in the theme's or the cover's.
 	fn fringe(self) -> Hsla {
 		let lean = match self {
-			LinesColours::Classic { .. } => FRINGE_LEAN.0,
-			LinesColours::Theme { .. } | LinesColours::Dynamic { .. } => FRINGE_LEAN.1,
+			LinesColors::Classic { .. } => FRINGE_LEAN.0,
+			LinesColors::Theme { .. } | LinesColors::Dynamic { .. } => FRINGE_LEAN.1,
 		};
 		let line = self.line();
 		mix(line, hsla(hue(FRINGE_HUE), 1.0, 0.6, line.a), lean)
 	}
 
-	/// A particle's colour, with its flake `shimmer` round the rainbow (see [`shimmer`]) and
-	/// flashing by `glint` (see [`glint`]): the line colour leaning towards the rainbow colour,
-	/// further in Lines' own colours than in the others, and most during a flash.
+	/// A particle's color, with its flake `shimmer` round the rainbow (see [`shimmer`]) and
+	/// flashing by `glint` (see [`glint`]): the line color leaning towards the rainbow color,
+	/// further in Lines' own colors than in the others, and most during a flash.
 	fn flake(self, shimmer: f32, glint: f32) -> Hsla {
 		let lean = match self {
-			LinesColours::Classic { .. } => IRIDESCENCE.0,
-			LinesColours::Theme { .. } | LinesColours::Dynamic { .. } => IRIDESCENCE.1,
+			LinesColors::Classic { .. } => IRIDESCENCE.0,
+			LinesColors::Theme { .. } | LinesColors::Dynamic { .. } => IRIDESCENCE.1,
 		};
 		let line = self.line();
 		let rainbow = hsla(shimmer, 0.85, 0.75, line.a);
@@ -516,24 +516,24 @@ impl LinesColours {
 	/// The lines.
 	fn line(self) -> Hsla {
 		match self {
-			LinesColours::Classic { .. } => self.sheet(0.5),
-			LinesColours::Theme { accent, .. } => accent,
-			LinesColours::Dynamic { line, .. } => line,
+			LinesColors::Classic { .. } => self.sheet(0.5),
+			LinesColors::Theme { accent, .. } => accent,
+			LinesColors::Dynamic { line, .. } => line,
 		}
 	}
 
 	/// The see-through surface where the ribbon is `edge_on` (0 wide open to the camera, 1
-	/// side-on): the line colour, with a sheen in Lines' own colours, and in Dynamic Lines
-	/// turning into the cover's sheen colour as the ribbon turns edge-on.
+	/// side-on): the line color, with a sheen in Lines' own colors, and in Dynamic Lines
+	/// turning into the cover's sheen color as the ribbon turns edge-on.
 	fn sheet(self, edge_on: f32) -> Hsla {
 		match self {
-			LinesColours::Classic { month, daylight } => {
+			LinesColors::Classic { month, daylight } => {
 				let shift = SHEEN * (edge_on - 0.5);
-				let colour = between(LINE_COLOUR, daylight);
-				hsla(hue(month_hue(month) - 27.0 + shift), colour, 0.88, 1.0)
+				let color = between(LINE_COLOR, daylight);
+				hsla(hue(month_hue(month) - 27.0 + shift), color, 0.88, 1.0)
 			}
-			LinesColours::Theme { accent, .. } => accent,
-			LinesColours::Dynamic { line, sheen, .. } => match sheen {
+			LinesColors::Theme { accent, .. } => accent,
+			LinesColors::Dynamic { line, sheen, .. } => match sheen {
 				Some(sheen) => mix(line, sheen, edge_on),
 				None => line,
 			},
@@ -548,7 +548,7 @@ fn month_hue(month: u8) -> f32 {
 }
 
 /// How light it is at `hour` (local time, 0 up to 24) on `day` of the year (0 on 1 January)
-/// in Lines' own colours: 0 at night, rising through dawn to 1 by day, and falling through
+/// in Lines' own colors: 0 at night, rising through dawn to 1 by day, and falling through
 /// dusk back to 0. Dawn and dusk are centred on sunrise and sunset (see [`sun_times`]), so
 /// winter evenings get dark early and summer ones late.
 pub fn daylight(hour: f32, day: f32) -> f32 {
@@ -576,7 +576,7 @@ fn twilight(daylight: f32) -> f32 {
 	1.0 - (2.0 * daylight.clamp(0.0, 1.0) - 1.0).abs()
 }
 
-/// `degrees` round the colour wheel as GPUI's hue, from 0 to 1.
+/// `degrees` round the color wheel as GPUI's hue, from 0 to 1.
 fn hue(degrees: f32) -> f32 {
 	degrees.rem_euclid(360.0) / 360.0
 }
@@ -936,27 +936,27 @@ struct Speck {
 	alpha: f32,
 	/// How directly its flake faces the light right now (0 to 1, see [`glint`]).
 	glint: f32,
-	/// Where its flake's colour is round the rainbow right now (0 to 1, see [`shimmer`]).
+	/// Where its flake's color is round the rainbow right now (0 to 1, see [`shimmer`]).
 	shimmer: f32,
 	/// How out of focus it is (0 sharp to 1 fully soft, see [`defocus`]).
 	defocus: f32,
 }
 
-/// Paint `scene` into `bounds` in `colours`: the background and its glow, the particles behind
+/// Paint `scene` into `bounds` in `colors`: the background and its glow, the particles behind
 /// the ribbon, the ribbon, then the particles in front of it. Without `glitter` there are no
 /// particles.
 pub fn paint_lines(
 	bounds: Bounds<Pixels>,
 	scene: LinesScene,
 	shape: LinesShape,
-	colours: LinesColours,
+	colors: LinesColors,
 	glitter: bool,
 	window: &mut Window,
 ) {
-	// An angle of 0 runs a gradient upwards (the first colour at the bottom) and 90 to the
-	// right (the first colour at the left). Four colours in all: the sky's top and bottom, then
+	// An angle of 0 runs a gradient upwards (the first color at the bottom) and 90 to the
+	// right (the first color at the left). Four colors in all: the sky's top and bottom, then
 	// a tint at each side over it.
-	let (top, bottom) = colours.sky();
+	let (top, bottom) = colors.sky();
 	window.paint_quad(fill(
 		bounds,
 		linear_gradient(
@@ -965,7 +965,7 @@ pub fn paint_lines(
 			linear_color_stop(top, 1.0),
 		),
 	));
-	let (left, right) = colours.sides();
+	let (left, right) = colors.sides();
 	window.paint_quad(fill(
 		bounds,
 		linear_gradient(
@@ -974,7 +974,7 @@ pub fn paint_lines(
 			linear_color_stop(right, 1.0),
 		),
 	));
-	let glow = colours.glow();
+	let glow = colors.glow();
 	window.paint_quad(fill(
 		bounds,
 		linear_gradient(
@@ -1005,19 +1005,19 @@ pub fn paint_lines(
 		for ribbon in shape.ribbons().iter().rev() {
 			// Particles behind this ribbon go first, so the ribbon passes in front of them.
 			while let Some(speck) = specks.next_if(|s| s.depth > ribbon.depth) {
-				paint_speck(speck, colours, window);
+				paint_speck(speck, colors, window);
 			}
-			paint_ribbon(*ribbon, view, colours, window);
+			paint_ribbon(*ribbon, view, colors, window);
 		}
 		for speck in specks {
-			paint_speck(speck, colours, window);
+			paint_speck(speck, colors, window);
 		}
 	});
 }
 
 /// Paint the ribbon: its see-through sheet, then its strands back to front, each with a soft
 /// glow underneath.
-fn paint_ribbon(ribbon: Ribbon, view: View, colours: LinesColours, window: &mut Window) {
+fn paint_ribbon(ribbon: Ribbon, view: View, colors: LinesColors, window: &mut Window) {
 	let strands: Vec<(f32, Vec<Point<Pixels>>)> = (0..ribbon.strands)
 		.map(|strand| {
 			let offset = strand_offset(strand, ribbon.strands);
@@ -1025,9 +1025,9 @@ fn paint_ribbon(ribbon: Ribbon, view: View, colours: LinesColours, window: &mut 
 		})
 		.collect();
 	if let (Some((_, front)), Some((_, back))) = (strands.first(), strands.last()) {
-		paint_sheet(ribbon, front, back, view, colours, window);
+		paint_sheet(ribbon, front, back, view, colors, window);
 	}
-	let line = colours.line();
+	let line = colors.line();
 	for (strand, (offset, points)) in strands.iter().enumerate().rev() {
 		let depth = strand_depth(ribbon, 0.0, *offset);
 		let (wider, visible) = strand_emphasis(strand, ribbon.strands);
@@ -1045,7 +1045,7 @@ fn paint_ribbon(ribbon: Ribbon, view: View, colours: LinesColours, window: &mut 
 		}
 	}
 	if let (Some((_, front)), Some((_, back))) = (strands.first(), strands.last()) {
-		paint_bloom(ribbon, front, back, view, colours, window);
+		paint_bloom(ribbon, front, back, view, colors, window);
 	}
 }
 
@@ -1058,7 +1058,7 @@ fn paint_bloom(
 	front: &[Point<Pixels>],
 	back: &[Point<Pixels>],
 	view: View,
-	colours: LinesColours,
+	colors: LinesColors,
 	window: &mut Window,
 ) {
 	// Without every point, the strands no longer line up point by point.
@@ -1067,8 +1067,8 @@ fn paint_bloom(
 	}
 	let loud = 1.0 + BLOOM_LOUD * view.scene.energy;
 	let fog = fog_alpha(ribbon.depth);
-	let line = colours.line();
-	let fringe = colours.fringe();
+	let line = colors.line();
+	let fringe = colors.fringe();
 	for point in (0..POINTS).step_by(BLOOM_EVERY) {
 		let along = SPAN * (2.0 * point as f32 / SEGMENTS as f32 - 1.0);
 		let edge_on = 1.0 - twist_wave(ribbon, along, view.scene.time).abs();
@@ -1097,11 +1097,11 @@ fn bloom(edge_on: f32) -> f32 {
 	smoothstep(BLOOM_FROM, 1.0, edge_on)
 }
 
-/// A soft round blob of `colour`, `diameter` pixels across, centred on `(x, y)`, fading out
+/// A soft round blob of `color`, `diameter` pixels across, centred on `(x, y)`, fading out
 /// towards its edge.
-fn soft_spot(window: &mut Window, x: f32, y: f32, diameter: f32, colour: Hsla) {
+fn soft_spot(window: &mut Window, x: f32, y: f32, diameter: f32, color: Hsla) {
 	let shadow = BoxShadow {
-		color: colour,
+		color,
 		offset: point(px(0.0), px(0.0)),
 		blur_radius: px(diameter / 2.0),
 		spread_radius: px(0.0),
@@ -1115,8 +1115,8 @@ fn soft_spot(window: &mut Window, x: f32, y: f32, diameter: f32, colour: Hsla) {
 
 /// Paint the see-through surface between the ribbon's `front` and `back` strands, in
 /// [`SHEET_PIECES`] pieces lit for how edge-on the ribbon is (see [`fresnel`]). Each piece is
-/// a left-to-right gradient between the colours at its two borders (see [`piece_colours`]), so
-/// neighbouring pieces meet in the same colour and the light changes smoothly across the
+/// a left-to-right gradient between the colors at its two borders (see [`piece_colors`]), so
+/// neighbouring pieces meet in the same color and the light changes smoothly across the
 /// ribbon instead of in steps. If some points were dropped (behind the camera), the strands no longer line up piece by
 /// piece, so the surface is drawn in one evenly lit piece instead.
 fn paint_sheet(
@@ -1124,13 +1124,13 @@ fn paint_sheet(
 	front: &[Point<Pixels>],
 	back: &[Point<Pixels>],
 	view: View,
-	colours: LinesColours,
+	colors: LinesColors,
 	window: &mut Window,
 ) {
 	let fog = fog_alpha(ribbon.depth);
 	if front.len() != POINTS || back.len() != POINTS {
 		if let Some(sheet) = sheet_path(front, back) {
-			window.paint_path(sheet, colours.sheet(0.5).opacity(SHEET_ALPHA * fog));
+			window.paint_path(sheet, colors.sheet(0.5).opacity(SHEET_ALPHA * fog));
 		}
 		return;
 	}
@@ -1139,8 +1139,8 @@ fn paint_sheet(
 		let Some(sheet) = sheet_path(&front[first..=last], &back[first..=last]) else {
 			continue;
 		};
-		let (left, right) = piece_colours(ribbon, piece, view.scene.time, colours, fog);
-		// An angle of 90 runs the gradient to the right: the first colour on the left.
+		let (left, right) = piece_colors(ribbon, piece, view.scene.time, colors, fog);
+		// An angle of 90 runs the gradient to the right: the first color on the left.
 		let gradient = linear_gradient(
 			90.0,
 			linear_color_stop(left, 0.0),
@@ -1158,20 +1158,20 @@ fn piece_points(piece: usize) -> (usize, usize) {
 	(first, first + per_piece)
 }
 
-/// The colour of surface piece `piece` of `ribbon` at its left and right border, at scene
+/// The color of surface piece `piece` of `ribbon` at its left and right border, at scene
 /// `time`, behind `fog` (see [`fog_alpha`]).
-fn piece_colours(
+fn piece_colors(
 	ribbon: Ribbon,
 	piece: usize,
 	time: f32,
-	colours: LinesColours,
+	colors: LinesColors,
 	fog: f32,
 ) -> (Hsla, Hsla) {
 	let (first, last) = piece_points(piece);
 	let at = |point: usize| {
 		let along = SPAN * (2.0 * point as f32 / SEGMENTS as f32 - 1.0);
 		let edge_on = 1.0 - twist_wave(ribbon, along, time).abs();
-		colours
+		colors
 			.sheet(edge_on)
 			.opacity(SHEET_ALPHA * fog * fresnel(edge_on))
 	};
@@ -1366,10 +1366,10 @@ fn glint(i: usize, time: f32) -> f32 {
 	flake_angle(i, time).cos().abs().powi(GLINT_SHARPNESS)
 }
 
-/// Where particle `i`'s flake's colour is round the rainbow at scene `time` (0 to 1, as GPUI's
-/// hue): like a soap bubble or a beetle's shell, the colour changes as the flake turns. It
+/// Where particle `i`'s flake's color is round the rainbow at scene `time` (0 to 1, as GPUI's
+/// hue): like a soap bubble or a beetle's shell, the color changes as the flake turns. It
 /// goes round [`IRIDESCENT_TURNS`] times a turn, starting from its own place, so flakes
-/// flash in different colours, and the same flake in a new colour each time.
+/// flash in different colors, and the same flake in a new color each time.
 fn shimmer(i: usize, time: f32) -> f32 {
 	let turns = flake_angle(i, time) / TAU * IRIDESCENT_TURNS;
 	(turns + unit(0x0300_0000 ^ i as u32)).rem_euclid(1.0)
@@ -1408,8 +1408,8 @@ pub fn unit(seed: u32) -> f32 {
 }
 
 /// Paint one particle as a soft, glowing dot (a blurred GPU shadow).
-fn paint_speck(speck: Speck, colours: LinesColours, window: &mut Window) {
-	let line = colours.flake(speck.shimmer, speck.glint);
+fn paint_speck(speck: Speck, colors: LinesColors, window: &mut Window) {
+	let line = colors.flake(speck.shimmer, speck.glint);
 	// The soft halo, swelling as the flake flashes, and spreading into a fainter blob the more
 	// out of focus it is.
 	let halo = speck.diameter * (1.0 + GLINT_SWELL * speck.glint);
@@ -1433,8 +1433,8 @@ fn paint_speck(speck: Speck, colours: LinesColours, window: &mut Window) {
 	if core_alpha <= 0.0 {
 		return;
 	}
-	let colour = line.opacity(speck.alpha * core_alpha);
-	window.paint_quad(fill(circle(speck.x, speck.y, core), colour).corner_radii(px(core / 2.0)));
+	let color = line.opacity(speck.alpha * core_alpha);
+	window.paint_quad(fill(circle(speck.x, speck.y, core), color).corner_radii(px(core / 2.0)));
 }
 
 /// The square around a circle `diameter` pixels wide centred on `(x, y)`.
@@ -1880,22 +1880,22 @@ mod tests {
 	}
 
 	#[test]
-	fn flakes_flash_in_different_colours() {
-		// Different flakes, and the same flake at different moments, show different colours.
+	fn flakes_flash_in_different_colors() {
+		// Different flakes, and the same flake at different moments, show different colors.
 		let now: Vec<f32> = (0..PARTICLES).map(|i| shimmer(i, 3.0)).collect();
 		assert!(now.iter().all(|s| (0.0..1.0).contains(s)));
 		assert!(now.iter().any(|&s| (s - now[0]).abs() > 0.1));
 		assert!((shimmer(0, 3.0) - shimmer(0, 13.0)).abs() > 0.01);
-		// In Lines' own colours they lean further from the line colour, most during a flash.
-		let away = |colours: LinesColours, glint: f32| {
-			let (line, flake) = (colours.line().to_rgb(), colours.flake(0.4, glint).to_rgb());
+		// In Lines' own colors they lean further from the line color, most during a flash.
+		let away = |colors: LinesColors, glint: f32| {
+			let (line, flake) = (colors.line().to_rgb(), colors.flake(0.4, glint).to_rgb());
 			(line.r - flake.r).abs() + (line.g - flake.g).abs() + (line.b - flake.b).abs()
 		};
-		let classic = LinesColours::Classic {
+		let classic = LinesColors::Classic {
 			month: 1,
 			daylight: 1.0,
 		};
-		let theme = LinesColours::Theme {
+		let theme = LinesColors::Theme {
 			band: hsla(0.0, 0.0, 0.1, 1.0),
 			accent: classic.line(),
 		};
@@ -1949,17 +1949,17 @@ mod tests {
 	}
 
 	#[test]
-	fn the_fringe_leans_further_in_lines_own_colours() {
-		let leans_by = |colours: LinesColours| {
-			let (line, fringe) = (colours.line().to_rgb(), colours.fringe().to_rgb());
+	fn the_fringe_leans_further_in_lines_own_colors() {
+		let leans_by = |colors: LinesColors| {
+			let (line, fringe) = (colors.line().to_rgb(), colors.fringe().to_rgb());
 			(line.r - fringe.r).abs() + (line.g - fringe.g).abs() + (line.b - fringe.b).abs()
 		};
-		let classic = LinesColours::Classic {
+		let classic = LinesColors::Classic {
 			month: 1,
 			daylight: 1.0,
 		};
-		// The same colour as January's lines by day, so only the lean differs.
-		let theme = LinesColours::Theme {
+		// The same color as January's lines by day, so only the lean differs.
+		let theme = LinesColors::Theme {
 			band: hsla(0.0, 0.0, 0.1, 1.0),
 			accent: classic.line(),
 		};
@@ -2004,11 +2004,11 @@ mod tests {
 
 	#[test]
 	fn lines_own_sky_is_darker_at_night_with_whiter_lines() {
-		let night = LinesColours::Classic {
+		let night = LinesColors::Classic {
 			month: 3,
 			daylight: 0.0,
 		};
-		let day = LinesColours::Classic {
+		let day = LinesColors::Classic {
 			month: 3,
 			daylight: 1.0,
 		};
@@ -2023,29 +2023,29 @@ mod tests {
 	#[test]
 	fn the_glow_and_the_right_of_the_sky_warm_at_dawn_and_dusk() {
 		// April's hue is green, well away from the orange of sunrise.
-		let at = |daylight| LinesColours::Classic { month: 4, daylight };
+		let at = |daylight| LinesColors::Classic { month: 4, daylight };
 		let sun = hsla(hue(TWILIGHT_HUE), 0.9, 0.5, 1.0).to_rgb();
-		let distance = |colour: Hsla| {
-			let colour = colour.to_rgb();
-			(colour.r - sun.r).abs() + (colour.g - sun.g).abs() + (colour.b - sun.b).abs()
+		let distance = |color: Hsla| {
+			let color = color.to_rgb();
+			(color.r - sun.r).abs() + (color.g - sun.g).abs() + (color.b - sun.b).abs()
 		};
-		for colour in [|c: LinesColours| c.glow(), |c: LinesColours| c.sides().1] {
-			assert!(distance(colour(at(0.5))) < distance(colour(at(0.0))));
-			assert!(distance(colour(at(0.5))) < distance(colour(at(1.0))));
+		for color in [|c: LinesColors| c.glow(), |c: LinesColors| c.sides().1] {
+			assert!(distance(color(at(0.5))) < distance(color(at(0.0))));
+			assert!(distance(color(at(0.5))) < distance(color(at(1.0))));
 		}
 		// The left of the sky stays as it is.
 		assert_eq!(at(0.5).sides().0, at(0.0).sides().0);
 	}
 
 	#[test]
-	fn the_sheen_shifts_lines_own_colours_but_not_the_themes() {
-		let classic = LinesColours::Classic {
+	fn the_sheen_shifts_lines_own_colors_but_not_the_themes() {
+		let classic = LinesColors::Classic {
 			month: 12,
 			daylight: 0.0,
 		};
 		assert_ne!(classic.sheet(0.0).h, classic.sheet(1.0).h);
 		let accent = hsla(0.3, 0.5, 0.5, 1.0);
-		let theme = LinesColours::Theme {
+		let theme = LinesColors::Theme {
 			band: hsla(0.0, 0.0, 0.1, 1.0),
 			accent,
 		};
@@ -2054,32 +2054,32 @@ mod tests {
 	}
 
 	#[test]
-	fn dynamic_surfaces_turn_into_the_sheen_colour_when_edge_on() {
+	fn dynamic_surfaces_turn_into_the_sheen_color_when_edge_on() {
 		let line = hsla(0.0, 0.8, 0.5, 1.0);
 		let sheen = hsla(0.6, 0.8, 0.5, 1.0);
-		let colours = LinesColours::Dynamic {
+		let colors = LinesColors::Dynamic {
 			background: hsla(0.0, 0.0, 0.1, 1.0),
 			line,
 			sheen: Some(sheen),
 		};
-		let open = colours.sheet(0.0).to_rgb();
-		let side_on = colours.sheet(1.0).to_rgb();
+		let open = colors.sheet(0.0).to_rgb();
+		let side_on = colors.sheet(1.0).to_rgb();
 		assert!((open.r - line.to_rgb().r).abs() < 1e-3);
 		assert!((side_on.b - sheen.to_rgb().b).abs() < 1e-3);
-		assert_eq!(colours.line(), line);
+		assert_eq!(colors.line(), line);
 	}
 
 	#[test]
-	fn a_cover_without_a_sheen_colour_keeps_one_colour() {
+	fn a_cover_without_a_sheen_color_keeps_one_color() {
 		let line = hsla(0.3, 0.8, 0.5, 1.0);
-		let colours = LinesColours::Dynamic {
+		let colors = LinesColors::Dynamic {
 			background: hsla(0.0, 0.0, 0.1, 1.0),
 			line,
 			sheen: None,
 		};
-		assert_eq!(colours.sheet(0.0), line);
-		assert_eq!(colours.sheet(1.0), line);
-		assert_eq!(colours.glow(), line.opacity(0.25));
+		assert_eq!(colors.sheet(0.0), line);
+		assert_eq!(colors.sheet(1.0), line);
+		assert_eq!(colors.glow(), line.opacity(0.25));
 	}
 
 	#[test]
@@ -2105,7 +2105,7 @@ mod tests {
 	}
 
 	#[test]
-	fn every_month_has_its_own_colour_and_bad_months_are_safe() {
+	fn every_month_has_its_own_color_and_bad_months_are_safe() {
 		for month in 1..=12u8 {
 			for other in (month + 1)..=12 {
 				assert_ne!(month_hue(month), month_hue(other));
@@ -2123,16 +2123,16 @@ mod tests {
 	}
 
 	#[test]
-	fn neighbouring_sheet_pieces_meet_in_the_same_colour() {
-		let colours = LinesColours::Classic {
+	fn neighbouring_sheet_pieces_meet_in_the_same_color() {
+		let colors = LinesColors::Classic {
 			month: 12,
 			daylight: 0.0,
 		};
 		for ribbon in [RIBBON, RIBBONS[0], RIBBONS[1], RIBBONS[2]] {
 			for time in [0.0, 7.5, 90.0] {
 				for piece in 0..SHEET_PIECES - 1 {
-					let (_, right) = piece_colours(ribbon, piece, time, colours, 0.8);
-					let (left, _) = piece_colours(ribbon, piece + 1, time, colours, 0.8);
+					let (_, right) = piece_colors(ribbon, piece, time, colors, 0.8);
+					let (left, _) = piece_colors(ribbon, piece + 1, time, colors, 0.8);
 					assert_eq!(
 						right,
 						left,

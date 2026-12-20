@@ -1,6 +1,6 @@
-//! A row of coloured squares to pick one colour from. The chosen square has a ring around it,
-//! and resting the mouse on a square shows the colour's name. Something else (such as a
-//! colour picker button) can be put at the end of the row.
+//! A row of colored squares to pick one color from. The chosen square has a ring around it,
+//! and resting the mouse on a square shows the color's name. Something else (such as a
+//! color picker button) can be put at the end of the row.
 
 use std::rc::Rc;
 
@@ -17,7 +17,7 @@ const SWATCH_SIZE: f32 = 18.0;
 /// What runs when a square is clicked; it gets the square's position in the row.
 type SelectHandler = Rc<dyn Fn(usize, &mut Window, &mut App)>;
 
-/// A row of colour swatches.
+/// A row of color swatches.
 ///
 /// ```ignore
 /// Swatches::new(vec![(red, "Red".into()), (blue, "Blue".into())])
@@ -26,8 +26,8 @@ type SelectHandler = Rc<dyn Fn(usize, &mut Window, &mut App)>;
 /// ```
 #[derive(IntoElement)]
 pub struct Swatches {
-	/// Each square's colour and name, in the order they are shown.
-	colours: Vec<(Hsla, SharedString)>,
+	/// Each square's color and name, in the order they are shown.
+	colors: Vec<(Hsla, SharedString)>,
 	selected: Option<usize>,
 	on_select: Option<SelectHandler>,
 	/// Shown after the squares.
@@ -35,10 +35,10 @@ pub struct Swatches {
 }
 
 impl Swatches {
-	/// A row showing `colours` as `(colour, name)`, none of them chosen yet.
-	pub fn new(colours: Vec<(Hsla, SharedString)>) -> Self {
+	/// A row showing `colors` as `(color, name)`, none of them chosen yet.
+	pub fn new(colors: Vec<(Hsla, SharedString)>) -> Self {
 		Self {
-			colours,
+			colors,
 			selected: None,
 			on_select: None,
 			end: None,
@@ -72,18 +72,18 @@ impl RenderOnce for Swatches {
 			.gap_1p5()
 			.items_center()
 			.children(
-				self.colours
+				self.colors
 					.into_iter()
 					.enumerate()
-					.map(|(index, (colour, name))| {
+					.map(|(index, (color, name))| {
 						let chosen = self.selected == Some(index);
-						// A thin edge keeps a square visible when its colour matches the dialog's
+						// A thin edge keeps a square visible when its color matches the dialog's
 						// background (white on a light theme); the chosen one gets a thicker ring
-						// with a gap, so its own colour still shows clearly.
+						// with a gap, so its own color still shows clearly.
 						let square = div()
 							.size(px(SWATCH_SIZE))
 							.rounded_sm()
-							.bg(colour)
+							.bg(color)
 							.border_1()
 							.border_color(edge);
 						div()

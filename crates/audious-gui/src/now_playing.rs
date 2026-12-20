@@ -20,7 +20,7 @@ use audious_core::SignalPath;
 use audious_core::output::SampleFormat;
 use audious_library::CoverCache;
 
-use crate::cover::{self, ColourGrid};
+use crate::cover::{self, ColorGrid};
 use crate::cover_picker;
 use crate::format;
 use crate::lyrics_view::LyricsView;
@@ -69,14 +69,14 @@ pub struct NowPlayingPanel {
 struct Cover {
 	/// Fingerprint of the image file's bytes (see [`cover::fingerprint`]). Tracks of one album
 	/// usually share a cover; the same fingerprint means it can be reused instead of decoded and
-	/// uploaded again. A colour picked from the cover is saved under it too.
+	/// uploaded again. A color picked from the cover is saved under it too.
 	hash: u64,
 	/// The decoded cover, then smaller copies of it (see [`cover::with_smaller_copies`]).
 	copies: Vec<Arc<RenderImage>>,
-	/// The cover boiled down to its colours, for the Dynamic visualizers and themes. Built
+	/// The cover boiled down to its colors, for the Dynamic visualizers and themes. Built
 	/// around `picked` if there is one.
-	grid: Option<Arc<ColourGrid>>,
-	/// The colour picked from this cover with the eyedropper (`0xRRGGBB`), if any.
+	grid: Option<Arc<ColorGrid>>,
+	/// The color picked from this cover with the eyedropper (`0xRRGGBB`), if any.
 	picked: Option<u32>,
 	/// A small blurred copy, drawn behind the lyrics (see [`cover::blurred_backdrop`]).
 	backdrop: Option<Arc<RenderImage>>,
@@ -90,12 +90,12 @@ impl Cover {
 		images
 	}
 
-	/// This cover with its colours built around `picked` (`0xRRGGBB`; `None` for the cover's
-	/// own colours). Unchanged if they already are.
+	/// This cover with its colors built around `picked` (`0xRRGGBB`; `None` for the cover's
+	/// own colors). Unchanged if they already are.
 	fn with_picked(mut self, picked: Option<u32>) -> Self {
 		if self.picked != picked {
-			let colour = picked.map(|rgb| gpui::rgb(rgb).into());
-			self.grid = cover::colour_grid_of(&self.copies, colour).map(Arc::new);
+			let color = picked.map(|rgb| gpui::rgb(rgb).into());
+			self.grid = cover::color_grid_of(&self.copies, color).map(Arc::new);
 			self.picked = picked;
 		}
 		self
@@ -123,7 +123,7 @@ struct NowDrawn {
 	exclusive: bool,
 	/// Library and playlist edits (track labels and year come from the library).
 	edits: u64,
-	/// Playing (not paused or stopped): the title glows in the accent colour.
+	/// Playing (not paused or stopped): the title glows in the accent color.
 	playing: bool,
 }
 
@@ -202,10 +202,10 @@ impl NowPlayingPanel {
 		}
 	}
 
-	/// The colour grid of the cover of the track at `playing` (the playing track), for the
+	/// The color grid of the cover of the track at `playing` (the playing track), for the
 	/// Dynamic visualizers. While that track's cover is still loading, the previous track's
 	/// (tracks of an album usually share a cover). `None` if there is no cover.
-	pub fn cover_grid(&self, playing: &Path) -> Option<Arc<ColourGrid>> {
+	pub fn cover_grid(&self, playing: &Path) -> Option<Arc<ColorGrid>> {
 		let still_loading = self.loading.as_deref() == Some(playing);
 		let (path, cover) = self.art.as_ref()?;
 		if path != playing && !still_loading {
@@ -241,13 +241,13 @@ impl NowPlayingPanel {
 		cover.as_ref()
 	}
 
-	/// Use `picked` (`0xRRGGBB`) as the colour the Dynamic themes and visualizers are built
+	/// Use `picked` (`0xRRGGBB`) as the color the Dynamic themes and visualizers are built
 	/// around for the cover whose fingerprint is `hash`, or with `None` go back to that cover's
-	/// own colours. It is saved for that cover, so every track that shows it gets the same
-	/// colours. If the cover is on screen, the window is repainted in them.
-	fn set_picked_colour(&mut self, hash: u64, picked: Option<u32>, cx: &mut Context<Self>) {
+	/// own colors. It is saved for that cover, so every track that shows it gets the same
+	/// colors. If the cover is on screen, the window is repainted in them.
+	fn set_picked_color(&mut self, hash: u64, picked: Option<u32>, cx: &mut Context<Self>) {
 		update_state(&self.state, cx, |s| {
-			s.settings.set_cover_colour(hash, picked)
+			s.settings.set_cover_color(hash, picked)
 		});
 		// The cover on screen may be the previous track's while the next one loads (same
 		// album); either way it is the one kept in `art`.
@@ -260,13 +260,13 @@ impl NowPlayingPanel {
 				cover
 			});
 		}
-		// Only the colours of the cover on screen go to the theme.
+		// Only the colors of the cover on screen go to the theme.
 		let playing = self.playing_path(cx);
 		let shown = playing
 			.and_then(|path| self.cover_for(&path))
 			.filter(|c| c.hash == hash);
 		if let Some(cover) = shown {
-			theme::set_cover_colours(cover.grid.as_ref().map(|g| g.theme), cx);
+			theme::set_cover_colors(cover.grid.as_ref().map(|g| g.theme), cx);
 		}
 		cx.notify();
 	}
@@ -276,7 +276,7 @@ impl NowPlayingPanel {
 		Some(self.state.read(cx).now.as_ref()?.info.path.clone())
 	}
 
-	/// Open the eyedropper popup on the playing track's cover. Picking a colour there builds
+	/// Open the eyedropper popup on the playing track's cover. Picking a color there builds
 	/// the Dynamic themes around it.
 	fn open_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
 		let Some(playing) = self.playing_path(cx) else {
@@ -293,7 +293,7 @@ impl NowPlayingPanel {
 			copies,
 			move |rgb, _, cx| {
 				// Saved for the cover the popup shows, even if the track has moved on meanwhile.
-				let _ = panel.update(cx, |panel, cx| panel.set_picked_colour(hash, Some(rgb), cx));
+				let _ = panel.update(cx, |panel, cx| panel.set_picked_color(hash, Some(rgb), cx));
 			},
 			window,
 			cx,
@@ -301,9 +301,9 @@ impl NowPlayingPanel {
 	}
 
 	/// The grey eyedropper button in the cover's bottom-right corner, shown while the mouse is
-	/// over the cover and a Dynamic theme is on (only they take their colours from the cover).
-	/// It opens the eyedropper popup, or, once a colour was picked for this cover, goes back to
-	/// the cover's own colours. `None` while it isn't shown.
+	/// over the cover and a Dynamic theme is on (only they take their colors from the cover).
+	/// It opens the eyedropper popup, or, once a color was picked for this cover, goes back to
+	/// the cover's own colors. `None` while it isn't shown.
 	fn eyedropper(&self, cx: &mut Context<Self>) -> Option<Div> {
 		let showing_lyrics = self.showing_lyrics && self.has_lyrics(cx);
 		if !self.cover_hovered || showing_lyrics || !theme::dynamic_showing(cx) {
@@ -313,15 +313,15 @@ impl NowPlayingPanel {
 		let cover = self.cover_for(&playing)?;
 		let (hash, picked) = (cover.hash, cover.picked.is_some());
 		let grey = hsla(0., 0., 0.82, 1.);
-		let colours = ButtonCustomVariant::new()
+		let colors = ButtonCustomVariant::new()
 			.foreground(grey)
 			.hover(hsla(0., 0., 1., 0.18))
 			.hover_foreground(gpui::white())
 			.active(hsla(0., 0., 1., 0.28));
 		let tooltip = if picked {
-			"Use the cover's own colours"
+			"Use the cover's own colors"
 		} else {
-			"Pick the theme colour from the cover"
+			"Pick the theme color from the cover"
 		};
 		let button = div()
 			.absolute()
@@ -331,7 +331,7 @@ impl NowPlayingPanel {
 			.bg(hsla(0., 0., 0., 0.55))
 			.child(
 				Button::new("cover-eyedropper")
-					// Crossed out once a colour is picked: a click goes back to the cover's own.
+					// Crossed out once a color is picked: a click goes back to the cover's own.
 					.icon(if picked {
 						IconName::PipetteOff
 					} else {
@@ -339,13 +339,13 @@ impl NowPlayingPanel {
 					})
 					.small()
 					.rounded(px(999.))
-					.custom(colours)
+					.custom(colors)
 					.tooltip(tooltip)
 					.on_click(cx.listener(move |this, _, window, cx| {
 						// The click is the button's: the cover under it mustn't toggle the lyrics.
 						cx.stop_propagation();
 						if picked {
-							this.set_picked_colour(hash, None, cx);
+							this.set_picked_color(hash, None, cx);
 						} else {
 							this.open_picker(window, cx);
 						}
@@ -382,18 +382,18 @@ impl NowPlayingPanel {
 					return; // another track started meanwhile; its own load takes over
 				}
 				this.loading = None;
-				// A colour picked earlier from this cover (by any track showing it) is used again.
+				// A color picked earlier from this cover (by any track showing it) is used again.
 				let settings = &this.state.read(cx).settings;
 				let cover = cover.map(|c| {
-					let picked = settings.cover_colour(c.hash);
+					let picked = settings.cover_color(c.hash);
 					c.with_picked(picked)
 				});
 				// The Dynamic theme follows the cover (a track without one gets the plain look).
-				let colours = cover
+				let colors = cover
 					.as_ref()
 					.and_then(|c| c.grid.as_ref())
 					.map(|g| g.theme);
-				theme::set_cover_colours(colours, cx);
+				theme::set_cover_colors(colors, cx);
 				let old = this.art.replace((path, cover.clone())).and_then(|(_, c)| c);
 				// Free the old cover's texture on the graphics card, unless it is the same image
 				// (same album). Not straight away: see COVER_RELEASE_DELAY.
@@ -456,9 +456,9 @@ fn load_cover(
 	match decode(Image::from_bytes(format, art.data)) {
 		Ok(image) => {
 			let copies = cover::with_smaller_copies(image);
-			// The cover's own colours; a colour picked from it is applied afterwards, on the UI
+			// The cover's own colors; a color picked from it is applied afterwards, on the UI
 			// thread, where the settings are (see `Cover::with_picked`).
-			let grid = cover::colour_grid_of(&copies, None).map(Arc::new);
+			let grid = cover::color_grid_of(&copies, None).map(Arc::new);
 			let backdrop = cover::blurred_backdrop(&copies);
 			Some(Cover {
 				hash,
@@ -552,7 +552,10 @@ pub fn signal_path_tooltip(state: &Entity<AppState>, window: &mut Window, cx: &m
 				settings.volume,
 				&settings.music_roots,
 			);
-			format::add_effect_rows(&mut rows, format::effect_rows(&now.path, settings));
+			format::add_effect_rows(
+				&mut rows,
+				format::effect_rows(&now.path, settings, &now.info.replay_gain),
+			);
 			rows
 		}
 		None => Vec::new(),
@@ -583,6 +586,7 @@ impl Render for NowPlayingPanel {
 		// drawing never has to touch the disk. A file outside the library just skips those rows.
 		let library_track = s.track(&info.path);
 		let year = library_track.and_then(|t| t.year);
+		let position = library_track.and_then(|t| format::track_position(t.track_no, t.disc_no));
 		let genre = library_track.and_then(|t| t.genre.clone());
 		let size = library_track.map(|t| t.size).filter(|&bytes| bytes > 0);
 		let title = labels.title.unwrap_or_default();
@@ -667,7 +671,7 @@ impl Render for NowPlayingPanel {
 			// Clicking the title scrolls the playlist to the playing track, like the title in
 			// the toolbar. The row around it keeps it only as wide as its text, so the empty
 			// space beside it doesn't react. Like the toolbar's title, it fades to the accent
-			// colour while playing and back to the text colour when paused or stopped.
+			// color while playing and back to the text color when paused or stopped.
 			.child(
 				h_flex().child(glow(
 					text_cell(
@@ -745,6 +749,9 @@ impl Render for NowPlayingPanel {
 			.gap_1()
 			.child(label_value("Output", output, true, cx))
 			.child(label_value("Format", format::track_format(info), true, cx))
+			.when_some(position, |d, (label, value)| {
+				d.child(label_value(label, value, true, cx))
+			})
 			.when_some(genre, |d, g| d.child(label_value("Genre", g, false, cx)))
 			.when_some(info.duration, |d, length| {
 				d.child(label_value("Length", format::time(length), true, cx))
@@ -822,7 +829,7 @@ mod tests {
 	}
 
 	#[test]
-	fn the_next_track_of_an_album_reuses_the_cover_and_its_colours() {
+	fn the_next_track_of_an_album_reuses_the_cover_and_its_colors() {
 		// The tracks aren't real audio files, so their folder's cover.jpg is used. Its bytes
 		// needn't be a real image either: `decode` below ignores them.
 		let dir = std::env::temp_dir().join(format!("audious-album-test-{}", std::process::id()));
@@ -846,9 +853,9 @@ mod tests {
 			(Some(a), Some(b)) => Arc::ptr_eq(a, b),
 			_ => false,
 		};
-		assert!(same_grid, "the colours are reused, not worked out again");
+		assert!(same_grid, "the colors are reused, not worked out again");
 
-		// A different cover (the next album) is decoded and gets its own colours.
+		// A different cover (the next album) is decoded and gets its own colors.
 		std::fs::write(dir.join("cover.jpg"), b"another album").expect("rewrite the cover");
 		let third = load_cover(&cache, &dir.join("03.flac"), Some(second.clone()), decode)
 			.expect("third track's cover");

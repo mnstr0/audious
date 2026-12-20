@@ -7,7 +7,7 @@ turning any Zed theme into one you can put in ~/.config/audious/themes/.
 
     ./scripts/convert-zed-theme.py IN.json OUT.json [--source URL] [--licence TEXT]
 
-Only the colours Audious uses are kept. The format is described in
+Only the colors Audious uses are kept. The format is described in
 crates/audious-gui/assets/themes/README.md.
 """
 
@@ -15,10 +15,10 @@ import argparse
 import json
 import sys
 
-# Each Audious colour and the Zed keys it comes from, first match wins. Colours Audious works
+# Each Audious color and the Zed keys it comes from, first match wins. Colors Audious works
 # out from others (such as `secondary` or `table_head`) are left out, so a converted theme looks
 # exactly as the Zed theme did when Audious still read Zed files.
-COLOURS = [
+COLORS = [
 	("foreground", ["text"]),
 	("muted_foreground", ["text.muted"]),
 	("primary", ["text.accent"]),
@@ -43,14 +43,14 @@ COLOURS = [
 HEX_DIGITS = set("0123456789abcdefABCDEF")
 
 
-def clean_colour(value, where):
-	"""`value` as "#rgb", "#rrggbb" or "#rrggbbaa", or None if it isn't a colour.
+def clean_color(value, where):
+	"""`value` as "#rgb", "#rrggbb" or "#rrggbbaa", or None if it isn't a color.
 
 	A value that only lacks its "#" (a typo seen in upstream themes) is repaired, with a note.
 	"""
 	digits = value[1:] if value.startswith("#") else value
 	if len(digits) not in (3, 6, 8) or not set(digits) <= HEX_DIGITS:
-		print(f"  note: {where}: {value!r} isn't a colour, left out", file=sys.stderr)
+		print(f"  note: {where}: {value!r} isn't a color, left out", file=sys.stderr)
 		return None
 	if not value.startswith("#"):
 		print(f"  note: {where}: {value!r} has no '#', using '#{value}'", file=sys.stderr)
@@ -60,21 +60,21 @@ def clean_colour(value, where):
 def convert_theme(zed):
 	"""One Zed theme (an entry of its "themes" list) as an Audious theme."""
 	style = zed.get("style", {})
-	colours = {}
-	for ours, zed_keys in COLOURS:
-		# The first key with a usable colour, like Audious did when it read Zed files.
+	colors = {}
+	for ours, zed_keys in COLORS:
+		# The first key with a usable color, like Audious did when it read Zed files.
 		for key in zed_keys:
 			if not isinstance(style.get(key), str):
 				continue
-			value = clean_colour(style[key], f"{zed['name']}: {key}")
+			value = clean_color(style[key], f"{zed['name']}: {key}")
 			if value is not None:
-				colours[ours] = value
+				colors[ours] = value
 				break
 	return {
 		"name": zed["name"],
 		"appearance": "light" if zed.get("appearance") == "light" else "dark",
 		"blur": style.get("background.appearance") == "blurred",
-		"colors": colours,
+		"colors": colors,
 	}
 
 

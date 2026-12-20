@@ -49,7 +49,7 @@ enum Column {
 /// Height of a track row at normal size (1× magnification), in pixels.
 const ROW_HEIGHT: f32 = 28.0;
 
-/// How strongly the text colour is laid over an odd row. Low enough that the stripes stay in
+/// How strongly the text color is laid over an odd row. Low enough that the stripes stay in
 /// the background, and below the hover tint so a hovered row still stands out.
 const STRIPE_STRENGTH: f32 = 0.06;
 
@@ -59,7 +59,7 @@ fn is_striped(row: usize) -> bool {
 	row % 2 == 1
 }
 
-/// The see-through wash painted over a striped row: the text colour at a low opacity. It is
+/// The see-through wash painted over a striped row: the text color at a low opacity. It is
 /// blended over whatever is already behind the row, so the stripe stands out by the same amount
 /// whether the list background is solid or see-through (blurred themes).
 fn stripe_tint(foreground: Hsla) -> Hsla {
@@ -144,7 +144,7 @@ pub struct PlaylistView {
 	/// Where the whole view (tabs, header and list) was last drawn, in window pixels. Tracks
 	/// dragged in from the library only drop when released inside it.
 	bounds: Rc<Cell<Bounds<Pixels>>>,
-	/// When the playing icon's pulse began; its colour is worked out from the time since.
+	/// When the playing icon's pulse began; its color is worked out from the time since.
 	pulse_started: Instant,
 	/// Set whenever a pulsing icon (playing row or tab) is drawn. The pulse is redrawn only
 	/// while this is set, so a pulse scrolled out of sight costs nothing.
@@ -502,7 +502,7 @@ fn number_cell(width: f32, text: SharedString, theme: &Theme) -> gpui::Div {
 
 /// How long one pulse of the playing tab's icon takes, from normal brightness up and back.
 const MARKER_PULSE_PERIOD: Duration = Duration::from_millis(3200);
-/// How far the icon moves at the top of a pulse: 0.0 is its normal colour, 1.0 white on a dark
+/// How far the icon moves at the top of a pulse: 0.0 is its normal color, 1.0 white on a dark
 /// theme or black on a light one.
 const MARKER_PULSE_PEAK: f32 = 1.0;
 
@@ -513,7 +513,7 @@ fn marker_pulse(progress: f32) -> f32 {
 }
 
 /// `color` moved `amount` of the way towards white (0.0 = unchanged, 1.0 = white). Hue,
-/// saturation and opacity stay as they were, so the colour keeps its character as it brightens.
+/// saturation and opacity stay as they were, so the color keeps its character as it brightens.
 fn brighten(color: Hsla, amount: f32) -> Hsla {
 	Hsla {
 		l: color.l + (1.0 - color.l) * amount.clamp(0.0, 1.0),
@@ -530,7 +530,7 @@ fn darken(color: Hsla, amount: f32) -> Hsla {
 	}
 }
 
-/// The icon's colour at `amount` of a pulse: it lights up on a dark theme, where brighter stands
+/// The icon's color at `amount` of a pulse: it lights up on a dark theme, where brighter stands
 /// out, and darkens on a light theme, where white would vanish into the background.
 fn pulse_color(color: Hsla, amount: f32, dark_theme: bool) -> Hsla {
 	if dark_theme {
@@ -544,7 +544,7 @@ fn pulse_color(color: Hsla, amount: f32, dark_theme: bool) -> Hsla {
 /// screen refresh instead (up to 144 times a second) rebuilt the whole playlist each time and
 /// cost about a fifth of a CPU core while music played. Each redraw also redraws the views
 /// around the playlist, so this is kept slow, with the slow [`MARKER_PULSE_PERIOD`] keeping
-/// each step's colour change small.
+/// each step's color change small.
 const PULSE_STEP: Duration = Duration::from_millis(100);
 
 /// How long without a position report from the engine before the pulse timer takes over.
@@ -557,7 +557,7 @@ fn pulse_progress(elapsed: Duration) -> f32 {
 	(elapsed.as_secs_f32() % period) / period
 }
 
-/// Gives `element` the pulse's text colour at `progress` (0.0 to 1.0) through a cycle: `color`
+/// Gives `element` the pulse's text color at `progress` (0.0 to 1.0) through a cycle: `color`
 /// moved towards white (or black on a light theme) and back. The playlist view redraws it every
 /// [`PULSE_STEP`] so it keeps moving.
 fn pulsing<E: Styled>(element: E, color: Hsla, dark_theme: bool, progress: f32) -> E {
@@ -1639,7 +1639,7 @@ impl PlaylistView {
 		let dark = cx.theme().dark;
 		let pulse = pulse_progress(self.pulse_started.elapsed());
 		// The tab itself lightens on hover, so the close button darkens instead; a ghost button's
-		// own hover colour is the same as the tab's and would vanish against it.
+		// own hover color is the same as the tab's and would vanish against it.
 		let close_button_colors = ButtonCustomVariant::new()
 			.foreground(cx.theme().foreground)
 			.hover(black().opacity(0.25))
@@ -1808,7 +1808,7 @@ impl PlaylistView {
 				// The sort arrow hangs just past the label's right edge, outside the layout, so
 				// showing or hiding it never moves the label. Right-aligned headers use
 				// `justify_end` rather than `text_right`: with no wrapping, GPUI's text alignment
-				// moved the label sideways when hovering changed its colour.
+				// moved the label sideways when hovering changed its color.
 				let label = div().relative().child(label).when_some(arrow, |d, arrow| {
 					d.child(
 						div()
@@ -2224,7 +2224,7 @@ fn track_row(
 	} else {
 		number_cell(DISC_WIDTH, text.disc, theme)
 	};
-	// The monospaced cells of the playing row glow in the accent colour while playing and
+	// The monospaced cells of the playing row glow in the accent color while playing and
 	// fade to muted when paused. Other rows keep them muted.
 	let lit = transport == Transport::Playing;
 	let mono = |name: &'static str, cell: gpui::Div| -> gpui::AnyElement {
@@ -2234,7 +2234,7 @@ fn track_row(
 			cell.into_any_element()
 		}
 	};
-	// Title, artist and album of the playing row glow in the accent colour while playing and
+	// Title, artist and album of the playing row glow in the accent color while playing and
 	// dim halfway towards muted while paused or stopped. A track switch draws a new row, so
 	// they also fade up to the glow then.
 	let half = half_lit(theme.primary, theme.muted_foreground);
@@ -2298,7 +2298,7 @@ fn track_row(
 }
 
 /// The card that follows the mouse while tracks are dragged in from the library: the track's
-/// title, with its artist after it in a dimmer colour.
+/// title, with its artist after it in a dimmer color.
 fn library_track_card(text: RowText, theme: &Theme, fonts: &ScriptFonts) -> gpui::Div {
 	h_flex()
 		.h(rems_from_px(ROW_HEIGHT))
@@ -2516,7 +2516,7 @@ mod tests {
 		assert!(is_striped(3));
 	}
 
-	/// Paints `top` over `bottom` the way the GPU blends see-through colours ("source over").
+	/// Paints `top` over `bottom` the way the GPU blends see-through colors ("source over").
 	fn paint_over(top: Hsla, bottom: gpui::Rgba) -> gpui::Rgba {
 		let top = gpui::Rgba::from(top);
 		let blend = |t: f32, b: f32| t * top.a + b * (1.0 - top.a);

@@ -43,7 +43,7 @@ the use of this software.
 The built-in One Dark (the default theme, and what the Dynamic themes look like before a cover loads) and One Light in
 `crates/audious-gui/assets/themes/one.json` are converted from
 [Zed](https://github.com/zed-industries/zed)'s `assets/themes/one/one.json`, keeping only the
-colours Audious uses. A copy of the licence is in
+colors Audious uses. A copy of the licence is in
 `crates/audious-gui/assets/themes/LICENSE-one`.
 
 ```
@@ -73,7 +73,7 @@ SOFTWARE.
 ## Built-in themes (from Zed theme extensions)
 
 The theme files below, in `crates/audious-gui/assets/themes/`, are converted from the Zed
-theme extensions listed into Audious's own theme format, keeping only the colours Audious uses
+theme extensions listed into Audious's own theme format, keeping only the colors Audious uses
 (see the README in that folder). They are built into the program. Each is under the MIT
 licence; the copies are in `LICENSE-*` next to each file. The licence text is the
 same for all four, after its copyright line. The app shows these credits, and the full licence
@@ -293,7 +293,7 @@ written from scratch, so no licence terms apply. They are listed for credit:
 - Lines, Ribbons, Canyon and Earth visualizers (`lines.rs`, `canyon.rs`, `earth.rs`), with
   their Theme and Dynamic versions: inspired by the music visualizers and the menu's background
   wave in the PlayStation 3 system software by Sony. None of Sony's code, shaders, settings
-  values or images are used; every scene, number and colour is Audious's own. PlayStation is a
+  values or images are used; every scene, number and color is Audious's own. PlayStation is a
   trademark of Sony Interactive Entertainment; Audious is not affiliated with or endorsed by
   Sony.
 - Zed's multi-pane layout and command palette. Audious doesn't read anything from a Zed

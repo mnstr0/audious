@@ -1491,7 +1491,7 @@ impl LibraryPanel {
 		range: std::ops::Range<usize>,
 		cx: &mut Context<Self>,
 	) -> Vec<gpui::AnyElement> {
-		// Copy just the colours and font the rows use (not the whole theme), so `cx` is free
+		// Copy just the colors and font the rows use (not the whole theme), so `cx` is free
 		// for the click handlers below.
 		let theme = cx.theme();
 		let (list_active, list_hover, muted) =
@@ -1870,13 +1870,13 @@ fn matching_tracks(
 		.collect()
 }
 
-/// Colours for a view-level button: a light tint of the theme's primary colour, stronger
-/// for the level that is currently shown. Using theme colours keeps it right for any theme.
+/// Colors for a view-level button: a light tint of the theme's primary color, stronger
+/// for the level that is currently shown. Using theme colors keeps it right for any theme.
 fn level_button_style(active: bool, cx: &App) -> ButtonCustomVariant {
 	let theme = cx.theme();
 	let style = ButtonCustomVariant::new();
 	if active {
-		// `color` is painted at 20% opacity by the button, so pass a full-strength colour
+		// `color` is painted at 20% opacity by the button, so pass a full-strength color
 		// and paint hover/pressed explicitly for a clearly stronger fill.
 		style
 			.color(theme.primary)

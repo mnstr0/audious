@@ -2,8 +2,8 @@
 //!
 //! The icons are SVG files, mostly from the Lucide set (see
 //! `crates/audious-gui/assets/icons/README.md`), built into the program by
-//! [`super::assets::Assets`]. GPUI draws SVGs on the GPU and tints them with the text colour,
-//! so an icon picks up whatever colour the text around it has.
+//! [`super::assets::Assets`]. GPUI draws SVGs on the GPU and tints them with the text color,
+//! so an icon picks up whatever color the text around it has.
 
 use gpui::{AbsoluteLength, App, Hsla, IntoElement, RenderOnce, SharedString, Styled, Window, svg};
 
@@ -70,9 +70,9 @@ icons! {
 	PanelRightClose => "panel-right-close.svg",
 	PanelRightOpen => "panel-right-open.svg",
 	Pause => "pause.svg",
-	/// An eyedropper, for picking a colour.
+	/// An eyedropper, for picking a color.
 	Pipette => "pipette.svg",
-	/// An eyedropper crossed out: stop using the picked colour.
+	/// An eyedropper crossed out: stop using the picked color.
 	PipetteOff => "pipette-off.svg",
 	Play => "play.svg",
 	Plus => "plus.svg",
@@ -94,14 +94,14 @@ icons! {
 }
 
 /// Lets an icon name be used directly as a child element (`.child(IconName::Music)`): it is
-/// drawn at the current text size and in the current text colour.
+/// drawn at the current text size and in the current text color.
 impl RenderOnce for IconName {
 	fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
 		Icon::new(self).render(window, cx)
 	}
 }
 
-/// An icon with an optional fixed size and colour.
+/// An icon with an optional fixed size and color.
 ///
 /// ```ignore
 /// Icon::new(IconName::Music).small().text_color(theme.muted_foreground)
@@ -114,7 +114,7 @@ pub struct Icon {
 }
 
 impl Icon {
-	/// An icon at the current text size and colour.
+	/// An icon at the current text size and color.
 	pub fn new(name: IconName) -> Self {
 		Self {
 			name,
@@ -134,7 +134,7 @@ impl Icon {
 		self.size(rems_from_px(14.))
 	}
 
-	/// Draw the icon in `color` instead of the surrounding text colour.
+	/// Draw the icon in `color` instead of the surrounding text color.
 	pub fn text_color(mut self, color: impl Into<Hsla>) -> Self {
 		self.color = Some(color.into());
 		self

@@ -215,7 +215,7 @@ impl RenderOnce for TitleBar {
 /// straight through it. With `on_click`, only the word itself reacts: a pill-shaped background
 /// appears behind it on hover, and it claims the press, so clicking it doesn't start moving the
 /// window. There is deliberately no separate pressed style: themes often make the "selected"
-/// colour a strong tint (red in Duskfox), which flashed when the word was clicked.
+/// color a strong tint (red in Duskfox), which flashed when the word was clicked.
 fn app_title(theme: &Theme, on_click: Option<TitleClickHandler>) -> impl IntoElement {
 	let word = div()
 		.id("title-bar-app-name")
@@ -338,7 +338,7 @@ fn window_button(button: WindowButton, theme: &Theme) -> impl IntoElement {
 		.child(button_symbol(button))
 }
 
-/// The icon on a window button. It takes the button's text colour, so it turns white with the
+/// The icon on a window button. It takes the button's text color, so it turns white with the
 /// close button's red hover.
 fn button_symbol(button: WindowButton) -> Icon {
 	Icon::new(button.icon()).size(rems_from_px(16.))

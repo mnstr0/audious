@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use gpui::SharedString;
 
-/// How serious a notification is; decides its colour and how long it stays.
+/// How serious a notification is; decides its color and how long it stays.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NotificationKind {
 	Info,

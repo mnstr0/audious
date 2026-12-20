@@ -1,4 +1,4 @@
-//! The colours and fonts every view draws with.
+//! The colors and fonts every view draws with.
 //!
 //! There is one [`Theme`] for the whole app, stored as a GPUI *global* (a value the app keeps
 //! once and any code with access to the app can read). Views read it with `cx.theme()`, which
@@ -7,15 +7,15 @@
 
 use gpui::{App, Global, Hsla, Pixels, Rgba, SharedString, hsla, px};
 
-/// Colours and fonts for the whole app. Only the fields the views actually use are here.
+/// Colors and fonts for the whole app. Only the fields the views actually use are here.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Theme {
 	/// Whether this is a dark theme.
 	pub dark: bool,
-	/// Whether the theme wants the desktop blurred behind its see-through colours (a theme
+	/// Whether the theme wants the desktop blurred behind its see-through colors (a theme
 	/// file's `"blur": true`).
 	pub blurred: bool,
-	/// The window's own colour, painted behind everything. In translucent
+	/// The window's own color, painted behind everything. In translucent
 	/// themes the panels are see-through and this shows through them.
 	pub window_background: Hsla,
 	/// Main background (playlist, editor-like areas).
@@ -26,9 +26,9 @@ pub struct Theme {
 	pub muted: Hsla,
 	/// Secondary text: durations, hints, labels.
 	pub muted_foreground: Hsla,
-	/// Accent colour: the playing track, the visualizer, links.
+	/// Accent color: the playing track, the visualizer, links.
 	pub primary: Hsla,
-	/// A faint wash of the accent colour: the unplayed part of the seek bar, the selected tab.
+	/// A faint wash of the accent color: the unplayed part of the seek bar, the selected tab.
 	/// Use it for any "soft accent" background so they all match.
 	pub primary_track: Hsla,
 	/// Background of secondary controls.
@@ -67,11 +67,11 @@ pub struct Theme {
 	pub popover_foreground: Hsla,
 	/// Highlight shown while files are dragged over the window.
 	pub drop_target: Hsla,
-	/// "It worked" colour.
+	/// "It worked" color.
 	pub success: Hsla,
-	/// "Careful" colour.
+	/// "Careful" color.
 	pub warning: Hsla,
-	/// "Something went wrong" colour.
+	/// "Something went wrong" color.
 	pub danger: Hsla,
 	/// Font for normal text.
 	pub font_family: SharedString,
@@ -106,24 +106,24 @@ impl ActiveTheme for App {
 const DEFAULT_FONT_SIZE: f32 = 16.0;
 
 /// How strong the soft accent wash (`Theme::primary_track`) is: 0.0 is invisible, 1.0 the full
-/// accent colour. This is the look of the seek bar's unplayed part.
+/// accent color. This is the look of the seek bar's unplayed part.
 const PRIMARY_TRACK_OPACITY: f32 = 0.2;
 
-/// The "it worked" colour (a soft green) for themes that don't set `success`.
+/// The "it worked" color (a soft green) for themes that don't set `success`.
 pub const DEFAULT_SUCCESS: Hsla = Hsla {
 	h: 0.25,
 	s: 0.4,
 	l: 0.55,
 	a: 1.,
 };
-/// The "careful" colour (a soft orange) for themes that don't set `warning`.
+/// The "careful" color (a soft orange) for themes that don't set `warning`.
 pub const DEFAULT_WARNING: Hsla = Hsla {
 	h: 0.11,
 	s: 0.6,
 	l: 0.65,
 	a: 1.,
 };
-/// The "something went wrong" colour (a soft red) for themes that don't set `danger`.
+/// The "something went wrong" color (a soft red) for themes that don't set `danger`.
 pub const DEFAULT_DANGER: Hsla = Hsla {
 	h: 0.0,
 	s: 0.5,
@@ -134,7 +134,7 @@ pub const DEFAULT_DANGER: Hsla = Hsla {
 /// GPUI's name for the desktop's normal interface font.
 const SYSTEM_UI_FONT: &str = ".SystemUIFont";
 
-/// Every colour name a theme file may set: the colour fields of [`Theme`], with the same names.
+/// Every color name a theme file may set: the color fields of [`Theme`], with the same names.
 pub const COLOR_KEYS: &[&str] = &[
 	"window_background",
 	"background",
@@ -167,15 +167,15 @@ pub const COLOR_KEYS: &[&str] = &[
 ];
 
 impl Theme {
-	/// Build a theme from a theme file's colours.
+	/// Build a theme from a theme file's colors.
 	///
 	/// `color` looks up one of [`COLOR_KEYS`], such as `"sidebar"`, and returns `None` if the
-	/// theme doesn't set it. A colour that isn't set is worked out from the others (the table
-	/// head uses the tab bar's colour, hover is a faint wash of the text colour, and so on), so a
-	/// theme only needs the few colours it cares about. Fonts start at their defaults; the
+	/// theme doesn't set it. A color that isn't set is worked out from the others (the table
+	/// head uses the tab bar's color, hover is a faint wash of the text color, and so on), so a
+	/// theme only needs the few colors it cares about. Fonts start at their defaults; the
 	/// caller sets them afterwards, and `blurred` too.
 	pub fn from_colors(dark: bool, color: impl Fn(&str) -> Option<Hsla>) -> Self {
-		// The theme's colour for `key`, else `fallback`.
+		// The theme's color for `key`, else `fallback`.
 		let pick = |key: &str, fallback: Hsla| color(key).unwrap_or(fallback);
 
 		// Plain grey and off-white, for a theme that sets neither text nor background.
@@ -236,7 +236,7 @@ impl Theme {
 	}
 }
 
-/// A colour part way between `from` and `to`: `t` = 0.0 gives `from`, 1.0 gives `to`. Mixes
+/// A color part way between `from` and `to`: `t` = 0.0 gives `from`, 1.0 gives `to`. Mixes
 /// red, green and blue separately, so a fade doesn't swing through other hues on the way.
 pub fn mix(from: Hsla, to: Hsla, t: f32) -> Hsla {
 	let t = t.clamp(0.0, 1.0);
@@ -262,7 +262,7 @@ mod tests {
 	}
 
 	#[test]
-	fn mix_goes_from_one_colour_to_the_other() {
+	fn mix_goes_from_one_color_to_the_other() {
 		let black = hsla(0., 0., 0., 1.);
 		let white = hsla(0., 0., 1., 1.);
 		assert_eq!(Rgba::from(mix(black, white, 0.0)), Rgba::from(black));
@@ -276,7 +276,7 @@ mod tests {
 		);
 	}
 	#[test]
-	fn uses_the_matching_colour_keys() {
+	fn uses_the_matching_color_keys() {
 		let red = hsla(0., 1., 0.5, 1.);
 		let blue = hsla(0.66, 1., 0.5, 1.);
 		let green = hsla(0.33, 1., 0.5, 1.);
@@ -306,19 +306,19 @@ mod tests {
 			true,
 			lookup(&[("window_background", grey), ("foreground", white)]),
 		);
-		// No content/sidebar/title-bar colours: they all use the window background.
+		// No content/sidebar/title-bar colors: they all use the window background.
 		assert_eq!(theme.window_background, grey);
 		assert_eq!(theme.background, grey);
 		assert_eq!(theme.sidebar, grey);
 		assert_eq!(theme.title_bar, grey);
-		// No accent: falls back to the text colour.
+		// No accent: falls back to the text color.
 		assert_eq!(theme.primary, white);
-		// No drop-target colour: a faint accent.
+		// No drop-target color: a faint accent.
 		assert_eq!(theme.drop_target, white.opacity(0.2));
 	}
 
 	#[test]
-	fn unset_colours_follow_the_one_they_come_from() {
+	fn unset_colors_follow_the_one_they_come_from() {
 		let teal = hsla(0.5, 1., 0.5, 1.);
 		let theme = Theme::from_colors(false, lookup(&[("sidebar", teal)]));
 		assert_eq!(theme.sidebar, teal);
@@ -329,14 +329,14 @@ mod tests {
 	}
 
 	#[test]
-	fn every_colour_key_is_read() {
-		// Give each key its own colour, then check each lands in a different field: a key
+	fn every_color_key_is_read() {
+		// Give each key its own color, then check each lands in a different field: a key
 		// that `from_colors` forgot to read would leave two fields equal.
-		let colour_for = |key: &str| {
+		let color_for = |key: &str| {
 			let index = COLOR_KEYS.iter().position(|k| *k == key)?;
 			Some(hsla(index as f32 / COLOR_KEYS.len() as f32, 1., 0.5, 1.))
 		};
-		let t = Theme::from_colors(true, colour_for);
+		let t = Theme::from_colors(true, color_for);
 		let fields = [
 			t.window_background,
 			t.background,
@@ -369,7 +369,7 @@ mod tests {
 		];
 		assert_eq!(fields.len(), COLOR_KEYS.len());
 		for (field, key) in fields.iter().zip(COLOR_KEYS) {
-			assert_eq!(Some(*field), colour_for(key), "{key}");
+			assert_eq!(Some(*field), color_for(key), "{key}");
 		}
 	}
 

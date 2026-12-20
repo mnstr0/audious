@@ -30,7 +30,7 @@ pub enum Mode {
 	Releases,
 	/// Pick the sound card for exclusive output.
 	ExclusiveCard,
-	/// Pick a colour theme, previewing each as it's selected.
+	/// Pick a color theme, previewing each as it's selected.
 	Theme,
 	/// Pick which visualizer the band draws.
 	VisualizerPreset,
@@ -46,7 +46,7 @@ struct Item {
 	/// Highlighted char positions in `label`.
 	highlights: Vec<u32>,
 	detail: Option<SharedString>,
-	/// The item is the one in use now: a "current" tag in the accent colour goes before `detail`.
+	/// The item is the one in use now: a "current" tag in the accent color goes before `detail`.
 	current: bool,
 	kind: ItemKind,
 }

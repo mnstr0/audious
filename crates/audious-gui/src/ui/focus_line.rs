@@ -1,4 +1,4 @@
-//! A thin accent-coloured line drawn along the top of a panel when it gains keyboard focus,
+//! A thin accent-colored line drawn along the top of a panel when it gains keyboard focus,
 //! so you can see where arrow keys and Enter will go. It fades away after a moment.
 
 use crate::ui::ActiveTheme;

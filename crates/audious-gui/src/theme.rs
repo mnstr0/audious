@@ -1,4 +1,4 @@
-//! Colour themes, applied to the UI.
+//! Color themes, applied to the UI.
 //!
 //! A theme file holds one or more themes, in Audious's own format:
 //!
@@ -7,7 +7,7 @@
 //!     "colors": {"foreground": "#dce0e5ff", "background": "#282c33ff", ...}}]}
 //! ```
 //!
-//! The colour names are the fields of `crate::ui::Theme` (listed in
+//! The color names are the fields of `crate::ui::Theme` (listed in
 //! [`crate::ui::COLOR_KEYS`]); any left out are worked out from the others. The format is
 //! described in `assets/themes/README.md`. Themes come from two places: the ones built into the
 //! program (`assets/themes/`) and any the user puts in `~/.config/audious/themes/`. One Dark is
@@ -22,23 +22,23 @@ use audious_library::paths;
 use gpui::{App, Global, Hsla, Rgba, SharedString};
 use serde_json::Value;
 
-use crate::cover::{self, DynamicColours, Tone};
+use crate::cover::{self, DynamicColors, Tone};
 use crate::system_font;
 use crate::ui::{COLOR_KEYS, DEFAULT_DANGER, mix};
 
-/// A colour theme, loaded from a theme file.
+/// A color theme, loaded from a theme file.
 #[derive(Debug, Clone)]
 pub struct ColorTheme {
 	pub name: String,
 	pub dark: bool,
-	/// Whether the desktop should be blurred behind the theme's see-through colours.
+	/// Whether the desktop should be blurred behind the theme's see-through colors.
 	pub blur: bool,
-	/// Colours by name (see [`COLOR_KEYS`]). Only the ones the file sets.
+	/// Colors by name (see [`COLOR_KEYS`]). Only the ones the file sets.
 	colors: HashMap<String, Hsla>,
 }
 
 impl ColorTheme {
-	/// A colour the theme sets, e.g. `"sidebar"`.
+	/// A color the theme sets, e.g. `"sidebar"`.
 	pub fn color(&self, key: &str) -> Option<Hsla> {
 		self.colors.get(key).copied()
 	}
@@ -65,7 +65,7 @@ pub fn parse_hex(s: &str) -> Option<Hsla> {
 }
 
 /// What came out of a theme file: the themes that could be read, and a message for each
-/// problem found (an unknown key, a colour that isn't valid, a theme without a name...).
+/// problem found (an unknown key, a color that isn't valid, a theme without a name...).
 #[derive(Debug, Default)]
 pub struct ParsedThemes {
 	pub themes: Vec<ColorTheme>,
@@ -79,8 +79,8 @@ const FILE_INFO_KEYS: &[&str] = &["source", "licence", "converted_from"];
 const THEME_KEYS: &[&str] = &["name", "appearance", "blur", "colors"];
 
 /// Parse a theme file (it may contain several themes, e.g. light and dark variants). Comments
-/// and trailing commas are allowed. A theme with a problem in one colour is still loaded, without
-/// that colour; a theme with no name or appearance is skipped.
+/// and trailing commas are allowed. A theme with a problem in one color is still loaded, without
+/// that color; a theme with no name or appearance is skipped.
 pub fn parse_theme_file(text: &str) -> ParsedThemes {
 	let mut out = ParsedThemes::default();
 	let parsed = serde_json::from_str::<Value>(text).or_else(|_| json5::from_str::<Value>(text));
@@ -148,7 +148,7 @@ fn parse_theme(theme: &Value, problems: &mut Vec<String>) -> Result<ColorTheme, 
 	if let Some(map) = theme.get("colors").and_then(Value::as_object) {
 		for (key, value) in map {
 			if !COLOR_KEYS.contains(&key.as_str()) {
-				problems.push(format!("{name}: unknown colour {key:?}"));
+				problems.push(format!("{name}: unknown color {key:?}"));
 				continue;
 			}
 			match value.as_str().and_then(parse_hex) {
@@ -156,7 +156,7 @@ fn parse_theme(theme: &Value, problems: &mut Vec<String>) -> Result<ColorTheme, 
 					colors.insert(key.clone(), color);
 				}
 				None => problems.push(format!(
-					"{name}: colour {key:?} must be like \"#rrggbb\" or \"#rrggbbaa\""
+					"{name}: color {key:?} must be like \"#rrggbb\" or \"#rrggbbaa\""
 				)),
 			}
 		}
@@ -314,7 +314,7 @@ const DEFAULT_NAME: &str = "Dynamic Dark";
 /// Dark is somehow missing.
 const FALLBACK_NAME: &str = "One Dark";
 
-/// A plain dark theme with no colours set (`ui::Theme::from_colors` fills them in), named like
+/// A plain dark theme with no colors set (`ui::Theme::from_colors` fills them in), named like
 /// One Dark so the Dynamic themes and `resolve` can find it. Used only if the built-in One Dark
 /// didn't load.
 fn last_resort_theme() -> ColorTheme {
@@ -326,7 +326,7 @@ fn last_resort_theme() -> ColorTheme {
 	}
 }
 
-/// The names of the themes that take their colours from the playing track's cover, one per
+/// The names of the themes that take their colors from the playing track's cover, one per
 /// [`Tone`]: the background as bright as the cover's, always dark, or always light.
 const DYNAMIC_THEMES: [(&str, Tone); 3] = [
 	("Dynamic", Tone::Cover),
@@ -354,8 +354,8 @@ fn dynamic_name(tone: Tone) -> &'static str {
 /// for the whole app).
 #[derive(Default)]
 struct DynamicState {
-	/// The playing track's cover colours, or `None` if it has no cover (or nothing has played).
-	cover: Option<DynamicColours>,
+	/// The playing track's cover colors, or `None` if it has no cover (or nothing has played).
+	cover: Option<DynamicColors>,
 	/// The Dynamic theme on screen (picked, or being previewed), if one is, so a new cover
 	/// should repaint the window.
 	showing: Option<Tone>,
@@ -363,15 +363,15 @@ struct DynamicState {
 
 impl Global for DynamicState {}
 
-/// The Dynamic theme of `tone` for `cover`'s colours. Without a cover it looks like One Light
+/// The Dynamic theme of `tone` for `cover`'s colors. Without a cover it looks like One Light
 /// (Dynamic Light) or One Dark (the other two) until a track with a cover plays.
 ///
-/// From the three cover colours, the side panels and menus get the background mixed with a
-/// little of the text colour, so they stand apart from the main area. The green and orange
-/// status colours come from the cover too (see `cover::ThemeColours`); the red keeps its usual
-/// hue, made lighter or darker until it reads well on the background. Every other colour is
+/// From the three cover colors, the side panels and menus get the background mixed with a
+/// little of the text color, so they stand apart from the main area. The green and orange
+/// status colors come from the cover too (see `cover::ThemeColors`); the red keeps its usual
+/// hue, made lighter or darker until it reads well on the background. Every other color is
 /// worked out from these by `ui::Theme::from_colors`.
-pub fn dynamic_theme(cover: Option<&DynamicColours>, tone: Tone) -> ColorTheme {
+pub fn dynamic_theme(cover: Option<&DynamicColors>, tone: Tone) -> ColorTheme {
 	let name = dynamic_name(tone).to_string();
 	let Some(cover) = cover.map(|c| c.for_tone(tone)) else {
 		return ColorTheme {
@@ -398,7 +398,7 @@ pub fn dynamic_theme(cover: Option<&DynamicColours>, tone: Tone) -> ColorTheme {
 		blur: false,
 		colors: colors
 			.into_iter()
-			.map(|(key, colour)| (key.to_string(), colour))
+			.map(|(key, color)| (key.to_string(), color))
 			.collect(),
 	}
 }
@@ -421,28 +421,28 @@ fn plain_theme(tone: Tone) -> &'static ColorTheme {
 /// The built-in light theme Dynamic Light looks like without a cover.
 const PLAIN_LIGHT_NAME: &str = "One Light";
 
-/// Tell the Dynamic themes the playing track's cover colours (`None`: the track has no cover).
-/// If a Dynamic theme is on screen and the colours changed, the window is repainted in them.
-pub fn set_cover_colours(cover: Option<DynamicColours>, cx: &mut App) {
+/// Tell the Dynamic themes the playing track's cover colors (`None`: the track has no cover).
+/// If a Dynamic theme is on screen and the colors changed, the window is repainted in them.
+pub fn set_cover_colors(cover: Option<DynamicColors>, cx: &mut App) {
 	let state = cx.default_global::<DynamicState>();
 	if state.cover == cover {
-		return; // same album, same colours
+		return; // same album, same colors
 	}
 	state.cover = cover;
 	if let Some(tone) = state.showing {
-		apply_colours(&dynamic_theme(cover.as_ref(), tone), cx);
+		apply_colors(&dynamic_theme(cover.as_ref(), tone), cx);
 		cx.refresh_windows();
 	}
 }
 
-/// True while one of the Dynamic themes (picked, or being previewed) colours the window.
+/// True while one of the Dynamic themes (picked, or being previewed) colors the window.
 pub fn dynamic_showing(cx: &App) -> bool {
 	cx.try_global::<DynamicState>()
 		.is_some_and(|state| state.showing.is_some())
 }
 
-/// Apply a theme (and the desktop's fonts) to the app. For the Dynamic themes, the colours
-/// come from the playing track's cover (see [`set_cover_colours`]).
+/// Apply a theme (and the desktop's fonts) to the app. For the Dynamic themes, the colors
+/// come from the playing track's cover (see [`set_cover_colors`]).
 pub fn apply(theme: &ColorTheme, cx: &mut App) {
 	let tone = dynamic_tone(&theme.name);
 	let state = cx.default_global::<DynamicState>();
@@ -450,14 +450,14 @@ pub fn apply(theme: &ColorTheme, cx: &mut App) {
 	match tone {
 		Some(tone) => {
 			let cover = state.cover;
-			apply_colours(&dynamic_theme(cover.as_ref(), tone), cx);
+			apply_colors(&dynamic_theme(cover.as_ref(), tone), cx);
 		}
-		None => apply_colours(theme, cx),
+		None => apply_colors(theme, cx),
 	}
 }
 
-/// Apply `theme`'s colours as they are (and the desktop's fonts) to the app.
-fn apply_colours(theme: &ColorTheme, cx: &mut App) {
+/// Apply `theme`'s colors as they are (and the desktop's fonts) to the app.
+fn apply_colors(theme: &ColorTheme, cx: &mut App) {
 	let mut ours = crate::ui::Theme::from_colors(theme.dark, |key| theme.color(key));
 	ours.blurred = theme.blur;
 	// Fonts: the desktop's choice, else a default. A family that isn't installed is skipped,
@@ -600,15 +600,15 @@ mod tests {
 		assert_eq!(
 			theme.color("primary"),
 			parse_hex("#ff0000"),
-			"good colours kept"
+			"good colors kept"
 		);
-		assert_eq!(theme.color("sidebar"), None, "bad colour dropped");
+		assert_eq!(theme.color("sidebar"), None, "bad color dropped");
 		let problems = parsed.problems.join("\n");
 		for expected in [
 			"unknown key \"author\"",
 			"Typo: unknown key \"blurr\"",
-			"Typo: unknown colour \"foregrund\"",
-			"Typo: colour \"sidebar\"",
+			"Typo: unknown color \"foregrund\"",
+			"Typo: color \"sidebar\"",
 			"theme 2: No appearance: \"appearance\"",
 			"theme 3: no \"name\"",
 		] {
@@ -741,7 +741,7 @@ mod tests {
 		for t in &themes {
 			assert!(
 				t.color("foreground").is_some() && t.color("window_background").is_some(),
-				"{} has no text or background colour",
+				"{} has no text or background color",
 				t.name
 			);
 		}
@@ -787,18 +787,18 @@ mod tests {
 	}
 
 	#[test]
-	fn the_dynamic_themes_use_their_own_three_colours() {
-		let colours = |background: &str, text: &str, accent: &str| cover::ThemeColours {
+	fn the_dynamic_themes_use_their_own_three_colors() {
+		let colors = |background: &str, text: &str, accent: &str| cover::ThemeColors {
 			background: parse_hex(background).expect("valid hex"),
 			text: parse_hex(text).expect("valid hex"),
 			accent: parse_hex(accent).expect("valid hex"),
 			success: parse_hex("#3a7a3a").expect("valid hex"),
 			warning: parse_hex("#a05010").expect("valid hex"),
 		};
-		let cover = DynamicColours {
-			cover: colours("#f4f0e8", "#202020", "#c01010"),
-			dark: colours("#2a2620", "#f4f0e8", "#e03030"),
-			light: colours("#faf6ee", "#1a1a1a", "#b00a0a"),
+		let cover = DynamicColors {
+			cover: colors("#f4f0e8", "#202020", "#c01010"),
+			dark: colors("#2a2620", "#f4f0e8", "#e03030"),
+			light: colors("#faf6ee", "#1a1a1a", "#b00a0a"),
 		};
 		for (name, tone) in DYNAMIC_THEMES {
 			let theme = dynamic_theme(Some(&cover), tone);
@@ -810,12 +810,12 @@ mod tests {
 			assert_eq!(theme.color("primary"), Some(expected.accent));
 			assert_eq!(theme.color("success"), Some(expected.success));
 			assert_eq!(theme.color("warning"), Some(expected.warning));
-			let danger = theme.color("danger").expect("a danger colour");
+			let danger = theme.color("danger").expect("a danger color");
 			assert!(
 				cover::contrast(danger, expected.background) >= 4.5,
 				"{name}: danger reads well on the background"
 			);
-			let sidebar = theme.color("sidebar").expect("a sidebar colour");
+			let sidebar = theme.color("sidebar").expect("a sidebar color");
 			assert_ne!(
 				sidebar, expected.background,
 				"{name}: panels stand apart from the main area"
@@ -826,7 +826,7 @@ mod tests {
 	#[test]
 	fn the_dynamic_themes_without_a_cover_look_like_one_dark_or_one_light() {
 		let built_in = built_in_themes();
-		let colours_of = |name: &str| {
+		let colors_of = |name: &str| {
 			let theme = built_in.iter().find(|t| t.name == name);
 			theme.expect("built in").colors.clone()
 		};
@@ -838,7 +838,7 @@ mod tests {
 			} else {
 				FALLBACK_NAME
 			};
-			assert_eq!(theme.colors, colours_of(plain), "{name}");
+			assert_eq!(theme.colors, colors_of(plain), "{name}");
 		}
 	}
 

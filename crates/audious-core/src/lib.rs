@@ -34,6 +34,8 @@ pub use error::{Error, Result};
 pub use extra_stereo::ExtraStereoSettings;
 pub use format::StreamSpec;
 pub use output::{DeviceCheck, OutputFormat};
-pub use replay_gain::{MeasuredParts, ReplayGainMode, ReplayGainSettings, ReplayGainTags};
+pub use replay_gain::{
+	AppliedGain, GainSource, MeasuredParts, ReplayGainMode, ReplayGainSettings, ReplayGainTags,
+};
 pub use scope::Scope;
 pub use signal::SignalPath;

@@ -28,7 +28,7 @@ enum Content {
 	},
 }
 
-/// A tooltip box in the theme's popup colours.
+/// A tooltip box in the theme's popup colors.
 ///
 /// ```ignore
 /// div().id("x").tooltip(|window, cx| Tooltip::text("Play").build(window, cx))

@@ -4,7 +4,7 @@
 //! seen from orbit with an atmosphere, clouds, a glinting sea, a spiked sun, stars and a slowly
 //! orbiting camera. Only those ideas are borrowed: none of Sony's code, shaders, settings or
 //! images are used. The continents come from Natural Earth (public domain, see
-//! [`crate::earth_land`]); the drawing, numbers and colours are our own. Like the PS3's, this
+//! [`crate::earth_land`]); the drawing, numbers and colors are our own. Like the PS3's, this
 //! Earth doesn't react to the music: it turns while music plays and rests when it stops.
 //!
 //! **How the 3D works.** As in Lines and Canyon, the scene is kept in 3D and each frame every
@@ -203,16 +203,16 @@ const CLOUD_WIND: f32 = TAU / 900.0;
 const SHADOW_SHIFT: f32 = 0.025;
 const SHADOW_ALPHA: f32 = 0.25;
 
-/// The colours Earth is drawn in.
+/// The colors Earth is drawn in.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub enum EarthColours {
-	/// Earth's own colours: a deep blue sea and green-brown land in black space.
+pub enum EarthColors {
+	/// Earth's own colors: a deep blue sea and green-brown land in black space.
 	Natural,
-	/// Theme Earth: the theme's band colour for space, its accent colour for the land, and a
+	/// Theme Earth: the theme's band color for space, its accent color for the land, and a
 	/// mix of the two for the sea.
 	Theme { band: Hsla, accent: Hsla },
-	/// Dynamic Earth: colours from the playing track's cover. `background` is space, `line`
-	/// the land, and `light` (a third cover colour, if it has one) tints the sea.
+	/// Dynamic Earth: colors from the playing track's cover. `background` is space, `line`
+	/// the land, and `light` (a third cover color, if it has one) tints the sea.
 	Dynamic {
 		background: Hsla,
 		line: Hsla,
@@ -220,22 +220,22 @@ pub enum EarthColours {
 	},
 }
 
-impl EarthColours {
+impl EarthColors {
 	/// Space, behind the globe.
 	fn space(self) -> Hsla {
 		match self {
-			EarthColours::Natural => hsla(230.0 / 360.0, 0.5, 0.03, 1.0),
-			EarthColours::Theme { band, .. } => band,
-			EarthColours::Dynamic { background, .. } => background,
+			EarthColors::Natural => hsla(230.0 / 360.0, 0.5, 0.03, 1.0),
+			EarthColors::Theme { band, .. } => band,
+			EarthColors::Dynamic { background, .. } => background,
 		}
 	}
 
 	/// The sea.
 	fn sea(self) -> Hsla {
 		match self {
-			EarthColours::Natural => hsla(212.0 / 360.0, 0.6, 0.24, 1.0),
-			EarthColours::Theme { band, accent } => mix(band, accent, 0.25),
-			EarthColours::Dynamic {
+			EarthColors::Natural => hsla(212.0 / 360.0, 0.6, 0.24, 1.0),
+			EarthColors::Theme { band, accent } => mix(band, accent, 0.25),
+			EarthColors::Dynamic {
 				background,
 				line,
 				light,
@@ -246,26 +246,26 @@ impl EarthColours {
 	/// The darkness laid over the night side.
 	fn night(self) -> Hsla {
 		match self {
-			EarthColours::Natural => hsla(228.0 / 360.0, 0.5, 0.02, 1.0),
-			EarthColours::Theme { .. } | EarthColours::Dynamic { .. } => hsla(0.0, 0.0, 0.0, 1.0),
+			EarthColors::Natural => hsla(228.0 / 360.0, 0.5, 0.02, 1.0),
+			EarthColors::Theme { .. } | EarthColors::Dynamic { .. } => hsla(0.0, 0.0, 0.0, 1.0),
 		}
 	}
 
 	/// The stars and the Moon.
 	fn stars(self) -> Hsla {
 		match self {
-			EarthColours::Natural => hsla(220.0 / 360.0, 0.3, 0.92, 1.0),
-			EarthColours::Theme { band, accent } => mix(band, accent, 0.85),
-			EarthColours::Dynamic { line, .. } => line,
+			EarthColors::Natural => hsla(220.0 / 360.0, 0.3, 0.92, 1.0),
+			EarthColors::Theme { band, accent } => mix(band, accent, 0.85),
+			EarthColors::Dynamic { line, .. } => line,
 		}
 	}
 
 	/// The sun, its rays and the glint on the sea.
 	fn sun(self) -> Hsla {
 		match self {
-			EarthColours::Natural => hsla(45.0 / 360.0, 1.0, 0.93, 1.0),
-			EarthColours::Theme { accent, .. } => mix(accent, hsla(0.0, 0.0, 1.0, 1.0), 0.6),
-			EarthColours::Dynamic { line, light, .. } => {
+			EarthColors::Natural => hsla(45.0 / 360.0, 1.0, 0.93, 1.0),
+			EarthColors::Theme { accent, .. } => mix(accent, hsla(0.0, 0.0, 1.0, 1.0), 0.6),
+			EarthColors::Dynamic { line, light, .. } => {
 				mix(light.unwrap_or(line), hsla(0.0, 0.0, 1.0, 1.0), 0.6)
 			}
 		}
@@ -274,34 +274,34 @@ impl EarthColours {
 	/// The atmosphere by day.
 	fn air(self) -> Hsla {
 		match self {
-			EarthColours::Natural => hsla(205.0 / 360.0, 0.85, 0.62, 1.0),
-			EarthColours::Theme { accent, .. } => accent,
-			EarthColours::Dynamic { line, light, .. } => light.unwrap_or(line),
+			EarthColors::Natural => hsla(205.0 / 360.0, 0.85, 0.62, 1.0),
+			EarthColors::Theme { accent, .. } => accent,
+			EarthColors::Dynamic { line, light, .. } => light.unwrap_or(line),
 		}
 	}
 
 	/// The atmosphere where the Earth's edge crosses from day into night.
 	fn sunset(self) -> Hsla {
 		match self {
-			EarthColours::Natural => hsla(24.0 / 360.0, 0.95, 0.6, 1.0),
-			EarthColours::Theme { band, accent } => mix(accent, band, 0.35),
-			EarthColours::Dynamic { line, .. } => line,
+			EarthColors::Natural => hsla(24.0 / 360.0, 0.95, 0.6, 1.0),
+			EarthColors::Theme { band, accent } => mix(accent, band, 0.35),
+			EarthColors::Dynamic { line, .. } => line,
 		}
 	}
 
 	/// City lights on the night side.
 	fn lights(self) -> Hsla {
 		match self {
-			EarthColours::Natural => hsla(40.0 / 360.0, 0.9, 0.68, 1.0),
-			EarthColours::Theme { accent, .. } => accent,
-			EarthColours::Dynamic { line, light, .. } => light.unwrap_or(line),
+			EarthColors::Natural => hsla(40.0 / 360.0, 0.9, 0.68, 1.0),
+			EarthColors::Theme { accent, .. } => accent,
+			EarthColors::Dynamic { line, light, .. } => light.unwrap_or(line),
 		}
 	}
 
 	/// The great sandy deserts.
 	fn sand(self) -> Hsla {
 		match self {
-			EarthColours::Natural => hsla(36.0 / 360.0, 0.38, 0.42, 1.0),
+			EarthColors::Natural => hsla(36.0 / 360.0, 0.38, 0.42, 1.0),
 			_ => mix(self.land(), hsla(0.0, 0.0, 1.0, 1.0), 0.15),
 		}
 	}
@@ -309,7 +309,7 @@ impl EarthColours {
 	/// Ice sheets and glaciers.
 	fn ice(self) -> Hsla {
 		match self {
-			EarthColours::Natural => hsla(200.0 / 360.0, 0.2, 0.86, 1.0),
+			EarthColors::Natural => hsla(200.0 / 360.0, 0.2, 0.86, 1.0),
 			_ => mix(self.land(), hsla(0.0, 0.0, 1.0, 1.0), 0.7),
 		}
 	}
@@ -318,18 +318,18 @@ impl EarthColours {
 	fn clouds(self) -> Hsla {
 		let white = hsla(0.0, 0.0, 0.97, 1.0);
 		match self {
-			EarthColours::Natural => white,
-			EarthColours::Theme { band, .. } => mix(band, white, 0.85),
-			EarthColours::Dynamic { background, .. } => mix(background, white, 0.8),
+			EarthColors::Natural => white,
+			EarthColors::Theme { band, .. } => mix(band, white, 0.85),
+			EarthColors::Dynamic { background, .. } => mix(background, white, 0.8),
 		}
 	}
 
 	/// The land.
 	fn land(self) -> Hsla {
 		match self {
-			EarthColours::Natural => hsla(82.0 / 360.0, 0.25, 0.3, 1.0),
-			EarthColours::Theme { band, accent } => mix(band, accent, 0.65),
-			EarthColours::Dynamic {
+			EarthColors::Natural => hsla(82.0 / 360.0, 0.25, 0.3, 1.0),
+			EarthColors::Theme { band, accent } => mix(band, accent, 0.65),
+			EarthColors::Dynamic {
 				background, line, ..
 			} => mix(background, line, 0.7),
 		}
@@ -936,9 +936,9 @@ fn disc_outline(camera: Camera) -> Vec<Point<Pixels>> {
 		.collect()
 }
 
-/// Paint day and night over the globe: each of [`shade_layers`] in the night colour.
-fn paint_shade(camera: Camera, sun: Vector, colours: EarthColours, window: &mut Window) {
-	let night = colours.night();
+/// Paint day and night over the globe: each of [`shade_layers`] in the night color.
+fn paint_shade(camera: Camera, sun: Vector, colors: EarthColors, window: &mut Window) {
+	let night = colors.night();
 	let disc = disc_outline(camera);
 	for (threshold, alpha) in shade_layers() {
 		let path = match shade_shape(camera, sun, threshold) {
@@ -962,10 +962,10 @@ fn paint_cities(
 	camera: Camera,
 	sun: Vector,
 	exposure: f32,
-	colours: EarthColours,
+	colors: EarthColors,
 	window: &mut Window,
 ) {
-	let light = colours.lights();
+	let light = colors.lights();
 	let scale = (camera.screen_radius() / 250.0).clamp(0.5, 2.0);
 	let h = horizon();
 	for (i, &[lon, lat, size]) in CITIES.as_chunks::<3>().0.iter().enumerate() {
@@ -1064,8 +1064,8 @@ fn star_tint(i: usize) -> Option<Hsla> {
 
 /// Paint the stars that aren't hidden behind the globe: mostly faint, a few bright, and
 /// brighter or fainter with the camera's `exposure`.
-fn paint_stars(camera: Camera, exposure: f32, colours: EarthColours, window: &mut Window) {
-	let plain = colours.stars();
+fn paint_stars(camera: Camera, exposure: f32, colors: EarthColors, window: &mut Window) {
+	let plain = colors.stars();
 	for i in 0..STARS {
 		let Some((x, y)) = project_far(camera, star_direction(i)) else {
 			continue;
@@ -1076,9 +1076,9 @@ fn paint_stars(camera: Camera, exposure: f32, colours: EarthColours, window: &mu
 		let shine = unit(0x0800_0000 ^ i as u32).powi(3);
 		let diameter = STAR_SIZE.0 + (STAR_SIZE.1 - STAR_SIZE.0) * shine;
 		let alpha = ((0.3 + 0.7 * shine) * exposure).min(1.0);
-		let colour = star_tint(i).map_or(plain, |tint| mix(plain, tint, STAR_TINT));
+		let color = star_tint(i).map_or(plain, |tint| mix(plain, tint, STAR_TINT));
 		window.paint_quad(
-			fill(circle(x, y, diameter), colour.opacity(alpha)).corner_radii(px(diameter / 2.0)),
+			fill(circle(x, y, diameter), color.opacity(alpha)).corner_radii(px(diameter / 2.0)),
 		);
 	}
 }
@@ -1086,7 +1086,7 @@ fn paint_stars(camera: Camera, exposure: f32, colours: EarthColours, window: &mu
 /// Paint the Moon, if it is in view and not behind the globe: a disc with its dark side drawn
 /// over it, set by where the sun is (its phase). A small disc, so a dark disc slid away from
 /// the sun is close enough to the true shape of each phase.
-fn paint_moon(camera: Camera, sky: Sky, colours: EarthColours, window: &mut Window) {
+fn paint_moon(camera: Camera, sky: Sky, colors: EarthColors, window: &mut Window) {
 	let Some((x, y)) = project_far(camera, sky.moon) else {
 		return;
 	};
@@ -1094,7 +1094,7 @@ fn paint_moon(camera: Camera, sky: Sky, colours: EarthColours, window: &mut Wind
 	if from_globe(camera, x, y) < 1.0 + radius / camera.screen_radius() {
 		return;
 	}
-	window.paint_quad(fill(circle(x, y, 2.0 * radius), colours.stars()).corner_radii(px(radius)));
+	window.paint_quad(fill(circle(x, y, 2.0 * radius), colors.stars()).corner_radii(px(radius)));
 	// How lit it is: 0 new (the sun behind it), 1 full (the sun behind us).
 	let lit = (1.0 - dot(sky.moon, sky.sun)) / 2.0;
 	// Which way the sun is from the Moon, on screen.
@@ -1105,7 +1105,7 @@ fn paint_moon(camera: Camera, sky: Sky, colours: EarthColours, window: &mut Wind
 	window.paint_quad(
 		fill(
 			circle(x + dx, y + dy, 2.0 * radius),
-			colours.space().opacity(0.92),
+			colors.space().opacity(0.92),
 		)
 		.corner_radii(px(radius)),
 	);
@@ -1118,7 +1118,7 @@ fn paint_sun(
 	camera: Camera,
 	scene: EarthScene,
 	sky: Sky,
-	colours: EarthColours,
+	colors: EarthColors,
 	window: &mut Window,
 ) {
 	let Some((x, y)) = project_far(camera, sky.sun) else {
@@ -1126,9 +1126,9 @@ fn paint_sun(
 	};
 	let radius = camera.sky_radius();
 	let shown = smoothstep(0.98, 1.06, from_globe(camera, x, y));
-	let colour = colours.sun();
-	paint_bloom(window, x, y, SUN_GLOW * radius, colour, 0.5);
-	glow(window, x, y, SUN_CORE * radius, colour);
+	let color = colors.sun();
+	paint_bloom(window, x, y, SUN_GLOW * radius, color, 0.5);
+	glow(window, x, y, SUN_CORE * radius, color);
 	if shown <= 0.0 {
 		return;
 	}
@@ -1143,7 +1143,7 @@ fn paint_sun(
 			angle,
 			length,
 			RAY_WIDTH * radius,
-			colour.opacity(0.7 * shown),
+			color.opacity(0.7 * shown),
 		);
 	}
 }
@@ -1157,7 +1157,7 @@ fn paint_ray(
 	angle: f32,
 	length: f32,
 	width: f32,
-	colour: Hsla,
+	color: Hsla,
 ) {
 	let (dx, dy) = (angle.cos(), angle.sin());
 	let (nx, ny) = (-dy * width / 2.0, dx * width / 2.0);
@@ -1170,25 +1170,25 @@ fn paint_ray(
 		return;
 	};
 	// A gradient's angle is measured from "up", turning clockwise (90 is to the right), and
-	// it runs from the first colour to the second that way: here from the sun outwards.
+	// it runs from the first color to the second that way: here from the sun outwards.
 	let gradient_angle = dx.atan2(-dy).to_degrees();
 	window.paint_path(
 		path,
 		linear_gradient(
 			gradient_angle,
-			linear_color_stop(colour, 0.0),
-			linear_color_stop(colour.opacity(0.0), 1.0),
+			linear_color_stop(color, 0.0),
+			linear_color_stop(color.opacity(0.0), 1.0),
 		),
 	);
 }
 
 /// Paint a soft round glow `diameter` pixels across centred on `(x, y)`.
-fn glow(window: &mut Window, x: f32, y: f32, diameter: f32, colour: Hsla) {
+fn glow(window: &mut Window, x: f32, y: f32, diameter: f32, color: Hsla) {
 	window.paint_shadows(
 		circle(x, y, diameter),
 		Corners::all(px(diameter / 2.0)),
 		&[BoxShadow {
-			color: colour,
+			color,
 			offset: point(px(0.0), px(0.0)),
 			blur_radius: px(diameter / 2.0),
 			spread_radius: px(0.0),
@@ -1199,7 +1199,7 @@ fn glow(window: &mut Window, x: f32, y: f32, diameter: f32, colour: Hsla) {
 /// Paint the sunrise flash: when the sun is right at the globe's edge (just about to come out
 /// from behind it, or just gone), a burst of light where it touches the edge with a long
 /// streak of light across it, like a camera catching the first ray of sunrise.
-fn paint_sunrise(camera: Camera, sky: Sky, colours: EarthColours, window: &mut Window) {
+fn paint_sunrise(camera: Camera, sky: Sky, colors: EarthColors, window: &mut Window) {
 	let Some((x, y)) = project_far(camera, sky.sun) else {
 		return;
 	};
@@ -1216,10 +1216,10 @@ fn paint_sunrise(camera: Camera, sky: Sky, colours: EarthColours, window: &mut W
 		camera.centre_x + dx / reach * radius,
 		camera.centre_y + dy / reach * radius,
 	);
-	let colour = colours.sun();
+	let color = colors.sun();
 	let scale = camera.sky_radius();
-	glow(window, ex, ey, 0.5 * scale, colour.opacity(0.6 * flash));
-	glow(window, ex, ey, 0.12 * scale, colour.opacity(flash));
+	glow(window, ex, ey, 0.5 * scale, color.opacity(0.6 * flash));
+	glow(window, ex, ey, 0.12 * scale, color.opacity(flash));
 	let (long, tall) = (STREAK.0 * scale, STREAK.1 * scale);
 	window.paint_shadows(
 		Bounds::new(
@@ -1228,7 +1228,7 @@ fn paint_sunrise(camera: Camera, sky: Sky, colours: EarthColours, window: &mut W
 		),
 		Corners::all(px(tall / 2.0)),
 		&[BoxShadow {
-			color: colour.opacity(0.55 * flash),
+			color: color.opacity(0.55 * flash),
 			offset: point(px(0.0), px(0.0)),
 			blur_radius: px(tall * 2.0),
 			spread_radius: px(0.0),
@@ -1241,9 +1241,9 @@ fn paint_sunrise(camera: Camera, sky: Sky, colours: EarthColours, window: &mut W
 /// looks paler, high air a deeper blue. Each shell is lit by the sun, blue on the day side and
 /// reddening towards the night side, where it fades out. Drawn before the globe, which covers
 /// their middles.
-fn paint_atmosphere(camera: Camera, sky: Sky, colours: EarthColours, window: &mut Window) {
+fn paint_atmosphere(camera: Camera, sky: Sky, colors: EarthColors, window: &mut Window) {
 	let light = EdgeLight::new(camera, sky.sun);
-	let (air, sunset) = (colours.air(), colours.sunset());
+	let (air, sunset) = (colors.air(), colors.sunset());
 	for shell in (0..SHELLS).rev() {
 		let share = (shell + 1) as f32 / SHELLS as f32;
 		let height = AIR_HEIGHT * share.powf(1.5);
@@ -1259,7 +1259,7 @@ fn paint_atmosphere(camera: Camera, sky: Sky, colours: EarthColours, window: &mu
 /// How the sun lights the globe's edge. Round the edge, how much the sun faces the air rises
 /// and falls smoothly: it is `middle + swing * cos(angle - towards)`, for the edge point at
 /// `angle` (see [`limb_angle`]), so it changes evenly along one line across the screen, the
-/// sun's direction. That lets one straight colour gradient light a whole shell.
+/// sun's direction. That lets one straight color gradient light a whole shell.
 #[derive(Debug, Clone, Copy)]
 struct EdgeLight {
 	middle: f32,
@@ -1284,7 +1284,7 @@ impl EdgeLight {
 		self.middle + self.swing * (angle - self.towards).cos()
 	}
 
-	/// The colour for a shell of air `alpha` visible: from clear on the night side, through
+	/// The color for a shell of air `alpha` visible: from clear on the night side, through
 	/// `sunset` near the twilight, to `day` on the sunlit side.
 	fn shell(self, day: Hsla, sunset: Hsla, alpha: f32) -> Background {
 		let lit = |facing: f32| alpha * smoothstep(AIR_DARK, AIR_LIT, facing);
@@ -1328,9 +1328,9 @@ fn ring(camera: Camera, scale: f32) -> Vec<Point<Pixels>> {
 /// Paint the rim of air round the globe's edge, in [`RIM_PIECES`] pieces, each lit by where
 /// the sun is for that stretch of the edge: blue by day, orange where the edge crosses from
 /// day into night, fading out on the night side. A faint, wider haze runs just inside it.
-fn paint_rim(camera: Camera, sky: Sky, colours: EarthColours, window: &mut Window) {
+fn paint_rim(camera: Camera, sky: Sky, colors: EarthColors, window: &mut Window) {
 	let radius = camera.screen_radius();
-	let (air, sunset) = (colours.air(), colours.sunset());
+	let (air, sunset) = (colors.air(), colors.sunset());
 	let width = (RIM_WIDTH * radius).max(1.2);
 	let haze = RIM_HAZE * radius;
 	let light = EdgeLight::new(camera, sky.sun);
@@ -1342,7 +1342,7 @@ fn paint_rim(camera: Camera, sky: Sky, colours: EarthColours, window: &mut Windo
 		if lit <= 0.0 {
 			continue;
 		}
-		let colour = mix(air, sunset, (-(facing / 0.18).powi(2)).exp());
+		let color = mix(air, sunset, (-(facing / 0.18).powi(2)).exp());
 		let along = |angle: f32, inset: f32| {
 			let (x, y) = project(camera, limb_at(camera, angle));
 			let shrink = 1.0 - inset / radius;
@@ -1360,17 +1360,17 @@ fn paint_rim(camera: Camera, sky: Sky, colours: EarthColours, window: &mut Windo
 			along(end, haze / 2.0),
 		];
 		if let Some(path) = stroke_path(&inner, haze) {
-			window.paint_path(path, colour.opacity(RIM_HAZE_ALPHA * lit));
+			window.paint_path(path, color.opacity(RIM_HAZE_ALPHA * lit));
 		}
 		if let Some(path) = stroke_path(&line, width) {
-			window.paint_path(path, colour.opacity(RIM_ALPHA * lit));
+			window.paint_path(path, color.opacity(RIM_ALPHA * lit));
 		}
 	}
 }
 
 /// Paint the sun's reflection on the sea: a soft highlight where the sea's surface would
 /// bounce sunlight straight to the camera, weaker if that place is land.
-fn paint_glint(camera: Camera, sky: Sky, colours: EarthColours, window: &mut Window) {
+fn paint_glint(camera: Camera, sky: Sky, colors: EarthColors, window: &mut Window) {
 	// The surface faces halfway between the sun and the camera where it reflects one into
 	// the other.
 	let spot = normalised(plus(sky.sun, camera.eye));
@@ -1388,8 +1388,8 @@ fn paint_glint(camera: Camera, sky: Sky, colours: EarthColours, window: &mut Win
 		* if land { LAND_GLINT } else { 1.0 };
 	let (x, y) = project(camera, spot);
 	let radius = camera.screen_radius();
-	let colour = colours.sun();
-	paint_bloom(window, x, y, GLINT_SIZE * radius, colour, strength);
+	let color = colors.sun();
+	paint_bloom(window, x, y, GLINT_SIZE * radius, color, strength);
 	// A strong glint catches the lens with four thin spikes of light.
 	let spikes = strength / GLINT_ALPHA;
 	for spike in 0..4 {
@@ -1400,17 +1400,17 @@ fn paint_glint(camera: Camera, sky: Sky, colours: EarthColours, window: &mut Win
 			angle,
 			GLINT_SPIKE * radius * spikes,
 			GLINT_SPIKE_WIDTH * radius,
-			colour.opacity(0.8 * strength),
+			color.opacity(0.8 * strength),
 		);
 	}
 }
 
-/// Paint a bright spot's glare: a soft glow `diameter` pixels across in `colour`, as visible
+/// Paint a bright spot's glare: a soft glow `diameter` pixels across in `color`, as visible
 /// as `strength` (0 to 1), with a slightly wider red-tinted fringe and a tighter blue-tinted
 /// core, the way a camera lens spreads red light a little further than blue.
-fn paint_bloom(window: &mut Window, x: f32, y: f32, diameter: f32, colour: Hsla, strength: f32) {
-	let fringe = mix(colour, hsla(8.0 / 360.0, 1.0, 0.6, 1.0), 0.5);
-	let core = mix(colour, hsla(215.0 / 360.0, 1.0, 0.88, 1.0), 0.3);
+fn paint_bloom(window: &mut Window, x: f32, y: f32, diameter: f32, color: Hsla, strength: f32) {
+	let fringe = mix(color, hsla(8.0 / 360.0, 1.0, 0.6, 1.0), 0.5);
+	let core = mix(color, hsla(215.0 / 360.0, 1.0, 0.88, 1.0), 0.3);
 	glow(
 		window,
 		x,
@@ -1418,7 +1418,7 @@ fn paint_bloom(window: &mut Window, x: f32, y: f32, diameter: f32, colour: Hsla,
 		diameter * BLOOM_SPREAD.0,
 		fringe.opacity(0.35 * strength),
 	);
-	glow(window, x, y, diameter, colour.opacity(strength));
+	glow(window, x, y, diameter, color.opacity(strength));
 	glow(
 		window,
 		x,
@@ -1550,24 +1550,24 @@ fn paint_clouds(
 	camera: Camera,
 	sun: Vector,
 	puffs: &[Puff],
-	colours: EarthColours,
+	colors: EarthColors,
 	window: &mut Window,
 ) {
-	let (white, sunset) = (colours.clouds(), colours.sunset());
+	let (white, sunset) = (colors.clouds(), colors.sunset());
 	for puff in puffs {
 		let Some(fade) = edge_fade(camera, puff.at) else {
 			continue;
 		};
 		let facing = dot(puff.at, sun);
-		let colour = mix(
+		let color = mix(
 			white,
 			sunset,
 			SUNSET_TINT * (-(facing / 0.12).powi(2)).exp(),
 		);
 		let lit = hsla(
-			colour.h,
-			colour.s,
-			colour.l * brightness(facing),
+			color.h,
+			color.s,
+			color.l * brightness(facing),
 			CLOUD_ALPHA * fade,
 		);
 		let (x, y) = project(camera, scaled(puff.at, 1.0 + CLOUD_HEIGHT));
@@ -1586,7 +1586,7 @@ fn puff_width(camera: Camera, x: f32, y: f32, size: f32) -> f32 {
 }
 
 /// Paint one soft puff (of cloud or of shadow) `diameter` pixels across centred on `(x, y)`.
-fn paint_puff(window: &mut Window, x: f32, y: f32, diameter: f32, colour: Hsla) {
+fn paint_puff(window: &mut Window, x: f32, y: f32, diameter: f32, color: Hsla) {
 	if diameter < 0.5 {
 		return;
 	}
@@ -1594,7 +1594,7 @@ fn paint_puff(window: &mut Window, x: f32, y: f32, diameter: f32, colour: Hsla) 
 		circle(x, y, diameter),
 		Corners::all(px(diameter / 2.0)),
 		&[BoxShadow {
-			color: colour,
+			color,
 			offset: point(px(0.0), px(0.0)),
 			blur_radius: px(PUFF_BLUR * diameter),
 			spread_radius: px(0.0),
@@ -1627,18 +1627,18 @@ fn sun_in_frame(camera: Camera, sun: Vector) -> f32 {
 }
 
 /// Paint the camera's `exposure` (see [`exposure`]) over the globe `disc`: a see-through dark
-/// layer to dim it, or a faint glow of air colour to lift its darkest parts.
-fn paint_exposure(disc: Bounds<Pixels>, exposure: f32, colours: EarthColours, window: &mut Window) {
+/// layer to dim it, or a faint glow of air color to lift its darkest parts.
+fn paint_exposure(disc: Bounds<Pixels>, exposure: f32, colors: EarthColors, window: &mut Window) {
 	let radius = disc.size.width / 2.0;
 	let layer = if exposure < 1.0 {
 		hsla(0.0, 0.0, 0.0, 1.0 - exposure)
 	} else {
-		colours.air().opacity(EXPOSURE_LIFT * (exposure - 1.0))
+		colors.air().opacity(EXPOSURE_LIFT * (exposure - 1.0))
 	};
 	window.paint_quad(fill(disc, layer).corner_radii(radius));
 }
 
-/// Paint `scene` into `bounds` in `colours`, with the sun and Moon where `sky` says (see
+/// Paint `scene` into `bounds` in `colors`, with the sun and Moon where `sky` says (see
 /// [`sky_now`]): space with its stars, the Moon and the sun, the atmosphere's halo, the globe
 /// (sea, land, day and night, city lights), the glint on the sea, the rim of air, and the
 /// sunrise flash.
@@ -1646,11 +1646,11 @@ pub fn paint_earth(
 	bounds: Bounds<Pixels>,
 	scene: EarthScene,
 	sky: Sky,
-	colours: EarthColours,
+	colors: EarthColors,
 	window: &mut Window,
 ) {
 	let sun = sky.sun;
-	window.paint_quad(fill(bounds, colours.space()));
+	window.paint_quad(fill(bounds, colors.space()));
 	let width = f32::from(bounds.size.width);
 	let height = f32::from(bounds.size.height);
 	if width <= 0.0 || height <= 0.0 {
@@ -1671,37 +1671,37 @@ pub fn paint_earth(
 	);
 	let exposure = exposure(camera, sky);
 	window.with_content_mask(Some(ContentMask { bounds }), |window| {
-		paint_stars(camera, exposure, colours, window);
-		paint_moon(camera, sky, colours, window);
-		paint_sun(camera, scene, sky, colours, window);
-		paint_atmosphere(camera, sky, colours, window);
-		window.paint_quad(fill(disc, colours.sea()).corner_radii(px(radius)));
+		paint_stars(camera, exposure, colors, window);
+		paint_moon(camera, sky, colors, window);
+		paint_sun(camera, scene, sky, colors, window);
+		paint_atmosphere(camera, sky, colors, window);
+		window.paint_quad(fill(disc, colors.sea()).corner_radii(px(radius)));
 		let ground = [
-			(LAND, colours.land()),
-			(DESERTS, colours.sand()),
-			(ICE, colours.ice()),
-			(WATER, colours.sea()),
+			(LAND, colors.land()),
+			(DESERTS, colors.sand()),
+			(ICE, colors.ice()),
+			(WATER, colors.sea()),
 		];
-		for (outlines, colour) in ground {
+		for (outlines, color) in ground {
 			for outline in outlines {
 				let Some(shapes) = outline_points(camera, outline) else {
 					continue;
 				};
 				let shapes: Vec<&[Point<Pixels>]> = shapes.iter().map(Vec::as_slice).collect();
 				if let Some(path) = fill_path(&shapes) {
-					window.paint_path(path, colour);
+					window.paint_path(path, color);
 				}
 			}
 		}
 		let puffs = cloud_puffs(scene.time);
 		paint_cloud_shadows(camera, sun, &puffs, window);
-		paint_shade(camera, sun, colours, window);
-		paint_cities(camera, sun, exposure, colours, window);
-		paint_clouds(camera, sun, &puffs, colours, window);
-		paint_exposure(disc, exposure, colours, window);
-		paint_glint(camera, sky, colours, window);
-		paint_rim(camera, sky, colours, window);
-		paint_sunrise(camera, sky, colours, window);
+		paint_shade(camera, sun, colors, window);
+		paint_cities(camera, sun, exposure, colors, window);
+		paint_clouds(camera, sun, &puffs, colors, window);
+		paint_exposure(disc, exposure, colors, window);
+		paint_glint(camera, sky, colors, window);
+		paint_rim(camera, sky, colors, window);
+		paint_sunrise(camera, sky, colors, window);
 	});
 }
 
@@ -2163,7 +2163,7 @@ mod tests {
 			plain * 6 > STARS && plain * 3 < STARS,
 			"{plain} of {STARS} plain"
 		);
-		// The tints come in more than one colour.
+		// The tints come in more than one color.
 		let mut hues: Vec<u32> = (0..STARS)
 			.filter_map(star_tint)
 			.map(|tint| (tint.h * 360.0).round() as u32)

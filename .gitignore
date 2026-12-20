@@ -23,3 +23,6 @@ Thumbs.db
 /CLAUDE*.md
 /.agents/
 /AGENTS*.md
+
+# Release downloads made by scripts/package-linux.sh
+/dist/

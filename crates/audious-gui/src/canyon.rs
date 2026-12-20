@@ -6,10 +6,10 @@
 //!
 //! The idea comes from the PS3's Canyon music visualizer, whose scene files describe a camera
 //! looking down over terrain made strip by strip ahead of it, with a valley carved through it
-//! (deep in the presets that look most like a canyon), ground coloured by height, a fine bumpy surface, a glowing line near the far end
+//! (deep in the presets that look most like a canyon), ground colored by height, a fine bumpy surface, a glowing line near the far end
 //! of the land, distance fog and trails left by blending in earlier frames. Only those ideas are
 //! borrowed: none of Sony's code, shaders or settings are used, and the shapes, numbers and
-//! colours here are our own.
+//! colors here are our own.
 //!
 //! **How the 3D works.** As in Lines (see [`crate::lines`]), the scene is kept in 3D here and
 //! each frame every point is *projected* to where a camera would see it. This camera flies low,
@@ -21,7 +21,7 @@
 //! **The ground.** Each point's height comes from [`ground_height`]: smooth random hills (our
 //! own "value noise", see [`value_noise`]), stretched sideways into long ridges across the
 //! flight, plus tall, steep walls on both sides of a valley that winds left and right (see
-//! [`valley_centre`]). Each strip of ground between two rows is filled with colours worked out
+//! [`valley_centre`]). Each strip of ground between two rows is filled with colors worked out
 //! per point:
 //! - *Sunlight*: a low evening sun stands ahead and to the right, just above the band (see
 //!   [`SUN`]). Slopes facing it are lit, the rest in shadow, so the slopes facing the camera are
@@ -30,26 +30,26 @@
 //! - *Cast shadows*: walls and hills throw long shadows back towards the camera, with soft
 //!   edges. Each point walks a few steps towards the sun to see whether the land hides it, an
 //!   idea borrowed from ray tracing (see [`sunlit_share`]).
-//! - *Height*: the higher the ground, the more it takes on the peak colour, so ridge tops
+//! - *Height*: the higher the ground, the more it takes on the peak color, so ridge tops
 //!   glow warmer than the hollows.
 //! - *Sky light*: out of the sun, ground is lit by the sky, more where it faces up and sees
 //!   more sky, so the foot of a cliff and the hollows between hills are darker than open ground
-//!   (see [`sky_view`]). In Canyon's own colours this light is cool, like a dusk sky.
-//! - *Rim light*: slopes seen edge-on catch a warm light, the peak colour turning to the
-//!   sun's towards the sun, as backlit edges do (see [`rim_colour`]).
+//!   (see [`sky_view`]). In Canyon's own colors this light is cool, like a dusk sky.
+//! - *Rim light*: slopes seen edge-on catch a warm light, the peak color turning to the
+//!   sun's towards the sun, as backlit edges do (see [`rim_color`]).
 //! - *Mist*: a mist lies on the canyon floor, thicker the farther away, the way real haze
 //!   builds up. It stays low, so the walls and the hilltops rise clear of it, and it thins
 //!   away where the canyon opens into a valley (see [`mist`]). Looking towards the sun, it
-//!   glows in the sun's colour, and a soft glow stands in the sky around the sun just above
+//!   glows in the sun's color, and a soft glow stands in the sky around the sun just above
 //!   the band. The newest rows at the far end rise out of the sky at the horizon, which in
-//!   Canyon's own colours is a sunset glow under a deep blue sky.
+//!   Canyon's own colors is a sunset glow under a deep blue sky.
 //!
 //! The top edge of every row is drawn as a thin *ridge line*.
 //!
 //! **Detail.** Every row has its points the same distance apart, fixed in the world, so a
 //! point keeps its place and height from the moment its row is born and the land never
 //! changes shape as it comes nearer. The spacing depends only on the band's shape (see
-//! [`column_step`]). The strips of ground between rows are filled in coloured pieces about the
+//! [`column_step`]). The strips of ground between rows are filled in colored pieces about the
 //! same width on screen, so far away a piece spans more points than close up (see
 //! [`piece_points`]): fewer pieces is less work for the GPU. Where the land folds over a
 //! crest, a piece is split, and the ground beyond the crest (which the crest hides anyway) is
@@ -74,11 +74,11 @@
 //! for a while an open valley, wider, with low, gentle walls and taller rolling hills, then the
 //! canyon again. The turns are part of the land, so each change is seen coming at the far end
 //! and rolls in smoothly. The camera flies about level with the canyon's rim and glides lower over the valley, and in Canyon's own
-//! colours the evening turns airier (see [`mood`]). The firmware's terrain settings, which
+//! colors the evening turns airier (see [`mood`]). The firmware's terrain settings, which
 //! include a valley shape, suggested the idea.
 //!
-//! Canyon draws in its own dusk colours; Theme Canyon takes the theme's band and accent colours
-//! instead, and Dynamic Canyon the playing track's cover colours (see [`CanyonColours`]).
+//! Canyon draws in its own dusk colors; Theme Canyon takes the theme's band and accent colors
+//! instead, and Dynamic Canyon the playing track's cover colors (see [`CanyonColors`]).
 
 use std::collections::HashMap;
 use std::time::Duration;
@@ -107,7 +107,7 @@ const COLUMN_SPACING: f32 = 1.5;
 /// [`column_step`]).
 const FAR_COLUMNS: f32 = 240.0;
 /// Each strip of ground is filled in pieces about this wide on screen (pixels), each shaded
-/// from its left border's colour to its right border's (see [`piece_points`]). Fewer, wider
+/// from its left border's color to its right border's (see [`piece_points`]). Fewer, wider
 /// pieces are less work for the GPU; narrower ones show the light (shadows most of all) more
 /// sharply.
 const PIECE_PIXELS: f32 = 320.0;
@@ -201,7 +201,7 @@ const BAND_FALL: Duration = Duration::from_millis(180);
 /// are and how wide (world units).
 const GRAIN_HEIGHT: f32 = 0.22;
 const GRAIN_SIZE: f32 = 0.8;
-/// How far the highest ground takes on the peak colour (0 not at all, 1 fully).
+/// How far the highest ground takes on the peak color (0 not at all, 1 fully).
 const PEAK_TINT: f32 = 0.55;
 /// How wide a typical stretch of wall is before it gets higher or lower (world units).
 const MESA_SIZE: f32 = 14.0;
@@ -223,16 +223,16 @@ const SHADOW_SHARPNESS: f32 = 4.0;
 /// doesn't shadow itself.
 const SHADOW_LIFT: f32 = 0.1;
 /// How lit ground out of the sun is by the sky alone, at most (flat, open ground that sees the
-/// whole sky), as a share of the way from the shadow colour to the sunlit one. Ground that sees
+/// whole sky), as a share of the way from the shadow color to the sunlit one. Ground that sees
 /// less sky (walls, hollows, the foot of a cliff) gets less (see [`GroundPoint::sky`]).
 const SKY_LIGHT: f32 = 0.4;
 /// How far to each side a point looks for land hiding the sky (world units), across the valley,
 /// where the walls are (see [`sky_view`]).
 const SKY_REACH: [f32; 2] = [3.0, 8.0];
-/// In Canyon's own colours: how far ground lit only by the sky takes on the sky's cool colour.
+/// In Canyon's own colors: how far ground lit only by the sky takes on the sky's cool color.
 const SKY_TINT: f32 = 0.35;
 /// How strongly slopes seen edge-on catch the rim light (0 not at all, 1 fully; see
-/// [`rim_colour`]).
+/// [`rim_color`]).
 const RIM: f32 = 0.6;
 /// The haze: ground nearer than `HAZE_NEAR` (world units) is clear; beyond, each unit of
 /// distance hides `HAZE_DENSITY` of what is left, so it builds up the way real haze does (see
@@ -244,15 +244,15 @@ const HAZE_DENSITY: f32 = 0.016;
 /// [`mist`]).
 const MIST_DEEP: f32 = 1.0;
 const MIST_TOP: f32 = 3.5;
-/// Theme and Dynamic Canyon's haze is a mix of their colours made paler (see [`paler`]):
-/// lifted this share of the way to white, keeping this share of its colourfulness.
+/// Theme and Dynamic Canyon's haze is a mix of their colors made paler (see [`paler`]):
+/// lifted this share of the way to white, keeping this share of its colorfulness.
 const HAZE_LIFT: f32 = 0.35;
 const HAZE_SATURATION: f32 = 0.35;
 /// How far ahead the rows are sized for (world units, see [`column_step`]): well beyond the end
 /// of the land, so even the farthest row reaches past both edges of the band.
 const HAZE_FAR: f32 = 1.5 * VIEW_DISTANCE;
 /// Light from the low sun scattered by the haze towards the camera: looking straight at the
-/// sun, the haze takes on this much of the sun's colour, less the further from it you look
+/// sun, the haze takes on this much of the sun's color, less the further from it you look
 /// (falling off with this power, so only near the sun's direction).
 const SUN_SCATTER: f32 = 0.6;
 const SCATTER_POWER: i32 = 4;
@@ -297,17 +297,17 @@ const CURTAIN_ALPHA: (f32, f32) = (0.15, 0.55);
 const FOOT_LINE: (f32, f32) = (2.0, 0.95);
 const FOOT_HALO: (f32, f32) = (6.0, 0.25);
 
-/// The colours Canyon is drawn in.
+/// The colors Canyon is drawn in.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub enum CanyonColours {
-	/// Canyon's own colours: a desert at dusk, a deep blue sky fading to a pale blue haze, with
+pub enum CanyonColors {
+	/// Canyon's own colors: a desert at dusk, a deep blue sky fading to a pale blue haze, with
 	/// golden lines.
 	Classic,
-	/// Theme Canyon: the theme's band colour for the sky and the shadows, its accent colour for
+	/// Theme Canyon: the theme's band color for the sky and the shadows, its accent color for
 	/// the lines and the light.
 	Theme { band: Hsla, accent: Hsla },
-	/// Dynamic Canyon: colours from the playing track's cover. `background` is the sky and the
-	/// shadows, `line` the lines, and `light` (a third cover colour, if it has one) the haze
+	/// Dynamic Canyon: colors from the playing track's cover. `background` is the sky and the
+	/// shadows, `line` the lines, and `light` (a third cover color, if it has one) the haze
 	/// and sunlit slopes.
 	Dynamic {
 		background: Hsla,
@@ -316,33 +316,33 @@ pub enum CanyonColours {
 	},
 }
 
-impl CanyonColours {
+impl CanyonColors {
 	/// The sky at the top of the band, where the land ahead is `open` (see [`openness`]).
 	fn sky(self, open: f32) -> Hsla {
 		match self {
-			CanyonColours::Classic => mood(
+			CanyonColors::Classic => mood(
 				hsla(250.0 / 360.0, 0.45, 0.07, 1.0),
 				hsla(225.0 / 360.0, 0.45, 0.14, 1.0),
 				open,
 			),
-			CanyonColours::Theme { band, .. } => band,
-			CanyonColours::Dynamic { background, .. } => background,
+			CanyonColors::Theme { band, .. } => band,
+			CanyonColors::Dynamic { background, .. } => background,
 		}
 	}
 
 	/// The mist on the canyon floor, where the land is `open` (see [`mist`]).
 	///
 	/// Haze is paler, greyer and lighter than the land behind it, so far land visibly fades
-	/// into mist (in Canyon's own colours, a soft grey-blue dusk mist, the sky's colour).
+	/// into mist (in Canyon's own colors, a soft grey-blue dusk mist, the sky's color).
 	fn haze(self, open: f32) -> Hsla {
 		match self {
-			CanyonColours::Classic => mood(
+			CanyonColors::Classic => mood(
 				hsla(215.0 / 360.0, 0.22, 0.5, 1.0),
 				hsla(205.0 / 360.0, 0.18, 0.58, 1.0),
 				open,
 			),
-			CanyonColours::Theme { band, accent } => paler(mix(band, accent, 0.45), band),
-			CanyonColours::Dynamic {
+			CanyonColors::Theme { band, accent } => paler(mix(band, accent, 0.45), band),
+			CanyonColors::Dynamic {
 				background,
 				line,
 				light,
@@ -350,43 +350,43 @@ impl CanyonColours {
 		}
 	}
 
-	/// The sky's colour at the horizon, where the land is `open`: the newest land at the far
-	/// end rises out of it (see [`birth_fade`]). In Canyon's own colours, a sunset glow under
+	/// The sky's color at the horizon, where the land is `open`: the newest land at the far
+	/// end rises out of it (see [`birth_fade`]). In Canyon's own colors, a sunset glow under
 	/// the deep blue sky; Theme and Dynamic Canyon use their haze.
 	fn horizon(self, open: f32) -> Hsla {
 		match self {
-			CanyonColours::Classic => mood(
+			CanyonColors::Classic => mood(
 				hsla(16.0 / 360.0, 0.5, 0.3, 1.0),
 				hsla(28.0 / 360.0, 0.4, 0.42, 1.0),
 				open,
 			),
-			CanyonColours::Theme { .. } | CanyonColours::Dynamic { .. } => self.haze(open),
+			CanyonColors::Theme { .. } | CanyonColors::Dynamic { .. } => self.haze(open),
 		}
 	}
 
 	/// Ground in full shadow, where the land is `open`.
 	fn shadow(self, open: f32) -> Hsla {
 		match self {
-			CanyonColours::Classic => mood(
+			CanyonColors::Classic => mood(
 				hsla(255.0 / 360.0, 0.35, 0.05, 1.0),
 				hsla(235.0 / 360.0, 0.3, 0.09, 1.0),
 				open,
 			),
-			CanyonColours::Theme { band, .. } => band,
-			CanyonColours::Dynamic { background, .. } => background,
+			CanyonColors::Theme { band, .. } => band,
+			CanyonColors::Dynamic { background, .. } => background,
 		}
 	}
 
 	/// Ground in full sunlight, where the land is `open`.
 	fn sunlit(self, open: f32) -> Hsla {
 		match self {
-			CanyonColours::Classic => mood(
+			CanyonColors::Classic => mood(
 				hsla(22.0 / 360.0, 0.5, 0.3, 1.0),
 				hsla(40.0 / 360.0, 0.4, 0.36, 1.0),
 				open,
 			),
-			CanyonColours::Theme { band, accent } => mix(band, accent, 0.4),
-			CanyonColours::Dynamic {
+			CanyonColors::Theme { band, accent } => mix(band, accent, 0.4),
+			CanyonColors::Dynamic {
 				background,
 				line,
 				light,
@@ -394,17 +394,17 @@ impl CanyonColours {
 		}
 	}
 
-	/// The highest ground, where the land is `open`: ridge tops take on this colour (see
+	/// The highest ground, where the land is `open`: ridge tops take on this color (see
 	/// [`PEAK_TINT`]).
 	fn peak(self, open: f32) -> Hsla {
 		match self {
-			CanyonColours::Classic => mood(
+			CanyonColors::Classic => mood(
 				hsla(34.0 / 360.0, 0.65, 0.52, 1.0),
 				hsla(45.0 / 360.0, 0.55, 0.6, 1.0),
 				open,
 			),
-			CanyonColours::Theme { band, accent } => mix(band, accent, 0.75),
-			CanyonColours::Dynamic {
+			CanyonColors::Theme { band, accent } => mix(band, accent, 0.75),
+			CanyonColors::Dynamic {
 				background,
 				line,
 				light,
@@ -412,54 +412,54 @@ impl CanyonColours {
 		}
 	}
 
-	/// In Canyon's own colours, the cool colour ground lit only by the sky takes on (see
-	/// [`SKY_TINT`]), where the land is `open`. The theme and cover colours have none, so they
-	/// keep their own shadow colours.
+	/// In Canyon's own colors, the cool color ground lit only by the sky takes on (see
+	/// [`SKY_TINT`]), where the land is `open`. The theme and cover colors have none, so they
+	/// keep their own shadow colors.
 	fn sky_light(self, open: f32) -> Option<Hsla> {
 		match self {
-			CanyonColours::Classic => Some(mood(
+			CanyonColors::Classic => Some(mood(
 				hsla(242.0 / 360.0, 0.35, 0.24, 1.0),
 				hsla(222.0 / 360.0, 0.35, 0.34, 1.0),
 				open,
 			)),
-			CanyonColours::Theme { .. } | CanyonColours::Dynamic { .. } => None,
+			CanyonColors::Theme { .. } | CanyonColors::Dynamic { .. } => None,
 		}
 	}
 
 	/// The low sun's light: its glow in the sky and the haze lit by it.
 	fn sun(self) -> Hsla {
 		match self {
-			CanyonColours::Classic => hsla(32.0 / 360.0, 0.95, 0.62, 1.0),
-			CanyonColours::Theme { accent, .. } => accent,
-			CanyonColours::Dynamic { line, light, .. } => light.unwrap_or(line),
+			CanyonColors::Classic => hsla(32.0 / 360.0, 0.95, 0.62, 1.0),
+			CanyonColors::Theme { accent, .. } => accent,
+			CanyonColors::Dynamic { line, light, .. } => light.unwrap_or(line),
 		}
 	}
 
 	/// The ridge lines and the curtain of light.
 	fn line(self) -> Hsla {
 		match self {
-			CanyonColours::Classic => hsla(38.0 / 360.0, 0.95, 0.68, 1.0),
-			CanyonColours::Theme { accent, .. } => accent,
-			CanyonColours::Dynamic { line, .. } => line,
+			CanyonColors::Classic => hsla(38.0 / 360.0, 0.95, 0.68, 1.0),
+			CanyonColors::Theme { accent, .. } => accent,
+			CanyonColors::Dynamic { line, .. } => line,
 		}
 	}
 }
 
-/// `colour` made into haze over a sky (and shadows) of `background`: lifted [`HAZE_LIFT`] of
-/// the way to white and with [`HAZE_SATURATION`] of its colourfulness, and never darker than
+/// `color` made into haze over a sky (and shadows) of `background`: lifted [`HAZE_LIFT`] of
+/// the way to white and with [`HAZE_SATURATION`] of its colorfulness, and never darker than
 /// `background` lifted the same way, so it is lighter and softer than the land even in a light
-/// theme (where the shadows are the light background colour).
-fn paler(colour: Hsla, background: Hsla) -> Hsla {
+/// theme (where the shadows are the light background color).
+fn paler(color: Hsla, background: Hsla) -> Hsla {
 	let lifted = |l: f32| l + (1.0 - l) * HAZE_LIFT;
 	hsla(
-		colour.h,
-		colour.s * HAZE_SATURATION,
-		lifted(colour.l).max(lifted(background.l)),
+		color.h,
+		color.s * HAZE_SATURATION,
+		lifted(color.l).max(lifted(background.l)),
 		1.0,
 	)
 }
 
-/// Canyon's own colour `canyon` in the deep canyon, turning into `valley` as the land opens
+/// Canyon's own color `canyon` in the deep canyon, turning into `valley` as the land opens
 /// out (`open`, see [`openness`]): an airier evening over the open valley, with a lighter,
 /// bluer sky and paler slopes.
 fn mood(canyon: Hsla, valley: Hsla, open: f32) -> Hsla {
@@ -1016,19 +1016,19 @@ impl GroundCache {
 }
 
 /// The light slopes seen edge-on catch (see [`RIM`]), where the land is `open`, looking in
-/// `direction` (one unit long): the warm peak colour, turning to the sun's colour looking
+/// `direction` (one unit long): the warm peak color, turning to the sun's color looking
 /// towards the sun, like the bright edges of land with the sun behind it.
-fn rim_colour(colours: CanyonColours, open: f32, direction: (f32, f32, f32)) -> Hsla {
-	mix(colours.peak(open), colours.sun(), sun_scatter(direction))
+fn rim_color(colors: CanyonColors, open: f32, direction: (f32, f32, f32)) -> Hsla {
+	mix(colors.peak(open), colors.sun(), sun_scatter(direction))
 }
 
-/// The colour of the ground `ground` at `(x, z)`, `ahead` world units in front of the camera.
-fn ground_colour(
+/// The color of the ground `ground` at `(x, z)`, `ahead` world units in front of the camera.
+fn ground_color(
 	ground: GroundPoint,
 	(x, z): (f32, f32),
 	ahead: f32,
 	camera: Camera,
-	colours: CanyonColours,
+	colors: CanyonColors,
 ) -> Hsla {
 	let sunlight = ground.sunlight;
 	let rim = ground.rim(x, z, camera);
@@ -1037,20 +1037,20 @@ fn ground_colour(
 	// Light from the sky everywhere, more where more sky is seen, then the sun on top.
 	let skylit = SKY_LIGHT * ground.sky;
 	let mut lit = mix(
-		colours.shadow(open),
-		colours.sunlit(open),
+		colors.shadow(open),
+		colors.sunlit(open),
 		skylit + (1.0 - skylit) * sunlight,
 	);
-	if let Some(sky_colour) = colours.sky_light(open) {
-		lit = mix(lit, sky_colour, SKY_TINT * ground.sky * (1.0 - sunlight));
+	if let Some(sky_color) = colors.sky_light(open) {
+		lit = mix(lit, sky_color, SKY_TINT * ground.sky * (1.0 - sunlight));
 	}
-	let peaked = mix(lit, colours.peak(open), PEAK_TINT * height_share(height));
+	let peaked = mix(lit, colors.peak(open), PEAK_TINT * height_share(height));
 	// The haze, warmer looking towards the sun.
 	let towards = normalised(x - camera.x, height - camera.y, z - camera.z);
-	let haze_colour = mix(colours.haze(open), colours.sun(), sun_scatter(towards));
-	let rimmed = mix(peaked, rim_colour(colours, open, towards), RIM * rim);
-	let misted = mix(rimmed, haze_colour, mist(ahead, height, open));
-	mix(misted, colours.horizon(open), birth_fade(ahead))
+	let haze_color = mix(colors.haze(open), colors.sun(), sun_scatter(towards));
+	let rimmed = mix(peaked, rim_color(colors, open, towards), RIM * rim);
+	let misted = mix(rimmed, haze_color, mist(ahead, height, open));
+	mix(misted, colors.horizon(open), birth_fade(ahead))
 }
 
 /// What every part of the picture needs to place itself.
@@ -1062,19 +1062,19 @@ struct View {
 	/// Every row has a point at every `step`-th column (see [`column_step`]).
 	step: i64,
 	scene: CanyonScene,
-	colours: CanyonColours,
+	colors: CanyonColors,
 }
 
 impl View {
 	/// The view from `camera` of a band `width` pixels wide.
-	fn new(camera: Camera, width: f32, scene: CanyonScene, colours: CanyonColours) -> Self {
+	fn new(camera: Camera, width: f32, scene: CanyonScene, colors: CanyonColors) -> Self {
 		let half_width = width / 2.0 / camera.focal;
 		View {
 			camera,
 			half_width,
 			step: column_step(half_width),
 			scene,
-			colours,
+			colors,
 		}
 	}
 
@@ -1154,8 +1154,8 @@ struct Row {
 	piece: i64,
 	/// Where each point is on screen, left to right (`None` behind the camera).
 	points: Vec<Option<Point<Pixels>>>,
-	/// The ground's colour at each point.
-	colours: Vec<Hsla>,
+	/// The ground's color at each point.
+	colors: Vec<Hsla>,
 	/// How brightly its ridge line glows from the music (0 to 1).
 	glow: f32,
 }
@@ -1169,7 +1169,7 @@ impl Row {
 		let (first, last) = view.columns(ahead + ROW_SPACING);
 		let bands = view.scene.bands(number);
 		let mut points = Vec::new();
-		let mut colours = Vec::new();
+		let mut colors = Vec::new();
 		for column in (first..=last).step_by(view.step as usize) {
 			let x = column as f32 * COLUMN_SPACING;
 			let ground = cache.point(number, column, || {
@@ -1178,12 +1178,12 @@ impl Row {
 			});
 			let on_screen = project(view.camera, x, ground.height, z);
 			points.push(on_screen.map(|(sx, sy, _)| point(px(sx), px(sy))));
-			colours.push(ground_colour(
+			colors.push(ground_color(
 				ground,
 				(x, z),
 				ahead,
 				view.camera,
-				view.colours,
+				view.colors,
 			));
 		}
 		Row {
@@ -1192,7 +1192,7 @@ impl Row {
 			step: view.step,
 			piece: piece_points(ahead, view.step, view.camera.focal),
 			points,
-			colours,
+			colors,
 			glow: view.scene.glow(number),
 		}
 	}
@@ -1202,7 +1202,7 @@ impl Row {
 		self.first + index as i64 * self.step
 	}
 
-	/// Where this row's point at column `column` is on screen, and its colour, or `None` if
+	/// Where this row's point at column `column` is on screen, and its color, or `None` if
 	/// the row has no point there or it is behind the camera.
 	fn at(&self, column: i64) -> Option<(Point<Pixels>, Hsla)> {
 		let offset = column - self.first;
@@ -1211,24 +1211,24 @@ impl Row {
 		}
 		let index = (offset / self.step) as usize;
 		let here = (*self.points.get(index)?)?;
-		Some((here, self.colours[index]))
+		Some((here, self.colors[index]))
 	}
 }
 
-/// Paint `scene` into `bounds` in `colours`: the sky, then the ground farthest row first, each
+/// Paint `scene` into `bounds` in `colors`: the sky, then the ground farthest row first, each
 /// row's strip of ground and its ridge line, with the curtain of light slotted in where it
 /// stands. `cache` keeps each point's height, slope and shadow from frame to frame (see
 /// [`GroundCache`]).
 pub fn paint_canyon(
 	bounds: Bounds<Pixels>,
 	scene: CanyonScene,
-	colours: CanyonColours,
+	colors: CanyonColors,
 	cache: &mut GroundCache,
 	window: &mut Window,
 ) {
 	// The sky takes its mood from the land at the far end, which fades into it.
 	let far = openness(scene.distance + VIEW_DISTANCE);
-	window.paint_quad(fill(bounds, colours.horizon(far)));
+	window.paint_quad(fill(bounds, colors.horizon(far)));
 	let width = f32::from(bounds.size.width);
 	let height = f32::from(bounds.size.height);
 	if width <= 0.0 || height <= 0.0 {
@@ -1242,8 +1242,8 @@ pub fn paint_canyon(
 		width,
 		height,
 	);
-	// The sky: from the horizon colour up to the sky colour at the top. (An angle of 0
-	// runs the gradient upwards: the first colour at the bottom.)
+	// The sky: from the horizon color up to the sky color at the top. (An angle of 0
+	// runs the gradient upwards: the first color at the bottom.)
 	let sky_height = (camera.horizon() - top).min(height);
 	if sky_height > 0.0 {
 		let sky = Bounds::new(bounds.origin, size(bounds.size.width, px(sky_height)));
@@ -1251,12 +1251,12 @@ pub fn paint_canyon(
 			sky,
 			linear_gradient(
 				0.0,
-				linear_color_stop(colours.horizon(far), 0.0),
-				linear_color_stop(colours.sky(far), 1.0),
+				linear_color_stop(colors.horizon(far), 0.0),
+				linear_color_stop(colors.sky(far), 1.0),
 			),
 		));
 	}
-	let view = View::new(camera, width, scene, colours);
+	let view = View::new(camera, width, scene, colors);
 	let nearest = row_at(camera.z) + 1;
 	cache.start_frame(nearest);
 	let rows: Vec<Row> = (0..ROWS as i64)
@@ -1266,7 +1266,7 @@ pub fn paint_canyon(
 	let mut curtain_drawn = false;
 	// Paths can reach outside the band, so clip them to it.
 	window.with_content_mask(Some(ContentMask { bounds }), |window| {
-		paint_sun_glow(camera, height, colours, window);
+		paint_sun_glow(camera, height, colors, window);
 		for (i, row) in rows.iter().enumerate().rev() {
 			if let Some(behind) = rows.get(i + 1) {
 				paint_strip(row, behind, bounds, window);
@@ -1277,14 +1277,14 @@ pub fn paint_canyon(
 				paint_curtain(view, window);
 				curtain_drawn = true;
 			}
-			paint_ridge(row, colours, window);
+			paint_ridge(row, colors, window);
 		}
 	});
 }
 
 /// Paint the soft glow of the low sun in the sky, for a band `height` pixels high. The sun
 /// itself is just above the top right of the band, so mostly the lower part of its glow shows.
-fn paint_sun_glow(camera: Camera, height: f32, colours: CanyonColours, window: &mut Window) {
+fn paint_sun_glow(camera: Camera, height: f32, colors: CanyonColors, window: &mut Window) {
 	let Some((x, y)) = sun_on_screen(camera) else {
 		return;
 	};
@@ -1297,7 +1297,7 @@ fn paint_sun_glow(camera: Camera, height: f32, colours: CanyonColours, window: &
 		disc,
 		Corners::all(px(diameter / 2.0)),
 		&[BoxShadow {
-			color: colours.sun().opacity(SUN_GLOW_ALPHA),
+			color: colors.sun().opacity(SUN_GLOW_ALPHA),
 			offset: point(px(0.0), px(0.0)),
 			blur_radius: px(diameter / 2.0),
 			spread_radius: px(0.0),
@@ -1311,7 +1311,7 @@ fn paint_strip(row: &Row, behind: &Row, bounds: Bounds<Pixels>, window: &mut Win
 		let Some(path) = fill_path(&shape.outline) else {
 			continue;
 		};
-		// An angle of 90 runs the gradient to the right: the first colour on the left.
+		// An angle of 90 runs the gradient to the right: the first color on the left.
 		window.paint_path(
 			path,
 			linear_gradient(
@@ -1422,14 +1422,14 @@ fn split_at_folds(
 /// The shapes to paint for the strip of ground between `row` and the row `behind` it, left to
 /// right: pieces about [`PIECE_PIXELS`] wide (see [`piece_ends`]), split wherever the land
 /// folds, leaving out ground seen from behind (see [`split_at_folds`]). Each is shaded from
-/// the colour at its left border to the colour at its right, so the light changes smoothly
+/// the color at its left border to the color at its right, so the light changes smoothly
 /// along the strip. Shapes entirely outside `bounds` are left out.
 ///
 /// Two shapes drawn edge to edge leave a hairline seam: the GPU softens both edges, so a
 /// little of what is behind shows through. So a shape reaches one point further to the right,
 /// under the next one (which is painted after it, on top), when that stretch is painted (see
-/// [`reaches_under`]); its gradient stops where the shape itself ends and keeps its last colour
-/// beyond, which is the colour the next shape starts with, so the overlap matches.
+/// [`reaches_under`]); its gradient stops where the shape itself ends and keeps its last color
+/// beyond, which is the color the next shape starts with, so the overlap matches.
 fn strip_shapes(row: &Row, behind: &Row, bounds: Bounds<Pixels>) -> Vec<Shape> {
 	let mut shapes = Vec::new();
 	let facing = |stretch: usize| stretch_facing(row, behind, stretch);
@@ -1470,7 +1470,7 @@ fn reaches_under(next: Option<Facing>) -> bool {
 }
 
 /// The outline of the part of the strip between `row` and the row `behind` it that runs over
-/// `row`'s points `start..=end`, and the colours at its left and right ends, or `None` if the
+/// `row`'s points `start..=end`, and the colors at its left and right ends, or `None` if the
 /// row behind doesn't reach that far or part of it is behind the camera.
 fn piece_outline(
 	row: &Row,
@@ -1492,19 +1492,19 @@ fn piece_outline(
 		.into_iter()
 		.chain(back.iter().map(|&(p, _)| p))
 		.collect();
-	let left = smoothed_colour(row, behind, start)?;
-	let right = smoothed_colour(row, behind, end)?;
+	let left = smoothed_color(row, behind, start)?;
+	let right = smoothed_color(row, behind, end)?;
 	Some((outline, left, right))
 }
 
-/// The colour of the strip between `row` and the row `behind` it at `row`'s point `index`, as
+/// The color of the strip between `row` and the row `behind` it at `row`'s point `index`, as
 /// a piece's end shows it: the average over about one piece's width around that point (see
 /// [`Row::piece`]), in both rows.
 ///
-/// A piece is shaded only from the colours at its two ends, so without this, one odd point at
+/// A piece is shaded only from the colors at its two ends, so without this, one odd point at
 /// an end (a grazing shadow just in front of a crest, say) would shade the whole piece. Two
-/// neighbouring pieces share their end point, so they still meet in the same colour.
-fn smoothed_colour(row: &Row, behind: &Row, index: usize) -> Option<Hsla> {
+/// neighbouring pieces share their end point, so they still meet in the same color.
+fn smoothed_color(row: &Row, behind: &Row, index: usize) -> Option<Hsla> {
 	let half = row.piece / 2;
 	let mut average: Option<Hsla> = None;
 	let mut count = 0.0;
@@ -1512,14 +1512,14 @@ fn smoothed_colour(row: &Row, behind: &Row, index: usize) -> Option<Hsla> {
 		let Ok(near) = usize::try_from(near) else {
 			continue;
 		};
-		let (Some(&front), Some((_, back))) = (row.colours.get(near), behind.at(row.column(near)))
+		let (Some(&front), Some((_, back))) = (row.colors.get(near), behind.at(row.column(near)))
 		else {
 			continue;
 		};
-		let colour = mix(front, back, 0.5);
+		let color = mix(front, back, 0.5);
 		count += 1.0;
-		// A running average: each new colour counts as much as each one before it.
-		average = Some(average.map_or(colour, |sofar| mix(sofar, colour, 1.0 / count)));
+		// A running average: each new color counts as much as each one before it.
+		average = Some(average.map_or(color, |sofar| mix(sofar, color, 1.0 / count)));
 	}
 	average
 }
@@ -1535,7 +1535,7 @@ fn x_range(points: &[Point<Pixels>]) -> (f32, f32) {
 }
 
 /// Where a gradient running across a shape spanning `whole` (leftmost and rightmost x) must
-/// start and stop, as shares of its width (GPUI's colour-stop percentages), to run across just
+/// start and stop, as shares of its width (GPUI's color-stop percentages), to run across just
 /// `shown` instead. A shape too narrow to tell gets the whole width.
 fn gradient_stops(shown: (f32, f32), whole: (f32, f32)) -> (f32, f32) {
 	let width = whole.1 - whole.0;
@@ -1562,14 +1562,14 @@ fn overlaps(points: &[Point<Pixels>], bounds: Bounds<Pixels>) -> bool {
 }
 
 /// Paint `row`'s ridge line, glowing with the music it passed the curtain with.
-fn paint_ridge(row: &Row, colours: CanyonColours, window: &mut Window) {
+fn paint_ridge(row: &Row, colors: CanyonColors, window: &mut Window) {
 	let clear = 1.0 - distance_haze(row.ahead);
 	let glow = row.glow * glow_clear(row.ahead);
 	if clear <= 0.0 && glow <= 0.0 {
 		return;
 	}
 	let width = ridge_width(row.ahead);
-	let line = colours.line();
+	let line = colors.line();
 	for run in runs(&row.points) {
 		if glow > 0.01 {
 			let (wider, visible) = GLOW_HALO;
@@ -1609,7 +1609,7 @@ fn paint_curtain(view: View, window: &mut Window) {
 		top.push(point(px(tx), px(ty)));
 	}
 	let clear = glow_clear(LINE_AHEAD);
-	let line = view.colours.line();
+	let line = view.colors.line();
 	let bottom_alpha = (CURTAIN_ALPHA.0 + (CURTAIN_ALPHA.1 - CURTAIN_ALPHA.0) * energy) * clear;
 	let outline: Vec<Point<Pixels>> = foot.iter().chain(top.iter().rev()).copied().collect();
 	if let Some(path) = fill_path(&outline) {
@@ -1789,7 +1789,7 @@ mod tests {
 		// The newest rows rise out of the sky at the horizon wherever they are, mist or not.
 		let c = camera();
 		let z = c.z + VIEW_DISTANCE;
-		let horizon = CanyonColours::Classic.horizon(openness(z)).to_rgb();
+		let horizon = CanyonColors::Classic.horizon(openness(z)).to_rgb();
 		for height in [0.0, 5.0, 15.0] {
 			let ground = GroundPoint {
 				height,
@@ -1798,7 +1798,7 @@ mod tests {
 				sunlight: 1.0,
 				sky: 1.0,
 			};
-			let far = ground_colour(ground, (0.0, z), VIEW_DISTANCE, c, CanyonColours::Classic);
+			let far = ground_color(ground, (0.0, z), VIEW_DISTANCE, c, CanyonColors::Classic);
 			let far = far.to_rgb();
 			for (got, wanted) in [(far.r, horizon.r), (far.g, horizon.g), (far.b, horizon.b)] {
 				assert!((got - wanted).abs() < 1e-3, "height {height}: {far:?}");
@@ -1809,8 +1809,8 @@ mod tests {
 	#[test]
 	fn canyons_own_sky_runs_from_deep_blue_down_to_a_sunset() {
 		for open in [0.0, 1.0] {
-			let top = CanyonColours::Classic.sky(open).h * 360.0;
-			let horizon = CanyonColours::Classic.horizon(open).h * 360.0;
+			let top = CanyonColors::Classic.sky(open).h * 360.0;
+			let horizon = CanyonColors::Classic.horizon(open).h * 360.0;
 			assert!((200.0..=260.0).contains(&top), "open {open}: top {top}");
 			assert!(
 				(10.0..=40.0).contains(&horizon),
@@ -2107,22 +2107,22 @@ mod tests {
 	}
 
 	#[test]
-	fn canyons_own_colours_turn_airier_over_the_valley_but_the_themes_stay() {
-		let classic = CanyonColours::Classic;
+	fn canyons_own_colors_turn_airier_over_the_valley_but_the_themes_stay() {
+		let classic = CanyonColors::Classic;
 		assert!(classic.sky(1.0).l > classic.sky(0.0).l);
 		assert!(classic.haze(1.0).l > classic.haze(0.0).l);
-		let theme = CanyonColours::Theme {
+		let theme = CanyonColors::Theme {
 			band: hsla(0.6, 0.3, 0.1, 1.0),
 			accent: hsla(0.1, 0.8, 0.6, 1.0),
 		};
-		for colour in [
-			|c: CanyonColours, open| c.sky(open),
-			|c: CanyonColours, open| c.haze(open),
-			|c: CanyonColours, open| c.shadow(open),
-			|c: CanyonColours, open| c.sunlit(open),
-			|c: CanyonColours, open| c.peak(open),
+		for color in [
+			|c: CanyonColors, open| c.sky(open),
+			|c: CanyonColors, open| c.haze(open),
+			|c: CanyonColors, open| c.shadow(open),
+			|c: CanyonColors, open| c.sunlit(open),
+			|c: CanyonColors, open| c.peak(open),
 		] {
-			assert_eq!(colour(theme, 0.0), colour(theme, 1.0));
+			assert_eq!(color(theme, 0.0), color(theme, 1.0));
 		}
 	}
 
@@ -2171,7 +2171,7 @@ mod tests {
 		];
 		for open in [0.0, 1.0] {
 			for direction in directions {
-				let hue = rim_colour(CanyonColours::Classic, open, direction).h * 360.0;
+				let hue = rim_color(CanyonColors::Classic, open, direction).h * 360.0;
 				assert!((20.0..=50.0).contains(&hue), "open {open}: hue {hue}");
 			}
 		}
@@ -2210,8 +2210,8 @@ mod tests {
 
 	#[test]
 	fn the_sky_lights_canyons_own_shadows_coolly_but_leaves_the_themes_alone() {
-		assert!(CanyonColours::Classic.sky_light(0.0).is_some());
-		let theme = CanyonColours::Theme {
+		assert!(CanyonColors::Classic.sky_light(0.0).is_some());
+		let theme = CanyonColors::Theme {
 			band: hsla(0.6, 0.3, 0.1, 1.0),
 			accent: hsla(0.1, 0.8, 0.6, 1.0),
 		};
@@ -2222,27 +2222,27 @@ mod tests {
 	#[test]
 	fn the_haze_is_lighter_than_the_land_so_it_shows() {
 		let palettes = [
-			CanyonColours::Classic,
+			CanyonColors::Classic,
 			// A dark theme and a light one.
-			CanyonColours::Theme {
+			CanyonColors::Theme {
 				band: hsla(0.6, 0.3, 0.1, 1.0),
 				accent: hsla(0.1, 0.8, 0.6, 1.0),
 			},
-			CanyonColours::Theme {
+			CanyonColors::Theme {
 				band: hsla(0.1, 0.2, 0.9, 1.0),
 				accent: hsla(0.6, 0.7, 0.45, 1.0),
 			},
-			CanyonColours::Dynamic {
+			CanyonColors::Dynamic {
 				background: hsla(0.95, 0.5, 0.15, 1.0),
 				line: hsla(0.15, 0.9, 0.6, 1.0),
 				light: Some(hsla(0.5, 0.6, 0.5, 1.0)),
 			},
 		];
-		for colours in palettes {
+		for colors in palettes {
 			for open in [0.0, 1.0] {
-				let haze = colours.haze(open).l;
-				assert!(haze > colours.sunlit(open).l, "{colours:?} open {open}");
-				assert!(haze > colours.shadow(open).l, "{colours:?} open {open}");
+				let haze = colors.haze(open).l;
+				assert!(haze > colors.sunlit(open).l, "{colors:?} open {open}");
+				assert!(haze > colors.shadow(open).l, "{colors:?} open {open}");
 			}
 		}
 	}
@@ -2250,14 +2250,14 @@ mod tests {
 	#[test]
 	fn canyons_own_mist_is_blue_like_the_sky_not_violet() {
 		for open in [0.0, 1.0] {
-			let hue = CanyonColours::Classic.haze(open).h * 360.0;
+			let hue = CanyonColors::Classic.haze(open).h * 360.0;
 			assert!((190.0..=230.0).contains(&hue), "open {open}: hue {hue}");
 		}
 	}
 
 	#[test]
 	fn canyons_own_mist_is_greyer_than_its_land() {
-		let classic = CanyonColours::Classic;
+		let classic = CanyonColors::Classic;
 		for open in [0.0, 1.0] {
 			let mist = classic.haze(open).s;
 			assert!(mist < classic.sunlit(open).s / 2.0, "open {open}");
@@ -2292,7 +2292,7 @@ mod tests {
 	#[test]
 	fn rows_reach_past_both_edges_of_the_band() {
 		let c = camera();
-		let view = View::new(c, 800.0, CanyonScene::default(), CanyonColours::Classic);
+		let view = View::new(c, 800.0, CanyonScene::default(), CanyonColors::Classic);
 		for number in [2, 10, 39] {
 			let row = Row::new(number, view, &mut GroundCache::default());
 			let xs: Vec<f32> = row
@@ -2309,12 +2309,7 @@ mod tests {
 	/// A view of a band `width` × `height` pixels, after flying `distance`.
 	fn view_of(width: f32, height: f32, distance: f32) -> View {
 		let camera = Camera::new(distance, 0.0, 0.0, width, height);
-		View::new(
-			camera,
-			width,
-			CanyonScene::default(),
-			CanyonColours::Classic,
-		)
+		View::new(camera, width, CanyonScene::default(), CanyonColors::Classic)
 	}
 
 	/// The band sizes the tests try: wide and short, wide and tall, narrow.
@@ -2410,27 +2405,27 @@ mod tests {
 		let white = hsla(0.0, 0.0, 1.0, 1.0);
 		let black = hsla(0.0, 0.0, 0.0, 1.0);
 		let row_with = |piece: i64| {
-			let mut colours = vec![white; 9];
-			colours[4] = black;
+			let mut colors = vec![white; 9];
+			colors[4] = black;
 			Row {
 				ahead: 10.0,
 				first: 0,
 				step: 1,
 				piece,
 				points: vec![Some(point(px(0.0), px(0.0))); 9],
-				colours,
+				colors,
 				glow: 0.0,
 			}
 		};
 		// Pieces 4 points wide: the dark point is averaged with its neighbours.
 		let wide = row_with(4);
-		let at_odd_point = smoothed_colour(&wide, &wide, 4).expect("in range");
+		let at_odd_point = smoothed_color(&wide, &wide, 4).expect("in range");
 		assert!(at_odd_point.l > 0.7, "{}", at_odd_point.l);
 		// Pieces one point wide show each point as it is.
 		let narrow = row_with(1);
-		assert_eq!(smoothed_colour(&narrow, &narrow, 4).map(|c| c.l), Some(0.0));
+		assert_eq!(smoothed_color(&narrow, &narrow, 4).map(|c| c.l), Some(0.0));
 		// Past the end of the row, only the points that exist count.
-		assert_eq!(smoothed_colour(&wide, &wide, 0).map(|c| c.l), Some(1.0));
+		assert_eq!(smoothed_color(&wide, &wide, 0).map(|c| c.l), Some(1.0));
 	}
 
 	#[test]
@@ -2443,7 +2438,7 @@ mod tests {
 			step: 4,
 			piece: 1,
 			points: vec![Some(point(px(0.0), px(0.0))), None],
-			colours: vec![black, white],
+			colors: vec![black, white],
 			glow: 0.0,
 		};
 		assert_eq!(row.at(8).map(|(_, c)| c), Some(black));

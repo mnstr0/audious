@@ -1,6 +1,6 @@
 # Audious <small><i>(ah-dee-OHS)</i></small>
 
-A local hi-res music player for Linux, written in Rust, with an early, experimental [macOS build](#building-on-macos). Bit-perfect and exclusive output, a library, playlist tabs, GPU-drawn visualizers, a window that recolours itself to match each cover, and a keyboard layout where one hand on `W A S D` reaches everything.
+A local hi-res music player for Linux, written in Rust, with an early, experimental [macOS build](#building-on-macos). Bit-perfect and exclusive output, a library, playlist tabs, GPU-drawn visualizers, a window that recolors itself to match each cover, and a keyboard layout where one hand on `W A S D` reaches everything.
 
 <p align="center">
 	<img src="assets/screenshots/audious-gui.png" alt="The Audious desktop player: one of its visualizers across the top, the library tree on the left, playlist tabs in the centre and the now-playing panel with release art and bit-perfect output details on the right" width="100%">
@@ -31,7 +31,7 @@ A local hi-res music player for Linux, written in Rust, with an early, experimen
 - Wayland-native GPU-drawn window, library tree and a now-playing panel with release art
 - Lyrics from the file's tags or a `.lrc` / `.txt` next to it; synced lyrics scroll along with the song (press `L`)
 - Many music visualizers: scopes, spectrum analysers, ASCII art and more
-- **Dynamic theme:** the whole window takes its colours from the playing track's cover, so a warm sleeve gives a warm player. New installs start in **Dynamic Dark**; the Dynamic visualizers follow the cover too
+- **Dynamic theme:** the whole window takes its colors from the playing track's cover, so a warm sleeve gives a warm player. New installs start in **Dynamic Dark**; the Dynamic visualizers follow the cover too
 - Built-in Catppuccin, Dracula, Nightfox, Tokyo Night, One Dark and One Light themes, or [your own](#configuration-and-data)
 - **Portrait mode:** a window taller than it is wide stacks visualizer, playlist and now-playing strip, so the playlist keeps its full width
 - Fully keyboard-navigable, with no clashes with KDE Plasma's shortcuts ([Keyboard shortcuts](#keyboard-shortcuts))
@@ -50,6 +50,10 @@ A local hi-res music player for Linux, written in Rust, with an early, experimen
 - `audious play file1.flac file2.mp3` plays files from the terminal
 
 ## Getting started
+
+### Download
+
+Ready-made Linux downloads (x86_64) are on the [Releases](https://github.com/mnstr0/audious/releases) page: an **AppImage** (`chmod +x`, then run it), a **.deb** for Debian and Ubuntu, and a **tar.gz** with both programs. They need a Vulkan driver and PipeWire's ALSA plugin (see below). For macOS, build from source ([Building on macOS](#building-on-macos)).
 
 ### Prerequisites
 
@@ -73,7 +77,7 @@ You also need:
 - **A Vulkan driver** (the GUI draws on the GPU): Arch `vulkan-radeon`, `vulkan-intel` or `nvidia-utils`; Fedora `mesa-vulkan-drivers` (preinstalled), or NVIDIA's driver from [RPM Fusion](https://rpmfusion.org/Howto/NVIDIA).
 - **PipeWire's ALSA plugin**: `pipewire-alsa` on Arch (Fedora has it already).
 - **A file-dialog portal**: `xdg-desktop-portal-kde` (KDE) or `xdg-desktop-portal-gnome` (GNOME).
-- Optional: `kcolorchooser`, for the eyedropper in the visualizer colour settings.
+- Optional: `kcolorchooser`, for the eyedropper in the visualizer color settings.
 
 On macOS, see [Building on macOS](#building-on-macos) instead.
 
@@ -138,7 +142,7 @@ The player is built for the left hand resting on `W A S D`: every arrow key has 
 | Location | Contents |
 |---|---|
 | `~/.config/audious/settings.json` | Music folders, theme, output device, window size, volume |
-| `~/.config/audious/themes/` | Your own colour themes (optional; format in [`crates/audious-gui/assets/themes/README.md`](crates/audious-gui/assets/themes/README.md)) |
+| `~/.config/audious/themes/` | Your own color themes (optional; format in [`crates/audious-gui/assets/themes/README.md`](crates/audious-gui/assets/themes/README.md)) |
 | `~/.local/share/audious/playlists/` | Playlists and session state |
 
 On macOS, both folders are `~/Library/Application Support/audious/`, and the library cache is in `~/Library/Caches/audious/`. A corrupt settings file is saved as `settings.json.bad` so it can be recovered. Importing from Audacious only reads its files (in `~/.config/audacious/` on both systems); they are never changed.
@@ -172,14 +176,14 @@ Audious would not be possible without these free and open source projects:
 It also includes work from:
 
 - **[audacious-plugins](https://github.com/audacious-media-player/audacious-plugins)**: the Background Music effect is a port of Michel Fleur's plugin.
-- **Colour themes**, converted from their Zed versions: [Catppuccin](https://github.com/catppuccin/zed), [Dracula](https://github.com/dracula/zed), [Nightfox](https://github.com/cange/nightfox.zed), [Tokyo Night](https://github.com/ssaunderss/zed-tokyo-night) and Zed's own [One Dark and One Light](https://github.com/zed-industries/zed/tree/main/assets/themes/one).
+- **Color themes**, converted from their Zed versions: [Catppuccin](https://github.com/catppuccin/zed), [Dracula](https://github.com/dracula/zed), [Nightfox](https://github.com/cange/nightfox.zed), [Tokyo Night](https://github.com/ssaunderss/zed-tokyo-night) and Zed's own [One Dark and One Light](https://github.com/zed-industries/zed/tree/main/assets/themes/one).
 - **[Lucide](https://lucide.dev)**: most of the icons.
 - **[Natural Earth](https://www.naturalearthdata.com)**: public-domain map data behind the Earth visualizers (land, ice, deserts and city lights), thinned out by `scripts/gen-earth-land.py`.
 - **[Symphonia](https://github.com/pdeljanov/Symphonia)**: audio decoding, with a small gapless-playback patch kept in [`vendor/`](vendor/README.md).
 
 And takes inspiration from (only the ideas are borrowed; no code was copied):
 
-- **[meltform](https://github.com/BDesBrisay/meltform)** by BDesBrisay: the Lava Lamp visualizers' movement, lettering and colouring.
+- **[meltform](https://github.com/BDesBrisay/meltform)** by BDesBrisay: the Lava Lamp visualizers' movement, lettering and coloring.
 - **[audacious-plugins](https://github.com/audacious-media-player/audacious-plugins/tree/master/src)** by John Lindgren, William Pitcock, Ariadne Conill, Thomas Lange, Johan Levin, Maximilian Bogner, Jean-Alexandre Anglès d'Auriac and the other Audacious, BMP and XMMS developers: where lyrics are looked for, playlist import and export, the Audacious import, the Blur Scope visualizers, Silence Removal, Extra Stereo and the track notifications on Linux (full credits in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)).
 - **[CAVA](https://github.com/karlstav/cava)** by Karl Stavestrand: the Spectrum visualizer's bar movement, autosens and Monstercat smoothing.
 - **The PlayStation 3's music visualizers** by Sony: the Lines, Ribbons, Canyon and Earth visualizers. No shaders, settings or images were copied either; every scene is drawn from scratch. PlayStation is a trademark of Sony Interactive Entertainment; Audious is not affiliated with or endorsed by Sony.

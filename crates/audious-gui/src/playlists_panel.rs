@@ -384,8 +384,8 @@ impl PlaylistsPanel {
 		rows.into_iter()
 			.map(|(i, name, tracks)| {
 				let selected = highlight == Some(i);
-				// The shown playlist stands out in full colour, the playing one in the accent.
-				let name_colour: Hsla = if playing == Some(i) {
+				// The shown playlist stands out in full color, the playing one in the accent.
+				let name_color: Hsla = if playing == Some(i) {
 					primary
 				} else if i == active {
 					foreground
@@ -425,7 +425,7 @@ impl PlaylistsPanel {
 							.flex_1()
 							.min_w_0()
 							.truncate()
-							.text_color(name_colour)
+							.text_color(name_color)
 							.when(i == active, |d| d.font_weight(FontWeight::MEDIUM))
 							.child(name),
 					)
