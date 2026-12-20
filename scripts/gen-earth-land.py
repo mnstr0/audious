@@ -3,14 +3,16 @@
 
 Natural Earth (https://www.naturalearthdata.com) is in the public domain: free to use for any
 purpose, with no credit required. This script downloads its simplified world land outlines
-(1:110m), its populated places (1:50m), its ice sheets and glaciers (1:110m) and its named
-regions (1:50m, for the deserts), as GeoJSON, and writes them as Rust constants for the Earth
-visualizer: the land to draw, its ice and deserts, and where its city lights go.
+(1:110m), its populated places (1:50m), its ice sheets and glaciers (1:110m), its named
+regions (1:50m, for the deserts and mountain ranges) and its map of where the sea is deeper
+than 200 metres (1:10m, for the shallow seas), as GeoJSON, and writes them as Rust constants
+for the Earth visualizer: the land to draw, its ice, deserts and mountains, the shallow seas
+round it, and where its city lights go.
 
 Usage (from the repository root):
     python3 scripts/gen-earth-land.py        # download, then write the file
-    python3 scripts/gen-earth-land.py LAND.geojson PLACES.geojson ICE.geojson REGIONS.geojson
-                                             # use downloaded files instead
+    python3 scripts/gen-earth-land.py LAND.geojson PLACES.geojson ICE.geojson REGIONS.geojson \
+        DEEP.geojson                         # use downloaded files instead
 Then run `cargo fmt` to lay the numbers out in the usual style.
 """
 
@@ -25,6 +27,7 @@ LAND_SOURCE = BASE + "ne_110m_land.geojson"
 PLACES_SOURCE = BASE + "ne_50m_populated_places_simple.geojson"
 ICE_SOURCE = BASE + "ne_110m_glaciated_areas.geojson"
 REGIONS_SOURCE = BASE + "ne_50m_geography_regions_polys.geojson"
+DEEP_SOURCE = BASE + "ne_10m_bathymetry_K_200.geojson"
 OUTPUT = Path(__file__).resolve().parent.parent / "crates/audious-gui/src/earth_land.rs"
 # Coordinates are stored as whole hundredths of a degree (about a kilometre, far finer than
 # the 1:110m outlines), which fit an i16 and keep the file small.
@@ -40,6 +43,17 @@ NOT_SANDY = {"PUNJAB", "CAATINGAS"}
 # Ice and desert outlines are thinned to a point at least this far (degrees) from the last,
 # to match the coarse land outlines and keep the drawing cheap.
 THIN_STEP = 0.5
+# The shallow seas are worked out on a grid of squares this many degrees across: each square
+# is deep or shallow (by its middle), and the shallow squares' outlines are traced. Natural
+# Earth's deep-sea map comes cut into tiles, and tracing a grid joins them up again.
+GRID_STEP = 0.5
+# Traced outlines are straightened where they stray less than this (degrees) from a straight
+# line, then filled in again with points at most `LONGEST_EDGE` degrees apart, because the
+# visualizer draws each edge as a straight line through space, not along the globe.
+STRAIGHTEN = 0.15
+LONGEST_EDGE = 2.0
+# Shallow patches and deep holes smaller than this (square degrees) are left out.
+SMALLEST_SHELF = 1.0
 
 
 def load(path, source):
@@ -99,6 +113,165 @@ def deserts(data):
 	return found
 
 
+def mountains(data):
+	"""The outer ring of every mountain range region."""
+	found = []
+	for feature in data["features"]:
+		properties = feature["properties"]
+		kind = properties.get("FEATURECLA") or properties.get("featurecla") or ""
+		if kind == "Range/mtn":
+			found.extend(outer for outer, _ in rings({"features": [feature]}))
+	return found
+
+
+def deep_grid(data):
+	"""A grid (rows south to north, squares west to east, `GRID_STEP` degrees each) of which
+	squares are deeper than 200 metres, by whether their middle is inside a deep polygon."""
+	columns, rows = round(360 / GRID_STEP), round(180 / GRID_STEP)
+	deep = [[False] * columns for _ in range(rows)]
+	for outer, holes in rings(data):
+		# Where each row's middle line crosses this polygon's edges (outline and holes).
+		crossings = {}
+		for ring in [outer, *holes]:
+			for (x1, y1), (x2, y2) in zip(ring, ring[1:] + ring[:1]):
+				if y1 == y2:
+					continue
+				low, high = min(y1, y2), max(y1, y2)
+				first = math.ceil((low + 90) / GRID_STEP - 0.5)
+				for row in range(max(first, 0), rows):
+					lat = -90 + (row + 0.5) * GRID_STEP
+					if lat >= high:
+						break
+					if lat < low:
+						continue
+					lon = x1 + (lat - y1) / (y2 - y1) * (x2 - x1)
+					crossings.setdefault(row, []).append(lon)
+		# Between the 1st and 2nd crossing along a row is inside, then the 3rd and 4th...
+		for row, lons in crossings.items():
+			lons.sort()
+			for west, east in zip(lons[0::2], lons[1::2]):
+				start = max(0, math.ceil((west + 180) / GRID_STEP - 0.5))
+				end = min(columns, math.ceil((east + 180) / GRID_STEP - 0.5))
+				for column in range(start, end):
+					deep[row][column] = True
+	return deep
+
+
+def traced(shallow):
+	"""The outlines of the `True` squares of the grid `shallow`, each going round with the
+	shallow squares on its left (so anticlockwise round shallow patches, clockwise round deep
+	holes in them), as lists of grid corners `(column, row)`. Outside the grid counts as not
+	shallow, so patches at the edges are cut along the 180th meridian and the poles."""
+	rows, columns = len(shallow), len(shallow[0])
+	at = lambda c, r: 0 <= r < rows and 0 <= c < columns and shallow[r][c]
+	edges = {}  # start corner -> end corners
+	for r in range(rows):
+		for c in range(columns):
+			if not shallow[r][c]:
+				continue
+			if not at(c, r - 1):
+				edges.setdefault((c, r), []).append((c + 1, r))
+			if not at(c + 1, r):
+				edges.setdefault((c + 1, r), []).append((c + 1, r + 1))
+			if not at(c, r + 1):
+				edges.setdefault((c + 1, r + 1), []).append((c, r + 1))
+			if not at(c - 1, r):
+				edges.setdefault((c, r + 1), []).append((c, r))
+	outlines = []
+	while edges:
+		start = next(iter(edges))
+		ring = [start]
+		here, heading = start, None
+		while True:
+			ends = edges[here]
+			if len(ends) == 1 or heading is None:
+				there = ends[0]
+			else:
+				# Two ways on (squares touching only at a corner): turn left, which keeps
+				# such squares in separate outlines.
+				left = (-heading[1], heading[0])
+				there = next(
+					(e for e in ends if (e[0] - here[0], e[1] - here[1]) == left), ends[0]
+				)
+			ends.remove(there)
+			if not ends:
+				del edges[here]
+			heading = (there[0] - here[0], there[1] - here[1])
+			here = there
+			if here == start:
+				break
+			ring.append(here)
+		outlines.append(ring)
+	return outlines
+
+
+def straightened(points):
+	"""`points` (a closed outline) with points left out wherever the outline strays less than
+	`STRAIGHTEN` degrees from a straight line (the Douglas-Peucker method)."""
+
+	def off_line(p, a, b):
+		(x, y), (x1, y1), (x2, y2) = p, a, b
+		length = math.hypot(x2 - x1, y2 - y1)
+		if length == 0:
+			return math.hypot(x - x1, y - y1)
+		return abs((x2 - x1) * (y1 - y) - (x1 - x) * (y2 - y1)) / length
+
+	# Split the outline at its first point and the point furthest from it.
+	far = max(range(len(points)), key=lambda i: math.dist(points[0], points[i]))
+	keep = {0, far}
+	stack = [(0, far), (far, len(points))]
+	while stack:
+		first, last = stack.pop()
+		a, b = points[first], points[last % len(points)]
+		best, worst = None, STRAIGHTEN
+		for i in range(first + 1, last):
+			d = off_line(points[i], a, b)
+			if d > worst:
+				best, worst = i, d
+		if best is not None:
+			keep.add(best)
+			stack += [(first, best), (best, last)]
+	return [points[i] for i in sorted(keep)]
+
+
+def filled_in(points):
+	"""`points` (a closed outline) with points added along any edge longer than
+	`LONGEST_EDGE` degrees."""
+	out = []
+	for (x1, y1), (x2, y2) in zip(points, points[1:] + points[:1]):
+		steps = max(1, math.ceil(math.hypot(x2 - x1, y2 - y1) / LONGEST_EDGE))
+		for s in range(steps):
+			t = s / steps
+			out.append([x1 + (x2 - x1) * t, y1 + (y2 - y1) * t])
+	return out
+
+
+def area(points):
+	"""The area (square degrees) of a closed outline on the flat map."""
+	twice = sum(x1 * y2 - x2 * y1 for (x1, y1), (x2, y2) in zip(points, points[1:] + points[:1]))
+	return abs(twice) / 2
+
+
+def shelves(data):
+	"""The outlines of the shallow seas (with the land they surround) and the deep holes in
+	them: everywhere not deeper than 200 metres. Each outline runs through the middles of the
+	traced squares' sides, which cuts their corners for a smoother edge."""
+	deep = deep_grid(data)
+	shallow = [[not d for d in row] for row in deep]
+	found = []
+	for ring in traced(shallow):
+		middles = [
+			[-180 + (x1 + x2) / 2 * GRID_STEP, -90 + (y1 + y2) / 2 * GRID_STEP]
+			for (x1, y1), (x2, y2) in zip(ring, ring[1:] + ring[:1])
+		]
+		if area(middles) < SMALLEST_SHELF:
+			continue
+		points = filled_in(straightened(middles))
+		if len(points) >= 3:
+			found.append(points)
+	return found
+
+
 def thinned(ring):
 	"""`ring` with points closer than `THIN_STEP` degrees to the last kept one left out, or
 	None if too little is left to make a shape."""
@@ -133,18 +306,23 @@ def main():
 	places_path = sys.argv[2] if len(sys.argv) > 2 else None
 	ice_path = sys.argv[3] if len(sys.argv) > 3 else None
 	regions_path = sys.argv[4] if len(sys.argv) > 4 else None
+	deep_path = sys.argv[5] if len(sys.argv) > 5 else None
 	data = load(land_path, LAND_SOURCE)
 	ice = [r for r in (thinned(outer) for outer, _ in rings(load(ice_path, ICE_SOURCE))) if r]
-	sand = [r for r in (thinned(outer) for outer in deserts(load(regions_path, REGIONS_SOURCE))) if r]
+	regions = load(regions_path, REGIONS_SOURCE)
+	sand = [r for r in (thinned(outer) for outer in deserts(regions)) if r]
+	ranges = [r for r in (thinned(outer) for outer in mountains(regions)) if r]
+	shelf = shelves(load(deep_path, DEEP_SOURCE))
 	city_text, city_count = cities(load(places_path, PLACES_SOURCE))
 	land, water = [], []
 	for outer, holes in rings(data):
 		land.append(outer)
 		water.extend(holes)
 	header = (
-		"//! The world's land, ice, deserts and cities, from Natural Earth's 1:110m land\n"
-		"//! polygons and glaciated areas, and 1:50m geography regions and populated places\n"
-		"//! (<https://www.naturalearthdata.com>), which are in the public domain.\n"
+		"//! The world's land, ice, deserts, mountains, shallow seas and cities, from Natural\n"
+		"//! Earth's 1:110m land polygons and glaciated areas, 1:50m geography regions and\n"
+		"//! populated places, and 1:10m bathymetry (<https://www.naturalearthdata.com>), which\n"
+		"//! are in the public domain.\n"
 		"//!\n"
 		"//! Generated by `scripts/gen-earth-land.py`; don't edit by hand. Places are in whole\n"
 		"//! hundredths of a degree (east and north positive; 12345 is 123.45 degrees). Each\n"
@@ -166,6 +344,16 @@ def main():
 		+ "\n\n"
 		+ rust_list("DESERTS", "/// The great sandy deserts, such as the Sahara.", sand)
 		+ "\n\n"
+		+ rust_list("MOUNTAINS", "/// The mountain ranges, such as the Himalayas and the Andes.", ranges)
+		+ "\n\n"
+		+ rust_list(
+			"SHELF",
+			"/// The shallow seas (no deeper than 200 metres) with the land they surround, and the\n"
+			"/// deep holes in them. Drawn together as one shape, where an outline inside another\n"
+			"/// cuts a hole (and one inside that fills it again).",
+			shelf,
+		)
+		+ "\n\n"
 		+ "/// Where people live, for the city lights: flat `longitude, latitude, brightness`\n"
 		+ "/// triples, brightness from 0 to 100 rising with the population (on a log scale).\n"
 		+ f"pub const CITIES: &[i16] = &[{city_text}];\n"
@@ -175,7 +363,9 @@ def main():
 	print(
 		f"wrote {OUTPUT}: {len(land)} land outlines, {len(water)} water, {points} points, "
 		f"{len(ice)} ice ({sum(map(len, ice))} points), "
-		f"{len(sand)} deserts ({sum(map(len, sand))} points), {city_count} cities"
+		f"{len(sand)} deserts ({sum(map(len, sand))} points), "
+		f"{len(ranges)} mountain ranges ({sum(map(len, ranges))} points), "
+		f"{len(shelf)} shelf outlines ({sum(map(len, shelf))} points), {city_count} cities"
 	)
 
 
