@@ -176,9 +176,9 @@ fn now_playing_text(
 	)
 }
 
-/// How much darker the whole window gets while music is paused or stopped: 0.1 lays black at
-/// 10% opacity over everything, which keeps 90% of each colour's brightness.
-const PAUSED_DIM: f32 = 0.1;
+/// How much darker the whole window gets while music is paused or stopped: 0.2 lays black at
+/// 20% opacity over everything, which keeps 80% of each colour's brightness.
+const PAUSED_DIM: f32 = 0.2;
 
 /// The two ends of the whole-window dim layer's fade, as the black layer's opacity: from dark to
 /// clear when `playing`, or from clear to dark when not.
@@ -3002,9 +3002,9 @@ mod tests {
 	use super::*;
 
 	#[test]
-	fn dim_layer_darkens_by_a_tenth_when_not_playing() {
-		assert_eq!(dim_layer_ends(false), (0.0, 0.1));
-		assert_eq!(dim_layer_ends(true), (0.1, 0.0));
+	fn dim_layer_darkens_by_a_fifth_when_not_playing() {
+		assert_eq!(dim_layer_ends(false), (0.0, 0.2));
+		assert_eq!(dim_layer_ends(true), (0.2, 0.0));
 	}
 
 	#[test]
