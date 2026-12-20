@@ -40,11 +40,15 @@
 //! [`night_light`]). On the night side, the world's cities light up, brighter the more people
 //! live there (see [`crate::earth_land::CITIES`]), and the Moon glints on the sea.
 //!
-//! **Clouds.** Clusters of soft puffs float just above the ground, gathered where real clouds
-//! gather (see [`cloud_home`]), carried westwards near the equator and eastwards further out
-//! (see [`wind`]). They are lit by the same sun: white by day, warm at sunset, dark at night,
-//! where they dim the city lights below. Each puff casts a faint shadow on the ground, right
-//! under it at noon and stretching away from the sun as it sets (see [`shadow_of`]).
+//! **Clouds.** Clouds float just above the ground, gathered where real clouds gather (see
+//! [`cloud_home`]), drifting slowly westwards near the equator and eastwards further out (see
+//! [`wind`]). Near the equator they are puffy clusters; further out the wind draws them into
+//! long streaks (see [`cloud_shape`]). Each is many small, soft cells over a thin veil, thick
+//! in the middle and thinning to gaps and a ragged edge where a smooth noise pattern says (see
+//! [`cloud_cells`]). They are lit by the same sun: white by day, warm right at sunset, dark at
+//! night, where they dim the city lights below. The thicker cells cast a faint shadow on the
+//! ground, right under them at noon and stretching away from the sun as it sets (see
+//! [`shadow_of`]).
 //!
 //! **The sky.** Behind the globe are stars, the real Moon (in its real place and phase, see
 //! [`moon_direction`]) and the sun with its rays. When the sun is just at the Earth's edge, a
@@ -184,14 +188,11 @@ const AIR_THINNING: f32 = 0.04;
 /// lit from `AIR_LIT`. It still glows a little past sunset, as high air catches the light.
 const AIR_DARK: f32 = -0.2;
 const AIR_LIT: f32 = 0.15;
-/// The rim of air round the globe's edge: how many pieces it is drawn in, how wide the thin
-/// bright line is and the faint haze inside it (shares of the globe's radius), and how
-/// visible each is.
+/// The rim of air round the globe's edge: how many pieces it is drawn in, how wide its thin
+/// bright line is (a share of the globe's radius), and how visible.
 const RIM_PIECES: usize = 96;
 const RIM_WIDTH: f32 = 0.012;
 const RIM_ALPHA: f32 = 0.85;
-const RIM_HAZE: f32 = 0.07;
-const RIM_HAZE_ALPHA: f32 = 0.1;
 /// The sun's reflection on the sea: its size (a share of the globe's radius), how visible it
 /// is, and how much weaker it is where it falls on land.
 const GLINT_SIZE: f32 = 0.14;
@@ -215,29 +216,61 @@ const HAZE_THICKNESS: f32 = 0.6;
 const GROUND_DOTS: usize = 3000;
 const DOT_SIZE: (f32, f32) = (0.03, 0.055);
 const DOT_ALPHA: f32 = 0.2;
-/// How many clouds there are, and how many soft puffs each is made of.
+/// How many clouds there are.
 const CLOUDS: usize = 90;
-const PUFFS: usize = 6;
-/// A puff's smallest and largest radius, and how far a cloud's puffs spread round its middle
-/// (angles on the globe, in radians).
-const CLOUD_SIZE: (f32, f32) = (0.022, 0.05);
-const CLOUD_SPREAD: f32 = 0.07;
-/// How high the clouds float above the ground (a share of the globe's radius).
-const CLOUD_HEIGHT: f32 = 0.012;
-/// How solid a puff looks.
-const CLOUD_ALPHA: f32 = 0.55;
+/// Clouds further than this from the equator (degrees) are drawn out by the wind into
+/// streaks, like the long bands along real storm fronts.
+const STREAK_LATITUDE: f32 = 30.0;
+/// Each cloud is many small, soft cells, like the cells of real clouds seen from above: how
+/// many places a cluster and a streak try for a cell (those where the cloud is too thin are
+/// left out, which gives it gaps and a ragged outline), and a cell's smallest and largest
+/// radius (angles on the globe, in radians).
+const CLUSTER_CELLS: usize = 26;
+const STREAK_CELLS: usize = 32;
+const CELL_SIZE: (f32, f32) = (0.011, 0.022);
+/// How far a cluster reaches from its middle (an angle on the globe, radians).
+const CLUSTER_REACH: f32 = 0.08;
+/// Half a streak's length and half its width, the most it tilts away from due east
+/// (radians), and the most its middle bows sideways (angles on the globe, in radians).
+const STREAK_LENGTH: f32 = 0.2;
+const STREAK_WIDTH: f32 = 0.04;
+const STREAK_TILT: f32 = 0.45;
+const STREAK_BOW: f32 = 0.04;
+/// The size of the cloud's lumps and gaps (an angle on the globe, radians): the noise that
+/// shapes it changes over about this distance (see [`noise`]).
+const LUMP_SIZE: f32 = 0.03;
+/// How thick a cell must be to be drawn, and the thin veil each cloud has under its cells,
+/// with the veil's radius (thickness: 1 solid, lower more see-through).
+const THINNEST_CELL: f32 = 0.18;
+const VEIL_THICKNESS: f32 = 0.25;
+const VEIL_SIZE: f32 = 0.075;
+/// How high the clouds float above the ground (a share of the globe's radius): about 25 km,
+/// a little above real clouds so they still stand off the ground, but low enough that they
+/// don't swim against the ground below as the camera circles.
+const CLOUD_HEIGHT: f32 = 0.004;
+/// How high the clouds are taken to be for their shadows: higher than they are drawn, so the
+/// shadows are long enough to see.
+const SHADOW_HEIGHT: f32 = 0.012;
+/// How solid the thickest cell looks (thinner ones are more see-through). Cells overlap, so a
+/// cloud's thick middle builds up to nearly solid.
+const CLOUD_ALPHA: f32 = 0.6;
 /// How soft a puff's edge is: its blur, as a share of its width.
 const PUFF_BLUR: f32 = 0.3;
-/// How much the setting sun tints a cloud, at most.
-const SUNSET_TINT: f32 = 0.35;
+/// How much the setting sun tints a cloud at most, and how close to the twilight line it has
+/// to be (how much the sun faces it, see [`brightness`]) to be tinted at all.
+const SUNSET_TINT: f32 = 0.2;
+const SUNSET_REACH: f32 = 0.06;
 /// How fast the wind carries the clouds round (radians of longitude a second of scene time):
-/// a full lap in fifteen minutes.
-const CLOUD_WIND: f32 = TAU / 900.0;
-/// How far a cloud's shadow is pushed away from the sun (a share of the globe's radius), and
-/// how dark it is.
-/// The longest a cloud's shadow gets, when the sun is low (an angle on the globe, radians).
+/// a full lap in two and a half hours, so slowly that they seem to turn with the ground,
+/// drifting only a little over it, as real clouds do seen from orbit.
+const CLOUD_WIND: f32 = TAU / 9000.0;
+/// The longest a cloud's shadow gets, when the sun is low (an angle on the globe, radians),
+/// and how dark the shadow of the thickest cell is (shadows overlap too).
 const SHADOW_REACH: f32 = 0.05;
-const SHADOW_ALPHA: f32 = 0.25;
+const SHADOW_ALPHA: f32 = 0.15;
+/// Only cells at least this thick cast a shadow: the thinner ones' shadows are too faint to
+/// be worth drawing.
+const SHADOW_THICKNESS: f32 = 0.5;
 
 /// The colors Earth is drawn in.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -1447,12 +1480,11 @@ fn ring(camera: Camera, scale: f32) -> Vec<Point<Pixels>> {
 
 /// Paint the rim of air round the globe's edge, in [`RIM_PIECES`] pieces, each lit by where
 /// the sun is for that stretch of the edge: blue by day, orange where the edge crosses from
-/// day into night, fading out on the night side. A faint, wider haze runs just inside it.
+/// day into night, fading out on the night side. (The haze inside it is [`paint_haze`].)
 fn paint_rim(camera: Camera, sky: Sky, colors: EarthColors, window: &mut Window) {
 	let radius = camera.screen_radius();
 	let (air, sunset) = (colors.air(), colors.sunset());
 	let width = (RIM_WIDTH * radius).max(1.2);
-	let haze = RIM_HAZE * radius;
 	let light = EdgeLight::new(camera, sky.sun);
 	for piece in 0..RIM_PIECES {
 		let start = TAU * piece as f32 / RIM_PIECES as f32;
@@ -1463,25 +1495,11 @@ fn paint_rim(camera: Camera, sky: Sky, colors: EarthColors, window: &mut Window)
 			continue;
 		}
 		let color = mix(air, sunset, (-(facing / 0.18).powi(2)).exp());
-		let along = |angle: f32, inset: f32| {
+		let along = |angle: f32| {
 			let (x, y) = project(camera, limb_at(camera, angle));
-			let shrink = 1.0 - inset / radius;
-			let (x, y) = (
-				camera.centre_x + (x - camera.centre_x) * shrink,
-				camera.centre_y + (y - camera.centre_y) * shrink,
-			);
 			point(px(x), px(y))
 		};
-		let middle = (start + end) / 2.0;
-		let line = [along(start, 0.0), along(middle, 0.0), along(end, 0.0)];
-		let inner = [
-			along(start, haze / 2.0),
-			along(middle, haze / 2.0),
-			along(end, haze / 2.0),
-		];
-		if let Some(path) = stroke_path(&inner, haze) {
-			window.paint_path(path, color.opacity(RIM_HAZE_ALPHA * lit));
-		}
+		let line = [along(start), along((start + end) / 2.0), along(end)];
 		if let Some(path) = stroke_path(&line, width) {
 			window.paint_path(path, color.opacity(RIM_ALPHA * lit));
 		}
@@ -1685,12 +1703,15 @@ fn stroke_path(points: &[Point<Pixels>], width: f32) -> Option<Path<Pixels>> {
 	path.build().ok()
 }
 
-/// One puff of cloud: where it is (a direction from the Earth's middle, one unit long) and how
-/// big (its radius, as an angle on the globe, in radians).
+/// One puff of cloud: where it is (a direction from the Earth's middle, one unit long), how
+/// big (its radius, as an angle on the globe, in radians), how thick (1 solid, lower more
+/// see-through) and how blurred its edge is (a share of its width).
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Puff {
 	at: Vector,
 	size: f32,
+	thickness: f32,
+	blur: f32,
 }
 
 /// Where cloud `cloud` starts: its longitude and latitude (radians). Most clouds gather where
@@ -1721,43 +1742,156 @@ fn wind(latitude: f32) -> f32 {
 	}
 }
 
-/// Every puff of every cloud at scene time `time` (seconds), after the wind has carried them.
-/// A cloud's puffs move together, so clouds keep their shape. Clouds in the stormy belts are
-/// stretched east to west, like the long bands of cloud along real storm fronts.
+/// Every puff of every cloud at scene time `time` (seconds), after the wind has carried them
+/// (see [`cloud_shape`]).
 fn cloud_puffs(time: f32) -> Vec<Puff> {
-	let mut puffs = Vec::with_capacity(CLOUDS * PUFFS);
-	for cloud in 0..CLOUDS {
-		let (longitude, latitude) = cloud_home(cloud);
-		let longitude = longitude + wind(latitude) * time;
-		let stretch = if latitude.abs() > 35f32.to_radians() {
-			2.2
-		} else {
-			1.0
-		};
-		for puff in 0..PUFFS {
-			let seed = 0x0B00_0000 ^ ((cloud * PUFFS + puff) as u32).wrapping_mul(3);
-			let east = CLOUD_SPREAD * stretch * (2.0 * unit(seed) - 1.0);
-			let north = CLOUD_SPREAD * (2.0 * unit(seed + 1) - 1.0);
-			// A step east covers less ground nearer the poles, so it is widened to match.
-			let east = east / latitude.cos().max(0.2);
-			puffs.push(Puff {
-				at: surface(longitude + east, latitude + north),
-				size: CLOUD_SIZE.0 + (CLOUD_SIZE.1 - CLOUD_SIZE.0) * unit(seed + 2),
-			});
+	(0..CLOUDS)
+		.flat_map(|cloud| cloud_shape(cloud, time))
+		.collect()
+}
+
+/// Whether a cloud at `latitude` (radians) is a streak rather than a cluster (see
+/// [`STREAK_LATITUDE`]).
+fn is_streak(latitude: f32) -> bool {
+	latitude.abs() > STREAK_LATITUDE.to_radians()
+}
+
+/// The puffs of cloud `cloud` at scene time `time` (seconds), thin veils first so its cells
+/// are drawn over them. They move together, so the cloud keeps its shape. Near the
+/// equator a cloud is a puffy cluster, like the heaped-up clouds of the tropics; further out
+/// it is a long streak, drawn out by the wind (see [`is_streak`]).
+fn cloud_shape(cloud: usize, time: f32) -> Vec<Puff> {
+	let (longitude, latitude) = cloud_home(cloud);
+	let longitude = longitude + wind(latitude) * time;
+	// A step east covers less ground nearer the poles, so it is widened to match.
+	let widen = 1.0 / latitude.cos().max(0.2);
+	let place = |east: f32, north: f32| surface(longitude + east * widen, latitude + north);
+	let seed = 0x0B00_0000 ^ (cloud as u32).wrapping_mul(64);
+	if is_streak(latitude) {
+		streak_puffs(seed, place)
+	} else {
+		cluster_puffs(seed, place)
+	}
+}
+
+/// Smooth "value noise" at `(x, y)` for `seed`, from 0 to 1: fixed random heights at whole
+/// numbers, blended smoothly in between, so it rises and falls gently over about one unit.
+/// Two layers, the second twice as fine and fainter, give lumps with smaller lumps on them.
+fn noise(x: f32, y: f32, seed: u32) -> f32 {
+	0.65 * noise_layer(x, y, seed) + 0.35 * noise_layer(2.0 * x, 2.0 * y, seed ^ 0x5555_5555)
+}
+
+/// One layer of [`noise`].
+fn noise_layer(x: f32, y: f32, seed: u32) -> f32 {
+	let (x0, y0) = (x.floor(), y.floor());
+	let (fx, fy) = (x - x0, y - y0);
+	let height = |dx: i32, dy: i32| {
+		let (cx, cy) = (x0 as i32 + dx, y0 as i32 + dy);
+		unit(seed ^ (cx as u32).wrapping_mul(0x9E37_79B1) ^ (cy as u32).wrapping_mul(0x85EB_CA77))
+	};
+	// Eased, so the blend has no corners at the whole numbers.
+	let (sx, sy) = (fx * fx * (3.0 - 2.0 * fx), fy * fy * (3.0 - 2.0 * fy));
+	let top = height(0, 0) + (height(1, 0) - height(0, 0)) * sx;
+	let bottom = height(0, 1) + (height(1, 1) - height(0, 1)) * sx;
+	top + (bottom - top) * sy
+}
+
+/// How thick a cell is, from how far inside its cloud's shape it is (`inside`, 1 in the
+/// middle to 0 at the edge) and the cloud's lumpiness there (`lump`, from [`noise`]): thickest
+/// in the middle where the lumps are high, thinning out to gaps at the edges and between lumps.
+fn cell_thickness(inside: f32, lump: f32) -> f32 {
+	(inside.clamp(0.0, 1.0) * (1.6 * lump - 0.15)).clamp(0.0, 1.0)
+}
+
+/// The cells at the candidate places of a cloud, thin veils first. `cells` gives each
+/// candidate's step east and north from the cloud's middle (radians) and how far inside its
+/// shape it is (see [`cell_thickness`]); `place` turns a step into a place on the globe.
+fn cloud_cells(
+	seed: u32,
+	veils: &[(f32, f32)],
+	cells: impl Iterator<Item = (f32, f32, f32)>,
+	place: impl Fn(f32, f32) -> Vector,
+) -> Vec<Puff> {
+	let mut puffs: Vec<Puff> = veils
+		.iter()
+		.map(|&(east, north)| Puff {
+			at: place(east, north),
+			size: VEIL_SIZE,
+			thickness: VEIL_THICKNESS,
+			blur: PUFF_BLUR,
+		})
+		.collect();
+	for (i, (east, north, inside)) in cells.enumerate() {
+		let lump = noise(east / LUMP_SIZE, north / LUMP_SIZE, seed);
+		let thickness = cell_thickness(inside, lump);
+		if thickness < THINNEST_CELL {
+			continue;
 		}
+		let pick = seed.wrapping_add(1000 + 4 * i as u32);
+		puffs.push(Puff {
+			at: place(east, north),
+			size: CELL_SIZE.0 + (CELL_SIZE.1 - CELL_SIZE.0) * unit(pick),
+			thickness,
+			// Some cells a little crisper than others, so the edges aren't evenly soft.
+			blur: PUFF_BLUR * (0.7 + 0.3 * unit(pick + 1)),
+		});
 	}
 	puffs
 }
 
+/// A puffy cluster: [`CLUSTER_CELLS`] places scattered over a round patch, thick in the middle
+/// and lumpy (see [`cloud_cells`]), over a thin veil. `place` turns a step east and north of
+/// the cloud's middle (radians) into a place on the globe.
+fn cluster_puffs(seed: u32, place: impl Fn(f32, f32) -> Vector) -> Vec<Puff> {
+	let cells = (0..CLUSTER_CELLS).map(|i| {
+		let pick = seed.wrapping_add(4 * i as u32);
+		let east = CLUSTER_REACH * (2.0 * unit(pick) - 1.0);
+		let north = CLUSTER_REACH * (2.0 * unit(pick + 1) - 1.0);
+		let out = east.hypot(north) / CLUSTER_REACH;
+		(east, north, 1.0 - out * out)
+	});
+	cloud_cells(seed, &[(0.0, 0.0)], cells, place)
+}
+
+/// A streak: [`STREAK_CELLS`] places scattered along a band following the wind, tilted a
+/// little away from due east, bowed a little to one side and narrowing towards both ends,
+/// thickest along its middle and lumpy (see [`cloud_cells`]), over two thin veils. `place` is
+/// as for [`cluster_puffs`].
+fn streak_puffs(seed: u32, place: impl Fn(f32, f32) -> Vector) -> Vec<Puff> {
+	let tilt = STREAK_TILT * (2.0 * unit(seed) - 1.0);
+	let bow = STREAK_BOW * (2.0 * unit(seed + 1) - 1.0);
+	let (sin_tilt, cos_tilt) = tilt.sin_cos();
+	// The step east and north to a point `t` of the way along the streak (-1 one end, 1 the
+	// other), moved `aside` across it.
+	let step = |t: f32, aside: f32| {
+		let (forward, side) = (t * STREAK_LENGTH, bow * (1.0 - t * t) + aside);
+		(
+			forward * cos_tilt - side * sin_tilt,
+			forward * sin_tilt + side * cos_tilt,
+		)
+	};
+	let veils = [step(-0.5, 0.0), step(0.5, 0.0)];
+	let cells = (0..STREAK_CELLS).map(|i| {
+		let pick = seed.wrapping_add(8 + 4 * i as u32);
+		let t = 2.0 * unit(pick) - 1.0;
+		let width = STREAK_WIDTH * (1.0 - 0.5 * t.abs());
+		let aside = width * (2.0 * unit(pick + 1) - 1.0);
+		let (east, north) = step(t, aside);
+		let across = aside / width;
+		(east, north, (1.0 - across * across) * (1.0 - t.powi(4)))
+	});
+	cloud_cells(seed, &veils, cells, place)
+}
+
 /// Where the shadow of a puff of cloud at `at` falls on the ground, for the sun in direction
-/// `sun`: away from the sun by the cloud's height times how low the sun is (the tangent of
-/// its angle from overhead), so right under the cloud at noon and long near sunset, up to
-/// [`SHADOW_REACH`].
+/// `sun`: away from the sun by the cloud's height ([`SHADOW_HEIGHT`]) times how low the sun
+/// is (the tangent of its angle from overhead), so right under the cloud at noon and long
+/// near sunset, up to [`SHADOW_REACH`].
 fn shadow_of(at: Vector, sun: Vector) -> Vector {
-	// Moving the cloud's direction back along the sun's by `CLOUD_HEIGHT / facing` moves it
+	// Moving the cloud's direction back along the sun's by `SHADOW_HEIGHT / facing` moves it
 	// across the ground by exactly the cloud's height times that tangent.
-	let facing = dot(at, sun).max(CLOUD_HEIGHT / SHADOW_REACH);
-	normalised(plus(at, scaled(sun, -CLOUD_HEIGHT / facing)))
+	let facing = dot(at, sun).max(SHADOW_HEIGHT / SHADOW_REACH);
+	normalised(plus(at, scaled(sun, -SHADOW_HEIGHT / facing)))
 }
 
 /// How much of something on the globe at `p` shows: 1 well inside the side facing the camera,
@@ -1773,7 +1907,8 @@ fn edge_fade(camera: Camera, p: Vector) -> Option<f32> {
 fn paint_cloud_shadows(camera: Camera, sun: Vector, puffs: &[Puff], window: &mut Window) {
 	for puff in puffs {
 		let day = smoothstep(0.0, 0.25, dot(puff.at, sun));
-		if day <= 0.0 {
+		// Thin cells and veils cast too faint a shadow to be worth drawing.
+		if day <= 0.0 || puff.thickness < SHADOW_THICKNESS {
 			continue;
 		}
 		let ground = shadow_of(puff.at, sun);
@@ -1787,7 +1922,8 @@ fn paint_cloud_shadows(camera: Camera, sun: Vector, puffs: &[Puff], window: &mut
 			x,
 			y,
 			diameter,
-			hsla(0.0, 0.0, 0.0, SHADOW_ALPHA * day * fade),
+			PUFF_BLUR,
+			hsla(0.0, 0.0, 0.0, SHADOW_ALPHA * puff.thickness * day * fade),
 		);
 	}
 }
@@ -1807,20 +1943,23 @@ fn paint_clouds(
 			continue;
 		};
 		let facing = dot(puff.at, sun);
-		let color = mix(
-			white,
-			sunset,
-			SUNSET_TINT * (-(facing / 0.12).powi(2)).exp(),
-		);
+		let color = mix(white, sunset, sunset_tint(facing));
 		let lit = hsla(
 			color.h,
 			color.s,
 			color.l * brightness(facing),
-			CLOUD_ALPHA * fade,
+			CLOUD_ALPHA * puff.thickness * fade,
 		);
 		let (x, y) = project(camera, scaled(puff.at, 1.0 + CLOUD_HEIGHT));
-		paint_puff(window, x, y, puff_width(camera, x, y, puff.size), lit);
+		let width = puff_width(camera, x, y, puff.size);
+		paint_puff(window, x, y, width, puff.blur, lit);
 	}
+}
+
+/// How much the setting sun tints a cloud the sun is `facing` (see [`brightness`]): up to
+/// [`SUNSET_TINT`] right at the twilight line, nothing beyond [`SUNSET_REACH`] or so.
+fn sunset_tint(facing: f32) -> f32 {
+	SUNSET_TINT * (-(facing / SUNSET_REACH).powi(2)).exp()
 }
 
 /// How wide (pixels) to draw a puff of radius `size` (an angle on the globe) at `(x, y)` on
@@ -1833,8 +1972,9 @@ fn puff_width(camera: Camera, x: f32, y: f32, size: f32) -> f32 {
 	(2.0 * size * radius).min(room / (0.5 + PUFF_BLUR))
 }
 
-/// Paint one soft puff (of cloud or of shadow) `diameter` pixels across centred on `(x, y)`.
-fn paint_puff(window: &mut Window, x: f32, y: f32, diameter: f32, color: Hsla) {
+/// Paint one soft puff (of cloud, shadow or ground) `diameter` pixels across centred on
+/// `(x, y)`, its edge blurred by `blur` of its width ([`PUFF_BLUR`] or less).
+fn paint_puff(window: &mut Window, x: f32, y: f32, diameter: f32, blur: f32, color: Hsla) {
 	if diameter < 0.5 {
 		return;
 	}
@@ -1844,7 +1984,7 @@ fn paint_puff(window: &mut Window, x: f32, y: f32, diameter: f32, color: Hsla) {
 		&[BoxShadow {
 			color,
 			offset: point(px(0.0), px(0.0)),
-			blur_radius: px(PUFF_BLUR * diameter),
+			blur_radius: px(blur * diameter),
 			spread_radius: px(0.0),
 		}],
 	);
@@ -2057,7 +2197,14 @@ fn paint_ground_dots(camera: Camera, colors: EarthColors, window: &mut Window) {
 		let (x, y) = project(camera, dot.at);
 		let color = colors.ground(dot).opacity(DOT_ALPHA * fade);
 		// Soft-edged like a cloud puff, and squeezed the same way near the globe's edge.
-		paint_puff(window, x, y, puff_width(camera, x, y, dot.size), color);
+		paint_puff(
+			window,
+			x,
+			y,
+			puff_width(camera, x, y, dot.size),
+			PUFF_BLUR,
+			color,
+		);
 	}
 }
 
@@ -2162,8 +2309,9 @@ pub fn paint_earth(
 		paint_twilight_glow(camera, sun, colors, window);
 		paint_cities(camera, sun, exposure, colors, window);
 		paint_moon_glint(camera, sky, exposure, colors, window);
-		paint_clouds(camera, sun, &puffs, colors, window);
+		// The haze is drawn under the clouds: they stand above most of the air.
 		paint_haze(camera, sky, colors, window);
+		paint_clouds(camera, sun, &puffs, colors, window);
 		paint_exposure(disc, exposure, colors, window);
 		paint_glint_sparkle(camera, sky, colors, window);
 		paint_rim(camera, sky, colors, window);
@@ -2752,12 +2900,128 @@ mod tests {
 	#[test]
 	fn puffs_sit_on_the_globe() {
 		let puffs = cloud_puffs(0.0);
-		assert_eq!(puffs.len(), CLOUDS * PUFFS);
+		// Enough cells to make real clouds, but few enough to draw every frame.
+		assert!(
+			puffs.len() > CLOUDS * 8 && puffs.len() <= 2500,
+			"{} puffs",
+			puffs.len()
+		);
 		for puff in puffs {
 			assert!((length(puff.at) - 1.0).abs() < 1e-4);
-			assert!((CLOUD_SIZE.0..=CLOUD_SIZE.1).contains(&puff.size));
+			assert!(puff.size > 0.0 && puff.size <= VEIL_SIZE);
+			assert!((THINNEST_CELL..=1.0).contains(&puff.thickness));
+			assert!(puff.blur > 0.0 && puff.blur <= PUFF_BLUR);
 			assert!(latitude_of(puff.at).to_degrees().abs() < 80.0);
 		}
+	}
+
+	#[test]
+	fn tropical_clouds_are_clusters_and_the_rest_streaks() {
+		assert!(!is_streak(10f32.to_radians()) && !is_streak((-25f32).to_radians()));
+		assert!(is_streak(50f32.to_radians()) && is_streak((-45f32).to_radians()));
+		// Streaks reach much further end to end than clusters.
+		let span = |puffs: &[Puff]| {
+			let mut widest = 0.0_f32;
+			for a in puffs {
+				for b in puffs {
+					widest = widest.max(length(plus(a.at, scaled(b.at, -1.0))));
+				}
+			}
+			widest
+		};
+		let (mut shortest_streak, mut widest_cluster) = (f32::INFINITY, 0.0_f32);
+		for cloud in 0..CLOUDS {
+			let widest = span(&cloud_shape(cloud, 0.0));
+			if is_streak(cloud_home(cloud).1) {
+				shortest_streak = shortest_streak.min(widest);
+			} else {
+				// A cluster's cells all lie within its patch (widened a little east to west
+				// away from the equator).
+				assert!(widest < 0.25, "cluster {cloud} spans {widest}");
+				widest_cluster = widest_cluster.max(widest);
+			}
+		}
+		assert!(
+			shortest_streak > 1.5 * widest_cluster,
+			"shortest streak {shortest_streak}, widest cluster {widest_cluster}"
+		);
+	}
+
+	#[test]
+	fn clouds_have_gaps_and_ragged_edges() {
+		// Some of each cloud's candidate places are too thin to draw, so it isn't a solid
+		// patch: it has gaps, and an outline that follows the lumps.
+		let mut ragged = 0;
+		for cloud in 0..CLOUDS {
+			let (veils, candidates) = if is_streak(cloud_home(cloud).1) {
+				(2, STREAK_CELLS)
+			} else {
+				(1, CLUSTER_CELLS)
+			};
+			let cells = cloud_shape(cloud, 0.0).len() - veils;
+			assert!(cells > 0, "cloud {cloud} has no cells");
+			if cells < candidates {
+				ragged += 1;
+			}
+		}
+		assert!(
+			ragged * 4 > CLOUDS * 3,
+			"only {ragged} of {CLOUDS} clouds have gaps"
+		);
+	}
+
+	#[test]
+	fn the_noise_is_smooth_and_varied() {
+		let mut lowest: f32 = 1.0;
+		let mut highest: f32 = 0.0;
+		for i in 0..200 {
+			let (x, y) = (i as f32 * 0.37, i as f32 * 0.21);
+			let n = noise(x, y, 7);
+			assert!((0.0..=1.0).contains(&n));
+			assert_eq!(n, noise(x, y, 7));
+			// A tiny step changes it only a little: no jumps.
+			assert!((noise(x + 0.01, y, 7) - n).abs() < 0.05);
+			lowest = lowest.min(n);
+			highest = highest.max(n);
+		}
+		assert!(highest - lowest > 0.4, "{lowest} to {highest}");
+	}
+
+	#[test]
+	fn only_clouds_right_at_the_twilight_turn_orange() {
+		assert!((sunset_tint(0.0) - SUNSET_TINT).abs() < 1e-6);
+		assert!(sunset_tint(0.15) < 0.01 && sunset_tint(-0.15) < 0.01);
+	}
+
+	#[test]
+	fn clouds_have_thick_cores_and_thin_edges() {
+		for cloud in 0..CLOUDS {
+			// A thin veil comes first, under the cells.
+			assert_eq!(cloud_shape(cloud, 0.0)[0].thickness, VEIL_THICKNESS);
+		}
+		// Cells thin out towards a cloud's edge, and between its lumps...
+		assert!(cell_thickness(0.3, 0.6) < cell_thickness(0.9, 0.6));
+		assert!(cell_thickness(0.9, 0.3) < cell_thickness(0.9, 0.7));
+		// ...to nothing at the very edge, and are thickest in a high lump in the middle.
+		assert_eq!(cell_thickness(0.0, 1.0), 0.0);
+		assert_eq!(cell_thickness(1.0, 1.0), 1.0);
+	}
+
+	#[test]
+	fn clouds_drift_slowly_and_stay_close_to_the_ground() {
+		// The ground turns past the camera far faster than the wind carries the clouds over
+		// it, so they seem to turn with the Earth.
+		assert!(CLOUD_WIND * 20.0 < ORBIT_RATE.abs());
+		// Near the globe's edge, a cloud is drawn barely off the ground under it.
+		let c = camera_at(0.0);
+		let ground = surface(1.0, CAMERA_LATITUDE);
+		let (gx, gy) = project(c, ground);
+		let (cx, cy) = project(c, scaled(ground, 1.0 + CLOUD_HEIGHT));
+		let shift = (cx - gx).hypot(cy - gy) / c.screen_radius();
+		assert!(
+			shift < 0.005,
+			"a cloud swims {shift} of the radius off its ground"
+		);
 	}
 
 	#[test]
@@ -2791,7 +3055,7 @@ mod tests {
 		assert!(gap(0.0) < 1e-6);
 		assert!(gap(0.3) < gap(0.8) && gap(0.8) < gap(1.3));
 		// ...as long as the cloud's height times the tangent of the sun's angle...
-		assert!((gap(0.8) - CLOUD_HEIGHT * 0.8_f32.tan()).abs() < 1e-3);
+		assert!((gap(0.8) - SHADOW_HEIGHT * 0.8_f32.tan()).abs() < 1e-3);
 		// ...but never longer than the longest shadow.
 		assert!(gap(1.55) <= SHADOW_REACH + 1e-4);
 	}
@@ -2801,11 +3065,11 @@ mod tests {
 		let c = camera_at(0.0);
 		let radius = c.screen_radius();
 		// In the middle, a puff keeps its true size.
-		let middle = puff_width(c, c.centre_x, c.centre_y, CLOUD_SIZE.1);
-		assert!((middle - 2.0 * CLOUD_SIZE.1 * radius).abs() < 1e-3);
+		let middle = puff_width(c, c.centre_x, c.centre_y, VEIL_SIZE);
+		assert!((middle - 2.0 * VEIL_SIZE * radius).abs() < 1e-3);
 		// Near the edge, its soft outside still ends inside the globe.
 		let (x, y) = (c.centre_x + 0.95 * radius, c.centre_y);
-		let width = puff_width(c, x, y, CLOUD_SIZE.1);
+		let width = puff_width(c, x, y, VEIL_SIZE);
 		assert!(0.95 * radius + (0.5 + PUFF_BLUR) * width <= radius + 1e-3);
 	}
 
