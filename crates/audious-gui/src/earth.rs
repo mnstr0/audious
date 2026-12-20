@@ -51,7 +51,9 @@
 //! [`shadow_of`]).
 //!
 //! **The sky.** Behind the globe are stars, the real Moon (in its real place and phase, see
-//! [`moon_direction`]) and the sun with its rays. When the sun is just at the Earth's edge, a
+//! [`moon_direction`]) and the sun: a burnt-out white disc in a warm, layered halo with a long
+//! faint tail, and thin, still spikes of light (see [`paint_sun`]). Near the Earth's edge its
+//! glow spills over the globe (see [`sun_spill`]). When the sun is just at the Earth's edge, a
 //! sunrise flash with a long streak of light blooms there (see [`paint_sunrise`]). Most stars
 //! are faintly tinted, blue, warm white or orange (see [`star_tint`]). The atmosphere is drawn
 //! as stacked shells of air, thicker near the ground, blue on the sunlit side and reddening
@@ -161,13 +163,30 @@ const MOON_SCALE: f32 = 1.5;
 /// The Moon's true size seen from the Earth: the tangent of its radius's angle (about a
 /// quarter of a degree).
 const MOON_RADIUS: f32 = 0.0045;
-/// The sun: its bright core and its soft glow (as shares of the globe's radius on screen),
-/// and its rays: how many, how long and how wide at the base (shares of the globe's radius).
-const SUN_CORE: f32 = 0.04;
-const SUN_GLOW: f32 = 0.35;
-const SUN_RAYS: usize = 12;
-const RAY_LENGTH: f32 = 0.8;
-const RAY_WIDTH: f32 = 0.014;
+/// The sun's disc, so bright it burns out to flat white with a hard edge: its size (a share
+/// of the globe's radius on screen) and how close to pure white it is. A soft core
+/// [`SUN_CORE`] across sits round it.
+const SUN_DISC: f32 = 0.03;
+const SUN_DISC_WHITE: f32 = 0.85;
+const SUN_CORE: f32 = 0.07;
+/// The sun's halo, drawn as glows of growing size (a share of the globe's radius), each
+/// fainter: added up, they make a bright tight halo with a long, faint tail, as a real lens
+/// does. The second one also gets the blue fringe of [`paint_bloom`].
+const SUN_HALO: [(f32, f32); 4] = [(0.12, 0.5), (0.35, 0.35), (1.0, 0.12), (2.5, 0.05)];
+/// The share of the halo drawn over the globe rather than behind it, so a visible sun's glow
+/// spills across the Earth's edge (see [`sun_spill`]).
+const SUN_SPILL: f32 = 0.5;
+/// The sun's spikes of light: how many, how far each is nudged from even spacing (a share of
+/// the gap between them), how long at most and how wide at the base (shares of the globe's
+/// radius). Each is a short bright spike over a long faint one, so it fades fast near the sun.
+const SUN_SPIKES: usize = 15;
+const SPIKE_JITTER: f32 = 0.4;
+const SPIKE_LENGTH: f32 = 0.8;
+const SPIKE_WIDTH: f32 = 0.006;
+/// The short bright part of a spike: its length (a share of the spike's) and how visible; and
+/// how visible the long faint part is.
+const SPIKE_BRIGHT: (f32, f32) = (0.25, 0.8);
+const SPIKE_FAINT: f32 = 0.3;
 /// The sunrise flash peaks when the sun is exactly at the Earth's edge on screen and fades
 /// as it moves this far from it (a share of the globe's radius), in or out.
 const FLASH_REACH: f32 = 0.05;
@@ -1292,41 +1311,97 @@ fn paint_moon(camera: Camera, sky: Sky, colors: EarthColors, window: &mut Window
 	);
 }
 
-/// Paint the sun, if it is in view: a bright core in a soft glow, with rays. It is drawn
-/// before the globe, so the globe hides it when it is behind. Its rays fade as it nears the
-/// globe's edge, so they don't poke out from behind it.
-fn paint_sun(
-	camera: Camera,
-	scene: EarthScene,
-	sky: Sky,
-	colors: EarthColors,
-	window: &mut Window,
-) {
+/// Paint the sun, if it is in view: a hard white disc in a soft core, a layered halo and
+/// thin spikes of light. It is drawn before the globe, so the globe hides it when it is
+/// behind; [`paint_sun_spill`] adds the part of the halo that spills over the globe. Its
+/// spikes fade as it nears the globe's edge, so they don't poke out from behind it.
+fn paint_sun(camera: Camera, sky: Sky, colors: EarthColors, window: &mut Window) {
 	let Some((x, y)) = project_far(camera, sky.sun) else {
 		return;
 	};
 	let radius = camera.sky_radius();
-	let shown = smoothstep(0.98, 1.06, from_globe(camera, x, y));
 	let color = colors.sun();
-	paint_bloom(window, x, y, SUN_GLOW * radius, color, 0.5);
-	glow(window, x, y, SUN_CORE * radius, color);
+	paint_sun_halo(window, x, y, radius, color, 1.0 - sun_spill(camera, x, y));
+	glow(window, x, y, SUN_CORE * radius, sun_disc_color(color));
+	let disc = SUN_DISC * radius;
+	window.paint_quad(fill(circle(x, y, disc), sun_disc_color(color)).corner_radii(px(disc / 2.0)));
+	let shown = smoothstep(0.98, 1.06, from_globe(camera, x, y));
 	if shown <= 0.0 {
 		return;
 	}
-	for ray in 0..SUN_RAYS {
-		let seed = 0x0900_0000 ^ ray as u32;
-		let angle = TAU * (ray as f32 + 0.4 * unit(seed)) / SUN_RAYS as f32;
-		let shimmer = 0.85 + 0.15 * (0.7 * scene.time + TAU * unit(seed + 1)).sin();
-		let length = RAY_LENGTH * radius * (0.45 + 0.55 * unit(seed + 2)) * shimmer * shown;
+	let (bright_share, bright_alpha) = SPIKE_BRIGHT;
+	for (angle, share) in sun_spikes() {
+		let length = SPIKE_LENGTH * radius * share * shown;
+		let width = SPIKE_WIDTH * radius;
 		paint_ray(
 			window,
 			(x, y),
 			angle,
 			length,
-			RAY_WIDTH * radius,
-			color.opacity(0.7 * shown),
+			width,
+			color.opacity(SPIKE_FAINT * shown),
+		);
+		paint_ray(
+			window,
+			(x, y),
+			angle,
+			length * bright_share,
+			width,
+			color.opacity(bright_alpha * shown),
 		);
 	}
+}
+
+/// The color of the sun's disc and core: nearly white, as it burns out, while the halo
+/// round it keeps the sun's warmer color.
+fn sun_disc_color(color: Hsla) -> Hsla {
+	mix(color, hsla(0.0, 0.0, 1.0, 1.0), SUN_DISC_WHITE)
+}
+
+/// Paint the sun's layered halo (see [`SUN_HALO`]) round `(x, y)`, `radius` being the
+/// globe's radius it is sized to, as visible as `strength` (0 to 1) of its full brightness.
+fn paint_sun_halo(window: &mut Window, x: f32, y: f32, radius: f32, color: Hsla, strength: f32) {
+	if strength <= 0.0 {
+		return;
+	}
+	for (layer, (size, alpha)) in SUN_HALO.into_iter().enumerate() {
+		if layer == 1 {
+			paint_bloom(window, x, y, size * radius, color, alpha * strength);
+		} else {
+			glow(window, x, y, size * radius, color.opacity(alpha * strength));
+		}
+	}
+}
+
+/// The spikes of light round the sun: each one's angle (radians, as for [`paint_ray`]) and
+/// length (a share of [`SPIKE_LENGTH`]). They are nudged from even spacing and vary in
+/// length, like light catching a lens, and are fixed to the screen, so they hold still.
+fn sun_spikes() -> Vec<(f32, f32)> {
+	(0..SUN_SPIKES)
+		.map(|spike| {
+			let seed = 0x0900_0000 ^ spike as u32;
+			let nudge = SPIKE_JITTER * (unit(seed) - 0.5);
+			let angle = TAU * (spike as f32 + nudge) / SUN_SPIKES as f32;
+			(angle, 0.45 + 0.55 * unit(seed + 2))
+		})
+		.collect()
+}
+
+/// How much of the sun's halo to draw over the globe, for a sun at `(x, y)` on screen: up
+/// to [`SUN_SPILL`] while the sun is in sight, fading out as it goes behind the globe's edge,
+/// so a hidden sun doesn't light up the Earth.
+fn sun_spill(camera: Camera, x: f32, y: f32) -> f32 {
+	SUN_SPILL * smoothstep(0.97, 1.0, from_globe(camera, x, y))
+}
+
+/// Paint the part of the sun's halo that spills over the globe (see [`sun_spill`]). Drawn
+/// after the globe, like a camera's glare, which lies on top of everything in the picture.
+fn paint_sun_spill(camera: Camera, sky: Sky, colors: EarthColors, window: &mut Window) {
+	let Some((x, y)) = project_far(camera, sky.sun) else {
+		return;
+	};
+	let strength = sun_spill(camera, x, y);
+	paint_sun_halo(window, x, y, camera.sky_radius(), colors.sun(), strength);
 }
 
 /// Paint one ray of light from `from` (pixels) at `angle` (radians, 0 is right, turning
@@ -2428,7 +2503,7 @@ pub fn paint_earth(
 	window.with_content_mask(Some(ContentMask { bounds }), |window| {
 		paint_stars(camera, exposure, colors, window);
 		paint_moon(camera, sky, colors, window);
-		paint_sun(camera, scene, sky, colors, window);
+		paint_sun(camera, sky, colors, window);
 		paint_atmosphere(camera, sky, colors, window);
 		window.paint_quad(fill(disc, colors.sea()).corner_radii(px(radius)));
 		paint_shelf(camera, colors, window);
@@ -2464,6 +2539,7 @@ pub fn paint_earth(
 		paint_exposure(disc, exposure, colors, window);
 		paint_land_glint(camera, sky, colors, window);
 		paint_rim(camera, sky, colors, window);
+		paint_sun_spill(camera, sky, colors, window);
 		paint_sunrise(camera, sky, colors, window);
 	});
 }
@@ -3313,6 +3389,45 @@ mod tests {
 		assert!(roughness.iter().all(|r| (0.2..=1.0).contains(r)));
 		assert!(roughness.iter().any(|&r| r < 0.3));
 		assert!(roughness.iter().any(|&r| r > 0.9));
+	}
+
+	#[test]
+	fn the_sun_has_uneven_spikes_all_round() {
+		let spikes = sun_spikes();
+		assert_eq!(spikes.len(), SUN_SPIKES);
+		let even = TAU / SUN_SPIKES as f32;
+		let gaps: Vec<f32> = spikes.windows(2).map(|w| w[1].0 - w[0].0).collect();
+		// Never bunched up or far apart, but not evenly spaced either.
+		assert!(
+			gaps.iter().all(|&g| g > 0.5 * even && g < 1.5 * even),
+			"{gaps:?}"
+		);
+		assert!(gaps.iter().any(|&g| (g - even).abs() > 0.05 * even));
+		for &(_, share) in &spikes {
+			assert!((0.45..=1.0).contains(&share));
+		}
+		// The same every frame, so they hold still.
+		assert_eq!(spikes, sun_spikes());
+	}
+
+	#[test]
+	fn the_halo_spills_over_the_globe_only_while_the_sun_is_in_sight() {
+		let c = camera_at(0.0);
+		let at = |reach: f32| sun_spill(c, c.centre_x + reach * c.screen_radius(), c.centre_y);
+		assert_eq!(at(0.5), 0.0);
+		assert_eq!(at(1.2), SUN_SPILL);
+		assert!(at(0.985) > 0.0 && at(0.985) < SUN_SPILL);
+	}
+
+	#[test]
+	fn the_sun_burns_white_in_a_warmer_halo_with_a_long_tail() {
+		let warm = hsla(45.0 / 360.0, 1.0, 0.93, 1.0);
+		let (disc, halo) = (sun_disc_color(warm).to_rgb(), warm.to_rgb());
+		assert!(disc.b > halo.b && disc.b > 0.95);
+		for pair in SUN_HALO.windows(2) {
+			let ((size, alpha), (next_size, next_alpha)) = (pair[0], pair[1]);
+			assert!(next_size > size && next_alpha < alpha);
+		}
 	}
 
 	#[test]
