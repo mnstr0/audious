@@ -91,11 +91,11 @@ cargo run --release --bin audious-gui                 # desktop player
 cargo run --release --bin audious -- play song.flac   # terminal player
 ```
 
-Exclusive output in the terminal player (in the GUI, use the status-bar button):
+Exclusive output in the terminal player (Linux; in the GUI, use the status-bar button). Name the sound card by its index, short id or part of its name, as listed in `/proc/asound/cards`:
 
 ```bash
-cargo run --release --bin audious -- play -x ~/Music/release.flac        # pick a card interactively
-cargo run --release --bin audious -- play -x USB ~/Music/release.flac    # or name it (index, short id or name part)
+cat /proc/asound/cards                                                  # list sound cards
+cargo run --release --bin audious -- play -x USB ~/Music/release.flac   # play exclusively to the card with "USB" in its id
 ```
 
 ### KDE Plasma integration
@@ -143,9 +143,10 @@ The player is built for the left hand resting on `W A S D`: every arrow key has 
 |---|---|
 | `~/.config/audious/settings.json` | Music folders, theme, output device, window size, volume |
 | `~/.config/audious/themes/` | Your own color themes (optional; format in [`crates/audious-gui/assets/themes/README.md`](crates/audious-gui/assets/themes/README.md)) |
-| `~/.local/share/audious/playlists/` | Playlists and session state |
+| `~/.local/share/audious/` | Playlists and session state (in `playlists/`), play history, measured ReplayGain values |
+| `~/.cache/audious/` | Library cache (rebuilt by a rescan if deleted) |
 
-On macOS, both folders are `~/Library/Application Support/audious/`, and the library cache is in `~/Library/Caches/audious/`. A corrupt settings file is saved as `settings.json.bad` so it can be recovered. Importing from Audacious only reads its files (in `~/.config/audacious/` on both systems); they are never changed.
+On macOS, the first two are both `~/Library/Application Support/audious/`, and the library cache is in `~/Library/Caches/audious/`. A corrupt settings file is saved as `settings.json.bad` so it can be recovered. Importing from Audacious only reads its files (in `~/.config/audacious/` on both systems); they are never changed.
 
 ## Development
 
@@ -153,8 +154,8 @@ A Cargo workspace of four crates:
 
 | Crate | Purpose |
 |---|---|
-| `audious-core` | Decoding and playback engine: `cpal`, `alsa` (exclusive mode, Linux), `symphonia`, `rubato` |
-| `audious-library` | Library scanning, tags, search, playlists, settings: `lofty`, `walkdir`, `nucleo-matcher`, `serde` |
+| `audious-core` | Decoding and playback engine: `cpal`, `symphonia`, `rubato`, `opusic-sys` (libopus), `alsa` and `zbus` (exclusive mode, Linux) |
+| `audious-library` | Library scanning, tags, search, playlists, playlist import and export, settings: `lofty`, `walkdir`, `nucleo-matcher`, `serde` |
 | `audious-gui` | Desktop player on `gpui` (from Zed), with our own widget kit in `src/ui/`; `mpris-server` (Linux) |
 | `audious-cli` | Terminal player: `clap` |
 
@@ -204,8 +205,9 @@ Work from other projects stays under its own licence:
 
 | What | Licence | Where to find it |
 |---|---|---|
-| Background Music effect (from audacious-plugins), the built-in themes, GPUI, Lucide icons, libopus (built into the macOS app), and the patched crates in `vendor/` (xattr, Symphonia) | BSD-style, MIT, Apache-2.0, ISC, MPL-2.0 | [`THIRD-PARTY-NOTICES.md`](THIRD-PARTY-NOTICES.md), with the licence files next to each part ([themes](crates/audious-gui/assets/themes/README.md), [icons](crates/audious-gui/assets/icons/LICENSE-LUCIDE), [`vendor/`](vendor/README.md), [`crates/audious-gui/assets/licences/`](crates/audious-gui/assets/licences/)) |
+| Background Music effect (from audacious-plugins), the built-in themes, GPUI, Lucide icons, libopus (built into the macOS app), and the patched crates in `vendor/` (xattr, blade-util, Symphonia) | BSD-style, MIT, Apache-2.0, ISC, MPL-2.0 | [`THIRD-PARTY-NOTICES.md`](THIRD-PARTY-NOTICES.md), with the licence files next to each part ([themes](crates/audious-gui/assets/themes/README.md), [icons](crates/audious-gui/assets/icons/LICENSE-LUCIDE), [`vendor/`](vendor/README.md), [`crates/audious-gui/assets/licences/`](crates/audious-gui/assets/licences/)) |
 | Every Rust crate Audious is built from | Mostly MIT or Apache-2.0 | [`THIRD-PARTY-CRATES.md`](THIRD-PARTY-CRATES.md), regenerated with `scripts/update-crate-licences.sh` after changing dependencies |
 
-The app shows the same credits and licence texts under **About → About Audious…**. If you
+The app shows the same credits and licence texts under **Help → About Audious…** (on macOS,
+**Audious → About Audious**). If you
 share a build of Audious, include `THIRD-PARTY-NOTICES.md` and `THIRD-PARTY-CRATES.md` with it.
