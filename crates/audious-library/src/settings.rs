@@ -18,7 +18,8 @@ const DEFAULT_EXTRA_STEREO_INTENSITY: f32 = 2.5;
 pub struct Settings {
 	/// Folders scanned into the library.
 	pub music_roots: Vec<PathBuf>,
-	/// Name of the color theme. `None` uses the default, One Dark.
+	/// Name of the color theme. `None` uses the default, Dynamic Dark (which looks like One
+	/// Dark while the playing track has no cover).
 	pub theme: Option<String>,
 	pub volume: f32,
 	/// Output device selector (see `audious devices`). `None` = system default.
@@ -78,7 +79,7 @@ pub struct Settings {
 	/// them is open at a time.
 	pub left_panel: LeftPanel,
 	pub right_dock: Dock,
-	/// Whether the visualizer band under the toolbar is shown.
+	/// Whether the visualizer band under the toolbar is shown. On by default.
 	pub visualizer: bool,
 	/// Visualizer band height in pixels, once the user has dragged it. `None` uses the
 	/// layout's default height.
@@ -287,10 +288,10 @@ pub enum VisualizerPreset {
 		alias = "colour-blur-scope",
 		alias = "audacious-blur-scope"
 	)]
+	#[default]
 	BlurScope,
 	/// Blur Scope in the theme's colors: its accent color for the waveform, on the band's
 	/// theme background. Older settings files saved it as `"blur-scope"`.
-	#[default]
 	#[serde(alias = "blur-scope")]
 	ThemeBlurScope,
 	/// Blur Scope colored from the playing track's album art: the waveform takes the cover's
@@ -604,9 +605,9 @@ impl Default for Settings {
 				visible: true,
 				width: 300.0,
 			},
-			visualizer: false,
+			visualizer: true,
 			visualizer_height: None,
-			visualizer_preset: VisualizerPreset::ThemeBlurScope,
+			visualizer_preset: VisualizerPreset::BlurScope,
 			visualizer_60fps: true,
 			blur_scope_color: VisualizerColor::default(),
 			blur_scope_custom_rgb: None,
@@ -996,13 +997,13 @@ mod tests {
 			LeftPanel::Library,
 			"the left dock shows the library"
 		);
-		assert!(!s.visualizer, "visualizer is off unless turned on");
+		assert!(s.visualizer, "visualizer is open unless closed");
 		assert_eq!(s.visualizer_height, None, "never resized: default height");
 		assert!(s.visualizer_60fps, "limited to 60 FPS unless turned off");
 		assert_eq!(
 			s.visualizer_preset,
-			VisualizerPreset::ThemeBlurScope,
-			"theme blur scope unless another preset was chosen"
+			VisualizerPreset::BlurScope,
+			"blur scope unless another preset was chosen"
 		);
 		assert!(!s.seek_bar_at_top, "the seek bar starts at the bottom");
 		assert_eq!(s.cover_cache_mb, 500, "500 MB cover cache by default");
