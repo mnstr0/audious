@@ -23,8 +23,8 @@
 //! blue than the deep sea (also from Natural Earth, see [`crate::earth_land::DESERTS`],
 //! [`crate::earth_land::MOUNTAINS`], [`crate::earth_land::ICE`] and
 //! [`crate::earth_land::SHELF`]). GPUI can't wrap a picture round a ball, so the ground's
-//! texture is thousands of see-through dots fixed to the globe, each a slightly different
-//! tone of the climate there (see [`ground_dots`] and [`climate`]).
+//! texture is hundreds of soft, see-through blotches fixed to the globe, each a slightly
+//! different tone of the climate there (see [`ground_dots`] and [`climate`]).
 //!
 //! **The real sun.** Where the sun is overhead right now is worked out from the clock (see
 //! [`sun_direction`]), so the day side of the globe is the real day side, with the season's
@@ -210,11 +210,11 @@ const HAZE_LAYERS: usize = 40;
 const HAZE_ALPHA: f32 = 0.38;
 const HAZE_THICKNESS: f32 = 0.6;
 /// The ground's texture: places scattered over the globe (those on land are kept), each
-/// drawn as a see-through dot [`DOT_SIZE`] of the globe's radius across, in a slightly
-/// different tone of the ground there.
-const GROUND_DOTS: usize = 12_000;
-const DOT_SIZE: f32 = 0.035;
-const DOT_ALPHA: f32 = 0.42;
+/// drawn as a soft, see-through blotch in a slightly different tone of the ground there,
+/// between [`DOT_SIZE`]s across (its radius, as an angle on the globe, in radians).
+const GROUND_DOTS: usize = 3000;
+const DOT_SIZE: (f32, f32) = (0.03, 0.055);
+const DOT_ALPHA: f32 = 0.2;
 /// How many clouds there are, and how many soft puffs each is made of.
 const CLOUDS: usize = 90;
 const PUFFS: usize = 6;
@@ -1983,6 +1983,8 @@ struct GroundDot {
 	sand: bool,
 	/// How much darker (-1) or lighter (1) than the ground around it.
 	tone: f32,
+	/// Its radius, as an angle on the globe (radians), within [`DOT_SIZE`].
+	size: f32,
 }
 
 /// The outlines' bounding boxes (`west, east, south, north`, degrees), to skip most of them
@@ -2038,6 +2040,7 @@ fn ground_dots() -> &'static [GroundDot] {
 					latitude,
 					sand: on(DESERTS, &sand),
 					tone: 2.0 * unit(seed + 2) - 1.0,
+					size: DOT_SIZE.0 + (DOT_SIZE.1 - DOT_SIZE.0) * unit(seed + 3),
 				})
 			})
 			.collect()
@@ -2047,14 +2050,14 @@ fn ground_dots() -> &'static [GroundDot] {
 /// Paint the ground's texture (see [`ground_dots`]) on the side of the globe facing the
 /// camera, fading out towards its edge.
 fn paint_ground_dots(camera: Camera, colors: EarthColors, window: &mut Window) {
-	let diameter = (DOT_SIZE * camera.screen_radius()).max(1.0);
 	for dot in ground_dots() {
 		let Some(fade) = edge_fade(camera, dot.at) else {
 			continue;
 		};
 		let (x, y) = project(camera, dot.at);
 		let color = colors.ground(dot).opacity(DOT_ALPHA * fade);
-		window.paint_quad(fill(circle(x, y, diameter), color).corner_radii(px(diameter / 2.0)));
+		// Soft-edged like a cloud puff, and squeezed the same way near the globe's edge.
+		paint_puff(window, x, y, puff_width(camera, x, y, dot.size), color);
 	}
 }
 
@@ -2858,6 +2861,7 @@ mod tests {
 			assert!(on_land(lon, lat), "({lon}, {lat})");
 			assert!(!ICE.iter().any(|o| inside(o, lon, lat)));
 			assert!((-1.0..=1.0).contains(&dot.tone));
+			assert!((DOT_SIZE.0..=DOT_SIZE.1).contains(&dot.size));
 		}
 		assert!(dots.iter().any(|dot| dot.sand) && dots.iter().any(|dot| !dot.sand));
 	}
