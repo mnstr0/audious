@@ -3,7 +3,7 @@
 //!
 //! It is laid over the right edge of the list. The thumb is as tall as the share of the list
 //! that is visible, so it shrinks as the list grows ("dynamic"), and the whole bar disappears
-//! when everything fits. It uses the faded accent colour of the unplayed part of the seek bar
+//! when everything fits. It uses the faded accent color of the unplayed part of the seek bar
 //! and the volume slider.
 //!
 //! ```ignore
@@ -45,7 +45,7 @@ const HOVER_THUMB_WIDTH: f32 = 9.0;
 /// How wide the thumb is while faded away, in pixels. It grows as it appears.
 const THIN_THUMB_WIDTH: f32 = 2.0;
 
-/// How strong the thumb's colour is while the mouse is on the strip or holding it, from 0.0 to
+/// How strong the thumb's color is while the mouse is on the strip or holding it, from 0.0 to
 /// 1.0. Stronger than the faded accent the thumb normally has.
 const HOVER_ALPHA: f32 = 0.55;
 
@@ -177,8 +177,8 @@ impl Level {
 		}
 	}
 
-	/// How strong the thumb's colour is at this level, from 0.0 (invisible) to 1.0. `base` is the
-	/// strength of the theme's faded accent colour, which is what a showing thumb uses.
+	/// How strong the thumb's color is at this level, from 0.0 (invisible) to 1.0. `base` is the
+	/// strength of the theme's faded accent color, which is what a showing thumb uses.
 	fn alpha(self, base: f32) -> f32 {
 		match self {
 			Level::Hidden => 0.0,
@@ -197,8 +197,8 @@ impl Level {
 	}
 }
 
-/// Sets `element`'s width, position and colour for a fade `progress` of the way from the look
-/// `from` to the look `to`. `share` scales the colour's strength: 1.0 for the thumb, less for
+/// Sets `element`'s width, position and color for a fade `progress` of the way from the look
+/// `from` to the look `to`. `share` scales the color's strength: 1.0 for the thumb, less for
 /// the groove behind it. Until the mouse has first been over the list (`touched`) the fade is
 /// skipped and the end look is used at once.
 fn styled_like_thumb(

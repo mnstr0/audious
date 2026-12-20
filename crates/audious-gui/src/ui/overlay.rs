@@ -433,7 +433,7 @@ impl Overlay {
 					.border_color(theme.border)
 					.rounded_lg()
 					.shadow_lg()
-					// A dot in the kind's colour (blue info, green success, ...).
+					// A dot in the kind's color (blue info, green success, ...).
 					.child(
 						div()
 							.mt(rems_from_px(6.))
@@ -454,7 +454,7 @@ impl Overlay {
 	}
 }
 
-/// The accent colour for a kind of notification.
+/// The accent color for a kind of notification.
 fn kind_color(kind: NotificationKind, theme: &Theme) -> gpui::Hsla {
 	match kind {
 		NotificationKind::Info => theme.primary,
@@ -625,7 +625,7 @@ mod tests {
 	use super::*;
 
 	#[test]
-	fn solid_removes_transparency_and_keeps_the_colour() {
+	fn solid_removes_transparency_and_keeps_the_color() {
 		let see_through = hsla(0.6, 0.2, 0.9, 0.4);
 		assert_eq!(solid(see_through), hsla(0.6, 0.2, 0.9, 1.0));
 	}

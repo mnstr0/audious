@@ -1,5 +1,5 @@
 //! The eyedropper popup: the playing track's cover, shown large, with a magnifying circle that
-//! follows the mouse so a single pixel can be picked. Clicking hands that pixel's colour to the
+//! follows the mouse so a single pixel can be picked. Clicking hands that pixel's color to the
 //! caller (the now-playing panel builds the Dynamic themes around it) and closes the popup.
 
 use std::rc::Rc;
@@ -28,7 +28,7 @@ const LOUPE_STRIP: f32 = 2.0;
 const PICKER_COVER: f32 = 880.0;
 /// The cover is never shown smaller than this, however small the window (the popup scrolls).
 const PICKER_SMALLEST_COVER: f32 = 240.0;
-/// The window height the popup needs besides the cover (title, colour line under the cover,
+/// The window height the popup needs besides the cover (title, color line under the cover,
 /// padding, and a gap to the window's edges), in pixels at normal size.
 const PICKER_HEIGHT_ROOM: f32 = 180.0;
 /// The share of the window's width a popup may take (as in `ui/overlay.rs`).
@@ -39,7 +39,7 @@ const PICKER_MARGIN: f32 = 48.0;
 /// cover fits.
 const PICKER_MIN_WIDTH: f32 = 360.0;
 
-/// What runs when a colour is picked, with the colour as `0xRRGGBB`.
+/// What runs when a color is picked, with the color as `0xRRGGBB`.
 type PickHandler = Rc<dyn Fn(u32, &mut Window, &mut App)>;
 
 /// The popup's contents (see [`open`]).
@@ -56,7 +56,7 @@ struct CoverPicker {
 }
 
 /// Open the eyedropper popup on the cover `copies` (largest first). Clicking a pixel runs
-/// `on_pick` with its colour (`0xRRGGBB`) and closes the popup; Esc or a click outside closes
+/// `on_pick` with its color (`0xRRGGBB`) and closes the popup; Esc or a click outside closes
 /// it without picking.
 pub fn open(
 	copies: Vec<Arc<RenderImage>>,
@@ -78,7 +78,7 @@ pub fn open(
 		let (width, _) = shown_size(cover_size, cover_side(window));
 		let dialog_width = (width + PICKER_MARGIN).max(PICKER_MIN_WIDTH);
 		dialog
-			.title("Pick a colour from the cover")
+			.title("Pick a color from the cover")
 			.w(scaled_px(dialog_width, window))
 			.child(picker.clone())
 	});
@@ -169,7 +169,7 @@ impl CoverPicker {
 		}
 	}
 
-	/// The cover was clicked at `position`: use that pixel's colour and close the popup.
+	/// The cover was clicked at `position`: use that pixel's color and close the popup.
 	fn pick(&mut self, position: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
 		let Some(full) = self.copies.first() else {
 			return;
@@ -244,12 +244,12 @@ impl Render for CoverPicker {
 				.child(
 					div()
 						.text_color(theme.muted_foreground)
-						.child("Click to use this colour"),
+						.child("Click to use this color"),
 				),
 			None => h_flex().child(
 				div()
 					.text_color(theme.muted_foreground)
-					.child("Point at the colour the Dynamic theme should be built around"),
+					.child("Point at the color the Dynamic theme should be built around"),
 			),
 		};
 
@@ -298,7 +298,7 @@ struct Loupe<'a> {
 	cell: f32,
 	/// The height of the strips the pixels are drawn in (see [`LOUPE_STRIP`]).
 	strip: f32,
-	/// The colour for spots beyond the cover's edge.
+	/// The color for spots beyond the cover's edge.
 	empty: Hsla,
 }
 
@@ -323,18 +323,18 @@ impl Loupe<'_> {
 				if x1 <= x0 {
 					continue;
 				}
-				let colour = self.colour_at(column, row, middle);
+				let color = self.color_at(column, row, middle);
 				let bounds = Bounds::new(
 					origin + point(px(x0), px(top)),
 					size(px(x1 - x0), px(height)),
 				);
-				window.paint_quad(fill(bounds, colour));
+				window.paint_quad(fill(bounds, color));
 			}
 			top += height;
 		}
 
-		// The middle pixel's outline, black on light colours and white on dark ones.
-		let picked = self.colour_at(middle, middle, middle);
+		// The middle pixel's outline, black on light colors and white on dark ones.
+		let picked = self.color_at(middle, middle, middle);
 		let mark = if picked.l > 0.5 {
 			gpui::black()
 		} else {
@@ -371,9 +371,9 @@ impl Loupe<'_> {
 		));
 	}
 
-	/// The colour of the magnifier's square at `column`, `row` (`middle` being the picked
+	/// The color of the magnifier's square at `column`, `row` (`middle` being the picked
 	/// pixel's), or [`Self::empty`] past the cover's edge.
-	fn colour_at(&self, column: u32, row: u32, middle: u32) -> Hsla {
+	fn color_at(&self, column: u32, row: u32, middle: u32) -> Hsla {
 		let x = (self.pixel.0 + column).checked_sub(middle);
 		let y = (self.pixel.1 + row).checked_sub(middle);
 		x.zip(y)

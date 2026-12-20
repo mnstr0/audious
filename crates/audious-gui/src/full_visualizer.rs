@@ -158,7 +158,7 @@ pub struct CardDetails {
 	/// The decoded cover, or `None` for a track without one (a music note is shown instead).
 	pub cover: Option<Arc<RenderImage>>,
 	/// Whether the track is playing (not paused or stopped): the title then glows in the
-	/// theme's accent colour, like the toolbar's.
+	/// theme's accent color, like the toolbar's.
 	pub playing: bool,
 	/// The time played so far and the track's length, formatted as the toolbar shows them
 	/// ("1:23" and "4:56").
@@ -245,7 +245,7 @@ pub fn card(
 	let text = v_flex()
 		.min_w_0()
 		.gap_0p5()
-		// The title's cells set no colour of their own: they take the one `glow` fades.
+		// The title's cells set no color of their own: they take the one `glow` fades.
 		.child(glow(
 			card_line(
 				"card-title",

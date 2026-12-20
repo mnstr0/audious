@@ -234,13 +234,13 @@ impl TabBar {
 	}
 
 	/// Mark tab `index` (0 = first) as the place something being dragged will be dropped, with
-	/// a coloured line along its bottom. `None` marks no tab.
+	/// a colored line along its bottom. `None` marks no tab.
 	pub fn drop_target(mut self, index: Option<usize>) -> Self {
 		self.drop_target = index;
 		self
 	}
 
-	/// Mark the selected tab with a coloured line along its bottom, to show that the keyboard
+	/// Mark the selected tab with a colored line along its bottom, to show that the keyboard
 	/// is on the tab bar.
 	pub fn focused(mut self, focused: bool) -> Self {
 		self.focused = focused;
@@ -254,12 +254,12 @@ impl TabBar {
 	}
 }
 
-/// The colours of one tab.
+/// The colors of one tab.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct TabColors {
 	bg: Hsla,
 	fg: Hsla,
-	/// Colour of the thin lines on the tab's left and right edges.
+	/// Color of the thin lines on the tab's left and right edges.
 	edge: Hsla,
 }
 

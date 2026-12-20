@@ -108,7 +108,7 @@ impl Render for WindowFrame {
 
 		let content = div()
 			.size_full()
-			// The window colour behind everything; see-through panels in translucent themes
+			// The window color behind everything; see-through panels in translucent themes
 			// show it (over the desktop blur), as Zed does.
 			.bg(window_background)
 			.overflow_hidden()

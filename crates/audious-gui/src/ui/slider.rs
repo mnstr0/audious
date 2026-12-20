@@ -344,7 +344,7 @@ impl Slider {
 		}
 	}
 
-	/// Makes the filled part fade halfway between its colour and the unfilled part's when
+	/// Makes the filled part fade halfway between its color and the unfilled part's when
 	/// `playing` is false, and back when it is true (like the seek bar's elapsed time).
 	pub fn dim_unless_playing(mut self, playing: bool) -> Self {
 		self.playing = Some(playing);
@@ -453,7 +453,7 @@ fn horizontal_track(
 			} else {
 				(bar, dimmed)
 			};
-			// A new id on each play/pause switch restarts the fade from the other colour; the
+			// A new id on each play/pause switch restarts the fade from the other color; the
 			// position moving every frame keeps the same id, so it doesn't.
 			fill.with_animation(
 				("slider-fill-fade", usize::from(playing)),

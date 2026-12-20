@@ -1,59 +1,59 @@
 //! The visualizer band under the toolbar. View → Change Visualizer… picks what it draws
 //! (see [`VisualizerPreset`]):
 //!
-//! - **Blur Scope**, modelled on Audacious's Blur Scope: the waveform in the colour picked in
+//! - **Blur Scope**, modelled on Audacious's Blur Scope: the waveform in the color picked in
 //!   Settings → Customization → Visualizer, on black, with old waveforms spreading out like smoke
 //!   as Audacious's repeated pixel blurs make them (drawn on the GPU, see [`crate::blur_scope`]).
-//! - **Theme Blur Scope**: Blur Scope in the theme's accent colour, on the band's theme
+//! - **Theme Blur Scope**: Blur Scope in the theme's accent color, on the band's theme
 //!   background.
-//! - **Dynamic Blur Scope**: Blur Scope in colours taken from the playing track's cover (picked
-//!   once per track, in the background, see [`ColourGrid`]), the smoke shifting into a third
-//!   cover colour as it fades. Tracks without a cover use the Theme Blur Scope colours.
-//! - **Lava Lamp**: an ASCII-art lava lamp in the theme's accent colour, with the band as its
+//! - **Dynamic Blur Scope**: Blur Scope in colors taken from the playing track's cover (picked
+//!   once per track, in the background, see [`ColorGrid`]), the smoke shifting into a third
+//!   cover color as it fades. Tracks without a cover use the Theme Blur Scope colors.
+//! - **Lava Lamp**: an ASCII-art lava lamp in the theme's accent color, with the band as its
 //!   glass (see [`crate::lava_lamp`]). Playing warms the lamp to a steady heat, so the wax moves
 //!   a little faster and swells; how loud the music is makes no difference. How
 //!   many blobs there are and how big is rolled at random each time a new album starts, and
 //!   stays the same while that album plays, in both Lava Lamps. Coming back to an album later
 //!   rolls a new lamp.
-//! - **Dynamic Lava Lamp**: Lava Lamp in colours taken from the playing track's cover, like
-//!   Dynamic Blur Scope. The band takes the cover's most common colour, and the wax is shaded by
-//!   *hot zones* (see [`crate::lava_lamp`]): it runs from a cool colour through the cover's
+//! - **Dynamic Lava Lamp**: Lava Lamp in colors taken from the playing track's cover, like
+//!   Dynamic Blur Scope. The band takes the cover's most common color, and the wax is shaded by
+//!   *hot zones* (see [`crate::lava_lamp`]): it runs from a cool color through the cover's
 //!   accent to a glowing core where it is hottest. A track without a cover gets exactly the
-//!   normal Lava Lamp: the theme's colours and the same blobs.
+//!   normal Lava Lamp: the theme's colors and the same blobs.
 //! - **Spectrum**: a classic spectrum analyser on black, with green-to-red bars and caps that
 //!   float at each bar's peak for a moment before falling. It turns itself up for quiet music,
 //!   fits more bars into a wider band, and smooths spikes into hills (see [`crate::spectrum`]).
-//! - **Theme Spectrum**: Spectrum in two colours from the theme: the accent colour for the bars
-//!   and caps, and the band colour (as Blur Scope and Lava Lamp use) for the background.
-//! - **Dynamic Spectrum**: Spectrum in the Dynamic Lava Lamp's cover colours and hot zones: the
+//! - **Theme Spectrum**: Spectrum in two colors from the theme: the accent color for the bars
+//!   and caps, and the band color (as Blur Scope and Lava Lamp use) for the background.
+//! - **Dynamic Spectrum**: Spectrum in the Dynamic Lava Lamp's cover colors and hot zones: the
 //!   lamp's background behind, and bars that glow hottest (the lamp's core) at the bottom of
-//!   the band, the wax colour halfway up, and cool at the top. Tracks without a cover use the
-//!   Theme Spectrum colours.
+//!   the band, the wax color halfway up, and cool at the top. Tracks without a cover use the
+//!   Theme Spectrum colors.
 //! - **Lines**: one wide, springy ribbon of thin, glowing lines sweeping through 3D space over
-//!   a sky in the month's colour that follows the time of day, seen through a perspective
+//!   a sky in the month's color that follows the time of day, seen through a perspective
 //!   camera (see [`crate::lines`]). The idea comes from the PS3's menu wave; the drawing is our
 //!   own.
-//! - **Theme Lines**: Lines in the theme's band colour (behind) and accent colour (the lines).
-//! - **Dynamic Lines**: Lines in colours from the playing track's cover, picked like Dynamic Blur
-//!   Scope's (a background, a line colour made to stand out against it, and a third colour for
-//!   the ribbons' sheen and glow). Tracks without a cover use the Theme Lines colours.
-//! - **Ribbons**, **Theme Ribbons** and **Dynamic Ribbons**: the same, in the same colours, but
+//! - **Theme Lines**: Lines in the theme's band color (behind) and accent color (the lines).
+//! - **Dynamic Lines**: Lines in colors from the playing track's cover, picked like Dynamic Blur
+//!   Scope's (a background, a line color made to stand out against it, and a third color for
+//!   the ribbons' sheen and glow). Tracks without a cover use the Theme Lines colors.
+//! - **Ribbons**, **Theme Ribbons** and **Dynamic Ribbons**: the same, in the same colors, but
 //!   with three narrower ribbons waving at different depths instead of one.
 //! - **Canyon**: a flight down a winding canyon drawn as rows of glowing ridge lines, in dusk
-//!   colours. The music's spectrum is written into the land at the far end (bass in the middle,
+//!   colors. The music's spectrum is written into the land at the far end (bass in the middle,
 //!   treble by the walls) and rolls towards the camera, and now and then the canyon opens into
 //!   a wide valley and closes again (see [`crate::canyon`]). The idea comes from the PS3's Canyon
 //!   visualizer; the drawing is our own.
-//! - **Theme Canyon**: Canyon in the theme's band colour (sky and shadows) and accent colour
+//! - **Theme Canyon**: Canyon in the theme's band color (sky and shadows) and accent color
 //!   (lines and light).
-//! - **Dynamic Canyon**: Canyon in colours from the playing track's cover, picked like Dynamic
-//!   Lines'. Tracks without a cover use the Theme Canyon colours.
+//! - **Dynamic Canyon**: Canyon in colors from the playing track's cover, picked like Dynamic
+//!   Lines'. Tracks without a cover use the Theme Canyon colors.
 //! - **Earth**: the planet seen from orbit, turning slowly as the camera circles it (see
 //!   [`crate::earth`]). It ignores the music, like the PS3's Earth visualizer that inspired
 //!   it; the drawing is our own and the continents come from Natural Earth's public-domain maps.
-//! - **Theme Earth**: Earth in the theme's band colour (space) and accent colour (land).
-//! - **Dynamic Earth**: Earth in colours from the playing track's cover, picked like Dynamic
-//!   Lines'. Tracks without a cover use the Theme Earth colours.
+//! - **Theme Earth**: Earth in the theme's band color (space) and accent color (land).
+//! - **Dynamic Earth**: Earth in colors from the playing track's cover, picked like Dynamic
+//!   Lines'. Tracks without a cover use the Theme Earth colors.
 
 use std::cell::{Cell, RefCell};
 use std::path::Path;
@@ -62,24 +62,24 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crate::ui::ActiveTheme;
-use audious_library::settings::{LinesOptions, Settings, VisualizerColour, VisualizerPreset};
+use audious_library::settings::{LinesOptions, Settings, VisualizerColor, VisualizerPreset};
 use gpui::{
 	AnyElement, App, Context, Entity, Hsla, IntoElement, ParentElement, Render, Styled, Task,
 	Window, black, canvas, div, fill, rgb,
 };
 
-use crate::blur_scope::{self, BlurScope, ScopeColours, paint_blur_scope};
-use crate::canyon::{CANYON_BANDS, CanyonColours, CanyonScene, GroundCache, paint_canyon};
+use crate::blur_scope::{self, BlurScope, ScopeColors, paint_blur_scope};
+use crate::canyon::{CANYON_BANDS, CanyonColors, CanyonScene, GroundCache, paint_canyon};
 use crate::clock::local_time;
-use crate::cover::ColourGrid;
-use crate::earth::{EarthColours, EarthScene, paint_earth, sky_now};
-use crate::lava_lamp::{LampStyle, LavaLamp, WaxColours, dimmed, fresh_seed, paint_lamp};
+use crate::cover::ColorGrid;
+use crate::earth::{EarthColors, EarthScene, paint_earth, sky_now};
+use crate::lava_lamp::{LampStyle, LavaLamp, WaxColors, dimmed, fresh_seed, paint_lamp};
 use crate::lines::{
-	LOUDNESS_SAMPLES, LinesColours, LinesScene, LinesShape, current_month, daylight, level,
+	LOUDNESS_SAMPLES, LinesColors, LinesScene, LinesShape, current_month, daylight, level,
 	loudness, paint_lines,
 };
 use crate::now_playing::NowPlayingPanel;
-use crate::spectrum::{Spectrum, SpectrumColours, bar_count, measure, paint_spectrum, window_len};
+use crate::spectrum::{Spectrum, SpectrumColors, bar_count, measure, paint_spectrum, window_len};
 use crate::state::{AppState, Transport};
 
 /// The length of one frame when the visualizer is limited to 60 frames per second.
@@ -88,94 +88,94 @@ const FRAME_60: Duration = Duration::from_nanos(16_666_667);
 /// fires just after a refresh would push the frame to the one after it and the rate would sag.
 /// Firing early lets the frame land on the refresh closest to 16.7 ms.
 const FRAME_EARLY: Duration = Duration::from_millis(4);
-/// The Blur Scope colours: the waveform in the colour picked in Settings, on the black the
+/// The Blur Scope colors: the waveform in the color picked in Settings, on the black the
 /// band is painted with for this preset (see `render`).
-fn chosen_scope_colours(settings: &Settings) -> ScopeColours {
-	ScopeColours {
+fn chosen_scope_colors(settings: &Settings) -> ScopeColors {
+	ScopeColors {
 		wave: rgb(blur_scope_rgb(settings)).into(),
 		trail: None,
 		background: None,
 	}
 }
 
-/// The Blur Scope waveform colour chosen in `settings`, as `0xRRGGBB`.
+/// The Blur Scope waveform color chosen in `settings`, as `0xRRGGBB`.
 pub fn blur_scope_rgb(settings: &Settings) -> u32 {
-	visualizer_rgb(settings.blur_scope_colour, settings.blur_scope_custom_rgb)
+	visualizer_rgb(settings.blur_scope_color, settings.blur_scope_custom_rgb)
 }
 
-/// The shade drawn for each colour offered in Settings → Customization → Visualizer, as
+/// The shade drawn for each color offered in Settings → Customization → Visualizer, as
 /// `0xRRGGBB`. The presets are all bright, so they stand out on the black Blur Scope
-/// background. `Custom` uses `custom_rgb` (the picked colour), or Green if there is none.
-pub fn visualizer_rgb(colour: VisualizerColour, custom_rgb: Option<u32>) -> u32 {
+/// background. `Custom` uses `custom_rgb` (the picked color), or Green if there is none.
+pub fn visualizer_rgb(color: VisualizerColor, custom_rgb: Option<u32>) -> u32 {
 	const GREEN: u32 = 0x30d158;
-	match colour {
-		VisualizerColour::Red => 0xff3b30,
-		VisualizerColour::Orange => 0xff9500,
-		VisualizerColour::Yellow => 0xffd60a,
-		VisualizerColour::Green => GREEN,
-		VisualizerColour::Teal => 0x2dd4bf,
-		VisualizerColour::Cyan => 0x32d2ff,
-		VisualizerColour::Blue => 0x0a84ff,
-		VisualizerColour::Purple => 0xbf5af2,
-		VisualizerColour::Pink => 0xff375f,
-		VisualizerColour::White => 0xffffff,
-		VisualizerColour::Custom => custom_rgb.unwrap_or(GREEN),
+	match color {
+		VisualizerColor::Red => 0xff3b30,
+		VisualizerColor::Orange => 0xff9500,
+		VisualizerColor::Yellow => 0xffd60a,
+		VisualizerColor::Green => GREEN,
+		VisualizerColor::Teal => 0x2dd4bf,
+		VisualizerColor::Cyan => 0x32d2ff,
+		VisualizerColor::Blue => 0x0a84ff,
+		VisualizerColor::Purple => 0xbf5af2,
+		VisualizerColor::Pink => 0xff375f,
+		VisualizerColor::White => 0xffffff,
+		VisualizerColor::Custom => custom_rgb.unwrap_or(GREEN),
 	}
 }
 
-/// The Theme Blur Scope colours, from the theme.
-fn theme_scope_colours(cx: &App) -> ScopeColours {
-	ScopeColours {
+/// The Theme Blur Scope colors, from the theme.
+fn theme_scope_colors(cx: &App) -> ScopeColors {
+	ScopeColors {
 		wave: cx.theme().primary,
 		trail: None,
 		background: None,
 	}
 }
 
-/// The colours a Lava Lamp is drawn in.
+/// The colors a Lava Lamp is drawn in.
 #[derive(Debug, Clone, Copy, PartialEq)]
-struct LampColours {
+struct LampColors {
 	/// The wax.
-	wax: WaxColours,
+	wax: WaxColors,
 	/// Whether the background is dark, so the hottest wax glows lighter rather than darker.
 	dark: bool,
 	/// Painted over the band's theme background; `None` leaves the theme background showing.
 	background: Option<Hsla>,
 }
 
-/// The normal Lava Lamp colours, from the theme.
-fn theme_lava_colours(cx: &App) -> LampColours {
+/// The normal Lava Lamp colors, from the theme.
+fn theme_lava_colors(cx: &App) -> LampColors {
 	let theme = cx.theme();
-	LampColours {
-		wax: WaxColours::Accent(theme.primary),
+	LampColors {
+		wax: WaxColors::Accent(theme.primary),
 		dark: theme.dark,
 		background: None,
 	}
 }
 
-/// The Theme Spectrum colours: the theme's accent for the bars, its band colour behind them.
-fn theme_spectrum_colours(cx: &App) -> SpectrumColours {
+/// The Theme Spectrum colors: the theme's accent for the bars, its band color behind them.
+fn theme_spectrum_colors(cx: &App) -> SpectrumColors {
 	let theme = cx.theme();
-	SpectrumColours::TwoColour {
+	SpectrumColors::TwoColor {
 		bar: theme.primary,
 		background: theme.sidebar,
 	}
 }
 
-/// The Theme Canyon colours: the theme's band colour for the sky and shadows, its accent colour
+/// The Theme Canyon colors: the theme's band color for the sky and shadows, its accent color
 /// for the lines and the light.
-fn theme_canyon_colours(cx: &App) -> CanyonColours {
+fn theme_canyon_colors(cx: &App) -> CanyonColors {
 	let theme = cx.theme();
-	CanyonColours::Theme {
+	CanyonColors::Theme {
 		band: theme.sidebar,
 		accent: theme.primary,
 	}
 }
 
-/// The Theme Earth colours: the theme's band colour for space, its accent colour for the land.
-fn theme_earth_colours(cx: &App) -> EarthColours {
+/// The Theme Earth colors: the theme's band color for space, its accent color for the land.
+fn theme_earth_colors(cx: &App) -> EarthColors {
 	let theme = cx.theme();
-	EarthColours::Theme {
+	EarthColors::Theme {
 		band: theme.sidebar,
 		accent: theme.primary,
 	}
@@ -200,10 +200,10 @@ fn lines_options(settings: &Settings, shape: LinesShape) -> LinesOptions {
 	}
 }
 
-/// The Theme Lines colours: the theme's band colour behind, its accent colour for the lines.
-fn theme_lines_colours(cx: &App) -> LinesColours {
+/// The Theme Lines colors: the theme's band color behind, its accent color for the lines.
+fn theme_lines_colors(cx: &App) -> LinesColors {
 	let theme = cx.theme();
-	LinesColours::Theme {
+	LinesColors::Theme {
 		band: theme.sidebar,
 		accent: theme.primary,
 	}
@@ -213,11 +213,11 @@ fn theme_lines_colours(cx: &App) -> LinesColours {
 pub struct VisualizerPanel {
 	state: Entity<AppState>,
 	/// For the dynamic presets: the now-playing panel, which loads each cover and boils it down
-	/// to its colours, so the cover is read and decoded only once.
+	/// to its colors, so the cover is read and decoded only once.
 	now_playing: Entity<NowPlayingPanel>,
-	/// For the dynamic presets: the cover last drawn, kept so its colours stay after a stop
+	/// For the dynamic presets: the cover last drawn, kept so its colors stay after a stop
 	/// (the state forgets the track the moment playback stops).
-	shown: Option<Arc<ColourGrid>>,
+	shown: Option<Arc<ColorGrid>>,
 	/// For the Blur Scopes: the waveforms of the last few ticks.
 	blur_scope: BlurScope,
 	/// For Lava Lamp: where the wax is and how hot the lamp is.
@@ -321,15 +321,15 @@ impl VisualizerPanel {
 	}
 
 	/// The playing track's cover grid, if it has been loaded and the track has one.
-	fn current_art(&self, cx: &App) -> Option<Arc<ColourGrid>> {
+	fn current_art(&self, cx: &App) -> Option<Arc<ColorGrid>> {
 		let path = &self.state.read(cx).now.as_ref()?.info.path;
 		self.now_playing.read(cx).cover_grid(path)
 	}
 
-	/// For the dynamic presets: the cover whose colours to draw in. While stopped, the last
-	/// cover is kept so the picture stays in its colours; a track without a cover (or nothing
+	/// For the dynamic presets: the cover whose colors to draw in. While stopped, the last
+	/// cover is kept so the picture stays in its colors; a track without a cover (or nothing
 	/// played yet) gives `None`.
-	fn dynamic_cover(&mut self, cx: &Context<Self>) -> Option<&Arc<ColourGrid>> {
+	fn dynamic_cover(&mut self, cx: &Context<Self>) -> Option<&Arc<ColorGrid>> {
 		match self.current_art(cx) {
 			Some(grid) => self.shown = Some(grid),
 			None if self.state.read(cx).transport != Transport::Stopped => self.shown = None,
@@ -338,100 +338,100 @@ impl VisualizerPanel {
 		self.shown.as_ref()
 	}
 
-	/// For Dynamic Blur Scope: the colours of the playing track's cover (see
+	/// For Dynamic Blur Scope: the colors of the playing track's cover (see
 	/// [`Self::dynamic_cover`]), or the theme's.
-	fn dynamic_scope_colours(&mut self, cx: &Context<Self>) -> ScopeColours {
+	fn dynamic_scope_colors(&mut self, cx: &Context<Self>) -> ScopeColors {
 		match self.dynamic_cover(cx) {
-			Some(grid) => ScopeColours {
+			Some(grid) => ScopeColors {
 				wave: grid.scope_wave,
 				trail: grid.scope_trail,
 				background: Some(grid.scope_background),
 			},
-			None => theme_scope_colours(cx),
+			None => theme_scope_colors(cx),
 		}
 	}
 
-	/// For Dynamic Lava Lamp: the playing track's cover colours (see [`Self::dynamic_cover`]),
-	/// or the theme's. The wax's hot zones run from the cover's rim colour (or a dimmed wax
-	/// colour, if it has none) through its wax colour, on the lamp background picked from the
-	/// cover (see `cover::lamp_colours`).
-	fn dynamic_lava_colours(&mut self, cx: &Context<Self>) -> LampColours {
+	/// For Dynamic Lava Lamp: the playing track's cover colors (see [`Self::dynamic_cover`]),
+	/// or the theme's. The wax's hot zones run from the cover's rim color (or a dimmed wax
+	/// color, if it has none) through its wax color, on the lamp background picked from the
+	/// cover (see `cover::lamp_colors`).
+	fn dynamic_lava_colors(&mut self, cx: &Context<Self>) -> LampColors {
 		match self.dynamic_cover(cx) {
 			Some(grid) => {
 				let background = grid.lamp_background;
 				let warm = grid.lamp_wax;
 				let cool = grid.lamp_rim.unwrap_or_else(|| dimmed(warm, background));
-				LampColours {
-					wax: WaxColours::HotZones { cool, warm },
+				LampColors {
+					wax: WaxColors::HotZones { cool, warm },
 					dark: background.l < 0.5,
 					background: Some(background),
 				}
 			}
-			None => theme_lava_colours(cx),
+			None => theme_lava_colors(cx),
 		}
 	}
 
-	/// For Dynamic Spectrum: the Dynamic Lava Lamp's colours for the playing track's cover (see
-	/// [`Self::dynamic_lava_colours`]), so the bars get the same hot zones as the wax. Without
+	/// For Dynamic Spectrum: the Dynamic Lava Lamp's colors for the playing track's cover (see
+	/// [`Self::dynamic_lava_colors`]), so the bars get the same hot zones as the wax. Without
 	/// a cover the lamp falls back to the theme's single accent, and the spectrum to the Theme
-	/// Spectrum colours.
-	/// For Dynamic Lines: the playing track's cover colours (see [`Self::dynamic_cover`]), or
-	/// the Theme Lines colours. Uses the colours picked for Dynamic Blur Scope, because they
+	/// Spectrum colors.
+	/// For Dynamic Lines: the playing track's cover colors (see [`Self::dynamic_cover`]), or
+	/// the Theme Lines colors. Uses the colors picked for Dynamic Blur Scope, because they
 	/// were chosen for thin lines that must stand out against their background.
-	fn dynamic_lines_colours(&mut self, cx: &Context<Self>) -> LinesColours {
+	fn dynamic_lines_colors(&mut self, cx: &Context<Self>) -> LinesColors {
 		match self.dynamic_cover(cx) {
-			Some(grid) => LinesColours::Dynamic {
+			Some(grid) => LinesColors::Dynamic {
 				background: grid.scope_background,
 				line: grid.scope_wave,
 				sheen: grid.scope_trail,
 			},
-			None => theme_lines_colours(cx),
+			None => theme_lines_colors(cx),
 		}
 	}
 
-	/// For Dynamic Canyon: the playing track's cover colours (see [`Self::dynamic_cover`]), or
-	/// the Theme Canyon colours. Uses the same cover colours as Dynamic Lines: a background, a
-	/// line colour picked to stand out against it, and a third colour for the haze and light.
-	fn dynamic_canyon_colours(&mut self, cx: &Context<Self>) -> CanyonColours {
+	/// For Dynamic Canyon: the playing track's cover colors (see [`Self::dynamic_cover`]), or
+	/// the Theme Canyon colors. Uses the same cover colors as Dynamic Lines: a background, a
+	/// line color picked to stand out against it, and a third color for the haze and light.
+	fn dynamic_canyon_colors(&mut self, cx: &Context<Self>) -> CanyonColors {
 		match self.dynamic_cover(cx) {
-			Some(grid) => CanyonColours::Dynamic {
+			Some(grid) => CanyonColors::Dynamic {
 				background: grid.scope_background,
 				line: grid.scope_wave,
 				light: grid.scope_trail,
 			},
-			None => theme_canyon_colours(cx),
+			None => theme_canyon_colors(cx),
 		}
 	}
 
-	/// For Dynamic Earth: the playing track's cover colours (see [`Self::dynamic_cover`]), or
-	/// the Theme Earth colours. Uses the same cover colours as Dynamic Lines.
-	fn dynamic_earth_colours(&mut self, cx: &Context<Self>) -> EarthColours {
+	/// For Dynamic Earth: the playing track's cover colors (see [`Self::dynamic_cover`]), or
+	/// the Theme Earth colors. Uses the same cover colors as Dynamic Lines.
+	fn dynamic_earth_colors(&mut self, cx: &Context<Self>) -> EarthColors {
 		match self.dynamic_cover(cx) {
-			Some(grid) => EarthColours::Dynamic {
+			Some(grid) => EarthColors::Dynamic {
 				background: grid.scope_background,
 				line: grid.scope_wave,
 				light: grid.scope_trail,
 			},
-			None => theme_earth_colours(cx),
+			None => theme_earth_colors(cx),
 		}
 	}
 
-	fn dynamic_spectrum_colours(&mut self, cx: &Context<Self>) -> SpectrumColours {
-		let lamp = self.dynamic_lava_colours(cx);
+	fn dynamic_spectrum_colors(&mut self, cx: &Context<Self>) -> SpectrumColors {
+		let lamp = self.dynamic_lava_colors(cx);
 		match (lamp.wax, lamp.background) {
-			(WaxColours::HotZones { cool, warm }, Some(background)) => SpectrumColours::HotZones {
+			(WaxColors::HotZones { cool, warm }, Some(background)) => SpectrumColors::HotZones {
 				cool,
 				warm,
 				dark: lamp.dark,
 				background,
 			},
-			_ => theme_spectrum_colours(cx),
+			_ => theme_spectrum_colors(cx),
 		}
 	}
 
 	/// Blur Scope moves on in fixed 30 ms ticks rather than every display frame (see
 	/// [`crate::blur_scope`]), so it asks to be drawn again when the next tick is due.
-	fn render_blur_scope(&mut self, colours: ScopeColours, cx: &mut Context<Self>) -> AnyElement {
+	fn render_blur_scope(&mut self, colors: ScopeColors, cx: &mut Context<Self>) -> AnyElement {
 		let now = Instant::now();
 		let state = self.state.read(cx);
 		let transport = state.transport;
@@ -457,14 +457,14 @@ impl VisualizerPanel {
 		canvas(
 			|_, _, _| {},
 			move |bounds, _, window, _| {
-				if let Some(background) = colours.background {
+				if let Some(background) = colors.background {
 					window.paint_quad(fill(bounds, background.opacity(fade)));
 				}
 				// Inside a layer, every quad and glow shares one draw order, so GPUI skips
 				// working out which of them lies on top of which. They are still drawn in the
 				// order painted (oldest first), so the picture is the same.
 				window.paint_layer(bounds, |window| {
-					paint_blur_scope(bounds, &waves, colours, window)
+					paint_blur_scope(bounds, &waves, colors, window)
 				})
 			},
 		)
@@ -520,7 +520,7 @@ impl VisualizerPanel {
 
 	fn render_lava_lamp(
 		&mut self,
-		colours: LampColours,
+		colors: LampColors,
 		window: &mut Window,
 		cx: &mut Context<Self>,
 	) -> AnyElement {
@@ -529,8 +529,8 @@ impl VisualizerPanel {
 		}
 		let lamp = self.lava;
 		let style = LampStyle {
-			colours: colours.wax,
-			dark: colours.dark,
+			colors: colors.wax,
+			dark: colors.dark,
 			// The font name is a `SharedString` (a cheaply shared string), so this copies a
 			// pointer, not the text. The canvas needs its own because it paints after `render`.
 			font_family: cx.theme().mono_font_family.clone(),
@@ -538,7 +538,7 @@ impl VisualizerPanel {
 		canvas(
 			|_, _, _| {},
 			move |bounds, _, window, _| {
-				if let Some(background) = colours.background {
+				if let Some(background) = colors.background {
 					window.paint_quad(fill(bounds, background));
 				}
 				paint_lamp(bounds, lamp, style, window)
@@ -588,7 +588,7 @@ impl VisualizerPanel {
 
 	fn render_spectrum(
 		&mut self,
-		colours: SpectrumColours,
+		colors: SpectrumColors,
 		window: &mut Window,
 		cx: &mut Context<Self>,
 	) -> AnyElement {
@@ -604,7 +604,7 @@ impl VisualizerPanel {
 			|_, _, _| {},
 			move |bounds, _, window, _| {
 				band_width.set(f32::from(bounds.size.width));
-				paint_spectrum(bounds, spectrum, colours, window)
+				paint_spectrum(bounds, spectrum, colors, window)
 			},
 		)
 		.size_full()
@@ -685,7 +685,7 @@ impl VisualizerPanel {
 
 	fn render_earth(
 		&mut self,
-		colours: EarthColours,
+		colors: EarthColors,
 		window: &mut Window,
 		cx: &mut Context<Self>,
 	) -> AnyElement {
@@ -699,7 +699,7 @@ impl VisualizerPanel {
 		let sky = sky_now();
 		canvas(
 			|_, _, _| {},
-			move |bounds, _, window, _| paint_earth(bounds, scene, sky, colours, window),
+			move |bounds, _, window, _| paint_earth(bounds, scene, sky, colors, window),
 		)
 		.size_full()
 		.into_any_element()
@@ -707,7 +707,7 @@ impl VisualizerPanel {
 
 	fn render_canyon(
 		&mut self,
-		colours: CanyonColours,
+		colors: CanyonColors,
 		window: &mut Window,
 		cx: &mut Context<Self>,
 	) -> AnyElement {
@@ -722,7 +722,7 @@ impl VisualizerPanel {
 		canvas(
 			|_, _, _| {},
 			move |bounds, _, window, _| {
-				paint_canyon(bounds, scene, colours, &mut ground.borrow_mut(), window);
+				paint_canyon(bounds, scene, colors, &mut ground.borrow_mut(), window);
 			},
 		)
 		.size_full()
@@ -732,7 +732,7 @@ impl VisualizerPanel {
 	fn render_lines(
 		&mut self,
 		shape: LinesShape,
-		colours: LinesColours,
+		colors: LinesColors,
 		window: &mut Window,
 		cx: &mut Context<Self>,
 	) -> AnyElement {
@@ -746,7 +746,7 @@ impl VisualizerPanel {
 		let glitter = options.glitter;
 		canvas(
 			|_, _, _| {},
-			move |bounds, _, window, _| paint_lines(bounds, scene, shape, colours, glitter, window),
+			move |bounds, _, window, _| paint_lines(bounds, scene, shape, colors, glitter, window),
 		)
 		.size_full()
 		.into_any_element()
@@ -760,88 +760,88 @@ impl Render for VisualizerPanel {
 		let content = match preset {
 			VisualizerPreset::BlurScope => {
 				self.shown = None;
-				let colours = chosen_scope_colours(&self.state.read(cx).settings);
-				self.render_blur_scope(colours, cx)
+				let colors = chosen_scope_colors(&self.state.read(cx).settings);
+				self.render_blur_scope(colors, cx)
 			}
 			VisualizerPreset::ThemeBlurScope => {
 				self.shown = None;
-				let colours = theme_scope_colours(cx);
-				self.render_blur_scope(colours, cx)
+				let colors = theme_scope_colors(cx);
+				self.render_blur_scope(colors, cx)
 			}
 			VisualizerPreset::DynamicBlurScope => {
-				let colours = self.dynamic_scope_colours(cx);
-				self.render_blur_scope(colours, cx)
+				let colors = self.dynamic_scope_colors(cx);
+				self.render_blur_scope(colors, cx)
 			}
 			VisualizerPreset::LavaLamp => {
 				self.shown = None;
-				let colours = theme_lava_colours(cx);
-				self.render_lava_lamp(colours, window, cx)
+				let colors = theme_lava_colors(cx);
+				self.render_lava_lamp(colors, window, cx)
 			}
 			VisualizerPreset::DynamicLavaLamp => {
-				let colours = self.dynamic_lava_colours(cx);
-				self.render_lava_lamp(colours, window, cx)
+				let colors = self.dynamic_lava_colors(cx);
+				self.render_lava_lamp(colors, window, cx)
 			}
 			VisualizerPreset::Spectrum => {
 				self.shown = None;
-				self.render_spectrum(SpectrumColours::Classic, window, cx)
+				self.render_spectrum(SpectrumColors::Classic, window, cx)
 			}
 			VisualizerPreset::ThemeSpectrum => {
 				self.shown = None;
-				let colours = theme_spectrum_colours(cx);
-				self.render_spectrum(colours, window, cx)
+				let colors = theme_spectrum_colors(cx);
+				self.render_spectrum(colors, window, cx)
 			}
 			VisualizerPreset::DynamicSpectrum => {
-				let colours = self.dynamic_spectrum_colours(cx);
-				self.render_spectrum(colours, window, cx)
+				let colors = self.dynamic_spectrum_colors(cx);
+				self.render_spectrum(colors, window, cx)
 			}
 			VisualizerPreset::Lines | VisualizerPreset::Ribbons => {
 				self.shown = None;
 				let now = local_time();
-				let colours = LinesColours::Classic {
+				let colors = LinesColors::Classic {
 					month: current_month(),
 					daylight: daylight(now.hour, now.day),
 				};
-				self.render_lines(lines_shape(preset), colours, window, cx)
+				self.render_lines(lines_shape(preset), colors, window, cx)
 			}
 			VisualizerPreset::ThemeLines | VisualizerPreset::ThemeRibbons => {
 				self.shown = None;
-				let colours = theme_lines_colours(cx);
-				self.render_lines(lines_shape(preset), colours, window, cx)
+				let colors = theme_lines_colors(cx);
+				self.render_lines(lines_shape(preset), colors, window, cx)
 			}
 			VisualizerPreset::DynamicLines | VisualizerPreset::DynamicRibbons => {
-				let colours = self.dynamic_lines_colours(cx);
-				self.render_lines(lines_shape(preset), colours, window, cx)
+				let colors = self.dynamic_lines_colors(cx);
+				self.render_lines(lines_shape(preset), colors, window, cx)
 			}
 			VisualizerPreset::Canyon => {
 				self.shown = None;
-				self.render_canyon(CanyonColours::Classic, window, cx)
+				self.render_canyon(CanyonColors::Classic, window, cx)
 			}
 			VisualizerPreset::ThemeCanyon => {
 				self.shown = None;
-				let colours = theme_canyon_colours(cx);
-				self.render_canyon(colours, window, cx)
+				let colors = theme_canyon_colors(cx);
+				self.render_canyon(colors, window, cx)
 			}
 			VisualizerPreset::DynamicCanyon => {
-				let colours = self.dynamic_canyon_colours(cx);
-				self.render_canyon(colours, window, cx)
+				let colors = self.dynamic_canyon_colors(cx);
+				self.render_canyon(colors, window, cx)
 			}
 			VisualizerPreset::Earth => {
 				self.shown = None;
-				self.render_earth(EarthColours::Natural, window, cx)
+				self.render_earth(EarthColors::Natural, window, cx)
 			}
 			VisualizerPreset::ThemeEarth => {
 				self.shown = None;
-				let colours = theme_earth_colours(cx);
-				self.render_earth(colours, window, cx)
+				let colors = theme_earth_colors(cx);
+				self.render_earth(colors, window, cx)
 			}
 			VisualizerPreset::DynamicEarth => {
-				let colours = self.dynamic_earth_colours(cx);
-				self.render_earth(colours, window, cx)
+				let colors = self.dynamic_earth_colors(cx);
+				self.render_earth(colors, window, cx)
 			}
 		};
-		// The dynamic presets paint the cover's colour over the theme's. Spectrum is always on
+		// The dynamic presets paint the cover's color over the theme's. Spectrum is always on
 		// black; Theme and Dynamic Spectrum paint their own background. Blur Scope (in the
-		// colour picked in Settings) is always on black too.
+		// color picked in Settings) is always on black too.
 		let background = match preset {
 			VisualizerPreset::ThemeBlurScope
 			| VisualizerPreset::DynamicBlurScope

@@ -21,7 +21,7 @@ use gpui::{
 use crate::state::AppState;
 use crate::ui::{ActiveTheme, Scrollbar, v_flex};
 
-/// How much of the theme's background colour lies over the blurred cover behind the lyrics
+/// How much of the theme's background color lies over the blurred cover behind the lyrics
 /// (0 = none, 1 = the cover is hidden). Enough to keep the words readable on any cover.
 const BACKDROP_TINT: f32 = 0.6;
 /// How long auto-scrolling waits after the user scrolled the lyrics themselves.
@@ -321,7 +321,7 @@ impl Render for LyricsView {
 			.top_0()
 			.left_0()
 			.size_full()
-			// A tint over the blurred cover, so the words stand out from its colours.
+			// A tint over the blurred cover, so the words stand out from its colors.
 			.bg(theme.background.opacity(BACKDROP_TINT))
 			.text_color(theme.foreground)
 			.font_family(theme.serif_font_family.clone())

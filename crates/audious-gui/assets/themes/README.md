@@ -1,6 +1,6 @@
 # Themes
 
-The colour themes built into the program (listed in `BUILT_IN_THEMES` in `src/theme.rs`). Your
+The color themes built into the program (listed in `BUILT_IN_THEMES` in `src/theme.rs`). Your
 own themes go in `~/.config/audious/themes/`, in the same format; a theme there replaces a
 built-in theme with the same name.
 
@@ -28,16 +28,16 @@ A theme file is JSON (comments and trailing commas are allowed) holding one or m
 ```
 
 - `name` and `appearance` (`"dark"` or `"light"`) are required.
-- `blur` (optional, default `false`): blur the desktop behind see-through colours.
+- `blur` (optional, default `false`): blur the desktop behind see-through colors.
 - `colors`: any of the names below, as `#rgb`, `#rrggbb` or `#rrggbbaa` (the last two digits
-  are opacity). Leave a colour out and it is worked out from the one in the "If left out"
-  column, so a theme can be as short as a few colours.
+  are opacity). Leave a color out and it is worked out from the one in the "If left out"
+  column, so a theme can be as short as a few colors.
 - `source`, `licence` and `converted_from` at the top only describe the file.
 
-Anything else (a misspelt key, a colour that isn't valid) is reported in the log
+Anything else (a misspelt key, a color that isn't valid) is reported in the log
 (`RUST_LOG=warn`), and the rest of the theme still loads.
 
-| Colour | Paints | If left out |
+| Color | Paints | If left out |
 |---|---|---|
 | `foreground` | Normal text | off-white (dark themes) or dark grey (light) |
 | `muted_foreground` | Secondary text: durations, hints, labels | `foreground`, 70% opacity |
@@ -71,7 +71,7 @@ Anything else (a misspelt key, a colour that isn't valid) is reported in the log
 ## Built-in themes
 
 Each was converted from its project's Zed theme with `scripts/convert-zed-theme.py`, which
-keeps only the colours Audious uses, so these are modified versions of the originals. Each is
+keeps only the colors Audious uses, so these are modified versions of the originals. Each is
 under the MIT licence; the full text is in the `LICENSE-*` file next to it, in
 `THIRD-PARTY-NOTICES.md`, and in the app under About → Show licence texts.
 
@@ -83,7 +83,7 @@ under the MIT licence; the full text is in the `LICENSE-*` file next to it, in
 | `one.json` | One Dark, One Light | [zed-industries/zed](https://github.com/zed-industries/zed/tree/main/assets/themes/one) `assets/themes/one/one.json` | `main` at `a3f6ef2` | `LICENSE-one`, Copyright (c) 2014 GitHub Inc. |
 | `tokyo-night.json` | Tokyo Night, Night Light, Storm, Moon | [ssaunderss/zed-tokyo-night](https://github.com/ssaunderss/zed-tokyo-night) `themes/tokyo-night.json` | 0.10.0 | `LICENSE-tokyo-night`, Copyright (c) 2024 Austin Saunders |
 
-Tokyo Night Light's upstream accent colour is written `"0f4b6e"`, without its `#`; the
+Tokyo Night Light's upstream accent color is written `"0f4b6e"`, without its `#`; the
 converter repairs it to `#0f4b6e`.
 
 ## Refreshing or adding a theme

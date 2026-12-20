@@ -1,7 +1,7 @@
 //! A one-line text field, used by the library filter and the command palette.
 //!
 //! Adapted from the `input.rs` example that ships with Zed's GPUI (Apache-2.0), with the
-//! editing rules moved into [`super::text_edit`] and these additions: theme colours,
+//! editing rules moved into [`super::text_edit`] and these additions: theme colors,
 //! horizontal scrolling for long text, word movement, a clear button and Enter events.
 //!
 //! - [`InputState`] lives in its own entity: the text, cursor, selection and keyboard focus.

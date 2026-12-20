@@ -62,7 +62,7 @@ impl Switch {
 	}
 }
 
-/// The track's colour: the accent when on, a faint grey when off.
+/// The track's color: the accent when on, a faint grey when off.
 fn track_color(checked: bool, theme: &Theme) -> Hsla {
 	if checked {
 		theme.primary
@@ -122,7 +122,7 @@ mod tests {
 	}
 
 	#[test]
-	fn on_uses_the_accent_colour() {
+	fn on_uses_the_accent_color() {
 		let theme = Theme::from_colors(true, |_| None);
 		assert_eq!(track_color(true, &theme), theme.primary);
 		assert_ne!(track_color(false, &theme), theme.primary);

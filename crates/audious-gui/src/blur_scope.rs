@@ -2,7 +2,7 @@
 //! Audacious's Blur Scope and written from scratch.
 //!
 //! Audacious keeps a picture of the band. Every 30 ms it blurs the whole picture once (each
-//! pixel becomes the average of its four neighbours, with the lowest bits of each colour
+//! pixel becomes the average of its four neighbours, with the lowest bits of each color
 //! dropped, which darkens it a little), then draws the newest waveform on top as a sharp line
 //! one pixel wide. Old waveforms therefore spread out like smoke and fade away.
 //!
@@ -12,11 +12,11 @@
 //! - After `n` blurs a line has spread out like a Gaussian blur `√n` pixels wide. (Measured with
 //!   a simulation of Audacious's blur, which updates the picture in place: each blur adds one
 //!   pixel² of variance in each direction and doesn't move anything.)
-//! - Spreading dims the middle of a line to `1 / √(2πn)` of its colour, and the dropped bits
+//! - Spreading dims the middle of a line to `1 / √(2πn)` of its color, and the dropped bits
 //!   take about 1.9 (out of 255) off a channel per blur, so even a full-brightness line is gone
 //!   after 14 blurs. (In Audacious dim channels run out sooner, which changes the smoke's hue;
-//!   here every channel fades like the brightest one, so the smoke keeps the chosen colour, or
-//!   shifts into the Dynamic Blur Scope's trail colour, on any background.)
+//!   here every channel fades like the brightest one, so the smoke keeps the chosen color, or
+//!   shifts into the Dynamic Blur Scope's trail color, on any background.)
 //!
 //! Each frame draws the waveforms of the last [`MAX_AGE`] blurs: the newest as sharp quads, each
 //! older one as soft GPU shadows (GPUI's `BoxShadow`, a Gaussian blur the GPU does) of that
@@ -51,18 +51,18 @@ const MIN_ALPHA: f32 = 1.0 / 255.0;
 /// blur hides the detail anyway, and fewer glows are cheaper to draw.
 const COLUMNS_PER_SPREAD: f32 = 1.5;
 
-/// Dynamic Blur Scope: how far a fading waveform has shifted into the trail colour (see
-/// [`wave_colour`]), as `(how faded, how shifted)` points from 0 to 1. Between two points the
+/// Dynamic Blur Scope: how far a fading waveform has shifted into the trail color (see
+/// [`wave_color`]), as `(how faded, how shifted)` points from 0 to 1. Between two points the
 /// shift goes in a straight line. Half faded is 30% shifted, so most of the trail stays close
-/// to the wave colour; by 80% faded it is 80% shifted.
+/// to the wave color; by 80% faded it is 80% shifted.
 const TRAIL_SHIFT: [(f32, f32); 4] = [(0.0, 0.0), (0.5, 0.3), (0.8, 0.8), (1.0, 1.0)];
 
-/// The colours a Blur Scope is drawn in.
+/// The colors a Blur Scope is drawn in.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct ScopeColours {
+pub struct ScopeColors {
 	/// The waveform.
 	pub wave: Hsla,
-	/// The colour older waveforms shift into as they fade; `None` keeps them in `wave`.
+	/// The color older waveforms shift into as they fade; `None` keeps them in `wave`.
 	pub trail: Option<Hsla>,
 	/// Painted over the band's theme background, fading out with the smoke when playback
 	/// stops (see [`BlurScope::fade`]); `None` leaves the theme background showing.
@@ -193,18 +193,18 @@ fn strength(age: usize) -> f32 {
 	(1.0 - DARKEN * n * (TAU * n).sqrt()).max(0.0)
 }
 
-/// The colour of a waveform that has faded to `strength` (1 = brand new, 0 = gone). With a trail
-/// colour, it shifts from the wave colour to the trail colour as it fades, slowly at first and
-/// faster later (see [`trail_shift`]). Without one it stays the wave colour.
-fn wave_colour(colours: ScopeColours, strength: f32) -> Hsla {
-	match colours.trail {
-		Some(trail) => mix(colours.wave, trail, trail_shift(1.0 - strength)),
-		None => colours.wave,
+/// The color of a waveform that has faded to `strength` (1 = brand new, 0 = gone). With a trail
+/// color, it shifts from the wave color to the trail color as it fades, slowly at first and
+/// faster later (see [`trail_shift`]). Without one it stays the wave color.
+fn wave_color(colors: ScopeColors, strength: f32) -> Hsla {
+	match colors.trail {
+		Some(trail) => mix(colors.wave, trail, trail_shift(1.0 - strength)),
+		None => colors.wave,
 	}
 }
 
 /// How far (0 to 1) a waveform that is `faded` (0 = brand new, 1 = gone) has shifted into the
-/// trail colour: read off the [`TRAIL_SHIFT`] points, in a straight line between the two
+/// trail color: read off the [`TRAIL_SHIFT`] points, in a straight line between the two
 /// either side of `faded`.
 fn trail_shift(faded: f32) -> f32 {
 	let faded = faded.clamp(0.0, 1.0);
@@ -218,8 +218,8 @@ fn trail_shift(faded: f32) -> f32 {
 	1.0
 }
 
-/// The colour `amount` of the way from `from` to `to` (0 gives `from`, 1 gives `to`). The hue
-/// turns the shorter way round the colour wheel, so red to green passes through orange and
+/// The color `amount` of the way from `from` to `to` (0 gives `from`, 1 gives `to`). The hue
+/// turns the shorter way round the color wheel, so red to green passes through orange and
 /// yellow, staying vivid, rather than through a muddy brown as mixing red and green paint would.
 fn mix(from: Hsla, to: Hsla, amount: f32) -> Hsla {
 	let amount = amount.clamp(0.0, 1.0);
@@ -234,14 +234,14 @@ fn mix(from: Hsla, to: Hsla, amount: f32) -> Hsla {
 	}
 }
 
-/// The colour to paint a waveform blurred `age` times in, its opacity carrying its brightness
+/// The color to paint a waveform blurred `age` times in, its opacity carrying its brightness
 /// (over black that gives exactly that brightness; over another background it fades the
 /// waveform into it). `None` once it's too faint to see.
-fn age_colour(colours: ScopeColours, age: usize) -> Option<Hsla> {
+fn age_color(colors: ScopeColors, age: usize) -> Option<Hsla> {
 	let strength = strength(age);
-	let colour = wave_colour(colours, strength);
-	let colour = colour.opacity(strength);
-	(colour.a >= MIN_ALPHA).then_some(colour)
+	let color = wave_color(colors, strength);
+	let color = color.opacity(strength);
+	(color.a >= MIN_ALPHA).then_some(color)
 }
 
 /// One pixel column of a waveform: the rows from `top` up to (not including) `bottom`.
@@ -320,12 +320,12 @@ fn columns_per_glow(age: usize) -> usize {
 }
 
 /// Paint `waves` (newest first, as [`BlurScope::waves`] gives them) into `bounds` in
-/// `colours`, over whatever background is already there. The oldest are painted first, so the newest, sharp line ends up on
+/// `colors`, over whatever background is already there. The oldest are painted first, so the newest, sharp line ends up on
 /// top. Glows are kept inside the band.
 pub fn paint_blur_scope(
 	bounds: Bounds<Pixels>,
 	waves: &[Option<Wave>],
-	colours: ScopeColours,
+	colors: ScopeColors,
 	window: &mut Window,
 ) {
 	// Whole pixel columns and rows, as in Audacious. (`as usize` turns a negative size into 0.)
@@ -342,20 +342,20 @@ pub fn paint_blur_scope(
 			let Some(wave) = wave else {
 				continue; // a tick that drew nothing
 			};
-			let Some(colour) = age_colour(colours, age) else {
+			let Some(color) = age_color(colors, age) else {
 				continue; // faded out
 			};
 			let runs = wave_runs(wave, width, height);
 			if age == 0 {
 				for run in runs {
-					window.paint_quad(fill(rect(run.x, run.top, run.x + 1.0, run.bottom), colour));
+					window.paint_quad(fill(rect(run.x, run.top, run.x + 1.0, run.bottom), color));
 				}
 				continue;
 			}
 			let blur = px(spread(age));
 			for segment in segments(&runs, columns_per_glow(age)) {
 				let glow = BoxShadow {
-					color: colour.opacity(segment.fill),
+					color: color.opacity(segment.fill),
 					offset: point(px(0.0), px(0.0)),
 					blur_radius: blur,
 					spread_radius: px(0.0),
@@ -383,8 +383,8 @@ mod tests {
 		gpui::hsla(0.0, 0.9, 0.5, 1.0)
 	}
 
-	fn colours(trail: Option<Hsla>) -> ScopeColours {
-		ScopeColours {
+	fn colors(trail: Option<Hsla>) -> ScopeColors {
+		ScopeColors {
 			wave: red(),
 			trail,
 			background: None,
@@ -392,11 +392,11 @@ mod tests {
 	}
 
 	#[test]
-	fn the_newest_line_is_the_wave_colour_at_full_brightness() {
+	fn the_newest_line_is_the_wave_color_at_full_brightness() {
 		assert_eq!(strength(0), 1.0);
-		assert_eq!(age_colour(colours(None), 0), Some(red()));
+		assert_eq!(age_color(colors(None), 0), Some(red()));
 		let green = gpui::hsla(0.4, 0.8, 0.5, 1.0);
-		assert_eq!(age_colour(colours(Some(green)), 0), Some(red()));
+		assert_eq!(age_color(colors(Some(green)), 0), Some(red()));
 	}
 
 	#[test]
@@ -419,34 +419,34 @@ mod tests {
 		// Measured in a simulation of Audacious's blur: a line at 255 lasts 13 to 14 blurs.
 		assert!(strength(MAX_AGE - 1) >= MIN_ALPHA);
 		assert!(strength(MAX_AGE) < MIN_ALPHA);
-		assert_eq!(age_colour(colours(None), MAX_AGE), None);
+		assert_eq!(age_color(colors(None), MAX_AGE), None);
 	}
 
 	#[test]
-	fn without_a_trail_colour_the_smoke_keeps_the_wave_colour() {
+	fn without_a_trail_color_the_smoke_keeps_the_wave_color() {
 		for age in 1..MAX_AGE {
-			let colour = age_colour(colours(None), age).expect("still visible");
-			assert_eq!((colour.h, colour.s, colour.l), (red().h, red().s, red().l));
-			assert!((colour.a - strength(age)).abs() < 1e-6, "age {age}");
+			let color = age_color(colors(None), age).expect("still visible");
+			assert_eq!((color.h, color.s, color.l), (red().h, red().s, red().l));
+			assert!((color.a - strength(age)).abs() < 1e-6, "age {age}");
 		}
 	}
 
 	#[test]
-	fn with_a_trail_colour_the_smoke_shifts_into_it_as_it_fades() {
+	fn with_a_trail_color_the_smoke_shifts_into_it_as_it_fades() {
 		let green = gpui::hsla(0.4, 0.8, 0.5, 1.0);
-		let young = age_colour(colours(Some(green)), 1).expect("visible");
-		let old = age_colour(colours(Some(green)), MAX_AGE - 1).expect("visible");
+		let young = age_color(colors(Some(green)), 1).expect("visible");
+		let old = age_color(colors(Some(green)), MAX_AGE - 1).expect("visible");
 		// Red is hue 0 and green 0.4: older smoke has turned further towards green.
 		assert!(young.h < 0.1, "still close to red, got {young:?}");
 		assert!(old.h > young.h && old.h > 0.3, "nearly green, got {old:?}");
 	}
 
 	#[test]
-	fn a_new_waveform_is_the_wave_colour_and_an_old_one_the_trail_colour() {
+	fn a_new_waveform_is_the_wave_color_and_an_old_one_the_trail_color() {
 		let green = gpui::hsla(0.4, 0.8, 0.5, 1.0);
-		let colours = colours(Some(green));
-		assert_eq!(wave_colour(colours, 1.0), colours.wave);
-		let old = wave_colour(colours, 0.0);
+		let colors = colors(Some(green));
+		assert_eq!(wave_color(colors, 1.0), colors.wave);
+		let old = wave_color(colors, 0.0);
 		let close = |a: f32, b: f32| (a - b).abs() < 1e-5;
 		assert!(
 			close(old.h, green.h) && close(old.s, green.s) && close(old.l, green.l),
@@ -455,10 +455,10 @@ mod tests {
 	}
 
 	#[test]
-	fn a_half_faded_waveform_stays_close_to_the_wave_colour() {
+	fn a_half_faded_waveform_stays_close_to_the_wave_color() {
 		let green = gpui::hsla(0.4, 0.8, 0.5, 1.0);
 		// Half faded is only 30% of the way from red to green.
-		let half = wave_colour(colours(Some(green)), 0.5);
+		let half = wave_color(colors(Some(green)), 0.5);
 		assert!((half.h - 0.12).abs() < 1e-5, "orange, got {half:?}");
 		assert!((half.s - 0.87).abs() < 1e-5, "got {half:?}");
 	}
