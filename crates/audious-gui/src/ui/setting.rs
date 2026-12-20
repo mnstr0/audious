@@ -425,6 +425,8 @@ pub struct Settings {
 	pages: Vec<SettingPage>,
 	/// Title of the page shown when the form first appears. `None` shows the first page.
 	initial_page: Option<SharedString>,
+	/// Keep every sidebar section open, so no page is hidden (see [`Self::sections_always_open`]).
+	sections_always_open: bool,
 }
 
 impl Settings {
@@ -435,6 +437,7 @@ impl Settings {
 			sidebar_width: rems_from_px(180.).into(),
 			pages: Vec::new(),
 			initial_page: None,
+			sections_always_open: false,
 		}
 	}
 
@@ -447,6 +450,13 @@ impl Settings {
 	/// Width of the page list on the left.
 	pub fn sidebar_width(mut self, width: impl Into<AbsoluteLength>) -> Self {
 		self.sidebar_width = width.into();
+		self
+	}
+
+	/// Keep every sidebar section open, so all pages are listed and reachable with the
+	/// keyboard (used by accessible mode). Clicking a heading then just opens its first page.
+	pub fn sections_always_open(mut self, always: bool) -> Self {
+		self.sections_always_open = always;
 		self
 	}
 
@@ -474,6 +484,12 @@ enum SidebarRow {
 		first: usize,
 		open: bool,
 	},
+}
+
+/// Whether the sidebar section `title` shows its pages: always when `always_open` is set,
+/// otherwise when the user has opened it (it is in `opened`).
+fn section_is_open(always_open: bool, opened: &[SharedString], title: &SharedString) -> bool {
+	always_open || opened.contains(title)
 }
 
 /// The sidebar's rows for pages in the sections `sections` (one per page, in order): a
@@ -557,7 +573,10 @@ impl RenderOnce for Settings {
 		let sections: Vec<Option<SharedString>> =
 			self.pages.iter().map(|page| page.section.clone()).collect();
 		let selected_section = sections.get(selected).cloned().flatten();
-		let rows = sidebar_rows(&sections, |title| open_sections.read(cx).0.contains(title));
+		let always_open = self.sections_always_open;
+		let rows = sidebar_rows(&sections, |title| {
+			section_is_open(always_open, &open_sections.read(cx).0, title)
+		});
 
 		let show_sidebar = self.pages.len() > 1;
 		let sidebar = v_flex()
@@ -635,8 +654,13 @@ impl RenderOnce for Settings {
 							}
 						})
 						// Opening a section also shows its first page; closing it only hides
-						// its pages.
+						// its pages. When sections are always open, it just shows that page.
 						.on_click(move |_, window, cx| {
+							if always_open {
+								page.update(cx, |page, _| page.0 = first);
+								window.refresh();
+								return;
+							}
 							sections.update(cx, |sections, _| {
 								if section_open {
 									sections.0.retain(|open| open != &name);
@@ -1105,6 +1129,18 @@ fn format_number(value: f64) -> String {
 #[cfg(test)]
 mod tests {
 	use super::*;
+
+	#[test]
+	fn sections_stay_open_when_always_open_is_set() {
+		let custom: SharedString = "Customization".into();
+		assert!(!section_is_open(false, &[], &custom));
+		assert!(section_is_open(
+			false,
+			std::slice::from_ref(&custom),
+			&custom
+		));
+		assert!(section_is_open(true, &[], &custom));
+	}
 
 	#[test]
 	fn sidebar_lists_a_section_heading_and_its_pages_only_when_open() {

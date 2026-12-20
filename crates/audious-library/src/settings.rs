@@ -35,6 +35,10 @@ pub struct Settings {
 	/// With shuffle on, pick each next track at random from the whole playlist (any track but
 	/// the one playing), instead of playing every track once before any repeats. Off by default.
 	pub true_shuffle: bool,
+	/// Keep parts of the interface that normally fold away (such as the sections of the
+	/// Settings sidebar) open and reachable with the keyboard. Modelled on Zed's "Accessible
+	/// Mode". Off by default.
+	pub accessible_mode: bool,
 	pub repeat: Repeat,
 	/// How many recently played tracks the history keeps.
 	pub history_limit: usize,
@@ -578,6 +582,7 @@ impl Default for Settings {
 			fixed_volume_cards: Vec::new(),
 			shuffle: false,
 			true_shuffle: false,
+			accessible_mode: false,
 			repeat: Repeat::Off,
 			history_limit: crate::history::DEFAULT_HISTORY_LIMIT,
 			replay_gain: ReplayGain::Off,
@@ -939,6 +944,15 @@ mod tests {
 		assert!(!older.true_shuffle);
 		let on: Settings = serde_json::from_str(r#"{"true_shuffle": true}"#).unwrap();
 		assert!(on.true_shuffle);
+	}
+
+	#[test]
+	fn accessible_mode_is_off_by_default_and_in_older_files() {
+		assert!(!Settings::default().accessible_mode);
+		let older: Settings = serde_json::from_str(r#"{"shuffle": true}"#).unwrap();
+		assert!(!older.accessible_mode);
+		let on: Settings = serde_json::from_str(r#"{"accessible_mode": true}"#).unwrap();
+		assert!(on.accessible_mode);
 	}
 
 	#[test]

@@ -258,6 +258,7 @@ fn show(ctx: Ctx, page: Option<&'static str>, window: &mut Window, cx: &mut App)
 fn build_settings(ctx: &Ctx, page: Option<&'static str>, cx: &App) -> Settings {
 	let settings = Settings::new("audious-settings")
 		.sidebar_width(rems_from_px(180.))
+		.sections_always_open(ctx.state.read(cx).settings.accessible_mode)
 		.page(library_page(ctx))
 		.page(appearance_page(ctx))
 		.page(visualizer_page(ctx))
@@ -266,6 +267,7 @@ fn build_settings(ctx: &Ctx, page: Option<&'static str>, cx: &App) -> Settings {
 		.page(audio_page(ctx, cx))
 		.page(playlist_page(ctx))
 		.page(song_info_page())
+		.page(accessibility_page(ctx))
 		.page(advanced_page(ctx))
 		.page(about_page());
 	match page {
@@ -1792,6 +1794,33 @@ fn song_info_page() -> SettingPage {
 			.item(placeholder_switch("Show release art"))
 			.item(placeholder_switch("Fetch lyrics online"))
 			.item(placeholder_switch("Show stream details in the title bar")),
+	)
+}
+
+// ----- Accessibility -----
+
+fn accessibility_page(ctx: &Ctx) -> SettingPage {
+	SettingPage::new("Accessibility").group(
+		SettingGroup::new()
+			.title("General")
+			.item(accessible_mode_item(ctx)),
+	)
+}
+
+/// The "Accessible mode" switch, modelled on Zed's setting of the same name.
+fn accessible_mode_item(ctx: &Ctx) -> SettingItem {
+	let (read, write) = (ctx.state.clone(), ctx.state.clone());
+	SettingItem::new(
+		"Accessible mode",
+		SettingField::switch(
+			move |cx| read.read(cx).settings.accessible_mode,
+			move |on, cx| update_state(&write, cx, |s| s.settings.accessible_mode = on),
+		),
+	)
+	.description(
+		"Keeps parts of the interface that normally fold away open and reachable with the \
+		 keyboard. For now this keeps every section of the Settings sidebar open. Screen \
+		 readers can't read Audious yet.",
 	)
 }
 
