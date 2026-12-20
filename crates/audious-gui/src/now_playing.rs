@@ -552,7 +552,10 @@ pub fn signal_path_tooltip(state: &Entity<AppState>, window: &mut Window, cx: &m
 				settings.volume,
 				&settings.music_roots,
 			);
-			format::add_effect_rows(&mut rows, format::effect_rows(&now.path, settings));
+			format::add_effect_rows(
+				&mut rows,
+				format::effect_rows(&now.path, settings, &now.info.replay_gain),
+			);
 			rows
 		}
 		None => Vec::new(),

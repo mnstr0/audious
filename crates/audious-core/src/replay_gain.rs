@@ -111,38 +111,101 @@ impl ReplayGainTags {
 
 	/// The number to multiply every sample by. Exactly `1.0` means "leave the samples alone".
 	pub fn factor(&self, settings: ReplayGainSettings) -> f32 {
+		self.applied(settings).map_or(1.0, |a| a.factor)
+	}
+
+	/// How ReplayGain treats this file with `settings`: which gain was picked, the pre-amp, and
+	/// whether clipping prevention lowered the result. `None` when ReplayGain is off.
+	pub fn applied(&self, settings: ReplayGainSettings) -> Option<AppliedGain> {
 		// `?` inside this small closure means "no gain tag at all: give up and return None".
-		let pick = || -> Option<(f32, Option<f32>)> {
-			let (gain, peak) = match settings.mode {
-				ReplayGainMode::Off => return None,
-				ReplayGainMode::Track => (
-					self.track_gain.or(self.album_gain)?,
-					self.track_peak.or(self.album_peak),
-				),
-				ReplayGainMode::Album => (
-					self.album_gain.or(self.track_gain)?,
-					self.album_peak.or(self.track_peak),
-				),
-			};
-			Some((gain, peak))
+		let pick = || -> Option<(GainSource, f32, Option<f32>)> {
+			match settings.mode {
+				ReplayGainMode::Off => None,
+				ReplayGainMode::Track => match self.track_gain {
+					Some(gain) => {
+						Some((GainSource::Track, gain, self.track_peak.or(self.album_peak)))
+					}
+					None => Some((
+						GainSource::Album,
+						self.album_gain?,
+						self.album_peak.or(self.track_peak),
+					)),
+				},
+				ReplayGainMode::Album => match self.album_gain {
+					Some(gain) => {
+						Some((GainSource::Album, gain, self.album_peak.or(self.track_peak)))
+					}
+					None => Some((
+						GainSource::Track,
+						self.track_gain?,
+						self.track_peak.or(self.album_peak),
+					)),
+				},
+			}
 		};
 		if settings.mode == ReplayGainMode::Off {
-			return 1.0;
+			return None;
 		}
-		let (gain_db, peak) = match pick() {
-			Some((gain, peak)) => (gain, peak),
+		let (source, gain_db, peak) = match pick() {
+			Some(picked) => picked,
 			// No gain tags: use the untagged gain. There is no peak to protect.
-			None => (clamp_adjust(settings.untagged_db), None),
+			None => (
+				GainSource::Untagged,
+				clamp_adjust(settings.untagged_db),
+				None,
+			),
 		};
 
-		let mut factor = db_to_factor(clamp_adjust(settings.preamp_db) + gain_db);
+		let preamp_db = clamp_adjust(settings.preamp_db);
+		let mut factor = db_to_factor(preamp_db + gain_db);
+		let mut limited_by_peak = false;
 		if settings.prevent_clipping
 			&& let Some(peak) = peak.filter(|&p| p > 0.0)
 			&& peak * factor > 1.0
 		{
 			factor = 1.0 / peak;
+			limited_by_peak = true;
 		}
-		factor
+		Some(AppliedGain {
+			source,
+			gain_db,
+			preamp_db,
+			limited_by_peak,
+			factor,
+		})
+	}
+}
+
+/// Where the gain used for a track came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GainSource {
+	/// The track's own gain.
+	Track,
+	/// The album's gain.
+	Album,
+	/// The file has no gain tag: the "untagged" setting was used instead.
+	Untagged,
+}
+
+/// What ReplayGain does to one track, as worked out by [`ReplayGainTags::applied`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct AppliedGain {
+	/// Which value `gain_db` is.
+	pub source: GainSource,
+	/// The gain picked, in dB (the untagged gain for [`GainSource::Untagged`]).
+	pub gain_db: f32,
+	/// The pre-amp added to it, in dB.
+	pub preamp_db: f32,
+	/// Clipping prevention lowered the result so the track's peak stays at full scale.
+	pub limited_by_peak: bool,
+	/// The number every sample is multiplied by.
+	pub factor: f32,
+}
+
+impl AppliedGain {
+	/// The final gain in dB (what `factor` is, after any clipping limit).
+	pub fn total_db(&self) -> f32 {
+		20.0 * self.factor.log10()
 	}
 }
 
@@ -290,6 +353,49 @@ mod tests {
 			..adjusted(6.0, 0.0)
 		};
 		assert!(close(tags.factor(settings), 1.25));
+	}
+
+	#[test]
+	fn applied_says_which_gain_was_picked() {
+		let both = ReplayGainTags {
+			track_gain: Some(-6.0),
+			album_gain: Some(-7.0),
+			..Default::default()
+		};
+		let album = both.applied(on(ReplayGainMode::Album, false)).unwrap();
+		assert_eq!((album.source, album.gain_db), (GainSource::Album, -7.0));
+		// Only the album is tagged, but track gain was asked for: it falls back to the album's.
+		let only_album = ReplayGainTags {
+			album_gain: Some(-7.0),
+			..Default::default()
+		};
+		let fallback = only_album
+			.applied(on(ReplayGainMode::Track, false))
+			.unwrap();
+		assert_eq!(fallback.source, GainSource::Album);
+		let none = ReplayGainTags::default();
+		let untagged = none.applied(on(ReplayGainMode::Track, false)).unwrap();
+		assert_eq!(untagged.source, GainSource::Untagged);
+		assert!(both.applied(on(ReplayGainMode::Off, false)).is_none());
+	}
+
+	#[test]
+	fn applied_reports_the_clipping_limit() {
+		let tags = ReplayGainTags {
+			track_gain: Some(0.0),
+			track_peak: Some(0.8),
+			..Default::default()
+		};
+		let limited = tags
+			.applied(ReplayGainSettings {
+				prevent_clipping: true,
+				..adjusted(6.0, 0.0)
+			})
+			.unwrap();
+		assert!(limited.limited_by_peak);
+		assert!(close(limited.factor, 1.25));
+		let free = tags.applied(adjusted(-6.0, 0.0)).unwrap();
+		assert!(!free.limited_by_peak);
 	}
 
 	#[test]

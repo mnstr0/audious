@@ -5,7 +5,9 @@ use std::time::Duration;
 
 use audious_core::equalizer::{self, BAND_FREQUENCIES};
 use audious_core::signal::SHARED_OUTPUT;
-use audious_core::{ExclusiveInfo, MeasuredParts, ReplayGainTags, SignalPath, TrackInfo};
+use audious_core::{
+	AppliedGain, ExclusiveInfo, GainSource, MeasuredParts, ReplayGainTags, SignalPath, TrackInfo,
+};
 use audious_library::Settings;
 use audious_library::settings::ReplayGain;
 
@@ -231,7 +233,11 @@ pub fn audio_details(
 /// One row per sound effect that is changing this track, with its settings, as `(label, value)`
 /// rows. The engine decides which effects are active (`path`); `settings` supplies the details.
 /// Empty when no effect is active.
-pub fn effect_rows(path: &SignalPath, settings: &Settings) -> Vec<(&'static str, String)> {
+pub fn effect_rows(
+	path: &SignalPath,
+	settings: &Settings,
+	tags: &ReplayGainTags,
+) -> Vec<(&'static str, String)> {
 	let mut rows = Vec::new();
 	if path.replay_gain {
 		let mode = match settings.replay_gain {
@@ -248,6 +254,10 @@ pub fn effect_rows(path: &SignalPath, settings: &Settings) -> Vec<(&'static str,
 			text.push_str(" · prevents clipping");
 		}
 		rows.push(("Gain mode", text));
+		let engine_settings = crate::state::engine_replay_gain(settings);
+		if let Some(applied) = tags.applied(engine_settings) {
+			rows.push(("Gain applied", applied_gain_text(&applied)));
+		}
 	}
 	if path.equalizer {
 		rows.push(("Equalizer", equalizer_text(settings)));
@@ -271,6 +281,30 @@ pub fn effect_rows(path: &SignalPath, settings: &Settings) -> Vec<(&'static str,
 		rows.push(("Crossfade", format!("{} s", settings.crossfade_seconds)));
 	}
 	rows
+}
+
+/// What ReplayGain does to this track, e.g.
+/// `release gain -7.29 dB + pre-amp +0.0 dB = -7.29 dB`. Says so when the file had no tag
+/// (the untagged gain is used) or when clipping prevention lowered the result.
+fn applied_gain_text(applied: &AppliedGain) -> String {
+	let source = match applied.source {
+		GainSource::Track => "track gain",
+		GainSource::Album => "release gain",
+		GainSource::Untagged => "untagged gain",
+	};
+	let mut text = format!(
+		"{source} {:+.2} dB + pre-amp {:+.1} dB",
+		applied.gain_db, applied.preamp_db
+	);
+	if applied.limited_by_peak {
+		text.push_str(&format!(
+			" · lowered by clipping prevention to {:+.2} dB",
+			applied.total_db()
+		));
+	} else {
+		text.push_str(&format!(" = {:+.2} dB", applied.total_db()));
+	}
+	text
 }
 
 /// The equalizer's preset name (or "custom"), preamp and every band, e.g.
@@ -847,7 +881,11 @@ mod tests {
 
 	#[test]
 	fn effect_rows_empty_when_no_effect_is_active() {
-		let rows = effect_rows(&clean_path(true), &Settings::default());
+		let rows = effect_rows(
+			&clean_path(true),
+			&Settings::default(),
+			&ReplayGainTags::default(),
+		);
 		assert!(rows.is_empty());
 	}
 
@@ -866,7 +904,7 @@ mod tests {
 			crossfade: true,
 			..clean_path(true)
 		};
-		let rows = effect_rows(&path, &settings);
+		let rows = effect_rows(&path, &settings, &ReplayGainTags::default());
 		let eq = row(&rows, "Equalizer").expect("equalizer row");
 		assert!(eq.starts_with("custom · preamp -3.0 dB · 31 Hz +6.0 · 62 Hz +0.0"));
 		assert!(eq.contains("16 kHz +0.0"));
@@ -876,6 +914,75 @@ mod tests {
 			row(&rows, "Soft clipping"),
 			None,
 			"inactive effects stay out"
+		);
+	}
+
+	/// Release gain picked, no clipping: the sum is shown.
+	#[test]
+	fn effect_rows_show_the_gain_applied() {
+		let settings = Settings {
+			replay_gain: ReplayGain::Album,
+			..Settings::default()
+		};
+		let path = SignalPath {
+			replay_gain: true,
+			..clean_path(true)
+		};
+		let tags = ReplayGainTags {
+			track_gain: Some(-6.48),
+			track_peak: Some(0.5),
+			album_gain: Some(-7.29),
+			album_peak: Some(0.5),
+		};
+		let rows = effect_rows(&path, &settings, &tags);
+		assert_eq!(
+			row(&rows, "Gain applied"),
+			Some("release gain -7.29 dB + pre-amp +0.0 dB = -7.29 dB")
+		);
+	}
+
+	/// A peak above full scale makes clipping prevention lower the gain.
+	#[test]
+	fn effect_rows_say_when_clipping_prevention_lowered_the_gain() {
+		let settings = Settings {
+			replay_gain: ReplayGain::Track,
+			replay_gain_preamp_db: 6.0,
+			..Settings::default()
+		};
+		let path = SignalPath {
+			replay_gain: true,
+			..clean_path(true)
+		};
+		let tags = ReplayGainTags {
+			track_gain: Some(0.0),
+			track_peak: Some(0.8),
+			..Default::default()
+		};
+		let rows = effect_rows(&path, &settings, &tags);
+		assert_eq!(
+			row(&rows, "Gain applied"),
+			Some(
+				"track gain +0.00 dB + pre-amp +6.0 dB · lowered by clipping prevention to +1.94 dB"
+			)
+		);
+	}
+
+	/// No tags: the untagged gain stands in.
+	#[test]
+	fn effect_rows_show_the_untagged_gain() {
+		let settings = Settings {
+			replay_gain: ReplayGain::Track,
+			replay_gain_untagged_db: -8.0,
+			..Settings::default()
+		};
+		let path = SignalPath {
+			replay_gain: true,
+			..clean_path(true)
+		};
+		let rows = effect_rows(&path, &settings, &ReplayGainTags::default());
+		assert_eq!(
+			row(&rows, "Gain applied"),
+			Some("untagged gain -8.00 dB + pre-amp +0.0 dB = -8.00 dB")
 		);
 	}
 
