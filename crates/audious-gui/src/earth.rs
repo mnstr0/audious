@@ -59,8 +59,10 @@
 //! glows orange where day turns to night (see [`paint_rim`]). Near its edge the globe itself
 //! looks hazy, because we look through more air there (see [`haze_layers`]). Where the sun
 //! reflects off the sea towards the camera, the ocean glints, flattened along the horizon near
-//! the edge and cut off by the coast, catching the lens with spikes of light; bright spots
-//! spread a little red fringe, like light in a real lens (see [`paint_glare`]).
+//! the edge and cut off by the coast. Land keeps a little of the shine, sand the most (see
+//! [`sheen`]). It has a hard, burnt-out white core, like a mirror, and round it the sea glitters where waves tilt to flash the sun
+//! at the camera, less in calm patches (see [`sea_sparkles`]). Bright spots
+//! spread a faint blue fringe, like light in a real lens (see [`paint_glare`]).
 //!
 //! **Exposure.** Like a camera adjusting to the light, the picture dims a little over the day
 //! side and with the sun in the frame, and lifts over the night side (see [`exposure`]).
@@ -151,14 +153,9 @@ const STARS: usize = 1000;
 const STAR_SIZE: (f32, f32) = (0.6, 1.8);
 /// How strongly a tinted star shows its tint (see [`star_tint`]).
 const STAR_TINT: f32 = 0.45;
-/// A bright spot's glare (see [`paint_bloom`]): how much wider its red-tinted fringe is, and
-/// how much tighter its blue-tinted core, than its main glow.
+/// A bright spot's glare (see [`paint_bloom`]): how much wider its blue-tinted fringe is, and
+/// how much tighter its whiter core, than its main glow.
 const BLOOM_SPREAD: (f32, f32) = (1.35, 0.7);
-/// The light spikes on a strong glint on the sea: how long at most (a share of the globe's
-/// radius), how wide at the base, and how far they are turned from upright (radians).
-const GLINT_SPIKE: f32 = 0.3;
-const GLINT_SPIKE_WIDTH: f32 = 0.008;
-const GLINT_SPIKE_TILT: f32 = 0.3;
 /// How many times bigger than life the Moon is drawn, so it reads as a moon, not a dot.
 const MOON_SCALE: f32 = 1.5;
 /// The Moon's true size seen from the Earth: the tangent of its radius's angle (about a
@@ -193,17 +190,48 @@ const AIR_LIT: f32 = 0.15;
 const RIM_PIECES: usize = 96;
 const RIM_WIDTH: f32 = 0.012;
 const RIM_ALPHA: f32 = 0.85;
-/// The sun's reflection on the sea: its size (a share of the globe's radius), how visible it
-/// is, and how much weaker it is where it falls on land.
+/// The sun's reflection on the sea: its size (a share of the globe's radius) and how visible
+/// it is.
 const GLINT_SIZE: f32 = 0.14;
 const GLINT_ALPHA: f32 = 0.5;
-const LAND_GLINT: f32 = 0.25;
+/// How much of a reflection's shine falls on each kind of ground (the sea keeps all of it):
+/// dry sand shines most, ice a little less, and land covered in plants least (see [`sheen`]).
+const DESERT_SHEEN: f32 = 0.4;
+const ICE_SHEEN: f32 = 0.3;
+const LAND_SHEEN: f32 = 0.12;
 /// The most round blobs one squashed glint is drawn with (see [`paint_glare`]), and the
 /// flattest it gets (its width as a share of its length).
 const GLARE_BLOBS: usize = 6;
+/// How many corners the hard-edged oval of a glare has (see [`glare_outline`]).
+const GLARE_OUTLINE_POINTS: usize = 24;
 const FLATTEST_GLARE: f32 = 0.25;
 /// The Moon's reflection on the night sea, as strong as this at full Moon.
 const MOON_GLINT_ALPHA: f32 = 0.12;
+/// The glint's small, sharp core, where the sea mirrors the sun most directly: its size (a
+/// share of the globe's radius) and how bright it is.
+const GLINT_CORE: f32 = 0.035;
+const GLINT_CORE_ALPHA: f32 = 0.85;
+/// The burnt-out middle of the glint, so bright it is flat white with a hard edge, the way a
+/// camera shows a mirror reflecting the sun: its length (a share of the globe's radius), how
+/// close to pure white it is, and how visible.
+const HOT_CORE: f32 = 0.016;
+const HOT_CORE_WHITE: f32 = 0.7;
+const HOT_CORE_ALPHA: f32 = 0.95;
+/// The glitter on the sea round the glint (see [`sea_sparkles`]): how far apart its points
+/// are and how far from the glint's middle they reach (both as angles on the globe, in
+/// radians), and how steep the waves are (how far their faces tilt, radians).
+const SPARKLE_STEP: f32 = 0.021;
+const SPARKLE_REACH: f32 = 0.3;
+const WAVE_SLOPE: f32 = 0.12;
+/// How big a glitter point is drawn (a share of the globe's radius, at least a pixel), how
+/// bright it is at most, and the faintest one worth drawing.
+const SPARKLE_SIZE: f32 = 0.004;
+const SPARKLE_ALPHA: f32 = 0.9;
+const FAINTEST_SPARKLE: f32 = 0.03;
+/// How fast glitter points flash (the slowest and fastest, radians a second of scene time),
+/// and how large the calm and rough patches of sea are (radians on the globe).
+const TWINKLE_RATE: (f32, f32) = (1.5, 4.0);
+const SLICK_SIZE: f32 = 0.08;
 /// The haze over the globe near its edge, where we look through more air: drawn in
 /// [`HAZE_LAYERS`] rings from the middle out (see [`haze_layers`]), as see-through as
 /// [`HAZE_ALPHA`] at the very edge, building up as fast as [`HAZE_THICKNESS`] says.
@@ -1550,51 +1578,155 @@ fn reflection_glare(camera: Camera, p: Vector, x: f32, y: f32) -> Glare {
 
 /// Paint the sun's reflection on the sea: a soft highlight where the sea's surface would
 /// bounce sunlight straight to the camera. Drawn before the land, so the land hides it and
-/// the coast cuts it off sharply; [`paint_glint_sparkle`] adds the rest on top.
-fn paint_sea_glint(camera: Camera, sky: Sky, colors: EarthColors, window: &mut Window) {
+/// the coast cuts it off sharply; [`paint_land_glint`] adds the sheen on land on top.
+fn paint_sea_glint(camera: Camera, sky: Sky, time: f32, colors: EarthColors, window: &mut Window) {
 	let Some((spot, shown)) = reflection_spot(camera, sky.sun) else {
 		return;
 	};
 	let (x, y) = project(camera, spot);
 	let glare = reflection_glare(camera, spot, x, y);
-	let size = GLINT_SIZE * camera.screen_radius();
-	paint_glare(window, glare, size, colors.sun(), GLINT_ALPHA * shown);
+	let radius = camera.screen_radius();
+	let color = colors.sun();
+	paint_glare(
+		window,
+		glare,
+		GLINT_SIZE * radius,
+		color,
+		GLINT_ALPHA * shown,
+	);
+	paint_glare(
+		window,
+		glare,
+		GLINT_CORE * radius,
+		color,
+		GLINT_CORE_ALPHA * shown,
+	);
+	let hot = glare_outline(glare, HOT_CORE * radius);
+	if let Some(path) = fill_path(&[&hot]) {
+		let white = mix(color, hsla(0.0, 0.0, 1.0, 1.0), HOT_CORE_WHITE);
+		window.paint_path(path, white.opacity(HOT_CORE_ALPHA * shown));
+	}
+	let side = (SPARKLE_SIZE * radius).max(1.0);
+	for (p, strength) in sea_sparkles(camera, sky.sun, spot, time) {
+		let alpha = SPARKLE_ALPHA * strength * shown;
+		if alpha < FAINTEST_SPARKLE {
+			continue;
+		}
+		let (x, y) = project(camera, p);
+		let square = Bounds::new(
+			point(px(x - side / 2.0), px(y - side / 2.0)),
+			size(px(side), px(side)),
+		);
+		window.paint_quad(fill(square, color.opacity(alpha)));
+	}
 }
 
-/// Paint what lies on top of the sun's reflection: a faint sheen where it falls on land, and,
-/// for a strong glint, four thin spikes of light where it catches the lens.
-fn paint_glint_sparkle(camera: Camera, sky: Sky, colors: EarthColors, window: &mut Window) {
+/// The glitter round the sun's glint at scene time `time`: points fixed to the sea's surface
+/// near `spot` (the glint's middle), each with how brightly it flashes (0 to 1). Only points
+/// at least [`FAINTEST_SPARKLE`] bright are returned. A calm sea would be one clean mirror;
+/// waves tilt bits of it every way, so the sun flashes from many small faces at once.
+fn sea_sparkles(camera: Camera, sun: Vector, spot: Vector, time: f32) -> Vec<(Vector, f32)> {
+	let columns = (TAU / SPARKLE_STEP).round() as i32;
+	let column_step = TAU / columns as f32;
+	let (spot_lon, spot_lat) = (longitude_of(spot), latitude_of(spot));
+	let first_row = ((spot_lat - SPARKLE_REACH) / SPARKLE_STEP).floor() as i32;
+	let last_row = ((spot_lat + SPARKLE_REACH) / SPARKLE_STEP).ceil() as i32;
+	let nearest = SPARKLE_REACH.cos();
+	let mut sparkles = Vec::new();
+	for row in first_row..=last_row {
+		let latitude = row as f32 * SPARKLE_STEP;
+		if latitude.abs() > TAU / 4.0 {
+			continue;
+		}
+		// Lines of longitude bunch up towards the poles, so more columns cover the same reach.
+		let reach = (SPARKLE_REACH / latitude.cos().max(0.1)).min(TAU / 2.0);
+		let first = ((spot_lon - reach) / column_step).floor() as i32;
+		let last = ((spot_lon + reach) / column_step).ceil() as i32;
+		for column in first..=last {
+			let column = column.rem_euclid(columns);
+			let seed =
+				(row as u32).wrapping_mul(0x9E37_79B1) ^ (column as u32).wrapping_mul(0x85EB_CA77);
+			// Each point sits somewhere in its cell, so they don't line up in rows.
+			let p = surface(
+				(column as f32 + unit(seed)) * column_step,
+				(row as f32 + unit(seed ^ 1)) * SPARKLE_STEP,
+			);
+			if dot(p, spot) < nearest {
+				continue;
+			}
+			let Some(fade) = edge_fade(camera, p) else {
+				continue;
+			};
+			let strength = fade * facet_reflection(camera, sun, p) * twinkle(seed, time) * slick(p);
+			if strength >= FAINTEST_SPARKLE {
+				sparkles.push((p, strength));
+			}
+		}
+	}
+	sparkles
+}
+
+/// How likely the waves at `p` have a face tilted just right to mirror the sun into the
+/// camera (0 to 1). A face must point halfway between the sun and the camera; the further
+/// that is from straight up, the steeper (and rarer) the wave it takes. Like
+/// [`reflection_spot`], it treats the camera as far away, so the glitter centres on the glow.
+fn facet_reflection(camera: Camera, sun: Vector, p: Vector) -> f32 {
+	let mirror = normalised(plus(sun, camera.eye));
+	let tilt = dot(p, mirror).clamp(-1.0, 1.0).acos();
+	(-(tilt / WAVE_SLOPE).powi(2)).exp()
+}
+
+/// How brightly the glitter point `seed` flashes at scene time `time` (0 to 1): mostly dark,
+/// with short flashes as a wave turns the right way, each point at its own pace.
+fn twinkle(seed: u32, time: f32) -> f32 {
+	let (slowest, fastest) = TWINKLE_RATE;
+	let rate = slowest + (fastest - slowest) * unit(seed ^ 2);
+	let wave = 0.5 + 0.5 * (rate * time + TAU * unit(seed ^ 3)).sin();
+	wave.powi(6)
+}
+
+/// How rough the sea is at `p` (0.2 to 1): calm patches, where the wind drops, glitter less.
+fn slick(p: Vector) -> f32 {
+	let (x, y) = (
+		(p.0 + 0.5 * p.1) / SLICK_SIZE,
+		(p.2 - 0.5 * p.1) / SLICK_SIZE,
+	);
+	0.2 + 0.8 * smoothstep(0.35, 0.65, noise(x, y, 0x51_1C))
+}
+
+/// Paint the sun's reflection where it falls on land: a fainter sheen, as strong as the
+/// ground there shines (see [`sheen`]). Drawn on top of the land, unlike the sea's glint.
+fn paint_land_glint(camera: Camera, sky: Sky, colors: EarthColors, window: &mut Window) {
 	let Some((spot, shown)) = reflection_spot(camera, sky.sun) else {
 		return;
 	};
-	let land = on_land(
-		longitude_of(spot).to_degrees(),
-		latitude_of(spot).to_degrees(),
-	);
-	let (x, y) = project(camera, spot);
-	let radius = camera.screen_radius();
-	let color = colors.sun();
-	if land {
-		let glare = reflection_glare(camera, spot, x, y);
-		paint_glare(
-			window,
-			glare,
-			GLINT_SIZE * radius,
-			color,
-			LAND_GLINT * GLINT_ALPHA * shown,
-		);
+	let shine = sheen(spot);
+	if shine >= 1.0 {
+		return;
 	}
-	let spikes = shown * if land { LAND_GLINT } else { 1.0 };
-	for spike in 0..4 {
-		let angle = GLINT_SPIKE_TILT + spike as f32 * TAU / 4.0;
-		paint_ray(
-			window,
-			(x, y),
-			angle,
-			GLINT_SPIKE * radius * spikes,
-			GLINT_SPIKE_WIDTH * radius,
-			color.opacity(0.8 * GLINT_ALPHA * spikes),
-		);
+	let (x, y) = project(camera, spot);
+	let glare = reflection_glare(camera, spot, x, y);
+	paint_glare(
+		window,
+		glare,
+		GLINT_SIZE * camera.screen_radius(),
+		colors.sun(),
+		shine * GLINT_ALPHA * shown,
+	);
+}
+
+/// How much of a reflection's shine the ground at `p` keeps: all of it on the sea, less on
+/// land, depending on what covers it.
+fn sheen(p: Vector) -> f32 {
+	let (lon, lat) = (longitude_of(p).to_degrees(), latitude_of(p).to_degrees());
+	if !on_land(lon, lat) {
+		1.0
+	} else if DESERTS.iter().any(|o| inside(o, lon, lat)) {
+		DESERT_SHEEN
+	} else if ICE.iter().any(|o| inside(o, lon, lat)) {
+		ICE_SHEEN
+	} else {
+		LAND_SHEEN
 	}
 }
 
@@ -1613,12 +1745,7 @@ fn paint_moon_glint(
 	};
 	let full = (1.0 - dot(sky.moon, sky.sun)) / 2.0;
 	let dark = smoothstep(0.05, -0.15, dot(spot, sky.sun));
-	let land = on_land(
-		longitude_of(spot).to_degrees(),
-		latitude_of(spot).to_degrees(),
-	);
-	let strength =
-		MOON_GLINT_ALPHA * shown * full * dark * exposure * if land { LAND_GLINT } else { 1.0 };
+	let strength = MOON_GLINT_ALPHA * shown * full * dark * exposure * sheen(spot);
 	if strength < 0.01 {
 		return;
 	}
@@ -1666,12 +1793,26 @@ fn paint_glare(window: &mut Window, glare: Glare, length: f32, color: Hsla, stre
 	}
 }
 
+/// The outline of `glare` with a hard edge, `length` pixels long: an oval as long as that
+/// along the glare and [`Glare::squash`] times as wide across it.
+fn glare_outline(glare: Glare, length: f32) -> Vec<Point<Pixels>> {
+	let (along, across) = (length / 2.0, length * glare.squash / 2.0);
+	let (ax, ay) = glare.along;
+	(0..GLARE_OUTLINE_POINTS)
+		.map(|i| {
+			let angle = TAU * i as f32 / GLARE_OUTLINE_POINTS as f32;
+			let (a, b) = (along * angle.cos(), across * angle.sin());
+			// Across is the along direction turned a quarter round.
+			point(px(glare.x + ax * a - ay * b), px(glare.y + ay * a + ax * b))
+		})
+		.collect()
+}
+
 /// Paint a bright spot's glare: a soft glow `diameter` pixels across in `color`, as visible
-/// as `strength` (0 to 1), with a slightly wider red-tinted fringe and a tighter blue-tinted
-/// core, the way a camera lens spreads red light a little further than blue.
+/// as `strength` (0 to 1), with a slightly wider blue-tinted fringe and a tighter, whiter
+/// core (see [`bloom_tints`]).
 fn paint_bloom(window: &mut Window, x: f32, y: f32, diameter: f32, color: Hsla, strength: f32) {
-	let fringe = mix(color, hsla(8.0 / 360.0, 1.0, 0.6, 1.0), 0.5);
-	let core = mix(color, hsla(215.0 / 360.0, 1.0, 0.88, 1.0), 0.3);
+	let (fringe, core) = bloom_tints(color);
 	glow(
 		window,
 		x,
@@ -1687,6 +1828,14 @@ fn paint_bloom(window: &mut Window, x: f32, y: f32, diameter: f32, color: Hsla, 
 		diameter * BLOOM_SPREAD.1,
 		core.opacity(0.6 * strength),
 	);
+}
+
+/// The colors of a bright spot's fringe and core for a glow in `color`: light scatters
+/// further the bluer it is, so the outer fringe leans blue and the middle stays white.
+fn bloom_tints(color: Hsla) -> (Hsla, Hsla) {
+	let fringe = mix(color, hsla(215.0 / 360.0, 1.0, 0.75, 1.0), 0.5);
+	let core = mix(color, hsla(0.0, 0.0, 1.0, 1.0), 0.3);
+	(fringe, core)
 }
 
 /// A line `width` pixels wide through `points`, or `None` if there is nothing to draw.
@@ -2283,7 +2432,7 @@ pub fn paint_earth(
 		paint_atmosphere(camera, sky, colors, window);
 		window.paint_quad(fill(disc, colors.sea()).corner_radii(px(radius)));
 		paint_shelf(camera, colors, window);
-		paint_sea_glint(camera, sky, colors, window);
+		paint_sea_glint(camera, sky, scene.time, colors, window);
 		let ground = [
 			(LAND, colors.land()),
 			(DESERTS, colors.sand()),
@@ -2313,7 +2462,7 @@ pub fn paint_earth(
 		paint_haze(camera, sky, colors, window);
 		paint_clouds(camera, sun, &puffs, colors, window);
 		paint_exposure(disc, exposure, colors, window);
-		paint_glint_sparkle(camera, sky, colors, window);
+		paint_land_glint(camera, sky, colors, window);
 		paint_rim(camera, sky, colors, window);
 		paint_sunrise(camera, sky, colors, window);
 	});
@@ -3108,6 +3257,108 @@ mod tests {
 		let c = camera_at(0.0);
 		assert!(reflection_spot(c, c.eye).is_some());
 		assert!(reflection_spot(c, scaled(c.eye, -1.0)).is_none());
+	}
+
+	/// A camera and a sun behind it, so the glint sits near the middle of the globe.
+	fn glinting() -> (Camera, Vector, Vector) {
+		let c = camera_at(0.0);
+		let sun = normalised(plus(c.eye, scaled(c.right, 0.3)));
+		let (spot, _) = reflection_spot(c, sun).expect("the sun is up behind the camera");
+		(c, sun, spot)
+	}
+
+	#[test]
+	fn the_sea_glitters_round_the_glint() {
+		let (c, sun, spot) = glinting();
+		let sparkles = sea_sparkles(c, sun, spot, 12.0);
+		assert!(
+			sparkles.len() > 50 && sparkles.len() < 1500,
+			"{}",
+			sparkles.len()
+		);
+		for &(p, strength) in &sparkles {
+			assert!((length(p) - 1.0).abs() < 1e-4);
+			assert!(dot(p, c.eye) > horizon());
+			assert!((FAINTEST_SPARKLE..=1.0).contains(&strength));
+		}
+		// The same moment always glitters the same way.
+		assert_eq!(sparkles, sea_sparkles(c, sun, spot, 12.0));
+	}
+
+	#[test]
+	fn the_glitter_is_brightest_at_the_glint() {
+		let (c, sun, spot) = glinting();
+		let away = |angle: f32| normalised(plus(spot, scaled(c.up, angle.tan())));
+		assert!(facet_reflection(c, sun, spot) > 0.99);
+		let near = facet_reflection(c, sun, away(0.05));
+		let far = facet_reflection(c, sun, away(0.25));
+		assert!(near > far && far < FAINTEST_SPARKLE, "{near} {far}");
+	}
+
+	#[test]
+	fn glitter_points_flash_on_and_off() {
+		let flashes: Vec<f32> = (0..200)
+			.map(|step| twinkle(7, step as f32 * 0.05))
+			.collect();
+		assert!(flashes.iter().all(|f| (0.0..=1.0).contains(f)));
+		assert!(flashes.iter().any(|&f| f > 0.8));
+		assert!(flashes.iter().any(|&f| f < 0.05));
+	}
+
+	#[test]
+	fn calm_patches_glitter_less() {
+		let roughness: Vec<f32> = (0..400)
+			.map(|i| slick(surface(i as f32 * 0.013, 0.2)))
+			.collect();
+		assert!(roughness.iter().all(|r| (0.2..=1.0).contains(r)));
+		assert!(roughness.iter().any(|&r| r < 0.3));
+		assert!(roughness.iter().any(|&r| r > 0.9));
+	}
+
+	#[test]
+	fn sand_shines_more_than_forest_and_the_sea_most() {
+		let at = |lon: f32, lat: f32| sheen(surface(lon.to_radians(), lat.to_radians()));
+		let (sea, sahara, greenland, amazon) = (
+			at(-150.0, 0.0),
+			at(10.0, 23.0),
+			at(-40.0, 72.0),
+			at(-60.0, -5.0),
+		);
+		assert_eq!(sea, 1.0);
+		assert_eq!(sahara, DESERT_SHEEN);
+		assert_eq!(greenland, ICE_SHEEN);
+		assert_eq!(amazon, LAND_SHEEN);
+		assert!(sea > sahara && sahara > greenland && greenland > amazon);
+	}
+
+	#[test]
+	fn the_hot_core_is_an_oval_along_the_glare() {
+		let glare = Glare {
+			x: 100.0,
+			y: 50.0,
+			squash: 0.5,
+			along: (0.6, 0.8),
+		};
+		let outline = glare_outline(glare, 20.0);
+		assert_eq!(outline.len(), GLARE_OUTLINE_POINTS);
+		let (mut longest, mut widest) = (0.0_f32, 0.0_f32);
+		for p in &outline {
+			let (dx, dy) = (f32::from(p.x) - 100.0, f32::from(p.y) - 50.0);
+			longest = longest.max((dx * 0.6 + dy * 0.8).abs());
+			widest = widest.max((-dx * 0.8 + dy * 0.6).abs());
+		}
+		assert!((longest - 10.0).abs() < 1e-3, "{longest}");
+		assert!((widest - 5.0).abs() < 0.1, "{widest}");
+	}
+
+	#[test]
+	fn glare_fringes_lean_blue_and_cores_stay_white() {
+		let warm = hsla(45.0 / 360.0, 1.0, 0.93, 1.0);
+		let (fringe, core) = bloom_tints(warm);
+		let (fringe, core, warm) = (fringe.to_rgb(), core.to_rgb(), warm.to_rgb());
+		assert!(fringe.b > fringe.r, "{fringe:?}");
+		// The core is closer to white than the glow it sits in.
+		assert!(core.b > warm.b && core.r >= warm.r - 1e-3);
 	}
 
 	#[test]
