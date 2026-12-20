@@ -51,6 +51,10 @@ A local hi-res music player for Linux, written in Rust, with an early, experimen
 
 ## Getting started
 
+### Download
+
+Ready-made Linux downloads (x86_64) are on the [Releases](https://github.com/mnstr0/audious/releases) page: an **AppImage** (`chmod +x`, then run it), a **.deb** for Debian and Ubuntu, and a **tar.gz** with both programs. They need a Vulkan driver and PipeWire's ALSA plugin (see below). For macOS, build from source ([Building on macOS](#building-on-macos)).
+
 ### Prerequisites
 
 On Arch Linux:
