@@ -292,11 +292,12 @@ pub enum VisualizerPreset {
 		alias = "colour-blur-scope",
 		alias = "audacious-blur-scope"
 	)]
-	#[default]
 	BlurScope,
 	/// Blur Scope in the theme's colors: its accent color for the waveform, on the band's
-	/// theme background. Older settings files saved it as `"blur-scope"`.
+	/// theme background. The visualizer a new install starts with. Older settings files saved
+	/// it as `"blur-scope"`.
 	#[serde(alias = "blur-scope")]
+	#[default]
 	ThemeBlurScope,
 	/// Blur Scope colored from the playing track's album art: the waveform takes the cover's
 	/// most colorful shade and the background a dark shade of its average color. Tracks
@@ -612,7 +613,7 @@ impl Default for Settings {
 			},
 			visualizer: true,
 			visualizer_height: None,
-			visualizer_preset: VisualizerPreset::BlurScope,
+			visualizer_preset: VisualizerPreset::ThemeBlurScope,
 			visualizer_60fps: true,
 			blur_scope_color: VisualizerColor::default(),
 			blur_scope_custom_rgb: None,
@@ -1016,8 +1017,8 @@ mod tests {
 		assert!(s.visualizer_60fps, "limited to 60 FPS unless turned off");
 		assert_eq!(
 			s.visualizer_preset,
-			VisualizerPreset::BlurScope,
-			"blur scope unless another preset was chosen"
+			VisualizerPreset::ThemeBlurScope,
+			"theme blur scope unless another preset was chosen"
 		);
 		assert!(!s.seek_bar_at_top, "the seek bar starts at the bottom");
 		assert_eq!(s.cover_cache_mb, 500, "500 MB cover cache by default");
