@@ -29,6 +29,6 @@ targets = ["x86_64-unknown-linux-gnu", "aarch64-apple-darwin"]
 ignore-build-dependencies = true
 ignore-dev-dependencies = true
 
-# Leave out our own crates (marked `publish = false`); their licence is LICENSE-MIT and
-# LICENSE-APACHE, and the work they contain from other projects is in THIRD-PARTY-NOTICES.md.
+# Leave out our own crates (marked `publish = false`); their licence is LICENSE-APACHE (with
+# the NOTICE file), and the work they contain from other projects is in THIRD-PARTY-NOTICES.md.
 private = { ignore = true }

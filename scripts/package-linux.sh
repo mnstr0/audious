@@ -40,7 +40,7 @@ STAGE=$(mktemp -d)
 mkdir -p "$STAGE/$NAME"
 cp target/release/audious-gui target/release/audious "$STAGE/$NAME/"
 cp assets/audious.desktop assets/audious.svg "$STAGE/$NAME/"
-cp LICENSE-MIT LICENSE-APACHE THIRD-PARTY-NOTICES.md THIRD-PARTY-CRATES.md "$STAGE/$NAME/"
+cp LICENSE-APACHE NOTICE THIRD-PARTY-NOTICES.md THIRD-PARTY-CRATES.md "$STAGE/$NAME/"
 cat >"$STAGE/$NAME/INSTALL.txt" <<'EOF'
 Audious for Linux
 
