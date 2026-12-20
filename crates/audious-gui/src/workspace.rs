@@ -176,26 +176,23 @@ fn now_playing_text(
 	)
 }
 
-/// How much darker the whole window gets while music is paused or stopped: 0.2 lays black at
-/// 20% opacity over everything, which keeps 80% of each colour's brightness.
-const PAUSED_DIM: f32 = 0.2;
-
-/// The two ends of the whole-window dim layer's fade, as the black layer's opacity: from dark to
-/// clear when `playing`, or from clear to dark when not.
-fn dim_layer_ends(playing: bool) -> (f32, f32) {
+/// The two ends of the whole-window dim layer's fade, as the black layer's opacity: from dark
+/// (`strength`, e.g. 0.2 for black at 20% opacity, which keeps 80% of each colour's brightness)
+/// to clear when `playing`, or from clear to dark when not.
+fn dim_layer_ends(playing: bool, strength: f32) -> (f32, f32) {
 	if playing {
-		(PAUSED_DIM, 0.)
+		(strength, 0.)
 	} else {
-		(0., PAUSED_DIM)
+		(0., strength)
 	}
 }
 
 /// A see-through black layer over the whole window that darkens the interface by
-/// [`PAUSED_DIM`] while music is paused or stopped, fading in and out with the elapsed time
+/// `strength` (Settings → Advanced → UI) while music is paused or stopped, fading in and out with the elapsed time
 /// ([`ELAPSED_FADE`]). It has no mouse handlers, so clicks and hovers go straight through it to
 /// the buttons underneath.
-fn paused_dim_layer(playing: bool) -> impl IntoElement {
-	let (from, to) = dim_layer_ends(playing);
+fn paused_dim_layer(playing: bool, strength: f32) -> impl IntoElement {
+	let (from, to) = dim_layer_ends(playing, strength);
 	// A new id on each play/pause switch restarts the fade (see `glow`).
 	div()
 		.absolute()
@@ -2728,6 +2725,8 @@ impl Render for Workspace {
 		let ui_scale = self.state.read(cx).settings.ui_scale();
 		window.set_rem_size(px(BASE_REM_PX * ui_scale));
 		let playing = self.state.read(cx).transport == Transport::Playing;
+		let dim_when_paused = self.state.read(cx).settings.dim_when_paused;
+		let dim_strength = self.state.read(cx).settings.dim_strength();
 		let full_visualizer = self.full_visualizer.is_some();
 		if full_visualizer {
 			// Full screen has no top bars, so notifications go back to the top corner.
@@ -2959,7 +2958,9 @@ impl Render for Workspace {
 			})
 			// Over the player (the full-screen visualizer included) but under the palette, dialogs
 			// and notifications, so whatever the user has just opened stays readable.
-			.child(paused_dim_layer(playing))
+			.when(dim_when_paused, |d| {
+				d.child(paused_dim_layer(playing, dim_strength))
+			})
 			.when_some(self.palette.clone(), |d, palette| {
 				d.child(
 					div()
@@ -3003,8 +3004,14 @@ mod tests {
 
 	#[test]
 	fn dim_layer_darkens_by_a_fifth_when_not_playing() {
-		assert_eq!(dim_layer_ends(false), (0.0, 0.2));
-		assert_eq!(dim_layer_ends(true), (0.2, 0.0));
+		assert_eq!(dim_layer_ends(false, 0.2), (0.0, 0.2));
+		assert_eq!(dim_layer_ends(true, 0.2), (0.2, 0.0));
+	}
+
+	#[test]
+	fn dim_layer_uses_the_chosen_strength() {
+		assert_eq!(dim_layer_ends(false, 0.15), (0.0, 0.15));
+		assert_eq!(dim_layer_ends(true, 0.25), (0.25, 0.0));
 	}
 
 	#[test]

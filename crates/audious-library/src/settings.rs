@@ -124,6 +124,12 @@ pub struct Settings {
 	pub show_position_column: bool,
 	/// Show the tab bar above the playlist, with a tab for each playlist. On by default.
 	pub show_playlist_tabs: bool,
+	/// Darken the whole window a little while music is paused or stopped. On by default.
+	pub dim_when_paused: bool,
+	/// How dark the window gets when dimmed, as the opacity of a black layer: weak
+	/// ([`DIM_WEAK`]), medium ([`DIM_MEDIUM`], the default) or strong ([`DIM_STRONG`]).
+	/// Read it through [`Settings::dim_strength`], which keeps a hand-edited value in range.
+	pub dim_intensity: f32,
 	/// Show a desktop notification when a new track starts playing (Linux). On by default.
 	pub track_notifications: bool,
 	/// How big the cover art cache (`~/.cache/audious/covers/`) may grow, in megabytes.
@@ -426,6 +432,29 @@ impl VisualizerPreset {
 	}
 }
 
+/// Dimming strength choices: the opacity of the black layer over the window.
+pub const DIM_WEAK: f32 = 0.15;
+/// The default dimming strength.
+pub const DIM_MEDIUM: f32 = 0.2;
+/// The strongest dimming.
+pub const DIM_STRONG: f32 = 0.25;
+
+/// A dimming strength limited to [`DIM_WEAK`]..=[`DIM_STRONG`] and snapped to the nearest
+/// 0.05 (so the slider's three stops come out exact). Not-a-number gives [`DIM_MEDIUM`].
+pub fn clamp_dim_strength(value: f32) -> f32 {
+	if !value.is_finite() {
+		return DIM_MEDIUM;
+	}
+	((value * 20.0).round() / 20.0).clamp(DIM_WEAK, DIM_STRONG)
+}
+
+impl Settings {
+	/// The dimming strength to use: `dim_intensity` kept within its range.
+	pub fn dim_strength(&self) -> f32 {
+		clamp_dim_strength(self.dim_intensity)
+	}
+}
+
 /// Options for the Lines and Ribbons visualizers, set in Settings → Customization.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -582,6 +611,8 @@ impl Default for Settings {
 			seek_bar_at_top: false,
 			show_position_column: true,
 			show_playlist_tabs: true,
+			dim_when_paused: true,
+			dim_intensity: DIM_MEDIUM,
 			track_notifications: true,
 			cover_cache_mb: crate::cover_cache::DEFAULT_LIMIT_MB,
 			ui_scale: 1.0,
@@ -865,6 +896,30 @@ mod tests {
 		assert!(older.show_playlist_tabs);
 		let hidden: Settings = serde_json::from_str(r#"{"show_playlist_tabs": false}"#).unwrap();
 		assert!(!hidden.show_playlist_tabs);
+	}
+
+	#[test]
+	fn dimming_when_paused_is_on_by_default_and_in_older_files() {
+		assert!(Settings::default().dim_when_paused);
+		let older: Settings = serde_json::from_str(r#"{"shuffle": true}"#).unwrap();
+		assert!(older.dim_when_paused);
+		let off: Settings = serde_json::from_str(r#"{"dim_when_paused": false}"#).unwrap();
+		assert!(!off.dim_when_paused);
+	}
+
+	#[test]
+	fn dim_intensity_is_medium_by_default_and_stays_in_range() {
+		assert_eq!(Settings::default().dim_intensity, DIM_MEDIUM);
+		let older: Settings = serde_json::from_str(r#"{"dim_when_paused": false}"#).unwrap();
+		assert_eq!(older.dim_strength(), DIM_MEDIUM);
+		let weak: Settings = serde_json::from_str(r#"{"dim_intensity": 0.15}"#).unwrap();
+		assert_eq!(weak.dim_strength(), DIM_WEAK);
+		let strong: Settings = serde_json::from_str(r#"{"dim_intensity": 0.25}"#).unwrap();
+		assert_eq!(strong.dim_strength(), DIM_STRONG);
+		// A hand-edited file can't make the window black or the dimming vanish.
+		assert_eq!(clamp_dim_strength(5.0), DIM_STRONG);
+		assert_eq!(clamp_dim_strength(-1.0), DIM_WEAK);
+		assert_eq!(clamp_dim_strength(f32::NAN), DIM_MEDIUM);
 	}
 
 	#[test]

@@ -19,6 +19,7 @@ use crate::ui::overlay::CloseDialog;
 use crate::ui::setting::{
 	NumberFieldOptions, SettingField, SettingGroup, SettingItem, SettingPage, Settings,
 };
+use crate::ui::slider::{Slider, SliderEvent, SliderState};
 use crate::ui::{ActiveTheme, Icon, Swatches, h_flex, v_flex};
 use crate::ui::{rems_from_px, scaled_px};
 use gpui::{
@@ -39,8 +40,8 @@ use crate::theme::{self, ColorTheme};
 use crate::visualizer::{blur_scope_rgb, visualizer_rgb};
 use crate::workspace::{OUTPUT_MODE_TARGET, Workspace};
 use audious_library::settings::{
-	LinesOptions, Repeat, ReplayGain, ScreenCorner, Settings as AppSettings, UI_SCALES,
-	VisualizerColour,
+	DIM_STRONG, DIM_WEAK, LinesOptions, Repeat, ReplayGain, ScreenCorner, Settings as AppSettings,
+	UI_SCALES, VisualizerColour, clamp_dim_strength,
 };
 
 /// Fraction of the window the popup covers, in each direction. Using the same fraction for
@@ -115,6 +116,9 @@ struct Ctx {
 	/// The control to give the keyboard back to when Settings returns after one of its
 	/// confirmation popups. `Cell` lets the shared copy be changed through the `Rc`.
 	refocus: Rc<Cell<Refocus>>,
+	/// The dimming strength slider. Made once when Settings opens, because the popup is drawn
+	/// again and again and the slider has to keep its value between draws.
+	dim_slider: Entity<SliderState>,
 }
 
 /// A Settings control that opens a confirmation popup, and gets the keyboard back when
@@ -208,6 +212,7 @@ pub fn open(
 	let load = cx.background_spawn(async { Choices::load() });
 	cx.spawn_in(window, async move |_, cx| {
 		let choices = Rc::new(load.await);
+		let state_for_slider = state.clone();
 		let _ = cx.update(|window, cx| {
 			let theme_keys = Rc::new(ThemeKeyboard::new(choices.themes.len(), cx));
 			let ctx = Ctx {
@@ -217,6 +222,7 @@ pub fn open(
 				choices,
 				theme_keys,
 				refocus: Rc::new(Cell::new(Refocus::Nothing)),
+				dim_slider: new_dim_slider(&state_for_slider, cx),
 			};
 			show(ctx, page, window, cx);
 		});
@@ -1797,6 +1803,12 @@ fn advanced_page(ctx: &Ctx) -> SettingPage {
 	SettingPage::new("Advanced")
 		.group(
 			SettingGroup::new()
+				.title("UI")
+				.item(dim_when_paused_item(ctx))
+				.item(dim_intensity_item(ctx)),
+		)
+		.group(
+			SettingGroup::new()
 				.title("Playback")
 				.item(true_shuffle_item(ctx)),
 		)
@@ -1812,6 +1824,98 @@ fn advanced_page(ctx: &Ctx) -> SettingPage {
 				.item(cover_cache_limit_item(ctx)),
 		)
 }
+
+fn dim_when_paused_item(ctx: &Ctx) -> SettingItem {
+	let (read, write) = (ctx.state.clone(), ctx.state.clone());
+	SettingItem::new(
+		"Dim the window when paused or stopped",
+		SettingField::switch(
+			move |cx| read.read(cx).settings.dim_when_paused,
+			move |on, cx| update_state(&write, cx, |s| s.settings.dim_when_paused = on),
+		),
+	)
+	.description(
+		"Darkens the whole window by a fifth while music is paused or stopped, and fades it \
+		 back to full brightness when playback starts.",
+	)
+}
+
+/// The slider's three stops, weak to strong.
+const DIM_STEP: f32 = 0.05;
+
+/// Creates the dimming strength slider, set to the saved value, and connects it to the app
+/// state so moving it changes the dimming at once.
+fn new_dim_slider(state: &Entity<AppState>, cx: &mut App) -> Entity<SliderState> {
+	let saved = state.read(cx).settings.dim_strength();
+	let slider = cx.new(|_| {
+		SliderState::new()
+			.min(DIM_WEAK)
+			.max(DIM_STRONG)
+			.step(DIM_STEP)
+			.wheel_step(DIM_STEP)
+			.default_value(saved)
+	});
+	let state = state.clone();
+	// The subscription ends by itself when the slider is dropped along with the popup.
+	cx.subscribe(&slider, move |_, event: &SliderEvent, cx| {
+		let (SliderEvent::Change(value) | SliderEvent::Release(value)) = *event;
+		update_state(&state, cx, |s| {
+			s.settings.dim_intensity = clamp_dim_strength(value)
+		});
+	})
+	.detach();
+	slider
+}
+
+/// The name shown beside the dimming slider for a strength.
+fn dim_strength_label(strength: f32) -> &'static str {
+	match clamp_dim_strength(strength) {
+		s if s <= DIM_WEAK => "Weak",
+		s if s >= DIM_STRONG => "Strong",
+		_ => "Medium",
+	}
+}
+
+fn dim_intensity_item(ctx: &Ctx) -> SettingItem {
+	let (state, dim_slider) = (ctx.state.clone(), ctx.dim_slider.clone());
+	let slider = dim_slider.clone();
+	SettingItem::new(
+		"Intensity",
+		SettingField::render(move |_, cx| {
+			// Dimmed (and ignoring the mouse) while the dimming is switched off.
+			let on = state.read(cx).settings.dim_when_paused;
+			let value = dim_slider.read(cx).value();
+			let theme = cx.theme();
+			let readout = if on {
+				theme.foreground
+			} else {
+				theme.muted_foreground
+			};
+			h_flex()
+				.gap_3()
+				.items_center()
+				.child(
+					div()
+						.w(rems_from_px(DIM_READOUT_WIDTH))
+						.text_sm()
+						.text_color(readout)
+						.child(dim_strength_label(value)),
+				)
+				.child(
+					div()
+						.w(rems_from_px(DIM_SLIDER_WIDTH))
+						.child(Slider::new(&dim_slider).disabled(!on)),
+				)
+		}),
+	)
+	.description("Weak, medium or strong: how dark the window gets while it is dimmed.")
+	// Left and Right nudge the slider when the row has keyboard focus.
+	.on_step(move |up, cx| slider.update(cx, |slider, cx| slider.nudge(up, cx)))
+}
+
+/// Widths of the dimming slider and its word, in pixels.
+const DIM_SLIDER_WIDTH: f32 = 140.0;
+const DIM_READOUT_WIDTH: f32 = 56.0;
 
 fn true_shuffle_item(ctx: &Ctx) -> SettingItem {
 	let (read, write) = (ctx.state.clone(), ctx.state.clone());
