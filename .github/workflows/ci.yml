@@ -68,3 +68,42 @@ jobs:
 
       - name: Tests
         run: cargo test --locked
+
+  # The same checks on a Mac (Apple Silicon). This is where code behind
+  # `#[cfg(target_os = "macos")]` gets compiled, which the Linux job never does. Formatting
+  # is already checked above. The runner image already has Xcode (with the Metal shader
+  # compiler GPUI needs), CMake (for the libopus built into the Mac app) and rustup.
+  macos:
+    name: macOS clippy, test
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v7
+
+      # Newer Xcode versions ship the Metal compiler as a separate download.
+      - name: Check the Metal shader compiler
+        run: xcrun -f metal || xcodebuild -downloadComponent MetalToolchain
+
+      - name: Install Rust stable
+        run: |
+          rustup toolchain install stable --profile minimal --component clippy
+          rustup default stable
+          rustc --version
+
+      - name: Cache Cargo downloads and build files
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: cargo-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: cargo-${{ runner.os }}-${{ runner.arch }}-
+
+      - name: Clippy
+        run: cargo clippy --all-targets --locked -- -D warnings
+
+      # No ffmpeg on this runner, so the decode tests that need generated audio files skip
+      # themselves; the Linux job runs them.
+      - name: Tests
+        run: cargo test --locked

@@ -53,7 +53,7 @@ A local hi-res music player for Linux, written in Rust, with an early, experimen
 
 ### Download
 
-Ready-made Linux downloads (x86_64) are on the [Releases](https://github.com/mnstr0/audious/releases) page: an **AppImage** (`chmod +x`, then run it), a **.deb** for Debian and Ubuntu, and a **tar.gz** with both programs. They need a Vulkan driver and PipeWire's ALSA plugin (see below). For macOS, build from source ([Building on macOS](#building-on-macos)).
+Ready-made Linux downloads (x86_64) are on the [Releases](https://github.com/mnstr0/audious/releases) page: an **AppImage** (`chmod +x`, then run it), a **.deb** for Debian and Ubuntu, and a **tar.gz** with both programs. They need a Vulkan driver and PipeWire's ALSA plugin (see below). From version 0.1.2 on, releases also have a **.dmg** for Apple Silicon Macs ([how to install it](docs/MACOS.md#the-quick-way-download-the-app)); on an Intel Mac, build from source ([Building on macOS](#building-on-macos)).
 
 ### Prerequisites
 
@@ -116,7 +116,7 @@ ZED_DEVICE_ID=0x1234 cargo run --bin audious-gui      # force a specific GPU (PC
 
 ### Building on macOS
 
-The macOS version is **early and experimental**. There's no download yet: you build it from source on macOS 11 or newer (worked out on Apple Silicon), then optionally turn it into a double-clickable `Audious.app`. In outline:
+The macOS version is **early and experimental**. Apple Silicon Macs can use the `.dmg` from [Releases](https://github.com/mnstr0/audious/releases) (from version 0.1.2 on). Otherwise, build it from source on macOS 11 or newer (worked out on Apple Silicon), then optionally turn it into a double-clickable `Audious.app`. In outline:
 
 1. Install the full **Xcode** and its Metal toolchain (the Command Line Tools alone aren't enough).
 2. Install **CMake** with [Homebrew](https://brew.sh) and **Rust** with rustup.
