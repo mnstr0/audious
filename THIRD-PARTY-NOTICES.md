@@ -1,7 +1,7 @@
 # Third-party notices
 
-Audious itself is licensed under either of the MIT licence ([`LICENSE-MIT`](LICENSE-MIT)) or the
-Apache Licence 2.0 ([`LICENSE-APACHE`](LICENSE-APACHE)), at your option. It also contains, or is
+Audious itself is licensed under the Apache Licence 2.0 ([`LICENSE-APACHE`](LICENSE-APACHE)),
+with its own copyright notice in [`NOTICE`](NOTICE). It also contains, or is
 built with, work from the projects below, each under its own licence. This file lists the parts
 taken from Audacious and Zed, the bundled themes and icons, the crates patched in `vendor/`,
 libopus (built into the macOS app), and the MPL-2.0 crates (whose licence asks binaries to say where their source is). Every Rust crate

@@ -42,7 +42,7 @@ const SUMMARY: &str = "A music player for Linux and macOS that plays your local 
 /// to the right of the "About Audious" title in the popup and on the Settings page.
 pub(crate) const PRONUNCIATION: &str = "(ah-dee-OHS)";
 
-/// Audious's own copyright line, shown under its name. Must match `LICENSE-MIT`.
+/// Audious's own copyright line, shown under its name. Must match the `NOTICE` file.
 const COPYRIGHT: &str = "Copyright (c) 2026 mnstr0";
 
 const BUILT_ON_HEADING: &str = "Built on two projects";
@@ -176,7 +176,7 @@ const LICENCES_TITLE: &str = "Licences";
 /// The copyright lines of code taken from other projects. The full licence texts are in
 /// [`NOTICES`] (shown by "Show licence texts") and in `THIRD-PARTY-NOTICES.md`, which the link
 /// below this text opens.
-const LICENCES_TEXT: &str = "Audious is licensed under MIT or Apache-2.0. It includes the \
+const LICENCES_TEXT: &str = "Audious is licensed under Apache-2.0. It includes the \
 	Background Music effect from audacious-plugins (Copyright 2023 Michel Fleur, BSD-style \
 	licence), the built-in themes listed above (MIT), GPUI (Copyright 2022 - 2025 Zed \
 	Industries, Inc., Apache-2.0), Lucide icons (ISC), a patched copy of xattr (Copyright \
@@ -686,11 +686,11 @@ mod tests {
 	}
 
 	#[test]
-	fn copyright_line_matches_the_mit_licence() {
-		let licence = include_str!("../../../LICENSE-MIT");
+	fn copyright_line_matches_the_notice_file() {
+		let notice = include_str!("../../../NOTICE");
 		assert!(
-			licence.contains(COPYRIGHT),
-			"the About copyright line isn't in LICENSE-MIT"
+			notice.contains(COPYRIGHT),
+			"the About copyright line isn't in NOTICE"
 		);
 	}
 

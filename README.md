@@ -192,8 +192,13 @@ Thank you to everyone who builds and maintains them, and to the authors of the m
 
 ## Licence
 
-Licensed under either of the MIT licence ([`LICENSE-MIT`](LICENSE-MIT)) or the Apache Licence 2.0
-([`LICENSE-APACHE`](LICENSE-APACHE)), at your option.
+Licensed under the Apache Licence 2.0 ([`LICENSE-APACHE`](LICENSE-APACHE)). If you share
+Audious or a fork of it, keep the [`NOTICE`](NOTICE) file with it, as the licence requires.
+
+**Forks:** you're welcome to fork Audious, but please give your fork a different name and logo,
+and don't present it as the official Audious or as made or endorsed by its author. The
+licence covers the code, not the name (section 6 of the Apache Licence). Saying your project
+is "based on Audious", with a link back here, is fine and appreciated.
 
 Work from other projects stays under its own licence:
 
