@@ -3,8 +3,7 @@
 # that version in the pull request; merging a PR without a bump does nothing (the run ends
 # with a notice). See docs/RELEASING.md.
 #
-# Downloads: Linux AppImage, .deb and tar.gz (x86_64). The macOS .dmg will be added once the
-# repository is public (Mac runner minutes are expensive on private repositories).
+# Downloads: Linux AppImage, .deb and tar.gz (x86_64), and a macOS .dmg (Apple Silicon).
 name: Release
 
 on:
@@ -105,6 +104,99 @@ jobs:
           cargo install cargo-deb --locked
           cargo deb -p audious-gui --no-build --output dist/
 
+      # Handed to the publish job below, which makes the release once the Mac build is done too.
+      - name: Keep the Linux files for publishing
+        uses: actions/upload-artifact@v7
+        with:
+          name: linux
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 7
+
+  macos:
+    name: macOS release
+    needs: version
+    if: needs.version.outputs.release == 'true'
+    # Apple Silicon. The app needs macOS 11 or newer (LSMinimumSystemVersion in
+    # assets/macos/Info.plist) and doesn't run on Intel Macs.
+    runs-on: macos-15
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.version.outputs.sha }}
+
+      # Newer Xcode versions ship the Metal compiler as a separate download. CMake (for the
+      # libopus built into the app) is already on the runner.
+      - name: Check the Metal shader compiler
+        run: xcrun -f metal || xcodebuild -downloadComponent MetalToolchain
+
+      - name: Install Rust stable
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustc --version
+
+      - name: Cache Cargo downloads and build files
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: release-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: release-${{ runner.os }}-${{ runner.arch }}-
+
+      # Built with --locked first, so the script's own `cargo build` finds nothing to do.
+      - name: Build
+        run: cargo build --release --locked --bin audious-gui
+
+      - name: Make Audious.app
+        run: scripts/bundle-macos.sh
+
+      # The disk image holds the app, a shortcut to Applications to drag it onto, and the
+      # licence files.
+      - name: Make .dmg
+        run: |
+          STAGE=$(mktemp -d)/Audious
+          mkdir -p "$STAGE" dist
+          cp -R target/release/Audious.app "$STAGE/"
+          ln -s /Applications "$STAGE/Applications"
+          cp LICENSE-APACHE NOTICE THIRD-PARTY-NOTICES.md THIRD-PARTY-CRATES.md "$STAGE/"
+          DMG="dist/Audious-$VERSION-arm64.dmg"
+          # hdiutil sometimes fails with "Resource busy" on CI machines; try a few times.
+          for attempt in 1 2 3; do
+            hdiutil create -volname Audious -srcfolder "$STAGE" -format UDZO -ov "$DMG" && break
+            if [ "$attempt" = 3 ]; then exit 1; fi
+            sleep 10
+          done
+          ls -l dist
+
+      - name: Keep the macOS file for publishing
+        uses: actions/upload-artifact@v7
+        with:
+          name: macos
+          path: dist/*.dmg
+          if-no-files-found: error
+          retention-days: 7
+
+  # Publishes only when both builds worked, so a release always has every download. If one
+  # fails, nothing is published and the run can be retried (see docs/RELEASING.md).
+  publish:
+    name: Publish release
+    needs: [version, linux, macos]
+    runs-on: ubuntu-24.04
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - name: Collect the Linux and macOS files
+        uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+
       - name: Checksums
         working-directory: dist
         run: |
@@ -116,6 +208,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release create "v$VERSION" dist/* \
+            --repo "${{ github.repository }}" \
             --target "${{ needs.version.outputs.sha }}" \
             --title "Audious $VERSION" \
             --generate-notes

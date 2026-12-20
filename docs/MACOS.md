@@ -2,7 +2,17 @@
 
 A step-by-step guide to building Audious on a Mac and turning it into an app you can start from Launchpad, the Dock or Spotlight. The README has only a brief overview ([Building on macOS](../README.md#building-on-macos)); this page explains each step, how to check it worked, and what to do when it didn't.
 
-> **Early and experimental.** The macOS version is newer than the Linux one, and some Linux features are missing (see [What's different on macOS](#whats-different-on-macos)). There is no ready-made download yet: you build the app yourself from the source code. The first build takes a while, but it's mostly waiting.
+> **Early and experimental.** The macOS version is newer than the Linux one, and some Linux features are missing (see [What's different on macOS](#whats-different-on-macos)).
+
+## The quick way: download the app
+
+From version 0.1.2 on, each [release](https://github.com/mnstr0/audious/releases) has a ready-made app for **Apple Silicon Macs** (M1 or later) running macOS 11 or newer: `Audious-<version>-arm64.dmg`.
+
+1. Download the `.dmg` and open it.
+2. Drag **Audious** onto the **Applications** shortcut next to it.
+3. Open Audious from Launchpad or Spotlight. The first time, macOS blocks it because it isn't signed with an Apple developer account; allow it as described in [Using the app on another Mac](#using-the-app-on-another-mac).
+
+To update, download the new `.dmg` and drag the app over the old one (quit Audious first). On an **Intel Mac**, or to run the newest code, build Audious yourself with the steps below. The first build takes a while, but it's mostly waiting.
 
 ## Before you start
 

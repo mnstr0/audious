@@ -14,7 +14,12 @@ Releases are made automatically by `.github/workflows/release.yml`.
      entry and the icon.
    - `audious-<version>-linux-x86_64.tar.gz`: both programs, launcher entry, icon and
      licences, with install steps in `INSTALL.txt`.
+   - `Audious-<version>-arm64.dmg`: the macOS app for Apple Silicon Macs (macOS 11 or
+     newer), to drag into Applications.
    - `SHA256SUMS`: checksums of the files above.
+
+The Linux and macOS files are built side by side, and the release is published only when both
+builds worked.
 
 A pull request merged **without** a version bump makes no release: the workflow sees that the
 tag already exists and stops with a notice. To retry a failed release, fix the problem, then
@@ -38,6 +43,17 @@ release workflow fills it in on Ubuntu.
 
 ## macOS
 
-There is no macOS download yet: Mac build minutes are expensive while the repository is
-private. Until then, build `Audious.app` with `scripts/bundle-macos.sh` (see
-[MACOS.md](MACOS.md)). A `.dmg` job will be added to the release workflow later.
+The `macos` job runs on GitHub's Apple Silicon runner (`macos-15`): it builds the app with
+`scripts/bundle-macos.sh`, then packs `Audious.app`, a shortcut to Applications and the
+licence files into a `.dmg` with `hdiutil`. To try it on a Mac:
+
+```bash
+./scripts/bundle-macos.sh
+mkdir -p /tmp/Audious && cp -R target/release/Audious.app /tmp/Audious/
+ln -s /Applications /tmp/Audious/Applications
+hdiutil create -volname Audious -srcfolder /tmp/Audious -format UDZO -ov Audious-test.dmg
+```
+
+The app is signed "ad hoc", not with an Apple developer account, so macOS blocks it the first
+time it's opened on another Mac; [MACOS.md](MACOS.md#using-the-app-on-another-mac) explains
+how to allow it. There is no Intel Mac build.
