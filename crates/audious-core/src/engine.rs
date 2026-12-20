@@ -276,6 +276,8 @@ impl Player {
 		let thread = std::thread::Builder::new()
 			.name("audious-engine".into())
 			.spawn(move || {
+				// Decoding is playback's own work, so it runs before ordinary work (drawing).
+				crate::priority::raise_current_thread("audious-engine");
 				// Exclusive mode: take the card from the sound server before touching it. The
 				// reservation is declared before the engine, so it is dropped after the engine
 				// has closed its stream, and the server only gets the card back once we're done.
