@@ -124,7 +124,7 @@ const MOONLIGHT: f32 = 0.05;
 /// The warm glow along the twilight, where the ground sees the sun low and red: how many
 /// bands draw it, where it starts and ends (how much the sun faces the ground, see
 /// [`brightness`]), and how strong it is at its middle.
-const GLOW_BANDS: usize = 12;
+const GLOW_BANDS: usize = 24;
 const GLOW_REACH: (f32, f32) = (0.04, -0.08);
 const GLOW_ALPHA: f32 = 0.06;
 /// Day and night are drawn as this many layers of darkness (see [`shade_layers`]).
@@ -202,12 +202,11 @@ const LAND_GLINT: f32 = 0.25;
 const GLARE_BLOBS: usize = 6;
 const FLATTEST_GLARE: f32 = 0.25;
 /// The Moon's reflection on the night sea, as strong as this at full Moon.
-const MOON_GLINT_ALPHA: f32 = 0.35;
+const MOON_GLINT_ALPHA: f32 = 0.12;
 /// The haze over the globe near its edge, where we look through more air: drawn in
-/// [`HAZE_LAYERS`] rings from [`HAZE_START`] of the way out, as see-through as
+/// [`HAZE_LAYERS`] rings from the middle out (see [`haze_layers`]), as see-through as
 /// [`HAZE_ALPHA`] at the very edge, building up as fast as [`HAZE_THICKNESS`] says.
-const HAZE_LAYERS: usize = 14;
-const HAZE_START: f32 = 0.45;
+const HAZE_LAYERS: usize = 40;
 const HAZE_ALPHA: f32 = 0.38;
 const HAZE_THICKNESS: f32 = 0.6;
 /// The ground's texture: places scattered over the globe (those on land are kept), each
@@ -1853,18 +1852,42 @@ fn paint_puff(window: &mut Window, x: f32, y: f32, diameter: f32, color: Hsla) {
 
 /// How hazy the globe looks `reach` of the way from its middle to its edge on screen, from
 /// 0 to [`HAZE_ALPHA`]: the further out, the more slantwise we look through the air, so the
-/// more air there is in the way (one over the cosine of the angle we look down at).
+/// more air there is in the way (`slant`, one over the cosine of the angle we look down at).
+///
+/// The extra air is squared, which keeps the haze below about one step of the screen's
+/// colors over the middle of the globe and builds it up towards the edge. A screen shows
+/// only 256 levels of each color, so a haze that grew slowly across the middle would show
+/// there as wide, round bands, one level apart.
 fn haze_at(reach: f32) -> f32 {
 	let slant = 1.0 / (1.0 - reach * reach).max(1e-4).sqrt();
-	HAZE_ALPHA * (1.0 - (-HAZE_THICKNESS * (slant - 1.0)).exp())
+	HAZE_ALPHA * (1.0 - (-HAZE_THICKNESS * (slant - 1.0).powi(2)).exp())
+}
+
+/// How far from the globe's middle to its edge (0 to 1) the haze reaches `haze` (from 0 to
+/// just under [`HAZE_ALPHA`]): the opposite of [`haze_at`].
+fn haze_reach(haze: f32) -> f32 {
+	let slant = 1.0 + (-(1.0 - haze / HAZE_ALPHA).max(1e-6).ln() / HAZE_THICKNESS).sqrt();
+	(1.0 - 1.0 / (slant * slant)).max(0.0).sqrt()
 }
 
 /// The rings of haze over the globe's edge, innermost first: for each, how far in it starts
 /// (as a share of the globe's radius; it always reaches the edge) and how see-through it is.
 /// Laid on top of each other, they leave each band as hazy as [`haze_at`] says at the
 /// band's middle.
+///
+/// The first ring starts at the very middle, where there is no haze at all, so the haze
+/// fades in from nothing instead of starting with a visible circle. The rings are placed so
+/// each adds the same small amount of haze (see [`haze_reach`]): packed closer together
+/// towards the edge, where the haze builds up fastest, so no step is big enough to see.
 fn haze_layers() -> Vec<(f32, f32)> {
-	let start = |k: usize| HAZE_START + (1.0 - HAZE_START) * k as f32 / HAZE_LAYERS as f32;
+	// Where ring `k` starts; past the last ring is the globe's edge.
+	let start = |k: usize| {
+		if k >= HAZE_LAYERS {
+			1.0
+		} else {
+			haze_reach(HAZE_ALPHA * k as f32 / HAZE_LAYERS as f32)
+		}
+	};
 	let mut clear = 1.0; // how much of the globe still shows through the layers so far
 	(0..HAZE_LAYERS)
 		.map(|k| {
@@ -1878,16 +1901,39 @@ fn haze_layers() -> Vec<(f32, f32)> {
 
 /// Paint the haze over the globe near its edge (see [`haze_layers`]), lit like the air round
 /// it: pale blue by day, warm at the twilight, clear at night.
+///
+/// Each ring's inner edge wobbles a little (see [`wobbly_ring`]), by up to the gap to the
+/// next ring, so the faint steps between rings don't line up into visible circles.
 fn paint_haze(camera: Camera, sky: Sky, colors: EarthColors, window: &mut Window) {
 	let light = EdgeLight::new(camera, sky.sun);
 	let day = mix(colors.air(), hsla(0.0, 0.0, 1.0, 1.0), 0.25);
 	let edge = ring(camera, 1.0);
-	for (start, alpha) in haze_layers() {
-		let Some(path) = fill_path(&[&edge, &ring(camera, start)]) else {
+	let layers = haze_layers();
+	for (k, &(start, alpha)) in layers.iter().enumerate() {
+		let next = layers.get(k + 1).map_or(1.0, |&(next, _)| next);
+		let inner = wobbly_ring(camera, start, next - start, k as u32);
+		let Some(path) = fill_path(&[&edge, &inner]) else {
 			continue;
 		};
 		window.paint_path(path, light.shell(day, colors.sunset(), alpha));
 	}
+}
+
+/// Like [`ring`], but each point is moved in or out by up to half of `wobble` (a share of
+/// the globe's radius), differently for each `seed` and the same every frame.
+fn wobbly_ring(camera: Camera, scale: f32, wobble: f32, seed: u32) -> Vec<Point<Pixels>> {
+	let radius = camera.screen_radius();
+	(0..EDGE_POINTS)
+		.map(|i| {
+			let angle = TAU * i as f32 / EDGE_POINTS as f32;
+			let shift = wobble * (unit(0x0F00_0000 ^ (seed * 1000 + i as u32)) - 0.5);
+			let r = radius * (scale + shift).max(0.0);
+			point(
+				px(camera.centre_x + r * angle.cos()),
+				px(camera.centre_y - r * angle.sin()),
+			)
+		})
+		.collect()
 }
 
 /// Paint the shallow seas over the continental shelves, lighter than the deep sea. All the
@@ -2464,11 +2510,61 @@ mod tests {
 		let layers = haze_layers();
 		let mut clear = 1.0;
 		for (k, &(start, alpha)) in layers.iter().enumerate() {
-			assert!((0.0..=1.0).contains(&alpha) && (HAZE_START..1.0).contains(&start));
+			assert!((0.0..=1.0).contains(&alpha) && (0.0..1.0).contains(&start));
 			clear *= 1.0 - alpha;
 			let next = layers.get(k + 1).map_or(1.0, |&(next, _)| next);
 			let target = haze_at((start + next) / 2.0);
 			assert!((1.0 - clear - target).abs() < 1e-4, "ring {k}");
+		}
+	}
+
+	#[test]
+	fn the_middle_of_the_globe_stays_clear_of_haze() {
+		// Under about one step of the screen's colors over the middle half, so it can't
+		// show as round bands there.
+		assert!(haze_at(0.5) < 0.01, "{}", haze_at(0.5));
+		// But it still builds up to most of its strength near the edge.
+		assert!(haze_at(0.95) > 0.75 * HAZE_ALPHA, "{}", haze_at(0.95));
+	}
+
+	#[test]
+	fn haze_rings_wobble_but_stay_near_their_place() {
+		let c = camera_at(0.0);
+		let radius = c.screen_radius();
+		let round = wobbly_ring(c, 0.8, 0.0, 3);
+		let wobbly = wobbly_ring(c, 0.8, 0.02, 3);
+		assert_eq!(round, ring(c, 0.8));
+		assert_ne!(wobbly, round);
+		assert_eq!(wobbly, wobbly_ring(c, 0.8, 0.02, 3));
+		for p in &wobbly {
+			let reach = from_globe(c, f32::from(p.x), f32::from(p.y));
+			assert!((reach - 0.8).abs() <= 0.01 + 1e-4, "{reach}");
+		}
+		assert!(radius > 0.0);
+	}
+
+	#[test]
+	fn haze_reach_undoes_haze_at() {
+		// Only where the haze is still building up: by the very edge it is at full strength,
+		// so every place there has the same haze and the reach can't be told apart.
+		for reach in [0.0, 0.3, 0.6, 0.9, 0.95] {
+			assert!((haze_reach(haze_at(reach)) - reach).abs() < 1e-3, "{reach}");
+		}
+	}
+
+	#[test]
+	fn the_haze_fades_in_without_a_visible_step() {
+		// It starts at the very middle, almost clear, rather than with a ring of haze...
+		let layers = haze_layers();
+		assert_eq!(layers[0].0, 0.0);
+		assert!(layers[0].1 < 0.01, "{}", layers[0].1);
+		// ...and each ring adds too little to see a step between them.
+		let mut last = 0.0;
+		for (k, &(start, _)) in layers.iter().enumerate() {
+			let next = layers.get(k + 1).map_or(1.0, |&(next, _)| next);
+			let haze = haze_at((start + next) / 2.0);
+			assert!(haze - last < 0.02, "ring {k} steps by {}", haze - last);
+			last = haze;
 		}
 	}
 
