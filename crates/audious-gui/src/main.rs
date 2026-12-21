@@ -13,6 +13,7 @@ mod cover;
 mod cover_picker;
 mod earth;
 mod earth_land;
+mod earth_stars;
 mod effects_dialog;
 mod equalizer_dialog;
 mod format;

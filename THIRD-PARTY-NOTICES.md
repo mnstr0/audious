@@ -341,3 +341,28 @@ Audious is not affiliated with or endorsed by NOAA. Only the traced outlines are
 (land above 500, 1,500 and 3,000 metres; snow above a snowline falling from about 5,000
 metres in the tropics to 1,000 metres near the poles; sea deeper than 3,000 and 5,500 metres),
 not the data itself.
+
+## Hipparcos star data (ESA)
+
+The Earth visualizers' stars (`BRIGHT_STARS` in `earth_stars.rs`) are taken by
+`scripts/gen-earth-stars.py` from ESA's Hipparcos Catalogue, using the copy kept by NASA's
+[HEASARC archive](https://heasarc.gsfc.nasa.gov/W3Browse/star-catalog/hipparcos.html):
+
+> ESA, 1997: The Hipparcos and Tycho Catalogues, ESA SP-1200.
+
+Credit: ESA. The catalogue is distributed under the
+[Creative Commons Attribution-NonCommercial 3.0 IGO licence](https://creativecommons.org/licenses/by-nc/3.0/igo/)
+(CC BY-NC 3.0 IGO), as stated on ESA's
+[Hipparcos catalogues page](https://www.cosmos.esa.int/web/hipparcos/catalogues).
+
+**This licence does not allow commercial use**, unlike the Apache Licence 2.0 that covers the
+rest of Audious. `earth_stars.rs` (and `scripts/gen-earth-stars.py`'s output in general)
+may be used and shared freely, but not for commercial purposes. Anyone who wants to
+distribute Audious commercially has to remove or replace that file (for example with
+randomly placed stars).
+
+Changes made to the data: only stars of magnitude 6 or brighter are kept (about 5,000 of
+them, the stars the eye can see on a dark night); stars closer together than 0.05 degrees are merged into one, with their light added
+together (colour indexes averaged by their light); and places, magnitudes and colour indexes are
+rounded to whole hundredths. Audious is not
+affiliated with or endorsed by ESA.

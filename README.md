@@ -182,6 +182,7 @@ It also includes work from:
 - **[Lucide](https://lucide.dev)**: most of the icons.
 - **[Natural Earth](https://www.naturalearthdata.com)**: public-domain map data behind the Earth visualizers (land, ice, deserts, shallow seas and city lights), thinned out by `scripts/gen-earth-land.py`.
 - **[ETOPO 2022](https://doi.org/10.25921/fd45-gt74)** (NOAA National Centers for Environmental Information): the heights of the land, the snow on the highest peaks and the depths of the sea in the Earth visualizers, traced into outlines by `scripts/gen-earth-land.py`.
+- **[Hipparcos Catalogue](https://www.cosmos.esa.int/web/hipparcos/catalogues)** (Credit: ESA): the real stars in the Earth visualizers, in their real places, brightness and colours, taken by `scripts/gen-earth-stars.py`.
 - **[Symphonia](https://github.com/pdeljanov/Symphonia)**: audio decoding, with a small gapless-playback patch kept in [`vendor/`](vendor/README.md).
 
 And takes inspiration from (only the ideas are borrowed; no code was copied):
@@ -210,6 +211,7 @@ Work from other projects stays under its own licence:
 | Background Music effect (from audacious-plugins), the built-in themes, GPUI, Lucide icons, libopus (built into the macOS app), and the patched crates in `vendor/` (xattr, blade-util, Symphonia) | BSD-style, MIT, Apache-2.0, ISC, MPL-2.0 | [`THIRD-PARTY-NOTICES.md`](THIRD-PARTY-NOTICES.md), with the licence files next to each part ([themes](crates/audious-gui/assets/themes/README.md), [icons](crates/audious-gui/assets/icons/LICENSE-LUCIDE), [`vendor/`](vendor/README.md), [`crates/audious-gui/assets/licences/`](crates/audious-gui/assets/licences/)) |
 | Map data for the Earth visualizers, from [Natural Earth](https://www.naturalearthdata.com) | Public domain (no licence terms; credited as a courtesy) | [`THIRD-PARTY-NOTICES.md`](THIRD-PARTY-NOTICES.md), with the files it comes from |
 | Heights and depths for the Earth visualizers, from NOAA's [ETOPO 2022](https://doi.org/10.25921/fd45-gt74) | Free to use and redistribute, no warranty (NOAA's terms; citation requested) | [`THIRD-PARTY-NOTICES.md`](THIRD-PARTY-NOTICES.md), with the citation and terms in full |
+| Stars for the Earth visualizers (`earth_stars.rs`), from ESA's [Hipparcos Catalogue](https://www.cosmos.esa.int/web/hipparcos/catalogues) | [CC BY-NC 3.0 IGO](https://creativecommons.org/licenses/by-nc/3.0/igo/): free to use and share, **not for commercial use** (Credit: ESA). Commercial distributors must remove or replace this file | [`THIRD-PARTY-NOTICES.md`](THIRD-PARTY-NOTICES.md), with the source and the changes made |
 | Every Rust crate Audious is built from | Mostly MIT or Apache-2.0 | [`THIRD-PARTY-CRATES.md`](THIRD-PARTY-CRATES.md), regenerated with `scripts/update-crate-licences.sh` after changing dependencies |
 
 The app shows the same credits and licence texts under **Help → About Audious…** (on macOS,

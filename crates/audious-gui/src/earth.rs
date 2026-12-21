@@ -57,12 +57,15 @@
 //! ground, right under them at noon and stretching away from the sun as it sets (see
 //! [`shadow_of`]).
 //!
-//! **The sky.** Behind the globe are stars, the real Moon (in its real place and phase, see
+//! **The sky.** Behind the globe are the real stars, the 5,000 or so the eye can see (down to
+//! magnitude 6) from ESA's Hipparcos Catalogue (see [`crate::earth_stars::BRIGHT_STARS`]), in their real places as the
+//! Earth turns under them (see [`star_turn`]), each giving its true share of light (see [`star_look`]). Then the real Moon (in its real place and phase, see
 //! [`moon_direction`]) and the sun: a burnt-out white disc in a warm, layered halo with a long
 //! faint tail, and thin, still spikes of light (see [`paint_sun`]). Near the Earth's edge its
 //! glow spills over the globe (see [`sun_spill`]). When the sun is just at the Earth's edge, a
-//! sunrise flash with a long streak of light blooms there (see [`paint_sunrise`]). Most stars
-//! are faintly tinted, blue, warm white or orange (see [`star_tint`]). The atmosphere is drawn
+//! sunrise flash with a long streak of light blooms there (see [`paint_sunrise`]). Each star
+//! has its real color, from how hot it is: blue-white, white, warm white or orange (see
+//! [`star_color`]). The atmosphere is drawn
 //! as stacked shells of air, thicker near the ground, blue on the sunlit side and reddening
 //! towards the night (see [`paint_atmosphere`]), with a thin rim along the globe's edge that
 //! glows orange where day turns to night (see [`paint_rim`]). Near its edge the globe itself
@@ -85,6 +88,7 @@ use crate::earth_land::{
 	CITIES, DEEP_SEA, DEEPEST_SEA, DESERTS, HIGH_MOUNTAINS, HIGHLANDS, HILLS, ICE, LAND, SHELF,
 	SNOW, WATER,
 };
+use crate::earth_stars::BRIGHT_STARS;
 use crate::lava_lamp::mix;
 use crate::lines::{eased, unit};
 use crate::state::Transport;
@@ -217,10 +221,20 @@ const CITY_SPREAD: f32 = 0.9;
 /// glow around them, `CITY_GLOW_SIZE` times the size of a speck.
 const CITY_GLOW: f32 = 0.6;
 const CITY_GLOW_SIZE: f32 = 7.0;
-/// How many stars there are, and their smallest and largest size (pixels).
-const STARS: usize = 1000;
-const STAR_SIZE: (f32, f32) = (0.6, 1.8);
-/// How strongly a tinted star shows its tint (see [`star_tint`]).
+/// The size of a star's dot (pixels): a little over a pixel, so even the faintest don't blur
+/// away to nothing. Only stars brighter than [`STAR_FULL`] are drawn bigger (see
+/// [`star_look`]).
+const STAR_SIZE: f32 = 1.4;
+/// The magnitude (brightness; smaller is brighter) drawn as a dot at full strength. Every
+/// other star gets its true share of that light (see [`star_light`]), so this sets how bright
+/// the whole sky is without changing how the stars compare: a smaller number dims them all,
+/// a bigger one brightens them all.
+const STAR_FULL: f32 = 1.0;
+/// How a screen shows brightness (its gamma): a dot at opacity `a` over black gives about
+/// `a` to this power of the dot's full light.
+const SCREEN_GAMMA: f32 = 2.2;
+/// How strongly a star shows its real color in the theme and cover colors (see
+/// [`EarthColors::star`]).
 const STAR_TINT: f32 = 0.45;
 /// A bright spot's glare (see [`paint_bloom`]): how much wider its blue-tinted fringe is, and
 /// how much tighter its whiter core, than its main glow.
@@ -455,6 +469,15 @@ impl EarthColors {
 			EarthColors::Natural => hsla(220.0 / 360.0, 0.3, 0.92, 1.0),
 			EarthColors::Theme { band, accent } => mix(band, accent, 0.85),
 			EarthColors::Dynamic { line, .. } => line,
+		}
+	}
+
+	/// A star whose real color is `real` (see [`star_color`]): exactly that in the natural
+	/// colors, otherwise the theme's star color tinted towards it.
+	fn star(self, real: Hsla) -> Hsla {
+		match self {
+			EarthColors::Natural => real,
+			_ => mix(self.stars(), real, STAR_TINT),
 		}
 	}
 
@@ -699,20 +722,32 @@ fn above_globe(longitude: f64, latitude: f64, days: f64) -> Vector {
 	let (y, z) = (y * cos_tilt - z * sin_tilt, y * sin_tilt + z * cos_tilt);
 	let declination = z.clamp(-1.0, 1.0).asin();
 	let right_ascension = y.atan2(x);
-	// How far the Earth has turned under the stars (Greenwich sidereal time).
-	let sidereal = (280.460_618_37 + 360.985_647_366_29 * days).to_radians();
-	let longitude = (right_ascension - sidereal).rem_euclid(std::f64::consts::TAU);
+	let longitude = (right_ascension - sidereal_turn(days)).rem_euclid(std::f64::consts::TAU);
 	surface(longitude as f32, declination as f32)
 }
 
-/// Where the sun and the Moon are, as seen from the Earth's middle.
+/// How far the Earth has turned under the stars `days` after noon on 1 January 2000
+/// (Greenwich sidereal time, radians, not wrapped): the right ascension of the stars right
+/// above longitude 0.
+fn sidereal_turn(days: f64) -> f64 {
+	(280.460_618_37 + 360.985_647_366_29 * days).to_radians()
+}
+
+/// The same at `unix_seconds` after 1 January 1970, UTC, wrapped to 0 to a full turn.
+pub fn star_turn(unix_seconds: f64) -> f32 {
+	sidereal_turn(days_since_2000(unix_seconds)).rem_euclid(std::f64::consts::TAU) as f32
+}
+
+/// Where the sun and the Moon are, as seen from the Earth's middle, and how far the Earth has
+/// turned under the stars (radians, see [`star_turn`]).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Sky {
 	pub sun: Vector,
 	pub moon: Vector,
+	pub stars: f32,
 }
 
-/// The sun and the Moon right now, by the system clock (or at 1 January 1970 without a
+/// The sun, the Moon and the stars right now, by the system clock (or at 1 January 1970 without a
 /// working clock).
 pub fn sky_now() -> Sky {
 	let seconds = SystemTime::now()
@@ -721,6 +756,7 @@ pub fn sky_now() -> Sky {
 	Sky {
 		sun: sun_direction(seconds),
 		moon: moon_direction(seconds),
+		stars: star_turn(seconds),
 	}
 }
 
@@ -1428,45 +1464,143 @@ fn from_globe(camera: Camera, x: f32, y: f32) -> f32 {
 	((x - camera.centre_x).powi(2) + (y - camera.centre_y).powi(2)).sqrt() / camera.screen_radius()
 }
 
-/// A random direction for star `i` (the same every time), spread evenly over the sky.
-fn star_direction(i: usize) -> Vector {
-	let seed = 0x0700_0000 ^ (i as u32).wrapping_mul(3);
-	let height = 2.0 * unit(seed) - 1.0;
-	let around = TAU * unit(seed + 1);
-	let ring = (1.0 - height * height).sqrt();
-	(ring * around.cos(), height, ring * around.sin())
+/// The direction (in the frame of [`surface`]) of `star` (`[right ascension, declination,
+/// magnitude, color index]`, see [`BRIGHT_STARS`]) when the Earth has turned `turn` under the stars (see
+/// [`star_turn`]): a star is right above the longitude that is its right ascension minus
+/// the turn, at the latitude that is its declination.
+fn star_direction(star: [i16; 4], turn: f32) -> Vector {
+	let right_ascension = degrees(star[0]).to_radians();
+	surface(right_ascension - turn, degrees(star[1]).to_radians())
 }
 
-/// The tint of star `i`, if it has one: like real stars of different heats, most are a little
-/// blue, warm white or orange; about a quarter stay plain.
-fn star_tint(i: usize) -> Option<Hsla> {
-	let pick = unit(0x0C00_0000 ^ i as u32);
-	if pick < 0.25 {
-		None
-	} else if pick < 0.55 {
-		Some(hsla(215.0 / 360.0, 0.9, 0.78, 1.0))
-	} else if pick < 0.85 {
-		Some(hsla(48.0 / 360.0, 0.8, 0.82, 1.0))
+/// Every star's direction before the Earth has turned at all (see [`star_direction`]), worked
+/// out once, so each frame only has to turn them (see [`turned`]).
+fn star_directions() -> &'static [Vector] {
+	static DIRECTIONS: OnceLock<Vec<Vector>> = OnceLock::new();
+	DIRECTIONS.get_or_init(|| {
+		BRIGHT_STARS
+			.iter()
+			.map(|&star| star_direction(star, 0.0))
+			.collect()
+	})
+}
+
+/// `direction` (a star's, see [`star_directions`]) after the Earth has turned under the stars
+/// by the angle whose sine and cosine are `spin`: the same as [`star_direction`] with that
+/// turn, but with the sine and cosine worked out once for all the stars, not for each.
+fn turned(direction: Vector, spin: (f32, f32)) -> Vector {
+	let (sin, cos) = spin;
+	let (x, y, z) = direction;
+	(x * cos - z * sin, y, z * cos + x * sin)
+}
+
+/// How much light a star of magnitude `magnitude` gives, as a share of a star of magnitude
+/// [`STAR_FULL`]: each magnitude is about 2.5 times less light, so 5 magnitudes are exactly
+/// 100 times less.
+fn star_light(magnitude: f32) -> f32 {
+	10f32.powf(-0.4 * (magnitude - STAR_FULL))
+}
+
+/// The dot that shows `light` (see [`star_light`]) truly on screen, as `(diameter, opacity)`:
+/// up to full light, a [`STAR_SIZE`] dot just opaque enough to give that share of light (see
+/// [`SCREEN_GAMMA`]); beyond it, a fully opaque dot whose area grows with the extra light.
+fn star_look(light: f32) -> (f32, f32) {
+	if light <= 1.0 {
+		(STAR_SIZE, light.max(0.0).powf(1.0 / SCREEN_GAMMA))
 	} else {
-		Some(hsla(26.0 / 360.0, 0.9, 0.7, 1.0))
+		(STAR_SIZE * light.sqrt(), 1.0)
 	}
 }
 
-/// Paint the stars that aren't hidden behind the globe: mostly faint, a few bright, and
-/// brighter or fainter with the camera's `exposure`.
-fn paint_stars(camera: Camera, exposure: f32, colors: EarthColors, window: &mut Window) {
-	let plain = colors.stars();
-	for i in 0..STARS {
-		let Some((x, y)) = project_far(camera, star_direction(i)) else {
+/// The real color of a star with color index `b_minus_v` (B-V: how much fainter it is in blue
+/// light than in yellow-green; about -0.3 for the hottest, bluest stars, 0.65 for the Sun and
+/// 2 for the coolest, reddest ones), as a screen shows it.
+///
+/// Three steps: the color index gives the star's surface temperature (Ballesteros' formula);
+/// the temperature gives the color of something glowing that hot (the Planckian locus, in
+/// Kim et al.'s approximation, as CIE x and y); and that color is turned into the sRGB a
+/// screen uses, scaled so its brightest part is full. Like the real sky, the colors are pale:
+/// blue-white, white, warm white, and orange only for the coolest stars.
+fn star_color(b_minus_v: f32) -> Hsla {
+	// Worked out in f64, which keeps the formulas' published numbers exact.
+	let bv = f64::from(b_minus_v.clamp(-0.4, 2.0));
+	let kelvin = 4600.0 * (1.0 / (0.92 * bv + 1.7) + 1.0 / (0.92 * bv + 0.62));
+	let t = kelvin.clamp(1667.0, 25_000.0);
+	let x = if t < 4000.0 {
+		-0.266_123_9e9 / t.powi(3) - 0.234_358_9e6 / t.powi(2) + 0.877_695_6e3 / t + 0.179_910
+	} else {
+		-3.025_846_9e9 / t.powi(3) + 2.107_037_9e6 / t.powi(2) + 0.222_634_7e3 / t + 0.240_390
+	};
+	let y = if t < 2222.0 {
+		-1.106_381_4 * x.powi(3) - 1.348_110_2 * x.powi(2) + 2.185_558_32 * x - 0.202_196_83
+	} else if t < 4000.0 {
+		-0.954_947_6 * x.powi(3) - 1.374_185_93 * x.powi(2) + 2.091_370_15 * x - 0.167_488_67
+	} else {
+		3.081_758 * x.powi(3) - 5.873_386_7 * x.powi(2) + 3.751_129_97 * x - 0.370_014_83
+	};
+	// The color at full brightness (Y = 1), then in the screen's (linear) red, green and blue.
+	let (cx, cz) = (x / y, (1.0 - x - y) / y);
+	let red = 3.2406 * cx - 1.5372 - 0.4986 * cz;
+	let green = -0.9689 * cx + 1.8758 + 0.0415 * cz;
+	let blue = 0.0557 * cx - 0.2040 + 1.0570 * cz;
+	let brightest = red.max(green).max(blue).max(1e-6);
+	// The screen's brightness curve (sRGB gamma).
+	let encode = |linear: f64| {
+		let c = (linear / brightest).clamp(0.0, 1.0);
+		if c <= 0.003_130_8 {
+			12.92 * c
+		} else {
+			1.055 * c.powf(1.0 / 2.4) - 0.055
+		}
+	};
+	gpui::Rgba {
+		r: encode(red) as f32,
+		g: encode(green) as f32,
+		b: encode(blue) as f32,
+		a: 1.0,
+	}
+	.into()
+}
+
+/// The real color of every star in [`BRIGHT_STARS`] (see [`star_color`]), worked out once.
+fn star_colors() -> &'static [Hsla] {
+	static COLORS: OnceLock<Vec<Hsla>> = OnceLock::new();
+	COLORS.get_or_init(|| {
+		BRIGHT_STARS
+			.iter()
+			.map(|star| star_color(f32::from(star[3]) / 100.0))
+			.collect()
+	})
+}
+
+/// Whether something drawn at `(x, y)` whose light reaches `reach` pixels from there is wholly
+/// behind the globe, so drawing it would be wasted (the globe is painted over it anyway).
+/// Anything even partly beside the globe is drawn, and the globe's edge cuts it off exactly
+/// where it goes behind.
+fn hidden_by_globe(camera: Camera, x: f32, y: f32, reach: f32) -> bool {
+	from_globe(camera, x, y) + reach / camera.screen_radius() < 1.0
+}
+
+/// Paint the real stars (see [`BRIGHT_STARS`]), in their places for the Earth's `turn` under
+/// them (see [`star_turn`]), in their real colors (see [`star_color`]), each giving its true
+/// share of light (see [`star_look`]), more or less with the camera's `exposure`. They are painted before the globe, which covers the ones behind it right up to
+/// its edge.
+fn paint_stars(camera: Camera, turn: f32, exposure: f32, colors: EarthColors, window: &mut Window) {
+	let spin = turn.sin_cos();
+	let stars = BRIGHT_STARS
+		.iter()
+		.zip(star_colors())
+		.zip(star_directions());
+	for ((&star, &real), &home) in stars {
+		let Some((x, y)) = project_far(camera, turned(home, spin)) else {
 			continue;
 		};
-		if from_globe(camera, x, y) < 1.02 {
+		let light = star_light(f32::from(star[2]) / 100.0) * exposure;
+		let (diameter, alpha) = star_look(light);
+		if hidden_by_globe(camera, x, y, diameter) {
 			continue;
 		}
-		let shine = unit(0x0800_0000 ^ i as u32).powi(3);
-		let diameter = STAR_SIZE.0 + (STAR_SIZE.1 - STAR_SIZE.0) * shine;
-		let alpha = ((0.3 + 0.7 * shine) * exposure).min(1.0);
-		let color = star_tint(i).map_or(plain, |tint| mix(plain, tint, STAR_TINT));
+		let color = colors.star(real);
 		window.paint_quad(
 			fill(circle(x, y, diameter), color.opacity(alpha)).corner_radii(px(diameter / 2.0)),
 		);
@@ -2784,7 +2918,7 @@ pub fn paint_earth(
 	);
 	let exposure = exposure(camera, sky);
 	window.with_content_mask(Some(ContentMask { bounds }), |window| {
-		paint_stars(camera, exposure, colors, window);
+		paint_stars(camera, sky.stars, exposure, colors, window);
 		paint_moon(camera, sky, colors, window);
 		paint_sun(camera, sky, colors, window);
 		paint_atmosphere(camera, sky, colors, window);
@@ -3148,10 +3282,15 @@ mod tests {
 		assert!((lifted(1.0, NIGHT + MOONLIGHT) - 1.0).abs() < 1e-6);
 		assert!((lifted(NIGHT, NIGHT + MOONLIGHT) - (NIGHT + MOONLIGHT)).abs() < 1e-6);
 		let sun = surface(0.0, 0.0);
-		let new_moon = Sky { sun, moon: sun };
+		let new_moon = Sky {
+			sun,
+			moon: sun,
+			stars: 0.0,
+		};
 		let full_moon = Sky {
 			sun,
 			moon: scaled(sun, -1.0),
+			stars: 0.0,
 		};
 		assert!((night_light(new_moon) - NIGHT).abs() < 1e-6);
 		assert!((night_light(full_moon) - (NIGHT + MOONLIGHT)).abs() < 1e-6);
@@ -3313,7 +3452,9 @@ mod tests {
 		let far = Camera::new(VIEWS[0], 0.3, 0.5, 0.0, 0.0, 800.0, 400.0);
 		let near = Camera::new(VIEWS[0], 0.3, 1.0, 0.0, 0.0, 800.0, 400.0);
 		assert!((near.screen_radius() - 2.0 * far.screen_radius()).abs() < 1e-3);
-		let star = star_direction(7);
+		// A star just beside the globe, in front of the camera.
+		let star = normalised(plus(scaled(far.eye, -1.0), scaled(far.right, 0.3)));
+		assert!(project_far(far, star).is_some());
 		assert_eq!(project_far(far, star), project_far(near, star));
 		assert_eq!(far.sky_radius(), near.sky_radius());
 	}
@@ -3324,10 +3465,12 @@ mod tests {
 		let over_day = Sky {
 			sun: c.eye,
 			moon: c.up,
+			stars: 0.0,
 		};
 		let over_night = Sky {
 			sun: scaled(c.eye, -1.0),
 			moon: c.up,
+			stars: 0.0,
 		};
 		assert!(exposure(c, over_day) < 1.0);
 		assert!(exposure(c, over_night) > 1.0);
@@ -3336,6 +3479,7 @@ mod tests {
 		let in_frame = Sky {
 			sun: beside,
 			moon: c.up,
+			stars: 0.0,
 		};
 		assert!(sun_in_frame(c, beside) > 0.9);
 		let without_sun = 1.0 + EXPOSE_NIGHT * dot(c.eye, beside).abs();
@@ -3360,34 +3504,160 @@ mod tests {
 	}
 
 	#[test]
-	fn about_a_quarter_of_the_stars_stay_plain() {
-		let plain = (0..STARS).filter(|&i| star_tint(i).is_none()).count();
+	fn hot_stars_are_blue_and_cool_stars_orange() {
+		// Rigel (B-V -0.03): blue-white. Its blue is full, its red lower.
+		let rigel = star_color(-0.03).to_rgb();
+		assert!(rigel.b > 0.99 && rigel.r < rigel.b - 0.1, "{rigel:?}");
+		// The Sun (0.65): close to white, a little warm.
+		let sun = star_color(0.65).to_rgb();
+		assert!(sun.r > 0.99 && sun.b > 0.8 && sun.b < sun.r, "{sun:?}");
+		// Betelgeuse (1.5, about 3,800 kelvin): pale orange, with much less blue than red.
+		let betelgeuse = star_color(1.5).to_rgb();
 		assert!(
-			plain * 6 > STARS && plain * 3 < STARS,
-			"{plain} of {STARS} plain"
+			betelgeuse.r > 0.99 && betelgeuse.b < 0.65 && betelgeuse.g < 0.85,
+			"{betelgeuse:?}"
 		);
-		// The tints come in more than one color.
-		let mut hues: Vec<u32> = (0..STARS)
-			.filter_map(star_tint)
-			.map(|tint| (tint.h * 360.0).round() as u32)
-			.collect();
-		hues.sort_unstable();
-		hues.dedup();
-		assert_eq!(hues.len(), 3);
+		// Hotter means bluer all the way along.
+		let blue_share = |bv: f32| {
+			let c = star_color(bv).to_rgb();
+			c.b - c.r
+		};
+		for bv in [-0.3, 0.0, 0.3, 0.6, 1.0, 1.5] {
+			assert!(blue_share(bv) > blue_share(bv + 0.3), "{bv}");
+		}
 	}
 
 	#[test]
-	fn stars_are_spread_over_the_whole_sky() {
-		let (mut north, mut east) = (0, 0);
-		for i in 0..STARS {
-			let star = star_direction(i);
-			assert!((length(star) - 1.0).abs() < 1e-4);
-			north += usize::from(star.1 > 0.0);
-			east += usize::from(star.0 > 0.0);
+	fn turning_a_stored_direction_matches_working_it_out_afresh() {
+		for (i, &star) in BRIGHT_STARS.iter().enumerate().step_by(97) {
+			for turn in [0.0, 0.7, 2.5, 5.9] {
+				let stored = turned(star_directions()[i], f32::sin_cos(turn));
+				assert!(
+					close(stored, star_direction(star, turn)),
+					"star {i}, turn {turn}"
+				);
+			}
 		}
-		for half in [north, east] {
-			assert!(half > STARS / 3 && half < 2 * STARS / 3, "{half}");
+	}
+
+	#[test]
+	fn stars_stay_drawn_until_wholly_behind_the_globe() {
+		let c = camera_at(0.0);
+		let radius = c.screen_radius();
+		// A star just beside the globe's edge, and one just inside it whose dot still pokes
+		// out: both drawn (the globe covers the part behind it).
+		assert!(!hidden_by_globe(
+			c,
+			c.centre_x + 1.005 * radius,
+			c.centre_y,
+			2.0
+		));
+		assert!(!hidden_by_globe(
+			c,
+			c.centre_x + radius - 1.0,
+			c.centre_y,
+			2.0
+		));
+		// Well inside the edge: skipped.
+		assert!(hidden_by_globe(
+			c,
+			c.centre_x + radius - 10.0,
+			c.centre_y,
+			2.0
+		));
+		assert!(hidden_by_globe(c, c.centre_x, c.centre_y, 2.0));
+	}
+
+	#[test]
+	fn the_theme_colors_tint_stars_but_natural_shows_them_true() {
+		let orange = star_color(1.5);
+		assert_eq!(EarthColors::Natural.star(orange), orange);
+		let theme = EarthColors::Theme {
+			band: hsla(0.0, 0.0, 0.1, 1.0),
+			accent: hsla(0.6, 0.5, 0.5, 1.0),
+		};
+		assert_ne!(theme.star(orange), orange);
+		// Every star has a color worked out, one for each.
+		assert_eq!(star_colors().len(), BRIGHT_STARS.len());
+	}
+
+	#[test]
+	fn the_brightest_star_is_sirius_in_its_real_place() {
+		// Sirius: right ascension 101.29 degrees, declination -16.72, magnitude -1.44.
+		let [right_ascension, declination, magnitude, _] = BRIGHT_STARS[0];
+		assert!((degrees(right_ascension) - 101.29).abs() < 0.05);
+		assert!((degrees(declination) + 16.72).abs() < 0.05);
+		assert!((degrees(magnitude) + 1.44).abs() < 0.05);
+		// Brightest first, and none fainter than the faintest size is meant for.
+		assert!(BRIGHT_STARS.windows(2).all(|pair| pair[0][2] <= pair[1][2]));
+		let faintest = BRIGHT_STARS[BRIGHT_STARS.len() - 1][2];
+		assert!(degrees(faintest) <= 6.0);
+	}
+
+	#[test]
+	fn the_pole_star_stays_over_the_north_pole() {
+		// Polaris, the only star this bright within a degree of the pole.
+		let polaris: Vec<[i16; 4]> = BRIGHT_STARS
+			.iter()
+			.copied()
+			.filter(|star| degrees(star[1]) > 89.0)
+			.collect();
+		assert_eq!(polaris.len(), 1);
+		for turn in [0.0, 1.0, 4.0] {
+			let direction = star_direction(polaris[0], turn);
+			assert!((length(direction) - 1.0).abs() < 1e-4);
+			assert!(direction.1 > 0.999, "{direction:?}");
 		}
+	}
+
+	#[test]
+	fn a_star_is_overhead_where_the_earth_has_turned_to_it() {
+		// A star on the sky's equator at right ascension 90 degrees, after the Earth has
+		// turned 90 degrees under the stars: right above longitude 0, latitude 0.
+		let star = [9000, 0, 0, 0];
+		assert!(close(star_direction(star, TAU / 4.0), surface(0.0, 0.0)));
+		// Half a turn later it is over longitude 180.
+		assert!(close(
+			star_direction(star, TAU * 3.0 / 4.0),
+			surface(TAU / 2.0, 0.0)
+		));
+	}
+
+	#[test]
+	fn the_earth_turns_under_the_stars_a_little_faster_than_the_sun() {
+		// Noon UTC on 1 January 2000: Greenwich sidereal time was 280.46 degrees.
+		let noon_2000 = 946_728_000.0;
+		assert!((star_turn(noon_2000).to_degrees() - 280.46).abs() < 0.01);
+		// A day later the stars are back almost where they were, about a degree further on
+		// (they come round about 4 minutes earlier each day).
+		let next_day = star_turn(noon_2000 + 86_400.0);
+		let gained = (next_day - star_turn(noon_2000))
+			.rem_euclid(TAU)
+			.to_degrees();
+		assert!((gained - 0.9856).abs() < 0.01, "{gained}");
+	}
+
+	#[test]
+	fn stars_give_their_true_share_of_light() {
+		// Five magnitudes fainter is exactly a hundred times less light.
+		assert!((star_light(STAR_FULL) - 1.0).abs() < 1e-6);
+		assert!((star_light(STAR_FULL + 5.0) - 0.01).abs() < 1e-6);
+		// What a dot shows (opacity to the screen's gamma, times its area) matches its light,
+		// both for faint stars (see-through dots) and bright ones (bigger dots).
+		let shown = |light: f32| {
+			let (diameter, alpha) = star_look(light);
+			alpha.powf(SCREEN_GAMMA) * (diameter / STAR_SIZE).powi(2)
+		};
+		for magnitude in [-1.44, 0.0, STAR_FULL, 2.0, 4.0, 6.0] {
+			let light = star_light(magnitude);
+			assert!(
+				(shown(light) - light).abs() < 1e-4 * light.max(1.0),
+				"{magnitude}"
+			);
+		}
+		// Sirius (-1.44) is drawn about three times as wide as a plain dot.
+		let (sirius, _) = star_look(star_light(-1.44));
+		assert!((sirius / STAR_SIZE - 3.08).abs() < 0.05, "{sirius}");
 	}
 
 	#[test]
