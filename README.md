@@ -78,7 +78,7 @@ You also need:
 - **PipeWire's ALSA plugin**: `pipewire-alsa` on Arch (Fedora has it already).
 - **A file-dialog portal**: `xdg-desktop-portal-kde` (KDE) or `xdg-desktop-portal-gnome` (GNOME).
 - Optional: `kcolorchooser`, for the eyedropper in the visualizer color settings.
-- Optional: `rtkit` (RealtimeKit), so Audious's audio threads run before other work and a busy computer can't make playback stutter. Without it, playback works as before.
+- Optional: `rtkit` (RealtimeKit), so Audious's audio threads run before other work and a busy computer can't make playback stutter. Without it, playback works as before. If you install it while logged in, log out and back in (or run `systemctl --user restart xdg-desktop-portal`) before playing music: until then the desktop portal still reports rtkit's limits as zero, and the system stops any program playing through PipeWire, Audious included, a moment after playback starts.
 
 On macOS, see [Building on macOS](#building-on-macos) instead.
 
