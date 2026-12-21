@@ -4,7 +4,7 @@
 //! Removal and Extra Stereo plugins, its Desktop Notifications plugin, meltform, CAVA and the
 //! PlayStation 3's music visualizers), the map
 //! data of the Earth
-//! visualizers (Natural Earth, NOAA's ETOPO 2022, NASA's Black Marble and ESA's Hipparcos stars), the built-in color themes with their licences,
+//! visualizers (Natural Earth, NOAA's ETOPO 2022, NASA's Black Marble and CGI Moon Kit, and ESA's Hipparcos stars), the built-in color themes with their licences,
 //! plus the licence notices for code taken from other projects. "Show licence texts" opens the
 //! full licence text of every theme and of everything in [`NOTICES`].
 //!
@@ -182,6 +182,21 @@ const BLACK_MARBLE_TEXT: &str = "The Earth visualizers' lights on the night side
 	and may be used freely, and NASA asks for this credit. The greyscale world map (one pixel every 0.1 degrees) was averaged into squares and \
 	its lit squares kept by scripts/gen-earth-lights.py. Audious is not affiliated with or \
 	endorsed by NASA.";
+
+const MOON_KIT_URL: &str = "https://svs.gsfc.nasa.gov/4720";
+const MOON_KIT_TITLE: &str = "CGI Moon Kit (the Moon's face for the Earth visualizers)";
+/// Like Black Marble, NASA's work is generally not subject to copyright in the US and may be
+/// used, even commercially, without implying NASA's endorsement; the Scientific Visualization
+/// Studio asks for credit, so no licence text has to come along. These are the page's credits.
+const MOON_KIT_TEXT: &str = "The Earth visualizers' Moon shows its real face, the dark seas \
+	and bright highlands of the side it always turns to the Earth, from NASA's CGI Moon Kit: \
+	NASA's Scientific Visualization Studio (visualizer Ernie Wright, USRA; scientist Noah \
+	Petro, NASA/GSFC), with its color map adapted from the Lunar Reconnaissance Orbiter \
+	Camera team's Hapke Normalized WAC Mosaic (Arizona State University). NASA's images are \
+	generally not subject to copyright in the US and may be used freely, and NASA asks for \
+	this credit. The smallest color map was turned to greys and averaged into a grid of the \
+	Moon's near side by scripts/gen-earth-moon.py. Audious is not affiliated with or endorsed \
+	by NASA.";
 
 const HIPPARCOS_URL: &str = "https://www.cosmos.esa.int/web/hipparcos/catalogues";
 const HIPPARCOS_TITLE: &str = "Hipparcos Catalogue (stars for the Earth visualizers)";
@@ -450,6 +465,15 @@ pub fn body(scroll: &ScrollHandle, window: &mut Window, cx: &mut App) -> impl In
 					BLACK_MARBLE_TITLE,
 					BLACK_MARBLE_TEXT,
 					BLACK_MARBLE_URL,
+					scroll,
+					window,
+					cx,
+				))
+				.child(project_section(
+					"moon-kit-link",
+					MOON_KIT_TITLE,
+					MOON_KIT_TEXT,
+					MOON_KIT_URL,
 					scroll,
 					window,
 					cx,
@@ -940,6 +964,23 @@ mod tests {
 			 Miguel Román, NASA's Goddard Space Flight Center"
 		));
 		assert!(BLACK_MARBLE_TEXT.contains("not affiliated with or endorsed by NASA"));
+	}
+
+	#[test]
+	fn credits_nasa_svs_moon_kit_for_the_moon() {
+		assert_eq!(MOON_KIT_URL, "https://svs.gsfc.nasa.gov/4720");
+		assert!(MOON_KIT_TITLE.contains("CGI Moon Kit"));
+		// The page's credits, and that NASA doesn't stand behind Audious.
+		for credit in [
+			"NASA's Scientific Visualization Studio",
+			"Ernie Wright",
+			"Noah Petro",
+			"Hapke Normalized WAC Mosaic",
+			"Arizona State University",
+		] {
+			assert!(MOON_KIT_TEXT.contains(credit), "{credit} is not credited");
+		}
+		assert!(MOON_KIT_TEXT.contains("not affiliated with or endorsed by NASA"));
 	}
 
 	#[test]

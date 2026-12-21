@@ -61,8 +61,12 @@
 //!
 //! **The sky.** Behind the globe are the real stars, the 5,000 or so the eye can see (down to
 //! magnitude 6) from ESA's Hipparcos Catalogue (see [`crate::earth_stars::BRIGHT_STARS`]), in their real places as the
-//! Earth turns under them (see [`star_turn`]), each giving its true share of light (see [`star_look`]). Then the real Moon (in its real place and phase, see
-//! [`moon_direction`]) and the sun: a burnt-out white disc in a warm, layered halo with a long
+//! Earth turns under them (see [`star_turn`]), each giving its true share of light (see [`star_look`]). Then the real Moon, in its real place (see
+//! [`moon_direction`]), showing its real face from NASA's CGI Moon Kit (see
+//! [`crate::earth_moon::MOON_FACE`]): dark seas and bright highlands, turned the way the Moon's
+//! north points (see [`moon_face`]) and lit by the sun the way its dusty ground scatters light
+//! (see [`moon_shade`]), so the phase and its curved shadow line come from the light itself,
+//! with a faint earthshine on the dark side. Then the sun: a burnt-out white disc in a warm, layered halo with a long
 //! faint tail, like a hot ball of gas far away (see [`paint_sun`]). Near the Earth's edge its
 //! glow spills over the globe (see [`sun_spill`]). When the sun is just at the Earth's edge, a
 //! sunrise flash with a long streak of light blooms there (see [`paint_sunrise`]). Each star
@@ -90,6 +94,7 @@ use crate::earth_land::{
 	DEEP_SEA, DEEPEST_SEA, DESERTS, HIGH_MOUNTAINS, HIGHLANDS, HILLS, ICE, LAND, SHELF, SNOW, WATER,
 };
 use crate::earth_lights::{LIGHT_SQUARE, NIGHT_LIGHTS};
+use crate::earth_moon::{MOON_FACE, MOON_FACE_CELLS};
 use crate::earth_stars::BRIGHT_STARS;
 use crate::lava_lamp::mix;
 use crate::lines::{eased, unit};
@@ -250,6 +255,17 @@ const MOON_SCALE: f32 = 1.5;
 /// The Moon's true size seen from the Earth: the tangent of its radius's angle (about a
 /// quarter of a degree).
 const MOON_RADIUS: f32 = 0.0045;
+/// How much bigger than its cell each dot of the Moon's face is drawn (see [`paint_moon`]), so
+/// neighbouring dots overlap with no gaps between them.
+const MOON_DOT_OVERLAP: f32 = 1.5;
+/// How bright the Moon's night side is when the Earth, seen from the Moon, is full (as a share
+/// of full sunlight): sunlight bounced off the Earth, the "earthshine" that lets a thin crescent's
+/// dark side be made out.
+const EARTHSHINE: f32 = 0.1;
+/// Where the pole of the sun's yearly path round the sky (the ecliptic's north pole) is among
+/// the stars: right ascension and declination (degrees). The Moon's axis points within a
+/// degree and a half of it, so it is the Moon's north (see [`moon_face`]).
+const ECLIPTIC_POLE: (f32, f32) = (270.0, 66.56);
 /// The sun's disc, a ball of gas so bright it burns out to flat white: its size (a share of
 /// the globe's radius on screen) and how close to pure white it is. A soft white-hot glow
 /// [`SUN_CORE`] across sits round it, so its edge glows rather than being cut sharp.
@@ -464,6 +480,15 @@ impl EarthColors {
 			EarthColors::Natural => hsla(220.0 / 360.0, 0.3, 0.92, 1.0),
 			EarthColors::Theme { band, accent } => mix(band, accent, 0.85),
 			EarthColors::Dynamic { line, .. } => line,
+		}
+	}
+
+	/// The Moon's sunlit highlands: a slightly warm grey in the natural colors, like the real
+	/// Moon; otherwise the same as the stars.
+	fn moon(self) -> Hsla {
+		match self {
+			EarthColors::Natural => hsla(40.0 / 360.0, 0.08, 0.86, 1.0),
+			_ => self.stars(),
 		}
 	}
 
@@ -695,6 +720,58 @@ pub fn moon_direction(unix_seconds: f64) -> Vector {
 	let longitude = mean_longitude + 6.289_f64.to_radians() * mean_anomaly.sin();
 	let latitude = 5.128_f64.to_radians() * from_node.sin();
 	above_globe(longitude, latitude, days)
+}
+
+/// Which way the Moon's face is turned, seen from the Earth (each one unit long, in the frame
+/// of [`surface`]): its east (where Mare Crisium is), its north, and straight out of the face
+/// towards the Earth.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct MoonFace {
+	east: Vector,
+	north: Vector,
+	toward_earth: Vector,
+}
+
+/// The Moon's face (see [`MoonFace`]) for a Moon in direction `moon` from the Earth, when the
+/// Earth has turned `turn` under the stars (see [`star_turn`]). The Moon always turns the same
+/// face to the Earth, with its north towards the ecliptic's north pole ([`ECLIPTIC_POLE`]), so
+/// that is all it takes. (Its small nods, which let us see a little round its edges over a
+/// month, are left out.)
+fn moon_face(moon: Vector, turn: f32) -> MoonFace {
+	let (right_ascension, declination) = ECLIPTIC_POLE;
+	let pole = surface(
+		right_ascension.to_radians() - turn,
+		declination.to_radians(),
+	);
+	// The pole's part that is across our line of sight, not along it.
+	let north = normalised(plus(pole, scaled(moon, -dot(pole, moon))));
+	MoonFace {
+		// Looking along `moon` with north up, this is to the right: the Moon's east.
+		east: cross(moon, north),
+		north,
+		toward_earth: scaled(moon, -1.0),
+	}
+}
+
+/// The middle of cell `(row, column)` of [`MOON_FACE`], as `(east, north)` from -1 to 1 across
+/// the face seen straight on.
+fn moon_cell_middle(row: usize, column: usize) -> (f32, f32) {
+	let cells = MOON_FACE_CELLS as f32;
+	let east = -1.0 + (2.0 * column as f32 + 1.0) / cells;
+	let north = 1.0 - (2.0 * row as f32 + 1.0) / cells;
+	(east, north)
+}
+
+/// How sunlit a patch of the Moon looks (0 to 1), where `to_sun` is how much it faces the sun
+/// and `to_viewer` how much it faces us (both the cosine of the angle, 1 head-on). The Moon's
+/// dusty ground doesn't dim towards the edge the way a smooth ball does: light is scattered
+/// back almost evenly, which is why a full Moon looks like a flat disc. This is the usual rule
+/// for that ground (Lommel-Seeliger), scaled so a full Moon is 1 all over.
+fn moon_shade(to_sun: f32, to_viewer: f32) -> f32 {
+	if to_sun <= 0.0 {
+		return 0.0;
+	}
+	(2.0 * to_sun / (to_sun + to_viewer.max(0.0))).min(1.0)
 }
 
 /// Days since noon UTC on 1 January 2000, the usual starting point for these formulas.
@@ -1615,9 +1692,11 @@ fn paint_stars(camera: Camera, turn: f32, exposure: f32, colors: EarthColors, wi
 	}
 }
 
-/// Paint the Moon, if it is in view and not behind the globe: a disc with its dark side drawn
-/// over it, set by where the sun is (its phase). A small disc, so a dark disc slid away from
-/// the sun is close enough to the true shape of each phase.
+/// Paint the Moon, if it is in view and not behind the globe: its real near side from NASA's
+/// map (see [`crate::earth_moon`]), the dark seas and bright highlands, as one small soft dot
+/// per cell of [`MOON_FACE`], turned the way the Moon's north is in the picture. Each dot is
+/// lit by the real sun (see [`moon_shade`]), so the phase, its curved shadow line and the
+/// ball's roundness all come from the light, and the night side keeps a faint earthshine.
 fn paint_moon(camera: Camera, sky: Sky, colors: EarthColors, window: &mut Window) {
 	let Some((x, y)) = project_far(camera, sky.moon) else {
 		return;
@@ -1626,21 +1705,35 @@ fn paint_moon(camera: Camera, sky: Sky, colors: EarthColors, window: &mut Window
 	if from_globe(camera, x, y) < 1.0 + radius / camera.screen_radius() {
 		return;
 	}
-	window.paint_quad(fill(circle(x, y, 2.0 * radius), colors.stars()).corner_radii(px(radius)));
-	// How lit it is: 0 new (the sun behind it), 1 full (the sun behind us).
-	let lit = (1.0 - dot(sky.moon, sky.sun)) / 2.0;
-	// Which way the sun is from the Moon, on screen.
-	let away = (dot(sky.sun, camera.right), -dot(sky.sun, camera.up));
-	let length = (away.0 * away.0 + away.1 * away.1).sqrt().max(1e-3);
-	let slide = 2.0 * radius * lit;
-	let (dx, dy) = (-away.0 / length * slide, -away.1 / length * slide);
-	window.paint_quad(
-		fill(
-			circle(x + dx, y + dy, 2.0 * radius),
-			colors.space().opacity(0.92),
-		)
-		.corner_radii(px(radius)),
-	);
+	let face = moon_face(sky.moon, sky.stars);
+	// How full the Earth looks from the Moon: full when the Moon is new.
+	let earthshine = EARTHSHINE * (1.0 + dot(sky.moon, sky.sun)) / 2.0;
+	// Which way the Moon's east and north point on screen (pixels per Moon radius).
+	let on_screen = |v: Vector| (dot(v, camera.right), -dot(v, camera.up));
+	let (east, north) = (on_screen(face.east), on_screen(face.north));
+	let diameter = 2.0 * radius / MOON_FACE_CELLS as f32 * MOON_DOT_OVERLAP;
+	let (space, ground) = (colors.space(), colors.moon());
+	for (row, cells) in MOON_FACE.iter().enumerate() {
+		for (column, &albedo) in cells.iter().enumerate() {
+			if albedo == 0 {
+				continue;
+			}
+			let (e, n) = moon_cell_middle(row, column);
+			let out = (1.0 - e * e - n * n).max(0.0).sqrt();
+			let normal = plus(
+				plus(scaled(face.east, e), scaled(face.north, n)),
+				scaled(face.toward_earth, out),
+			);
+			let light = (moon_shade(dot(normal, sky.sun), out) + earthshine).min(1.0);
+			let color = mix(space, ground, f32::from(albedo) / 255.0 * light);
+			let (cx, cy) = (
+				x + radius * (e * east.0 + n * north.0),
+				y + radius * (e * east.1 + n * north.1),
+			);
+			window
+				.paint_quad(fill(circle(cx, cy, diameter), color).corner_radii(px(diameter / 2.0)));
+		}
+	}
 }
 
 /// Paint the sun, if it is in view: a white disc in a soft white-hot glow, inside a warm,
@@ -3339,6 +3432,79 @@ mod tests {
 		let full = 1_713_916_140.0;
 		assert!(dot(moon_direction(new), sun_direction(new)) > 0.99);
 		assert!(dot(moon_direction(full), sun_direction(full)) < -0.98);
+	}
+
+	/// The brightness of the cell of [`MOON_FACE`] where the Moon's `longitude` and `latitude`
+	/// (degrees) are, on its near side.
+	fn moon_cell_at(longitude: f32, latitude: f32) -> u8 {
+		let (lon, lat) = (longitude.to_radians(), latitude.to_radians());
+		let (east, north) = (lat.cos() * lon.sin(), lat.sin());
+		let cells = MOON_FACE_CELLS as f32;
+		let column = ((east + 1.0) / 2.0 * cells) as usize;
+		let row = ((1.0 - north) / 2.0 * cells) as usize;
+		MOON_FACE[row][column]
+	}
+
+	#[test]
+	fn the_moon_face_data_is_a_round_disc() {
+		let cells = MOON_FACE_CELLS;
+		let on_moon = MOON_FACE.iter().flatten().filter(|&&b| b > 0).count();
+		// About a quarter of pi of the square grid is inside the circle.
+		let expected = std::f32::consts::FRAC_PI_4 * (cells * cells) as f32;
+		assert!(
+			(on_moon as f32 - expected).abs() < 0.03 * expected,
+			"{on_moon} cells"
+		);
+		// Every cell whose middle is inside the disc has a brightness, and no other does.
+		for (row, values) in MOON_FACE.iter().enumerate() {
+			for (column, &value) in values.iter().enumerate() {
+				let (e, n) = moon_cell_middle(row, column);
+				assert_eq!(value > 0, e * e + n * n <= 1.0, "cell {row}, {column}");
+			}
+		}
+	}
+
+	#[test]
+	fn the_moon_seas_are_dark_and_where_they_belong() {
+		// West and east: Mare Nubium is dark, the highlands mirrored east of it are bright.
+		assert!(moon_cell_at(-17.0, -21.0) + 40 < moon_cell_at(17.0, -21.0));
+		// North and south: Mare Imbrium is dark, the highlands mirrored south of it bright.
+		assert!(moon_cell_at(-16.0, 33.0) + 40 < moon_cell_at(-16.0, -33.0));
+		// Mare Tranquillitatis, where Apollo 11 landed, is one of the darkest seas.
+		assert!(moon_cell_at(31.0, 8.5) < 110);
+	}
+
+	#[test]
+	fn the_moon_face_is_square_to_our_line_of_sight() {
+		let now = 1_766_300_000.0;
+		let moon = moon_direction(now);
+		let face = moon_face(moon, star_turn(now));
+		for axis in [face.east, face.north, face.toward_earth] {
+			assert!((length(axis) - 1.0).abs() < 1e-4);
+		}
+		assert!(dot(face.east, face.north).abs() < 1e-4);
+		assert!(dot(face.east, moon).abs() < 1e-4);
+		assert!(dot(face.north, moon).abs() < 1e-4);
+		assert!(close(face.toward_earth, scaled(moon, -1.0)));
+		// The Moon's north is roughly the sky's north.
+		assert!(face.north.1 > 0.85);
+		// Its east (Mare Crisium's side) faces the sky's west, as seen from the Earth: the
+		// sky's east at the Moon is `cross(north pole, moon)`.
+		assert!(dot(face.east, normalised(cross((0.0, 1.0, 0.0), moon))) < -0.85);
+	}
+
+	#[test]
+	fn the_moon_is_flat_when_full_and_dark_past_its_shadow_line() {
+		// Full: the sun behind us lights every patch evenly, from the middle to the edge.
+		for facing in [1.0, 0.5, 0.1] {
+			assert!((moon_shade(facing, facing) - 1.0).abs() < 1e-6);
+		}
+		// Facing away from the sun: dark.
+		assert_eq!(moon_shade(-0.2, 1.0), 0.0);
+		assert_eq!(moon_shade(0.0, 1.0), 0.0);
+		// Half: the middle of the face is lit at a slant, dimmer near the shadow line.
+		assert!(moon_shade(0.2, 0.98) < moon_shade(0.7, 0.7));
+		assert!(moon_shade(0.2, 0.98) > 0.0);
 	}
 
 	#[test]

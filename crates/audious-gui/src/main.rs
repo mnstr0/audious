@@ -14,6 +14,7 @@ mod cover_picker;
 mod earth;
 mod earth_land;
 mod earth_lights;
+mod earth_moon;
 mod earth_stars;
 mod effects_dialog;
 mod equalizer_dialog;
