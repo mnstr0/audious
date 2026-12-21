@@ -12,10 +12,11 @@
 //! from its middle, and the camera circles it [`CAMERA_DISTANCE`] away, always looking at its
 //! middle, so the globe is drawn as a circle (see [`Camera`]). Like the PS3's camera, it also
 //! glides slowly in and out, from a close view where the globe overflows the band to a far one
-//! where it sits small among the stars (see [`EarthScene::globe_share`]). Every two minutes
-//! of play the picture fades to black and back on another view: from the south or high over
-//! a pole, nearer or further, sometimes tilted or with the globe off to one side (see
-//! [`VIEWS`] and [`view_at`]).
+//! where it sits small among the stars (see [`EarthScene::globe_share`]). After each shot,
+//! from under a minute to nearly five minutes of play (see [`SHOT_LENGTHS`]), the picture
+//! fades to black and back on another view: from the south or high over a pole,
+//! nearer or further, sometimes tilted or with the globe off to one side (see [`VIEWS`] and
+//! [`view_at`]).
 //!
 //! **The far side.** The camera can only see the part of the globe facing it, a cap that ends
 //! at the globe's visible edge (its *limb*). Continents that wrap round the back are cut at
@@ -153,9 +154,16 @@ const VIEWS: [View; 6] = [
 		shift: (0.3, 0.1),
 	},
 ];
-/// How long each view lasts (seconds of scene time, which only runs while music plays), and
-/// how long the picture takes to fade to black and back again on either side of a change.
-const VIEW_TIME: f32 = 120.0;
+/// How long each camera shot lasts, in turn (seconds of scene time, which only runs while
+/// music plays). Like the PS3's camera paths, shots vary in length, most lasting a couple of
+/// minutes; the numbers are our own. Each shot shows the next of our [`VIEWS`]; there are 13
+/// lengths to 6 views, so a view lasts a different time each time it comes round. After the
+/// last length the list starts again (about half an hour later).
+const SHOT_LENGTHS: [f32; 13] = [
+	165.0, 95.0, 75.0, 145.0, 205.0, 115.0, 50.0, 280.0, 130.0, 85.0, 185.0, 105.0, 235.0,
+];
+/// How long the picture takes to fade to black and back again on either side of a change
+/// (seconds).
 const VIEW_FADE: f32 = 1.5;
 /// How far east of the point under the sun the camera starts (radians, about 50 degrees), so
 /// the evening side of the Earth, where day turns to night, is in view.
@@ -550,9 +558,20 @@ pub struct EarthScene {
 	time: f32,
 	/// How fast scene time runs, from 0 (still) to 1 (full speed).
 	speed: f32,
+	/// Which of the [`VIEWS`] the first shot shows; later shots carry on from it.
+	first_view: usize,
 }
 
 impl EarthScene {
+	/// A fresh scene whose first shot shows view number `first_view` (counting round the
+	/// [`VIEWS`] again past the last), so each visit to Earth can open on a different view.
+	pub fn starting_on(first_view: usize) -> Self {
+		Self {
+			first_view,
+			..Self::default()
+		}
+	}
+
 	/// Move the scene on by `elapsed` real time. Playing eases up to full speed; stopping eases
 	/// down to a halt; pausing freezes it at once. The music itself is ignored, like the PS3's
 	/// Earth. Returns whether the scene is still moving (so whether another frame is needed).
@@ -584,7 +603,7 @@ impl EarthScene {
 	/// drifted to a halt in the middle of a fade isn't left dimmed: the darkness eases away with
 	/// its speed.
 	fn view(self) -> (View, f32) {
-		let (view, dark) = view_at(self.time);
+		let (view, dark) = view_at(self.time, self.first_view);
 		(view, dark * self.speed)
 	}
 }
@@ -809,21 +828,46 @@ struct View {
 	shift: (f32, f32),
 }
 
-/// The view at scene time `time` (seconds) and how dark the picture is (0 to 1): each view
-/// lasts [`VIEW_TIME`], and the picture fades to black and back over [`VIEW_FADE`] on either
-/// side of a change, so the camera never jumps in plain sight.
-fn view_at(time: f32) -> (View, f32) {
-	let step = (time / VIEW_TIME).floor();
-	let view = VIEWS[(step as i64).rem_euclid(VIEWS.len() as i64) as usize];
-	let into = time - step * VIEW_TIME;
-	let ending = smoothstep(VIEW_FADE, 0.0, VIEW_TIME - into);
-	// The very first view fades in from nothing only after a change, not at the start.
-	let starting = if step >= 1.0 {
+/// The view at scene time `time` (seconds), for a scene whose first shot shows view number
+/// `first_view`, and how dark the picture is (0 to 1): each shot
+/// lasts its [`SHOT_LENGTHS`], and the picture fades to black and back over [`VIEW_FADE`] on
+/// either side of a change, so the camera never jumps in plain sight.
+fn view_at(time: f32, first_view: usize) -> (View, f32) {
+	let (shot, into) = shot_at(time);
+	let length = shot_length(shot);
+	let ending = smoothstep(VIEW_FADE, 0.0, length - into);
+	// The very first shot fades in from nothing only after a change, not at the start.
+	let starting = if shot >= 1 {
 		smoothstep(VIEW_FADE, 0.0, into)
 	} else {
 		0.0
 	};
+	let view = VIEWS[(shot + first_view as i64).rem_euclid(VIEWS.len() as i64) as usize];
 	(view, ending.max(starting))
+}
+
+/// Which shot is showing at scene time `time` (counting from 0 at the start) and how far
+/// into it (seconds).
+fn shot_at(time: f32) -> (i64, f32) {
+	let shots = SHOT_LENGTHS.len() as i64;
+	let cycle: f32 = SHOT_LENGTHS.iter().sum::<f32>();
+	let laps = (time / cycle).floor();
+	let mut into = time - laps * cycle;
+	let mut shot = laps as i64 * shots;
+	for length in SHOT_LENGTHS {
+		if into < length {
+			return (shot, into);
+		}
+		into -= length;
+		shot += 1;
+	}
+	// Only reached when rounding puts `time` a hair past the end of a lap: the next one starts.
+	(shot, into.max(0.0))
+}
+
+/// How long shot number `shot` lasts (seconds).
+fn shot_length(shot: i64) -> f32 {
+	SHOT_LENGTHS[shot.rem_euclid(SHOT_LENGTHS.len() as i64) as usize]
 }
 
 /// The camera: where it is, which way is right and up in the picture, and how it turns 3D
@@ -3503,30 +3547,55 @@ mod tests {
 	}
 
 	#[test]
-	fn the_view_changes_every_two_minutes_behind_a_fade() {
-		assert_eq!(view_at(0.0), (VIEWS[0], 0.0));
-		assert_eq!(view_at(60.0), (VIEWS[0], 0.0));
+	fn each_shot_lasts_as_long_as_its_path_behind_a_fade() {
+		let first = shot_length(0);
+		assert_eq!(view_at(0.0, 0), (VIEWS[0], 0.0));
+		assert_eq!(view_at(first / 2.0, 0), (VIEWS[0], 0.0));
 		// Fading out just before the change, black at it, and back again after.
-		let (before, dark_before) = view_at(VIEW_TIME - 0.01);
-		let (after, dark_after) = view_at(VIEW_TIME + 0.01);
+		let (before, dark_before) = view_at(first - 0.01, 0);
+		let (after, dark_after) = view_at(first + 0.01, 0);
 		assert_eq!((before, after), (VIEWS[0], VIEWS[1]));
 		assert!(dark_before > 0.99 && dark_after > 0.99);
-		assert_eq!(view_at(VIEW_TIME + VIEW_FADE).1, 0.0);
-		// After the last view comes the first again.
-		assert_eq!(view_at(VIEW_TIME * VIEWS.len() as f32 + 30.0).0, VIEWS[0]);
-		// The darkness never jumps.
-		for step in 0..4000 {
-			let time = step as f32 * 0.07;
-			let gap = (view_at(time + 0.07).1 - view_at(time).1).abs();
+		assert_eq!(view_at(first + VIEW_FADE, 0).1, 0.0);
+		// The second shot lasts its own length, not the first one's.
+		let second_ends = first + shot_length(1);
+		assert_eq!(shot_at(second_ends - 1.0).0, 1);
+		assert_eq!(shot_at(second_ends + 1.0).0, 2);
+		// After the last length comes the first again, carrying on through the views.
+		let cycle: f32 = (0..SHOT_LENGTHS.len() as i64).map(shot_length).sum();
+		assert_eq!(shot_at(cycle + 1.0), (SHOT_LENGTHS.len() as i64, 1.0));
+		assert_eq!(
+			view_at(cycle + 1.0, 0).0,
+			VIEWS[SHOT_LENGTHS.len() % VIEWS.len()]
+		);
+		// The darkness never jumps, over two whole cycles.
+		for step in 0..(2.0 * cycle / 0.1) as usize {
+			let time = step as f32 * 0.1;
+			let gap = (view_at(time + 0.1, 0).1 - view_at(time, 0).1).abs();
 			assert!(gap < 0.2, "{time}: {gap}");
+		}
+	}
+
+	#[test]
+	fn a_scene_can_open_on_any_view_and_carries_on_from_it() {
+		let first = shot_length(0);
+		for start in 0..VIEWS.len() + 2 {
+			let scene = EarthScene::starting_on(start);
+			assert_eq!(scene.view(), (VIEWS[start % VIEWS.len()], 0.0));
+			let next = EarthScene {
+				time: first + 1.0,
+				..scene
+			};
+			assert_eq!(next.view().0, VIEWS[(start + 1) % VIEWS.len()]);
 		}
 	}
 
 	#[test]
 	fn a_halted_scene_is_not_left_dark() {
 		let mid_fade = EarthScene {
-			time: VIEW_TIME - 0.5,
+			time: shot_length(0) - 0.5,
 			speed: 1.0,
+			first_view: 0,
 		};
 		assert!(mid_fade.view().1 > 0.5);
 		let halted = EarthScene {
