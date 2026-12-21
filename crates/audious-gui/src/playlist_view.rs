@@ -991,9 +991,10 @@ impl PlaylistView {
 	}
 
 	/// The left button was released. If rows were being dragged, put them where they were
-	/// dropped: moved within their playlist, or moved to another one (copied if `copy`, i.e.
-	/// Ctrl was held on release). Tracks dragged in from the library are added there.
-	fn drop_rows(&mut self, copy: bool, cx: &mut Context<Self>) {
+	/// dropped: moved within their playlist, or copied into another one (the original
+	/// playlist keeps them), or moved there instead if `move_tracks` (Shift was held on
+	/// release). Tracks dragged in from the library are added there.
+	fn drop_rows(&mut self, move_tracks: bool, cx: &mut Context<Self>) {
 		// Work out the target before the press is taken; it is part of the calculation.
 		let target = self.drop_target(cx);
 		self.hover_switch = None;
@@ -1033,10 +1034,10 @@ impl PlaylistView {
 				self.reorder_rows(&rows, gap, cx);
 			}
 			DropTarget::Gap(gap) => {
-				self.transfer_rows(playlist, &rows, shown, Some(gap), copy, cx);
+				self.transfer_rows(playlist, &rows, shown, Some(gap), move_tracks, cx);
 			}
 			DropTarget::Tab(tab) => {
-				self.transfer_rows(playlist, &rows, tab, None, copy, cx);
+				self.transfer_rows(playlist, &rows, tab, None, move_tracks, cx);
 			}
 		}
 	}
@@ -1075,27 +1076,28 @@ impl PlaylistView {
 		self.select_range(first, rows.len());
 	}
 
-	/// Move (or with `copy`, copy) `rows` of playlist `from` into playlist `to` at row `at`
-	/// (or the end). If `to` is the shown playlist, the new tracks become the selection.
+	/// Copy `rows` of playlist `from` into playlist `to` at row `at` (or the end), so `from`
+	/// keeps them; with `move_tracks`, they leave `from` instead. If `to` is the shown
+	/// playlist, the new tracks become the selection.
 	fn transfer_rows(
 		&mut self,
 		from: usize,
 		rows: &[usize],
 		to: usize,
 		at: Option<usize>,
-		copy: bool,
+		move_tracks: bool,
 		cx: &mut Context<Self>,
 	) {
 		let first = self.state.update(cx, |s, cx| {
 			cx.notify();
-			s.transfer_rows(from, rows, to, at, copy)
+			s.transfer_rows(from, rows, to, at, !move_tracks)
 		});
 		let shown = self.state.read(cx).session.active;
 		if let Some(first) = first
 			&& to == shown
 		{
 			self.select_range(first, rows.len());
-		} else if shown == from && !copy {
+		} else if shown == from && move_tracks {
 			// The selected rows just left this playlist.
 			self.clear_selection();
 		}
@@ -2472,7 +2474,7 @@ fn follow_mouse(view: &Entity<PlaylistView>, window: &mut Window) {
 		if phase != DispatchPhase::Capture || event.button != MouseButton::Left {
 			return;
 		}
-		releasing.update(cx, |this, cx| this.drop_rows(event.modifiers.control, cx));
+		releasing.update(cx, |this, cx| this.drop_rows(event.modifiers.shift, cx));
 	});
 }
 

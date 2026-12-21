@@ -5,7 +5,7 @@
 //! `actions::bind_keys`, update it here too; the `every_binding_is_listed` test checks they
 //! still match. The "Menus and popups" group describes the keys bound in `ui/` (dialogs,
 //! settings rows, menus), and the "Playlists panel" group what the track keys do in that
-//! panel; the test leaves both out.
+//! panel; the test leaves both out, and the "Mouse" group too (drags, not key bindings).
 
 use crate::native_menus::native_menu_bar;
 use crate::sound_server::exclusive_output_supported;
@@ -139,6 +139,19 @@ const TRACKS: Group = Group {
 	],
 };
 
+/// Dragging tracks with the mouse, handled in `playlist_view.rs`. "drag" isn't a real key; it
+/// is written like one so it shows in a key box ("Shift+Drag", "⇧Drag" on macOS).
+const MOUSE: Group = Group {
+	title: "Mouse",
+	keybinds: &[
+		kb(
+			&["drag"],
+			"Drag tracks: reorder, or copy to another playlist or its tab",
+		),
+		kb(&["shift-drag"], "Move them to the other playlist instead"),
+	],
+};
+
 const LIBRARY: Group = Group {
 	title: "Library",
 	keybinds: &[
@@ -248,10 +261,11 @@ const POPUPS: Group = Group {
 };
 
 /// Every group of the popup, in reading order.
-const GROUPS: [&Group; 8] = [
+const GROUPS: [&Group; 9] = [
 	&PLAYBACK,
 	&PLAYLISTS,
 	&TRACKS,
+	&MOUSE,
 	&LIBRARY,
 	&PLAYLISTS_PANEL,
 	&VIEW,
@@ -407,9 +421,9 @@ mod tests {
 	/// Every app-wide key string listed in the popup, in order (the menus-and-popups group's
 	/// keys come from `ui/`, not `actions::bind_keys`, so they are left out).
 	fn listed_keys() -> Vec<&'static str> {
-		// These two describe keys bound elsewhere (the track keys, as the playlists panel and
-		// popups use them), so they would list those keys twice.
-		let described_elsewhere = [POPUPS.title, PLAYLISTS_PANEL.title];
+		// Two of these describe keys bound elsewhere (the track keys, as the playlists panel and
+		// popups use them), so they would list those keys twice; the mouse group lists drags.
+		let described_elsewhere = [POPUPS.title, PLAYLISTS_PANEL.title, MOUSE.title];
 		all_groups()
 			.filter(|group| !described_elsewhere.contains(&group.title))
 			.flat_map(|group| group.keybinds.iter())
@@ -500,6 +514,17 @@ mod tests {
 			.flat_map(str::split_whitespace)
 			.map(|key| Keystroke::parse(key).expect("valid key in a binding"))
 			.collect()
+	}
+
+	#[test]
+	fn drags_show_like_keys() {
+		if cfg!(target_os = "macos") {
+			assert_eq!(key_label("drag"), "Drag");
+			assert_eq!(key_label("shift-drag"), "⇧Drag");
+		} else {
+			assert_eq!(key_label("drag"), "Drag");
+			assert_eq!(key_label("shift-drag"), "Shift+Drag");
+		}
 	}
 
 	#[test]

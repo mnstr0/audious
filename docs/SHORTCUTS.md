@@ -51,6 +51,14 @@ On macOS, read `Ctrl` in these tables as `⌘ Cmd` (`⌘ O` opens files, `⌘ Q`
 | `Ctrl + E` or `Ctrl + Shift + P` | Find a playlist by name |
 | `Ctrl + Shift + F` | Find and play a release (`Enter` plays it, or `↓` then `F` / `Space`) |
 
+## Dragging tracks
+
+| Mouse | Action |
+|---|---|
+| Drag within a playlist | Move the tracks to where they're dropped |
+| Drag to another playlist (onto its tab, or into it once hovering the tab has opened it) | Copy the tracks there; the first playlist keeps them |
+| `Shift` + drag to another playlist (hold `Shift` as you let go) | Move the tracks there instead |
+
 ## Library
 
 In the library list, `W A S D` move around instead of seeking. To search, press `Alt + W` (or click the search box) and type; `Alt + S`, `Esc` or `↓` goes back to the list.
