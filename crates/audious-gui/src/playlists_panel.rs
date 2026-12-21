@@ -3,7 +3,7 @@
 //! Click a row to show that playlist; double-click it (or press Enter, F or Shift+F) to show
 //! and play it from where it was paused, with its tab and track scrolled into view.
 //! Drag a row up or down to move the playlist, which moves its tab too. The ✕ at the left of a
-//! row deletes the playlist; Ctrl+Z brings it back, as it undoes a move.
+//! row deletes the playlist; Ctrl+Shift+T brings it back, and Ctrl+Z undoes a move.
 //!
 //! Keys: W/S (↑/↓) move the highlight, Alt+W/Alt+S (Alt+↑/↓) move the highlighted playlist,
 //! X or Delete deletes it. Ctrl+P (⌘P on macOS) shows or hides the panel.
@@ -319,7 +319,7 @@ impl PlaylistsPanel {
 		}
 	}
 
-	/// Delete the playlist at `row` (✕, X or Delete). Ctrl+Z brings it back. The highlight
+	/// Delete the playlist at `row` (✕, X or Delete). Ctrl+Shift+T brings it back. The highlight
 	/// stays at the same place, now on the playlist that took its row.
 	fn delete(&mut self, row: usize, cx: &mut Context<Self>) {
 		update_state(&self.state, cx, |s| s.close_playlist(row));

@@ -104,7 +104,7 @@ const PLAYLISTS: Group = Group {
 			"Move playlist right",
 		),
 		kb(&["secondary-t"], "New playlist"),
-		kb(&["secondary-w"], "Close playlist (undo brings it back)"),
+		kb(&["secondary-w"], "Close playlist"),
 		kb(&["secondary-shift-t"], "Reopen closed playlist"),
 		kb(&["f2"], "Rename playlist"),
 		kb(
@@ -127,7 +127,7 @@ const TRACKS: Group = Group {
 		kb(&["x", "delete"], "Remove selected tracks"),
 		kb(
 			&["secondary-z"],
-			"Undo (removed / pasted tracks, deleted / moved playlists)",
+			"Undo (removed / pasted tracks, moved playlists)",
 		),
 		kb(&["secondary-shift-z"], "Redo"),
 		kb(&["secondary-c"], "Copy selected tracks"),

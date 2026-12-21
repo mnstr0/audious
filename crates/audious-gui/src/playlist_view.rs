@@ -1498,7 +1498,7 @@ impl PlaylistView {
 		self.anchor = self.cursor;
 	}
 
-	/// Ctrl+Z: undo the last removal, paste, deleted playlist or moved playlist.
+	/// Ctrl+Z: undo the last removal, paste or moved playlist.
 	fn undo_edit(&mut self, _: &UndoRemove, _: &mut Window, cx: &mut Context<Self>) {
 		self.undo(cx);
 	}

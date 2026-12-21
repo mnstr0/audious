@@ -35,7 +35,7 @@ On macOS, read `Ctrl` in these tables as `⌘ Cmd` (`⌘ O` opens files, `⌘ Q`
 |---|---|
 | `F` or `Enter` | Play the selected track |
 | `X` or `Delete` | Remove the selected tracks |
-| `Ctrl + Z` / `Ctrl + Shift + Z` | Undo / redo removing or pasting tracks, and deleting or moving a playlist (with its tab's ✕, `Ctrl + W`, a drag or the playlists panel), newest first |
+| `Ctrl + Z` / `Ctrl + Shift + Z` | Undo / redo removing or pasting tracks, and moving a playlist (with a drag or the playlists panel), newest first. Closing a playlist isn't undone (use `Ctrl + Shift + T`) and clears this history |
 | `Ctrl + C` / `Ctrl + V` | Copy the selected tracks / paste them into any playlist |
 | `Ctrl + A` | Select all (in the library: every row shown) |
 | `C` | Scroll to the playing track |
@@ -45,8 +45,8 @@ On macOS, read `Ctrl` in these tables as `⌘ Cmd` (`⌘ O` opens files, `⌘ Q`
 | `Q` / `E` (`Ctrl + PgUp` / `PgDn`) | Previous / next playlist |
 | `Shift + Q` / `Shift + E` (`Ctrl + Shift + PgUp` / `PgDn`) | Move the playlist tab left / right |
 | `Ctrl + T` | New playlist |
-| `Ctrl + W` | Close playlist (`Ctrl + Z` brings it back) |
-| `Ctrl + Shift + T` | Reopen the last closed playlist |
+| `Ctrl + W` | Close playlist (`Ctrl + Shift + T` brings it back) |
+| `Ctrl + Shift + T` | Reopen the last closed playlist (closed with `Ctrl + W`, its tab's ✕ or the playlists panel) |
 | `F2` | Rename playlist |
 | `Ctrl + E` or `Ctrl + Shift + P` | Find a playlist by name |
 | `Ctrl + Shift + F` | Find and play a release (`Enter` plays it, or `↓` then `F` / `Space`) |
@@ -87,7 +87,7 @@ In the library list, `W A S D` move around instead of seeking. To search, press 
 | `W` / `S` (`↑` / `↓`) | Move the highlight |
 | `Alt + W` / `Alt + S` (`Alt + ↑` / `↓`) | Move the highlighted playlist up / down (its tab moves left / right) |
 | `F`, `Enter` or `Shift + F` | Play the highlighted playlist from where it was paused (carries on if it is already playing, otherwise from the top), and scroll to its tab and track |
-| `X` or `Delete` | Delete the highlighted playlist (`Ctrl + Z` brings it back) |
+| `X` or `Delete` | Delete the highlighted playlist (`Ctrl + Shift + T` brings it back) |
 
 ## Focus, view and popups
 
