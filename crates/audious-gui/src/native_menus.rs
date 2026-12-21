@@ -255,6 +255,7 @@ fn view_menu(state: MenuState) -> Menu {
 			),
 			MenuItem::separator(),
 			MenuItem::action("Full-Screen Visualizer", ToggleVisualizerFullScreen),
+			MenuItem::action("Miniplayer", ToggleMiniPlayer),
 			MenuItem::action("Lyrics", ToggleLyrics),
 			MenuItem::separator(),
 			MenuItem::action(

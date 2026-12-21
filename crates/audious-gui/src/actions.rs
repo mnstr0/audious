@@ -64,6 +64,8 @@ actions!(
 		ToggleFullScreen,
 		/// Show only the visualizer, filling the whole screen, or go back to the normal window.
 		ToggleVisualizerFullScreen,
+		/// Shrink the window to a small square of album art with the controls over it, or go back.
+		ToggleMiniPlayer,
 		/// Show the playing track's lyrics in place of the now-playing cover, or the cover again.
 		ToggleLyrics,
 		/// Leave the full-screen visualizer (Esc).
@@ -187,6 +189,8 @@ pub const PLAYLISTS_CONTEXT: &str = "Playlists";
 const LIBRARY_OR_HISTORY: &str = "Library || LibraryHistory";
 /// The full-screen visualizer's key context, active while it is shown.
 pub const FULL_VISUALIZER: &str = "VisualizerFullScreen";
+/// The miniplayer's key context, active while it is shown.
+pub const MINI_PLAYER: &str = "MiniPlayer";
 
 /// Binds the app-wide keys. The layout is built around the left hand resting on W A S D:
 ///
@@ -320,6 +324,8 @@ fn app_bindings() -> Vec<KeyBinding> {
 		KeyBinding::new("f11", ToggleFullScreen, Some(CONTEXT)),
 		KeyBinding::new("shift-f11", ToggleVisualizerFullScreen, Some(CONTEXT)),
 		KeyBinding::new("escape", LeaveVisualizerFullScreen, Some(FULL_VISUALIZER)),
+		KeyBinding::new("secondary-shift-m", ToggleMiniPlayer, Some(CONTEXT)),
+		KeyBinding::new("escape", ToggleMiniPlayer, Some(MINI_PLAYER)),
 		KeyBinding::new("l", ToggleLyrics, Some(NOT_TYPING_OR_LIBRARY)),
 		// Popups and app
 		KeyBinding::new("secondary-o", OpenFiles, Some(CONTEXT)),
@@ -424,6 +430,7 @@ fn all_palette_commands() -> Vec<(&'static str, Box<dyn gpui::Action>)> {
 			"Toggle Full-Screen Visualizer",
 			Box::new(ToggleVisualizerFullScreen),
 		),
+		("Toggle Miniplayer", Box::new(ToggleMiniPlayer)),
 		("Show / Hide Lyrics", Box::new(ToggleLyrics)),
 		("Toggle Mute", Box::new(ToggleMute)),
 		("Rescan Library", Box::new(RescanLibrary)),
@@ -567,6 +574,16 @@ mod tests {
 			&[CONTEXT, LIBRARY_CONTEXT],
 			&SelectTheme
 		));
+	}
+
+	#[test]
+	fn escape_leaves_the_miniplayer_but_not_from_the_normal_window() {
+		assert!(key_runs("secondary-shift-m", &[CONTEXT], &ToggleMiniPlayer));
+		let mini = [CONTEXT, MINI_PLAYER];
+		assert!(key_runs("secondary-shift-m", &mini, &ToggleMiniPlayer));
+		assert!(key_runs("escape", &mini, &ToggleMiniPlayer));
+		assert!(!key_runs("escape", &[CONTEXT], &ToggleMiniPlayer));
+		assert!(key_runs("space", &mini, &PlayPause));
 	}
 
 	/// Whether the Alt+S "leave the search box" rule matches for this stack of key contexts.

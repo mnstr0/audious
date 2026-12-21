@@ -107,6 +107,7 @@ In the library list, `W A S D` move around instead of seeking. To search, press 
 | `Shift + T` | Change the theme (opens the list, scrolled to the one in use; ↑/↓ preview, Esc puts the old one back) |
 | `F11` | Full screen |
 | `Shift + F11` | Full-screen visualizer |
+| `Ctrl + Shift + M` | Miniplayer, or back to the normal window (`Esc` also leaves it; double-clicking the cover does both) |
 | `Esc` | Leave the full-screen visualizer |
 | `L` | Show the lyrics in place of the cover, or the cover again (when the track has lyrics) |
 | `Ctrl + O` | Open files |

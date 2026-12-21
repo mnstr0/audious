@@ -209,6 +209,7 @@ Xcode, Homebrew, CMake and Rust stay installed for other uses; remove them separ
   - Covers can be JPEG, PNG or GIF; with any other kind the notification comes without a picture.
 - **Menus** are in the menu bar at the top of the screen: About, Settings and Quit under **Audious**, and the playlist (tab) commands under **File**. Mac menus can't show checkmarks, so on/off entries say what they will do ("Hide Visualizer" / "Show Visualizer", "Turn Shuffle On"). They can't be greyed out either: **Rescan Library** stays in the menu while a library or ReplayGain scan runs, and choosing it shows a notification saying which scan is in progress. `F10` and `⌥ F` don't open menus (`⌥ F` types `ƒ`, as usual).
 - **Window:** macOS's own close, minimise and full-screen buttons (the "traffic lights") replace Audious's window buttons; full screen is the green button or **View → Enter Full Screen**.
+- **Miniplayer** (new, not yet tested on a Mac): drag it by its top edge, where the title bar would be; on Linux the whole cover works. The track details and controls fade out once the mouse has been still for about four seconds, not as soon as it leaves the window.
 - **Importing from Audacious** looks in `~/.config/audacious/` on a Mac too, as Audacious keeps its playlists and settings there on every system.
 - **Color picker:** the eyedropper for the Blur Scope color (Settings → Customization → Visualizer) opens Apple's standard color panel.
 - **Lyrics** use New York, the serif sister of the Mac's system font (or Georgia if New York can't be found).

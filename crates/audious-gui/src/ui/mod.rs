@@ -28,7 +28,7 @@ mod theme;
 mod title_bar;
 pub mod tooltip;
 mod units;
-mod window_frame;
+pub mod window_frame;
 
 /// Set up our widgets (key bindings). Call once at startup, after `gpui::init`.
 pub fn init(cx: &mut gpui::App) {

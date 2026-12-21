@@ -18,7 +18,7 @@ use super::ActiveTheme;
 
 /// Width of the shadow around the window, in pixels. The same strip is where the mouse resizes
 /// the window.
-const SHADOW: f32 = 10.0;
+pub const SHADOW: f32 = 10.0;
 
 /// Wraps the window's content in the frame. Use it as the window's root view.
 pub struct WindowFrame {

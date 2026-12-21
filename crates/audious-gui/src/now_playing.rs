@@ -4,15 +4,15 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::actions::{CONTEXT, ScrollToPlaying, ToggleLyrics};
+use crate::actions::{CONTEXT, ScrollToPlaying, ToggleLyrics, ToggleMiniPlayer};
 use crate::ui::IconName;
 use crate::ui::button::{Button, ButtonCustomVariant};
 use crate::ui::tooltip::Tooltip;
 use crate::ui::{ActiveTheme, h_flex, rems_from_px, v_flex};
 use gpui::{
-	AnyView, App, AppContext, Context, Div, Entity, FontWeight, Image, ImageFormat, ImageSource,
-	InteractiveElement, IntoElement, ObjectFit, ParentElement, Render, RenderImage, SharedString,
-	StatefulInteractiveElement, Styled, StyledImage, Window, div, hsla, img,
+	AnyView, App, AppContext, ClickEvent, Context, Div, Entity, FontWeight, Image, ImageFormat,
+	ImageSource, InteractiveElement, IntoElement, ObjectFit, ParentElement, Render, RenderImage,
+	SharedString, StatefulInteractiveElement, Styled, StyledImage, Window, div, hsla, img,
 	prelude::FluentBuilder, px,
 };
 
@@ -609,7 +609,7 @@ impl Render for NowPlayingPanel {
 		};
 		// When the track has lyrics, clicking the cover shows them in its place and clicking
 		// them shows the cover again. The tooltip is only on the cover, so it doesn't pop up
-		// over lyrics being read. Without lyrics the cover is just a picture.
+		// over lyrics being read. A double-click opens the miniplayer, lyrics or not.
 		let has_lyrics = self.lyrics.read(cx).has_lyrics();
 		let showing_lyrics = has_lyrics && self.showing_lyrics;
 		// Behind the lyrics, a blurred copy of the cover fills the square.
@@ -632,15 +632,30 @@ impl Render for NowPlayingPanel {
 					cx.notify();
 				}
 			}))
-			.when(has_lyrics && !showing_lyrics, |d| {
-				d.tooltip(|window, cx| {
-					Tooltip::for_action("Show lyrics", &ToggleLyrics, CONTEXT).build(window, cx)
+			.when(!showing_lyrics, |d| {
+				d.tooltip(move |window, cx| {
+					if has_lyrics {
+						let text = "Click for lyrics, double-click for the miniplayer";
+						Tooltip::text(text).build(window, cx)
+					} else {
+						let text = "Double-click for the miniplayer";
+						Tooltip::for_action(text, &ToggleMiniPlayer, CONTEXT).build(window, cx)
+					}
 				})
 			})
-			// The hand cursor shows the cover can be clicked, so only while it can.
-			.when(has_lyrics, |d| {
-				d.cursor_pointer()
-					.on_click(|_, window, cx| window.dispatch_action(Box::new(ToggleLyrics), cx))
+			// The hand cursor shows that a single click does something.
+			.when(has_lyrics, |d| d.cursor_pointer())
+			.on_click(move |event: &ClickEvent, window, cx| {
+				let clicks = event.click_count();
+				// The first click of a double-click has already switched the lyrics (waiting to
+				// see whether a second one comes would make them slow), so the second switches
+				// them back.
+				if has_lyrics && clicks <= 2 {
+					window.dispatch_action(Box::new(ToggleLyrics), cx);
+				}
+				if clicks == 2 {
+					window.dispatch_action(Box::new(ToggleMiniPlayer), cx);
+				}
 			})
 			.w(px(cover_side))
 			.h(px(cover_side))

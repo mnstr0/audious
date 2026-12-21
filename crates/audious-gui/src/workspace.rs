@@ -12,6 +12,9 @@
 //! View → Full-Screen Visualizer (Shift+F11) swaps all of that for the visualizer alone,
 //! filling the screen, with a now-playing card that fades in and out (see
 //! [`crate::full_visualizer`]).
+//!
+//! View → Miniplayer (Ctrl+Shift+M) swaps it for a small square of album art with the controls
+//! over it (see [`crate::mini_player`]).
 
 use std::cell::Cell;
 use std::path::PathBuf;
@@ -23,17 +26,20 @@ use crate::ui::IconName;
 use crate::ui::button::{Button, ButtonCustomVariant};
 use crate::ui::notification::{Notification, ProgressAction, ProgressNotice};
 use crate::ui::slider::{Slider, SliderEvent, SliderState};
+use crate::ui::window_frame::SHADOW;
 use crate::ui::{
 	ActiveTheme, BASE_REM_PX, Overlay, Theme, TitleBar, Tooltip, WindowExt, h_flex, mix,
 	rems_from_px, spotlight_anchor, v_flex,
 };
 use gpui::{
 	Animation, AnimationExt, AnyElement, AnyView, App, AppContext, ClickEvent, Context,
-	CursorStyle, DismissEvent, DragMoveEvent, EmptyView, Entity, ExternalPaths, FocusHandle,
-	Focusable, FontWeight, HighlightStyle, Hsla, InteractiveElement, IntoElement, MouseButton,
-	MouseMoveEvent, NavigationDirection, ParentElement, PathPromptOptions, Pixels, Point, Render,
-	SharedString, StatefulInteractiveElement, StyleRefinement, Styled, StyledText, Task, Window,
-	black, canvas, div, ease_in_out, prelude::FluentBuilder, px, transparent_black,
+	CursorStyle, Decorations, DismissEvent, DragMoveEvent, EmptyView, Entity, ExternalPaths,
+	FocusHandle, Focusable, FontWeight, HighlightStyle, Hsla, ImageSource, InteractiveElement,
+	IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, NavigationDirection, ObjectFit,
+	ParentElement, PathPromptOptions, Pixels, Point, Render, SharedString, Size,
+	StatefulInteractiveElement, StyleRefinement, Styled, StyledImage, StyledText, Task, Window,
+	WindowDecorations, black, canvas, div, ease_in_out, img, prelude::FluentBuilder, px,
+	transparent_black,
 };
 
 use crate::about_dialog;
@@ -47,11 +53,13 @@ use crate::keybinds_dialog;
 use crate::layout::{self, LayoutClass};
 use crate::library_panel::{LibraryPanel, PlaylistCreated, TrackPressed};
 use crate::menu_bar::MenuBar;
+use crate::mini_player::{self, Attention, Fader, MiniPlayer};
 use crate::native_menus::native_menu_bar;
 use crate::now_playing::{NowPlayingPanel, PanelShape, signal_path_tooltip};
 use crate::palette::{Mode, Palette, PaletteEvent};
 use crate::playlist_view::PlaylistView;
 use crate::playlists_panel::{PlaylistsPanel, RevealPlaylist};
+use crate::script_fonts::ScriptFonts;
 use crate::settings_dialog;
 use crate::sound_server::exclusive_output_supported;
 use crate::state::{
@@ -83,6 +91,15 @@ struct FullScreenVisualizer {
 	window_was_full_screen: bool,
 }
 
+/// A size the window should take (shadow included).
+#[derive(Clone, Copy, Debug)]
+struct WantedSize {
+	size: Size<Pixels>,
+	/// Whether the desktop was asked for it yet. A maximized window can't change size until
+	/// it is restored, so then it waits.
+	asked: bool,
+}
+
 /// Carried by GPUI while the visualizer band's bottom edge is being dragged.
 #[derive(Clone, Copy)]
 struct VisualizerResize;
@@ -99,6 +116,58 @@ struct LibraryResize;
 pub(crate) fn current_layout(window: &Window) -> LayoutClass {
 	let size = window.bounds().size;
 	LayoutClass::from_size(f32::from(size.width), f32::from(size.height))
+}
+
+/// Whether the window floats freely, so the app may choose its size: not full screen,
+/// maximized or snapped to a screen edge.
+fn window_is_free(window: &Window) -> bool {
+	let snapped = matches!(
+		window.window_decorations(),
+		Decorations::Client { tiling } if tiling.is_tiled()
+	);
+	!(window.is_fullscreen() || window.is_maximized() || snapped)
+}
+
+/// How much of a free window's width (and height) is the shadow drawn around it. Not measured,
+/// because a maximized or full-screen window has none until it is restored.
+fn window_shadow_width(window: &Window) -> Pixels {
+	match window.window_decorations() {
+		Decorations::Client { .. } => px(2. * SHADOW),
+		// KDE takes the window's frame over only while it is full screen.
+		Decorations::Server if cfg!(target_os = "linux") && window.is_fullscreen() => {
+			px(2. * SHADOW)
+		}
+		Decorations::Server => px(0.),
+	}
+}
+
+/// Resizes a free window to `size` (shadow included).
+///
+/// On Wayland, GPUI 0.2.2 tells the desktop the wrong size: in screen pixels instead of
+/// logical ones, and with the shadow counted in. The desktop remembers it and sends it back
+/// the next time the window gains or loses focus, so the window would grow by itself. So this
+/// asks for the size that GPUI's mistake turns into the right one. The desktop then has to be
+/// made to send that size back, which GPUI does handle correctly, and the window ends up at
+/// `size`. It answers a change of window decorations that way, so they are switched to the
+/// desktop's and straight back to ours, too quickly for the other frame to be drawn.
+fn resize_window(size: Size<Pixels>, window: &mut Window) {
+	if !cfg!(target_os = "linux") {
+		window.resize(size);
+		return;
+	}
+	let shadow = window_shadow_width(window);
+	let scale = window.scale_factor();
+	window.resize(gpui::size(
+		(size.width - shadow) / scale,
+		(size.height - shadow) / scale,
+	));
+	// The desktop only learns the size with the next drawn frame, so ask in the one after.
+	window.on_next_frame(|window, _| {
+		window.on_next_frame(|window, _| {
+			window.request_decorations(WindowDecorations::Server);
+			window.request_decorations(WindowDecorations::Client);
+		});
+	});
 }
 
 /// How long the elapsed time (and the now-playing title) takes to fade between colors on play
@@ -713,6 +782,20 @@ pub struct Workspace {
 	/// Counts down to hiding the pointer; replacing it (on each mouse move) cancels the old
 	/// countdown, because dropping a `Task` stops it.
 	cursor_timer: Option<Task<()>>,
+	/// `Some` while the miniplayer is shown.
+	mini: Option<MiniPlayer>,
+	/// Keyboard focus for the miniplayer, because the playlist isn't drawn then.
+	mini_focus: FocusHandle,
+	/// The miniplayer's width and height, kept for the next time it opens.
+	mini_side: f32,
+	/// Fades the miniplayer's track details and controls in and out.
+	mini_fade: Fader,
+	/// Whether the mouse was pressed on the miniplayer's cover, so moving it moves the window.
+	mini_press: bool,
+	/// The size the window should take but may not have yet.
+	wanted_size: Option<WantedSize>,
+	/// Counts down to checking the size after a resize; each resize replaces it.
+	settle_timer: Option<Task<()>>,
 }
 
 impl Workspace {
@@ -788,7 +871,7 @@ impl Workspace {
 		.detach();
 
 		// On every resize: re-pick the layout from the window's current size, and remember the
-		// window size (the restore size when maximized) for the next launch.
+		// window size for the next launch.
 		cx.observe_window_bounds(window, |this, window, cx| {
 			let layout = current_layout(window);
 			if layout != this.layout {
@@ -796,13 +879,8 @@ impl Workspace {
 				this.layout = layout;
 				cx.notify();
 			}
-			let size = window.window_bounds().get_bounds().size;
-			this.state.update(cx, |s, _| {
-				s.settings.window = Some(audious_library::settings::WindowSize {
-					width: f32::from(size.width),
-					height: f32::from(size.height),
-				});
-			});
+			this.window_resized(window, cx);
+			this.remember_window_size(window, cx);
 		})
 		.detach();
 
@@ -870,12 +948,20 @@ impl Workspace {
 		})
 		.detach();
 
+		// The miniplayer draws the cover the now-playing panel loads, so it follows it.
+		cx.observe(&now_playing, |this, _, cx| {
+			if this.mini.is_some() {
+				cx.notify();
+			}
+		})
+		.detach();
+
 		// When the focused element disappears (e.g. Ctrl+B hides the library while it has the
 		// keyboard), GPUI leaves focus on nothing, so key presses never reach the workspace and
 		// its shortcuts stop working until something is clicked. Hand the keyboard to the
 		// playlist instead.
 		cx.on_focus_lost(window, |this, window, cx| {
-			window.focus(&this.playlist.focus_handle(cx));
+			window.focus(&this.main_focus(cx));
 			cx.notify();
 		})
 		.detach();
@@ -911,6 +997,24 @@ impl Workspace {
 			card_track: None,
 			cursor_hidden: false,
 			cursor_timer: None,
+			mini: None,
+			mini_focus: cx.focus_handle(),
+			mini_side: mini_player::DEFAULT_SIDE,
+			mini_fade: Fader::default(),
+			mini_press: false,
+			wanted_size: None,
+			settle_timer: None,
+		}
+	}
+
+	/// What gets the keyboard when nothing else has it: the playlist, or the miniplayer while
+	/// that is shown instead.
+	fn main_focus(&self, cx: &App) -> FocusHandle {
+		if self.mini.is_some() {
+			// Cloning a focus handle copies a reference to it, as `focus_handle` also does.
+			self.mini_focus.clone()
+		} else {
+			self.playlist.focus_handle(cx)
 		}
 	}
 
@@ -941,7 +1045,7 @@ impl Workspace {
 		if let Some(palette) = self.palette.take() {
 			palette.update(cx, |p, cx| p.cancel(cx));
 		}
-		window.focus(&self.playlist.focus_handle(cx));
+		window.focus(&self.main_focus(cx));
 		cx.notify();
 	}
 
@@ -974,11 +1078,6 @@ impl Workspace {
 	fn render_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
 		let theme = cx.theme().clone();
 		let s = self.state.read(cx);
-		let play_icon = if s.transport == Transport::Playing {
-			IconName::Pause
-		} else {
-			IconName::Play
-		};
 		// Only the title gets the playback color; the artist, with its " — " separator,
 		// follows after it in the normal text color (see `now_playing_text`).
 		let (now_title, now_artist): (SharedString, Option<SharedString>) = match s.now_labels() {
@@ -1013,10 +1112,6 @@ impl Workspace {
 		} else {
 			IconName::Volume2
 		};
-		let transport_button = |id: &'static str, icon: IconName, tooltip: &'static str| {
-			Button::new(id).icon(icon).ghost().small().tooltip(tooltip)
-		};
-
 		h_flex()
 			.h(rems_from_px(36.))
 			.flex_shrink_0()
@@ -1032,35 +1127,7 @@ impl Workspace {
 					.min_w_0()
 					.gap_1()
 					.px_2()
-					.child(
-						transport_button("prev", IconName::SkipBack, "Previous (Shift+A)")
-							.on_click(cx.listener(|this, _, _, cx| {
-								update_state(&this.state, cx, |s| s.previous())
-							})),
-					)
-					.child(
-						transport_button("play", play_icon, "Play / Pause (Space)").on_click(
-							cx.listener(|this, _, _, cx| {
-								update_state(&this.state, cx, |s| s.toggle_pause())
-							}),
-						),
-					)
-					.child(
-						transport_button("stop", IconName::Square, "Stop (Shift+Space)").on_click(
-							cx.listener(|this, _, _, cx| {
-								update_state(&this.state, cx, |s| s.stop())
-							}),
-						),
-					)
-					.child(
-						transport_button("next", IconName::SkipForward, "Next (Shift+D)").on_click(
-							cx.listener(|this, _, _, cx| {
-								update_state(&this.state, cx, |s| s.next())
-							}),
-						),
-					)
-					.child(self.render_shuffle_button(s.settings.shuffle, playing, cx))
-					.child(self.render_repeat_button(s.settings.repeat, playing, cx))
+					.child(self.render_transport(cx))
 					.child(
 						div()
 							.id("now-title")
@@ -1138,6 +1205,47 @@ impl Workspace {
 			)
 	}
 
+	/// Previous, play / pause, stop, next, shuffle and repeat, side by side. Shown in the
+	/// toolbar and the miniplayer.
+	fn render_transport(&self, cx: &Context<Self>) -> gpui::Div {
+		let s = self.state.read(cx);
+		let playing = s.transport == Transport::Playing;
+		let play_icon = if playing {
+			IconName::Pause
+		} else {
+			IconName::Play
+		};
+		let transport_button = |id: &'static str, icon: IconName, tooltip: &'static str| {
+			Button::new(id).icon(icon).ghost().small().tooltip(tooltip)
+		};
+
+		h_flex()
+			.flex_shrink_0()
+			.gap_1()
+			.child(
+				transport_button("prev", IconName::SkipBack, "Previous (Shift+A)").on_click(
+					cx.listener(|this, _, _, cx| update_state(&this.state, cx, |s| s.previous())),
+				),
+			)
+			.child(
+				transport_button("play", play_icon, "Play / Pause (Space)").on_click(cx.listener(
+					|this, _, _, cx| update_state(&this.state, cx, |s| s.toggle_pause()),
+				)),
+			)
+			.child(
+				transport_button("stop", IconName::Square, "Stop (Shift+Space)").on_click(
+					cx.listener(|this, _, _, cx| update_state(&this.state, cx, |s| s.stop())),
+				),
+			)
+			.child(
+				transport_button("next", IconName::SkipForward, "Next (Shift+D)").on_click(
+					cx.listener(|this, _, _, cx| update_state(&this.state, cx, |s| s.next())),
+				),
+			)
+			.child(self.render_shuffle_button(s.settings.shuffle, playing, cx))
+			.child(self.render_repeat_button(s.settings.repeat, playing, cx))
+	}
+
 	/// The toolbar's repeat button. `Repeat::One` swaps to the "repeat 1" icon;
 	/// `Repeat::All` keeps the plain icon but adds a small accent-colored dot under it, so it
 	/// doesn't look the same as `Repeat::Off`.
@@ -1190,6 +1298,17 @@ impl Workspace {
 
 	/// The seek bar row. `at_top` puts its border below it instead of above it.
 	fn render_seek_bar(&self, at_top: bool, cx: &mut Context<Self>) -> impl IntoElement {
+		let (background, border) = (cx.theme().title_bar, cx.theme().border);
+		self.render_seek_row(cx)
+			.bg(background)
+			.when(at_top, |d| d.border_b_1())
+			.when(!at_top, |d| d.border_t_1())
+			.border_color(border)
+	}
+
+	/// The elapsed time, the seek slider and the total (or remaining) time, without a
+	/// background. The seek bar and the miniplayer are built on it.
+	fn render_seek_row(&self, cx: &mut Context<Self>) -> gpui::Div {
 		let theme = cx.theme().clone();
 		let s = self.state.read(cx);
 		let position = self.seek_preview.unwrap_or(s.position);
@@ -1209,10 +1328,6 @@ impl Workspace {
 			.px_3()
 			.gap_3()
 			.flex_shrink_0()
-			.bg(theme.title_bar)
-			.when(at_top, |d| d.border_b_1())
-			.when(!at_top, |d| d.border_t_1())
-			.border_color(theme.border)
 			.text_xs()
 			.font_family(theme.mono_font_family.clone())
 			.text_color(theme.muted_foreground)
@@ -1666,6 +1781,194 @@ impl Workspace {
 		Some(full_visualizer::card(
 			details, opacity, max_width, corner, slide_from, cx,
 		))
+	}
+
+	/// The miniplayer: the cover filling the window, the track's details over its top and the
+	/// seek bar and transport buttons over its bottom. Dragging the cover moves the window, and
+	/// double-clicking it goes back to the normal one.
+	fn render_mini_player(&mut self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+		let now = Instant::now();
+		let playing = self.state.read(cx).transport == Transport::Playing;
+		let attention = Attention {
+			playing,
+			// macOS can't tell GPUI that the mouse left the window, so there the overlays
+			// go once the mouse has been still for a moment.
+			mouse_over: cfg!(target_os = "macos") || window.is_window_hovered(),
+			mouse_still: self.cursor_hidden,
+			seeking: self.seek_preview.is_some(),
+		};
+		let shown = attention.shows_overlays();
+		self.mini_fade.set(shown, now);
+		if self.mini_fade.is_running(now) {
+			window.request_animation_frame();
+		}
+		let opacity = self.mini_fade.opacity(now);
+
+		let theme = cx.theme();
+		let (background, muted) = (theme.muted, theme.muted_foreground);
+		let box_pixels = f32::from(window.bounds().size.width) * window.scale_factor();
+		let cover = self.state.read(cx).now.as_ref().and_then(|n| {
+			self.now_playing
+				.read(cx)
+				.cover_image(&n.info.path, box_pixels)
+		});
+		div()
+			.id("mini-player")
+			.track_focus(&self.mini_focus)
+			.key_context(MINI_PLAYER)
+			.relative()
+			.size_full()
+			.overflow_hidden()
+			.flex()
+			.items_center()
+			.justify_center()
+			.bg(background)
+			.when(!shown, |d| d.cursor(CursorStyle::None))
+			.on_mouse_down(
+				MouseButton::Left,
+				cx.listener(|this, event: &MouseDownEvent, window, cx| {
+					// On the press, not the click: if the mouse slips a little, the desktop
+					// starts moving the window and the click never arrives.
+					if event.click_count == 2 {
+						this.mini_press = false;
+						this.leave_mini_player(window, cx);
+					} else {
+						this.mini_press = true;
+					}
+				}),
+			)
+			.on_mouse_up(
+				MouseButton::Left,
+				cx.listener(|this, _, _, _| this.mini_press = false),
+			)
+			.on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
+				this.pointer_moved_over_visualizer(event.position, cx);
+				let held = event.pressed_button == Some(MouseButton::Left);
+				// The desktop takes over from here, so the press is used up.
+				if std::mem::take(&mut this.mini_press) && held {
+					window.start_window_move();
+				}
+			}))
+			.map(|d| match cover {
+				Some(image) => d.child(
+					img(ImageSource::Render(image))
+						.size_full()
+						.object_fit(ObjectFit::Cover),
+				),
+				None => d.child(div().text_2xl().text_color(muted).child(IconName::Music)),
+			})
+			.when(opacity > 0.0, |d| {
+				d.child(self.render_mini_details(now, cx).opacity(opacity))
+					.child(self.render_mini_controls(cx).opacity(opacity))
+			})
+	}
+
+	/// The miniplayer's top overlay: title, artist and album, and the button that goes back to
+	/// the normal window.
+	fn render_mini_details(&self, now: Instant, cx: &mut Context<Self>) -> gpui::Div {
+		let theme = cx.theme().clone();
+		let fonts = ScriptFonts::current(cx);
+		let s = self.state.read(cx);
+		let playing = s.transport == Transport::Playing;
+		let labels = s.now_labels();
+		let year = s
+			.now
+			.as_ref()
+			.and_then(|n| s.track(&n.info.path))
+			.and_then(|t| t.year);
+		// Lines too long for the window slide, starting over with each track.
+		let slide_from = self.card.slide_started(now);
+		let details = v_flex().flex_1().min_w_0().gap_0p5();
+		let details = match labels {
+			None => details.child(
+				div()
+					.text_color(theme.muted_foreground)
+					.child("Nothing playing"),
+			),
+			Some(labels) => details
+				.child(glow(
+					full_visualizer::card_line(
+						"mini-title",
+						|| div().text_lg().font_weight(FontWeight::SEMIBOLD),
+						labels.title.unwrap_or_default(),
+						slide_from,
+						&fonts,
+					),
+					"mini-title-glow",
+					playing,
+					theme.primary,
+					theme.foreground,
+				))
+				.when_some(labels.artist, |d, artist| {
+					d.child(full_visualizer::card_line(
+						"mini-artist",
+						|| div().text_color(theme.foreground),
+						artist,
+						slide_from,
+						&fonts,
+					))
+				})
+				.when_some(
+					full_visualizer::album_line(labels.album.as_deref(), year),
+					|d, line| {
+						d.child(full_visualizer::card_line(
+							"mini-album",
+							|| div().text_sm().text_color(theme.foreground),
+							line,
+							slide_from,
+							&fonts,
+						))
+					},
+				),
+		};
+		h_flex()
+			.absolute()
+			.top_0()
+			.left_0()
+			.w_full()
+			.items_start()
+			.gap_2()
+			.px_3()
+			.pb_10()
+			// macOS draws its window buttons in this corner; the text goes below them.
+			.pt(px(if cfg!(target_os = "macos") { 34. } else { 12. }))
+			.bg(mini_player::shade(theme.background, true))
+			.child(details)
+			.child(
+				Button::new("leave-mini-player")
+					.icon(IconName::Maximize2)
+					.ghost()
+					.small()
+					.tooltip_for_action("Leave the miniplayer", &ToggleMiniPlayer, CONTEXT)
+					.on_click(
+						cx.listener(|this, _, window, cx| this.leave_mini_player(window, cx)),
+					),
+			)
+	}
+
+	/// The miniplayer's bottom overlay: the seek bar with the transport buttons under it.
+	fn render_mini_controls(&self, cx: &mut Context<Self>) -> gpui::Div {
+		v_flex()
+			.absolute()
+			.bottom_0()
+			.left_0()
+			.w_full()
+			.items_center()
+			.pt_10()
+			.pb_2()
+			.bg(mini_player::shade(cx.theme().background, false))
+			// A press on the controls is theirs: it must not start moving the window.
+			.on_mouse_down(MouseButton::Left, |_, window, cx| {
+				window.prevent_default();
+				cx.stop_propagation();
+			})
+			// The times in the full text color: the muted one is hard to read over a cover.
+			.child(
+				self.render_seek_row(cx)
+					.w_full()
+					.text_color(cx.theme().foreground),
+			)
+			.child(self.render_transport(cx))
 	}
 
 	/// Standard and ultrawide windows: library | playlist | now playing, side by side.
@@ -2636,8 +2939,150 @@ impl Workspace {
 			window.toggle_fullscreen();
 		}
 		self.show_pointer(cx);
-		window.focus(&self.playlist.focus_handle(cx));
+		window.focus(&self.main_focus(cx));
 		cx.notify();
+	}
+
+	/// Ctrl+Shift+M (or View → Miniplayer): show the miniplayer, or go back to the normal
+	/// window. Over the full-screen visualizer it always leads to the miniplayer.
+	fn toggle_mini_player(
+		&mut self,
+		_: &ToggleMiniPlayer,
+		window: &mut Window,
+		cx: &mut Context<Self>,
+	) {
+		match (self.mini.is_some(), self.full_visualizer.is_some()) {
+			(true, true) => self.leave_full_visualizer(window, cx),
+			(true, false) => self.leave_mini_player(window, cx),
+			(false, _) => self.enter_mini_player(window, cx),
+		}
+	}
+
+	/// Shrink the window to the miniplayer's square, out of full screen or maximized first.
+	fn enter_mini_player(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+		let take_keyboard =
+			self.panels_have_keyboard(window, cx) || self.full_visualizer_focus.is_focused(window);
+		let full_screen = window.is_fullscreen();
+		let maximized = window.is_maximized();
+		self.mini = Some(MiniPlayer {
+			normal_size: window.window_bounds().get_bounds().size,
+			was_maximized: maximized,
+			// The full-screen visualizer may be the only reason the window is full screen.
+			was_full_screen: match self.full_visualizer.take() {
+				Some(full) => full.window_was_full_screen,
+				None => full_screen,
+			},
+		});
+		if full_screen {
+			window.toggle_fullscreen();
+		}
+		if maximized {
+			window.zoom_window();
+		}
+		let side = px(self.mini_side) + window_shadow_width(window);
+		self.ask_for_size(gpui::size(side, side), window);
+		self.start_pointer_countdown(cx);
+		if take_keyboard {
+			window.focus(&self.mini_focus);
+		}
+		cx.notify();
+	}
+
+	/// Go back to the normal window, as it was before the miniplayer.
+	fn leave_mini_player(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+		let Some(mini) = self.mini.take() else {
+			return;
+		};
+		if window_is_free(window) && (mini.was_maximized || mini.was_full_screen) {
+			// It fills the screen again now; the old size is for when it is restored.
+			self.wanted_size = Some(WantedSize {
+				size: mini.normal_size,
+				asked: false,
+			});
+			if mini.was_maximized {
+				window.zoom_window();
+			}
+			if mini.was_full_screen {
+				window.toggle_fullscreen();
+			}
+		} else {
+			self.ask_for_size(mini.normal_size, window);
+		}
+		self.show_pointer(cx);
+		if self.mini_focus.is_focused(window) {
+			window.focus(&self.playlist.focus_handle(cx));
+		}
+		cx.notify();
+	}
+
+	/// Resize the window to `size` (shadow included), now or as soon as it can be resized.
+	fn ask_for_size(&mut self, size: Size<Pixels>, window: &mut Window) {
+		let free = window_is_free(window);
+		if free && window.bounds().size == size {
+			self.wanted_size = None;
+			return;
+		}
+		self.wanted_size = Some(WantedSize { size, asked: free });
+		if free {
+			resize_window(size, window);
+		}
+	}
+
+	/// The window's size changed: check it once it has stopped changing.
+	fn window_resized(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+		self.settle_timer = Some(cx.spawn_in(window, async move |this, cx| {
+			cx.background_executor().timer(mini_player::SETTLE).await;
+			// Fails only if the window closed meanwhile.
+			let _ = this.update_in(cx, |this, window, cx| this.settle_size(window, cx));
+		}));
+	}
+
+	/// A resize is over: see that the window got the size it should have, make a miniplayer
+	/// square again, and a normal window at least its smallest size (see
+	/// [`mini_player::settled_size`]).
+	fn settle_size(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+		if !window_is_free(window) {
+			return;
+		}
+		let now = window.bounds().size;
+		if let Some(wanted) = self.wanted_size.take()
+			&& wanted.size != now
+		{
+			if wanted.asked {
+				// The desktop didn't confirm the size (see `resize_window`): just take it.
+				window.resize(wanted.size);
+			} else {
+				self.ask_for_size(wanted.size, window);
+			}
+			return;
+		}
+		let shadow = window_shadow_width(window);
+		let content = gpui::size(now.width - shadow, now.height - shadow);
+		let mini_side = self.mini.is_some().then_some(self.mini_side);
+		let settled = mini_player::settled_size(mini_side, content);
+		if mini_side.is_some() {
+			self.mini_side = settled.width.into();
+		}
+		if settled != content {
+			let size = gpui::size(settled.width + shadow, settled.height + shadow);
+			self.ask_for_size(size, window);
+		}
+		self.remember_window_size(window, cx);
+	}
+
+	/// Keep the window's size (the restore size when maximized) for the next launch. Not the
+	/// miniplayer's, nor one the window is only passing through.
+	fn remember_window_size(&self, window: &Window, cx: &mut Context<Self>) {
+		if self.mini.is_some() || self.wanted_size.is_some() {
+			return;
+		}
+		let size = window.window_bounds().get_bounds().size;
+		self.state.update(cx, |s, _| {
+			s.settings.window = Some(audious_library::settings::WindowSize {
+				width: f32::from(size.width),
+				height: f32::from(size.height),
+			});
+		});
 	}
 
 	/// Clicking the cover, L or View → Lyrics: show the lyrics in place of the now-playing
@@ -2732,12 +3177,13 @@ impl Render for Workspace {
 		let dim_when_paused = self.state.read(cx).settings.dim_when_paused;
 		let dim_strength = self.state.read(cx).settings.dim_strength();
 		let full_visualizer = self.full_visualizer.is_some();
-		if full_visualizer {
-			// Full screen has no top bars, so notifications go back to the top corner.
+		let mini = self.mini.is_some() && !full_visualizer;
+		if full_visualizer || mini {
+			// Neither has top bars, so notifications go back to the top corner.
 			self.top_bars_height.set(px(0.));
 		}
-		// The normal window's contents; skipped while the full-screen visualizer is shown.
-		let contents = (!full_visualizer).then(|| {
+		// The normal window's contents; skipped while something else fills the window.
+		let contents = (!full_visualizer && !mini).then(|| {
 			let panels = match self.layout {
 				LayoutClass::Standard | LayoutClass::Ultrawide => {
 					self.render_side_docks(window, cx)
@@ -2891,6 +3337,7 @@ impl Render for Workspace {
 			.on_action(cx.listener(Self::change_visualizer))
 			.on_action(cx.listener(Self::toggle_full_screen))
 			.on_action(cx.listener(Self::toggle_full_visualizer))
+			.on_action(cx.listener(Self::toggle_mini_player))
 			.on_action(cx.listener(Self::toggle_lyrics))
 			.on_action(
 				cx.listener(|this, _: &LeaveVisualizerFullScreen, window, cx| {
@@ -2960,6 +3407,7 @@ impl Render for Workspace {
 			.when(full_visualizer, |d| {
 				d.child(self.render_full_visualizer(window, cx))
 			})
+			.when(mini, |d| d.child(self.render_mini_player(window, cx)))
 			// Over the player (the full-screen visualizer included) but under the palette, dialogs
 			// and notifications, so whatever the user has just opened stays readable.
 			.when(dim_when_paused, |d| {

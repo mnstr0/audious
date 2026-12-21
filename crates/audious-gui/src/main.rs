@@ -27,6 +27,7 @@ mod library_panel;
 mod lines;
 mod lyrics_view;
 mod menu_bar;
+mod mini_player;
 // MPRIS (media keys, Plasma's media controls) talks D-Bus, which only Linux has.
 #[cfg(target_os = "linux")]
 mod mpris;
@@ -206,7 +207,8 @@ fn main() {
 				window_size,
 				cx,
 			))),
-			window_min_size: Some(size(px(480.), px(420.))),
+			// Small enough for the miniplayer; the workspace keeps the normal window larger.
+			window_min_size: Some(size(px(mini_player::MIN_SIDE), px(mini_player::MIN_SIDE))),
 			..TitleBar::window_options()
 		};
 		let opened = cx.open_window(options, |window, cx| {
