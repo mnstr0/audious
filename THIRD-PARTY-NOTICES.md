@@ -3,7 +3,9 @@
 Audious itself is licensed under the Apache Licence 2.0 ([`LICENSE-APACHE`](LICENSE-APACHE)),
 with its own copyright notice in [`NOTICE`](NOTICE). It also contains, or is
 built with, work from the projects below, each under its own licence. This file lists the parts
-taken from Audacious and Zed, the bundled themes and icons, the crates patched in `vendor/`,
+taken from Audacious and Zed, the bundled themes and icons, the data behind the Earth
+visualizers (Natural Earth, NOAA's ETOPO 2022, NASA's Black Marble and ESA's Hipparcos
+Catalogue), the crates patched in `vendor/`,
 libopus (built into the macOS app), and the MPL-2.0 crates (whose licence asks binaries to say where their source is). Every Rust crate
 built into Audious, with its licence text, is listed in
 [`THIRD-PARTY-CRATES.md`](THIRD-PARTY-CRATES.md), made by `scripts/update-crate-licences.sh`
@@ -351,11 +353,13 @@ every 0.1 degrees (`BlackMarble_2016_01deg_gray_geo.tif`), from NASA Earth Obser
 > NASA Earth Observatory images by Joshua Stevens, using Suomi NPP VIIRS data from Miguel
 > Román, NASA's Goddard Space Flight Center.
 
-NASA Earth Observatory's [image use policy](https://earthobservatory.nasa.gov/ImageUse) lets
-its images be re-published and re-used freely, including for commercial purposes, asking
-that NASA be credited. Audious is not affiliated with or endorsed by NASA. Only the map
-averaged into squares 0.3 degrees across, keeping the lit ones, is included, not the image
-itself.
+NASA's [media usage guidelines](https://www.nasa.gov/nasa-brand-center/images-and-media/)
+say its images are generally not subject to copyright in the United States and may be used,
+including commercially, as long as they don't imply that NASA endorses a product or service
+(images with third-party copyright are marked as such). NASA Earth
+Observatory asks that it be credited for its images, as above. Audious is not affiliated
+with or endorsed by NASA. Only the map averaged into squares 0.3 degrees across, keeping the
+lit ones, is included, not the image itself.
 
 ## Hipparcos star data (ESA)
 

@@ -172,13 +172,14 @@ const ETOPO_TEXT: &str = "The Earth visualizers' hills, highlands and high mount
 
 const BLACK_MARBLE_URL: &str = "https://earthobservatory.nasa.gov/features/NightLights";
 const BLACK_MARBLE_TITLE: &str = "Black Marble 2016 (night lights for the Earth visualizers)";
-/// NASA lets its Earth Observatory images be re-used freely, even commercially, asking only
-/// to be credited, so no licence text has to come along. This is the image's own credit line.
+/// NASA's images are generally not subject to copyright in the US and may be used, even
+/// commercially, without implying NASA's endorsement; Earth Observatory asks for credit, so
+/// no licence text has to come along. This is the image's own credit line.
 const BLACK_MARBLE_TEXT: &str = "The Earth visualizers' lights on the night side are where \
 	NASA's Black Marble 2016 map of the Earth at night sees them: NASA Earth Observatory \
 	images by Joshua Stevens, using Suomi NPP VIIRS data from Miguel Román, NASA's Goddard \
-	Space Flight Center. NASA lets its Earth Observatory images be re-used freely, crediting \
-	NASA. The greyscale world map (one pixel every 0.1 degrees) was averaged into squares and \
+	Space Flight Center. NASA's images are generally not subject to copyright in the US \
+	and may be used freely, and NASA asks for this credit. The greyscale world map (one pixel every 0.1 degrees) was averaged into squares and \
 	its lit squares kept by scripts/gen-earth-lights.py. Audious is not affiliated with or \
 	endorsed by NASA.";
 
