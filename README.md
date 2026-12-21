@@ -36,7 +36,7 @@ A local hi-res music player for Linux, written in Rust, with an early, experimen
 - **Portrait mode:** a window taller than it is wide stacks visualizer, playlist and now-playing strip, so the playlist keeps its full width
 - Fully keyboard-navigable, with no clashes with KDE Plasma's shortcuts ([Keyboard shortcuts](#keyboard-shortcuts))
 - KDE Plasma media controls and media keys via MPRIS (Linux)
-- A desktop notification with the cover and Pause / Next buttons when the track changes (Linux; can be turned off)
+- A desktop notification with the cover and Pause / Next buttons when the track changes (can be turned off; on macOS it needs `Audious.app`)
 - Resumes where you left off
 
 <p align="center">
@@ -157,7 +157,7 @@ A Cargo workspace of four crates:
 |---|---|
 | `audious-core` | Decoding and playback engine: `cpal`, `symphonia`, `rubato`, `opusic-sys` (libopus), `alsa` and `zbus` (exclusive mode, Linux), `objc2-core-audio` (exclusive mode, macOS) |
 | `audious-library` | Library scanning, tags, search, playlists, playlist import and export, settings: `lofty`, `walkdir`, `nucleo-matcher`, `serde` |
-| `audious-gui` | Desktop player on `gpui` (from Zed), with our own widget kit in `src/ui/`; `mpris-server` (Linux) |
+| `audious-gui` | Desktop player on `gpui` (from Zed), with our own widget kit in `src/ui/`; `mpris-server` (Linux), `objc2-user-notifications` (macOS) |
 | `audious-cli` | Terminal player: `clap` |
 
 A few third-party crates are patched locally in [`vendor/`](vendor/README.md). Before sending a change:

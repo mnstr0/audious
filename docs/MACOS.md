@@ -202,7 +202,11 @@ Xcode, Homebrew, CMake and Rust stay installed for other uses; remove them separ
   - Devices are listed by name only, since Core Audio's ids are long internal strings. In the terminal player, `-x` takes part of the device's name.
 - **Audio thread priority:** on Linux, Audious asks RealtimeKit to run its audio threads before other work. On a Mac it asks for nothing, since Core Audio already runs its own sound thread at real-time priority.
 - **No media keys or Control Center** "Now Playing" controls yet (MPRIS, which provides them on Linux, doesn't exist on macOS).
-- **No desktop notification when a track changes** (Linux-only: it uses D-Bus, which macOS doesn't have), so its switch under **Settings → Playlist** is hidden.
+- **Notifications when a track changes** are Mac notifications (new, not yet tested on a Mac). As on Linux, they show the title, artist, album and cover, have **Skip** and **Pause** buttons, stay away while the Audious window is in front, and can be turned off under **Settings → Playlist**. What's different:
+  - They only work from `Audious.app` (step 6). Started with `cargo run`, Audious logs that they are unavailable and plays on.
+  - macOS asks for permission the first time there is one to show. Change your answer, or the style, under **System Settings → Notifications → Audious**.
+  - In the default banner style, macOS shows the buttons when you move the pointer over the notification, possibly behind an **Options** button.
+  - Covers can be JPEG, PNG or GIF; with any other kind the notification comes without a picture.
 - **Menus** are in the menu bar at the top of the screen: About, Settings and Quit under **Audious**, and the playlist (tab) commands under **File**. Mac menus can't show checkmarks, so on/off entries say what they will do ("Hide Visualizer" / "Show Visualizer", "Turn Shuffle On"). They can't be greyed out either: **Rescan Library** stays in the menu while a library or ReplayGain scan runs, and choosing it shows a notification saying which scan is in progress. `F10` and `⌥ F` don't open menus (`⌥ F` types `ƒ`, as usual).
 - **Window:** macOS's own close, minimise and full-screen buttons (the "traffic lights") replace Audious's window buttons; full screen is the green button or **View → Enter Full Screen**.
 - **Importing from Audacious** looks in `~/.config/audacious/` on a Mac too, as Audacious keeps its playlists and settings there on every system.
@@ -221,6 +225,7 @@ Xcode, Homebrew, CMake and Rust stay installed for other uses; remove them separ
 | `command not found: cargo` | Run `. "$HOME/.cargo/env"` or open a new Terminal window (step 4). |
 | `scan: ... Operation not permitted` | See [Music folder permission](#music-folder-permission). |
 | "Apple could not verify…" when opening the app | See [Using the app on another Mac](#using-the-app-on-another-mac). |
+| No notification when a track changes | Use `Audious.app` rather than `cargo run`, switch to another app (none appear while Audious is in front), and check **System Settings → Notifications → Audious** and that Focus (Do Not Disturb) is off. To see the reason macOS gives, run `/Applications/Audious.app/Contents/MacOS/Audious` in Terminal. |
 | Build fails in `proc-macro-error2` (``extern crate `proc_macro` is private``) or in `block` ("static of uninhabited type") after updating Rust | Known problems in crates GPUI pulls in; the fixes are in the watch list in [`vendor/README.md`](../vendor/README.md). |
 
 Still stuck? Open an issue with the full error message and the output of `sw_vers` and `rustc --version`.

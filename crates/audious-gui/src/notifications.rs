@@ -1,50 +1,78 @@
-//! Desktop notifications when a track starts or changes (Linux).
+//! Desktop notifications when a track starts or changes (Linux and macOS).
 //!
-//! Mirrors Audacious' notify plugin: the freedesktop `org.freedesktop.Notifications`
-//! interface on the session bus. The summary line is the track title, the body is the
-//! artist over the album and the cover joins them through the `image-path` hint: the
-//! same cached cover file the desktop's media controls get from `mpris.rs`.
+//! This file decides what to announce and when; showing it is up to the platform:
+//! `notifications/linux.rs` talks to the desktop's notification server over D-Bus, and
+//! `notifications/macos.rs` to macOS's notification centre. Both offer the same few functions
+//! (`connect`, `cover_to_send`, `Notifier::show`, `Notifier::close`).
 //!
-//! Every track gets a brand-new notification, and the previous one is closed first
-//! (`CloseNotification`), so popups never stack. We deliberately never *replace* a
-//! notification (`replaces_id`): replacing one the server has already taken off the
-//! screen is silently swallowed (KDE Plasma does this on purpose since 6.4), and the
-//! server doesn't always tell us when it has done so (Do Not Disturb, full-screen
-//! apps, a restarted plasmashell). Guessing wrong once left every later notification
-//! swallowed. A fresh notification per track needs no guessing.
-//!
-//! The notification carries two buttons, Skip and Pause, like Audacious': clicking one
-//! applies the same command the media keys drive, through the server's
-//! `ActionInvoked` signal.
+//! A notification has the track's title, artist and album, its cover, and two buttons, Skip
+//! and Pause, like Audacious' notify plugin: clicking one applies the same command the media
+//! keys drive. Every track gets a brand-new notification, and the previous one is closed
+//! first, so popups never stack.
 //!
 //! Settings → Playlist can turn the notifications off (`Settings::track_notifications`),
 //! and none pops up while the Audious window has the keyboard focus: the track is on
 //! screen already. A track that starts then still counts as announced, so switching to
 //! another window later doesn't pop up an old track.
-//!
-//! macOS has no D-Bus, so `main.rs` only compiles this module on Linux.
 
-use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(target_os = "macos")]
+mod macos;
+
+use std::path::PathBuf;
 
 use futures::channel::mpsc::unbounded;
 use futures::{FutureExt, StreamExt};
 use gpui::{App, AsyncApp, Entity, WeakEntity};
-use zbus::connection::Builder;
-use zbus::{Connection, MessageStream, OwnedVariant, Variant};
 
+#[cfg(target_os = "linux")]
+use self::linux as platform;
+#[cfg(target_os = "macos")]
+use self::macos as platform;
 use crate::state::{AppState, NowLabels, Transport};
 use audious_library::CoverCache;
 
-/// The notification server's D-Bus destination, object path and interface.
-const DESTINATION: &str = "org.freedesktop.Notifications";
-const OBJECT_PATH: &str = "/org/freedesktop/Notifications";
-const INTERFACE: &str = "org.freedesktop.Notifications";
+/// The buttons on a notification.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Button {
+	Skip,
+	Pause,
+}
 
-/// The D-Bus match rule for the server's `ActionInvoked` signal: it fires when the
-/// user clicks one of the notification's buttons.
-const ACTION_RULE: &str =
-	"type='signal',interface='org.freedesktop.Notifications',member='ActionInvoked'";
+impl Button {
+	/// Every button, in the order they appear.
+	const ALL: [Button; 2] = [Button::Skip, Button::Pause];
+
+	/// The name the system hands back when the button is clicked. These are the standard
+	/// media action names Audacious' notify plugin uses.
+	fn key(self) -> &'static str {
+		match self {
+			Button::Skip => "media-skip-forward",
+			Button::Pause => "media-playback-pause",
+		}
+	}
+
+	/// The text on the button.
+	fn label(self) -> &'static str {
+		match self {
+			Button::Skip => "Skip",
+			Button::Pause => "Pause",
+		}
+	}
+
+	/// The button with this [`Button::key`], if there is one.
+	fn from_key(key: &str) -> Option<Button> {
+		Button::ALL.into_iter().find(|button| button.key() == key)
+	}
+}
+
+/// A click on a notification's button.
+struct Click {
+	/// The notification it was on.
+	id: platform::Id,
+	button: Button,
+}
 
 /// A state change for the notification task: the track's content, and whether to show a
 /// notification for it if it is a new track.
@@ -62,8 +90,9 @@ fn should_announce(enabled: bool, window_focused: bool) -> bool {
 /// What a notification shows, captured from the state on each change.
 #[derive(Clone, PartialEq)]
 struct Content {
-	summary: String,
-	body: String,
+	title: String,
+	artist: Option<String>,
+	album: Option<String>,
 	/// The music file behind the track, so its cover can join the notification.
 	path: Option<PathBuf>,
 }
@@ -84,17 +113,6 @@ impl RepeatFilter {
 		// Kept to compare the next change against; the caller still sends its own copy.
 		self.last = Some(content.clone());
 		true
-	}
-}
-
-/// The notification body: the artist on the first line and the album under it, like
-/// Audacious. Missing pieces are left out; a track with neither gets an empty body.
-fn body_text(artist: Option<&str>, album: Option<&str>) -> String {
-	match (artist, album) {
-		(Some(artist), Some(album)) => format!("{artist}\n{album}"),
-		(Some(artist), None) => artist.to_string(),
-		(None, Some(album)) => album.to_string(),
-		(None, None) => String::new(),
 	}
 }
 
@@ -120,23 +138,11 @@ fn content_for(
 	}
 	let labels = labels?;
 	Some(Content {
-		summary: labels.title.unwrap_or_default(),
-		body: body_text(labels.artist.as_deref(), labels.album.as_deref()),
+		title: labels.title.unwrap_or_default(),
+		artist: labels.artist,
+		album: labels.album,
 		path,
 	})
-}
-
-/// The notification's buttons, as the freedesktop `actions` parameter wants them:
-/// alternating action key and label, in the order they appear. The keys are the
-/// standard media action names Audacious' notify plugin uses; a click comes back
-/// as an `ActionInvoked` signal carrying the key, which [`apply_action`] matches.
-fn actions() -> Vec<String> {
-	vec![
-		"media-skip-forward".to_string(),
-		"Skip".to_string(),
-		"media-playback-pause".to_string(),
-		"Pause".to_string(),
-	]
 }
 
 /// Start showing a desktop notification whenever the playing track changes.
@@ -163,27 +169,18 @@ pub fn start(state: &Entity<AppState>, cx: &mut App) {
 	let weak = state.downgrade();
 
 	cx.spawn(async move |cx| {
-		let connection = match Builder::session().build().await {
-			Ok(connection) => connection,
+		let (notifier, clicks) = match platform::connect().await {
+			Ok(connected) => connected,
 			Err(e) => {
-				log::warn!("desktop notifications unavailable: {e}");
+				log::warn!("desktop notifications unavailable: {e:#}");
 				return;
 			}
 		};
-		// The server announces every button click on a notification with
-		// `ActionInvoked`; that is how the Skip and Pause buttons reach the player.
-		let mut clicked = match MessageStream::for_match_rule(ACTION_RULE, &connection, None).await
-		{
-			Ok(clicked) => clicked.fuse(),
-			Err(e) => {
-				log::warn!("cannot watch for clicked buttons: {e}");
-				return;
-			}
-		};
+		let mut clicks = clicks.fuse();
 		let mut last: Option<Content> = None;
-		// The id of the notification we sent last (0: none yet). It is closed before the
-		// next one goes out, and only its buttons drive the player.
-		let mut shown: u32 = 0;
+		// The id of the notification we sent last. It is closed before the next one goes
+		// out, and only its buttons drive the player.
+		let mut shown: Option<platform::Id> = None;
 		loop {
 			futures::select! {
 				change = change_rx.next().fuse() => {
@@ -202,11 +199,10 @@ pub fn start(state: &Entity<AppState>, cx: &mut App) {
 					// Take the previous track's notification down, so popups don't stack and
 					// an old track's popup doesn't linger. It may already be gone (expired or
 					// dismissed); that is fine.
-					if shown != 0 {
-						if let Err(e) = close(&connection, shown).await {
-							log::debug!("closing notification {shown}: {e}");
-						}
-						shown = 0;
+					if let Some(id) = shown.take()
+						&& let Err(e) = notifier.close(id).await
+					{
+						log::debug!("closing the previous notification: {e}");
 					}
 					// Turned off, or the window is in front: this track counts as announced
 					// without a popup.
@@ -224,162 +220,74 @@ pub fn start(state: &Entity<AppState>, cx: &mut App) {
 							let path = path.to_path_buf();
 							let cache = CoverCache::new(cache_mb);
 							cx.background_executor()
-								.spawn(async move { cache.cover_file(&path) })
+								.spawn(async move {
+									cache.cover_file(&path).and_then(platform::cover_to_send)
+								})
 								.await
 						}
 						None => None,
 					};
-					let sent = notify(&connection, &content, art.as_deref()).await;
+					let sent = notifier.show(&content, art.as_deref()).await;
 					// Remembered even when sending failed: otherwise every later state
 					// change (about once a second while playing) would read the cover and
 					// try again, logging a warning each time. The next track tries afresh.
 					last = Some(content);
 					match sent {
-						Ok(id) => shown = id,
-						Err(e) => log::warn!("notification failed: {e}"),
+						Ok(id) => shown = Some(id),
+						Err(e) => log::warn!("notification failed: {e:#}"),
 					}
 				}
-				clicked_msg = clicked.next().fuse() => {
-					match clicked_msg {
-						Some(Ok(message)) => {
-							let (clicked_id, key): (u32, String) =
-								match message.body().deserialize() {
-									Ok(pair) => pair,
-									Err(e) => {
-										log::warn!("unreadable ActionInvoked signal: {e}");
-										continue;
-									}
-								};
-							// Only our notification's buttons drive the player; another
-							// application's notification carries its own id.
-							if clicked_id != shown {
-								continue;
-							}
-							// The state being gone means the app is closing.
-							if apply_action(&weak, &key, cx).is_err() {
-								break;
-							}
-						}
-						Some(Err(e)) => {
-							log::warn!("watching for clicked buttons failed: {e}");
-						}
-						None => break,
+				click = clicks.next() => {
+					let Some(click) = click else { break };
+					// Only our notification's buttons drive the player; on Linux, another
+					// application's notification carries its own id.
+					if shown.as_ref() != Some(&click.id) {
+						continue;
+					}
+					// The state being gone means the app is closing.
+					if press(&weak, click.button, cx).is_err() {
+						break;
 					}
 				}
 			}
 		}
 	})
 	.detach();
+
+	// macOS keeps notifications in its notification centre after the app is gone, where their
+	// buttons would do nothing.
+	#[cfg(target_os = "macos")]
+	cx.on_app_quit(|_| {
+		platform::clear();
+		async {}
+	})
+	.detach();
 }
 
-/// A notification button was clicked: apply the command the media keys and the MPRIS
-/// interface drive. The keys are the ones [`actions`] sends; an unknown key does
-/// nothing. The error means the state entity is gone — the app is closing.
-fn apply_action(state: &WeakEntity<AppState>, key: &str, cx: &mut AsyncApp) -> anyhow::Result<()> {
+/// A notification button was clicked: apply the command the media keys drive. The error means
+/// the state entity is gone — the app is closing.
+fn press(state: &WeakEntity<AppState>, button: Button, cx: &mut AsyncApp) -> anyhow::Result<()> {
 	state.update(cx, |s, cx| {
-		match key {
-			"media-playback-pause" => s.toggle_pause(),
-			"media-skip-forward" => s.next(),
-			_ => {}
+		match button {
+			Button::Pause => s.toggle_pause(),
+			Button::Skip => s.next(),
 		}
 		cx.notify();
 	})
 }
 
-/// The arguments of one freedesktop `Notify` call, in the order the method takes them.
-type NotifyArgs = (
-	String,
-	u32,
-	String,
-	String,
-	String,
-	Vec<String>,
-	HashMap<String, OwnedVariant>,
-	i32,
-);
-
-/// The `Notify` arguments for `content` with an optional cover file. `replaces_id` is
-/// always 0, a brand-new notification: see the module docs for why we never replace.
-fn notify_args(content: &Content, art: Option<&Path>) -> NotifyArgs {
-	let mut hints = HashMap::new();
-	// The desktop entry tells the server which application to show; low urgency keeps
-	// the notification out of the way, like Audacious.
-	hints.insert(
-		"desktop-entry".to_string(),
-		OwnedVariant::try_from(Variant::from("audious"))
-			.expect("a string variant is always ownable"),
-	);
-	hints.insert("urgency".to_string(), OwnedVariant::from(0u8));
-	if let Some(art) = art {
-		// The cover, as a `file://` address (the form the freedesktop `image-path` hint
-		// takes, and the one `mpris.rs` gives the media controls). The server reads and
-		// scales the picture itself.
-		let uri = format!("file://{}", art.display());
-		hints.insert(
-			"image-path".to_string(),
-			OwnedVariant::try_from(Variant::from(uri.as_str()))
-				.expect("a string variant is always ownable"),
-		);
-	}
-	(
-		"audious".to_string(),   // app name
-		0,                       // replaces_id: none, always a new notification
-		String::new(),           // app icon
-		content.summary.clone(), // summary
-		content.body.clone(),    // body
-		actions(),               // buttons: Skip and Pause, like Audacious'
-		hints,                   // hints
-		-1i32,                   // expire: the server's default timeout
-	)
-}
-
-/// Send one new notification over the session bus and return its id, so it can be
-/// closed when the next track starts and its button clicks recognised.
-async fn notify(
-	connection: &Connection,
-	content: &Content,
-	art: Option<&Path>,
-) -> zbus::Result<u32> {
-	let reply = connection
-		.call_method(
-			Some(DESTINATION),
-			OBJECT_PATH,
-			Some(INTERFACE),
-			"Notify",
-			&notify_args(content, art),
-		)
-		.await?;
-	let (id,): (u32,) = reply.body().deserialize()?;
-	Ok(id)
-}
-
-/// Ask the server to take the notification with this `id` off the screen and out of
-/// its history. Closing one that is already gone is harmless.
-async fn close(connection: &Connection, id: u32) -> zbus::Result<()> {
-	connection
-		.call_method(
-			Some(DESTINATION),
-			OBJECT_PATH,
-			Some(INTERFACE),
-			"CloseNotification",
-			&(id,),
-		)
-		.await?;
-	Ok(())
-}
-
-// This whole module is Linux-only (D-Bus notifications), so its tests only run there.
 #[cfg(test)]
 mod tests {
 	use super::*;
-	use zbus::OwnedMatchRule;
 
 	#[test]
-	fn body_lists_artist_then_album() {
-		assert_eq!(body_text(Some("Artist"), Some("Album")), "Artist\nAlbum");
-		assert_eq!(body_text(Some("Artist"), None), "Artist");
-		assert_eq!(body_text(None, Some("Album")), "Album");
-		assert_eq!(body_text(None, None), "");
+	fn each_button_is_found_by_its_key() {
+		// A click comes back as the key alone, so every key must lead to its own button.
+		for button in Button::ALL {
+			assert_eq!(Button::from_key(button.key()), Some(button));
+		}
+		// Clicking the notification itself, or closing it, is not a button.
+		assert_eq!(Button::from_key("default"), None);
 	}
 
 	#[test]
@@ -396,17 +304,19 @@ mod tests {
 		assert!(content_for(Transport::Stopped, labels(), None).is_none());
 		// Playing, it is announced.
 		let content = content_for(Transport::Playing, labels(), None).expect("playing");
-		assert_eq!(content.summary, "Title");
-		assert_eq!(content.body, "Artist");
+		assert_eq!(content.title, "Title");
+		assert_eq!(content.artist.as_deref(), Some("Artist"));
+		assert_eq!(content.album, None);
 		// Nothing loaded: nothing to announce.
 		assert!(content_for(Transport::Playing, None, None).is_none());
 	}
 
 	#[test]
 	fn repeat_filter_passes_only_changes() {
-		let content = |summary: &str| Content {
-			summary: summary.to_string(),
-			body: "Artist".to_string(),
+		let content = |title: &str| Content {
+			title: title.to_string(),
+			artist: Some("Artist".to_string()),
+			album: None,
 			path: None,
 		};
 		let mut filter = RepeatFilter::default();
@@ -428,55 +338,5 @@ mod tests {
 		);
 		assert!(!should_announce(false, false), "turned off in Settings");
 		assert!(!should_announce(false, true));
-	}
-
-	#[test]
-	fn action_rule_watches_the_servers_button_signal() {
-		// The Skip and Pause buttons only reach the player through this rule:
-		// a typo here means clicks are never heard.
-		let rule: OwnedMatchRule = ACTION_RULE.try_into().expect("the rule is well-formed");
-		let rule = rule.inner();
-		assert_eq!(rule.member().map(|m| m.as_str()), Some("ActionInvoked"));
-		assert_eq!(rule.interface().map(|i| i.as_str()), Some(INTERFACE));
-	}
-
-	#[test]
-	fn actions_alternates_each_key_with_its_label() {
-		// The freedesktop `actions` parameter is alternating key and label, and a
-		// click comes back as an ActionInvoked signal carrying the key, so the
-		// pairs must stay in step with what `apply_action` matches.
-		assert_eq!(
-			actions(),
-			vec![
-				"media-skip-forward",
-				"Skip",
-				"media-playback-pause",
-				"Pause",
-			]
-		);
-	}
-
-	#[test]
-	fn every_notification_is_new_never_a_replacement() {
-		// Replacing a notification the server has already taken away is silently
-		// swallowed (Plasma 6.4+), which left notifications stuck off for good.
-		// Each track must go out with replaces_id 0.
-		let content = Content {
-			summary: "Title".to_string(),
-			body: "Artist".to_string(),
-			path: None,
-		};
-		let args = notify_args(&content, None);
-		assert_eq!(args.1, 0);
-		assert_eq!(args.3, "Title");
-		assert_eq!(args.4, "Artist");
-		assert!(!args.6.contains_key("image-path"));
-		let cover = notify_args(&content, Some(Path::new("/covers/ab.jpg")));
-		let path: String = cover.6["image-path"]
-			.try_clone()
-			.expect("a string clones")
-			.try_into()
-			.expect("the cover is a string");
-		assert_eq!(path, "file:///covers/ab.jpg");
 	}
 }

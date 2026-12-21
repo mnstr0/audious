@@ -568,6 +568,7 @@ dependencies = [
  "anyhow",
  "audious-core",
  "audious-library",
+ "block2",
  "ctrlc",
  "dirs 6.0.0",
  "env_logger",
@@ -577,6 +578,9 @@ dependencies = [
  "json5",
  "log",
  "mpris-server",
+ "objc2",
+ "objc2-foundation",
+ "objc2-user-notifications",
  "serde_json",
  "zbus 6.6.0",
 ]
@@ -4211,6 +4215,18 @@ dependencies = [
  "objc2-core-foundation",
  "objc2-foundation",
  "objc2-quartz-core",
+]
+
+[[package]]
+name = "objc2-user-notifications"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9df9128cbbfef73cda168416ccf7f837b62737d748333bfe9ab71c245d76613e"
+dependencies = [
+ "bitflags 2.13.2",
+ "block2",
+ "objc2",
+ "objc2-foundation",
 ]
 
 [[package]]

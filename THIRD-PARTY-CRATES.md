@@ -10,7 +10,7 @@ crates) is credited in [`THIRD-PARTY-NOTICES.md`](THIRD-PARTY-NOTICES.md).
 
 ## Overview
 
-- MIT License: 562 crates
+- MIT License: 563 crates
 - Apache License 2.0: 30 crates
 - BSD 3-Clause "New" or "Revised" License: 26 crates
 - ISC License: 25 crates
@@ -10146,6 +10146,7 @@ Used by:
 - [objc2-foundation 0.3.2](https://github.com/madsmtm/objc2)
 - [objc2-metal 0.3.2](https://github.com/madsmtm/objc2)
 - [objc2-quartz-core 0.3.2](https://github.com/madsmtm/objc2)
+- [objc2-user-notifications 0.3.2](https://github.com/madsmtm/objc2)
 - [objc2 0.6.5](https://github.com/madsmtm/objc2)
 - [ogg_pager 0.8.0](https://github.com/Serial-ATA/lofty-rs)
 - [pathfinder_geometry 0.5.1](https://github.com/servo/pathfinder)

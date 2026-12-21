@@ -140,7 +140,7 @@ pub struct Settings {
 	/// ([`DIM_WEAK`]), medium ([`DIM_MEDIUM`], the default) or strong ([`DIM_STRONG`]).
 	/// Read it through [`Settings::dim_strength`], which keeps a hand-edited value in range.
 	pub dim_intensity: f32,
-	/// Show a desktop notification when a new track starts playing (Linux). On by default.
+	/// Show a desktop notification when a new track starts playing. On by default.
 	pub track_notifications: bool,
 	/// How big the cover art cache (`~/.cache/audious/covers/`) may grow, in megabytes.
 	pub cover_cache_mb: u32,

@@ -104,7 +104,7 @@ const NOTIFY_PLUGIN_TITLE: &str = "Desktop Notifications plugin from audacious-p
 /// The plugin is under the GPL, but none of its code is used (Audious talks to the
 /// notification server itself instead of using libnotify), so it is credited here rather than
 /// in [`NOTICES`], which holds the licences of code Audious includes.
-const NOTIFY_PLUGIN_TEXT: &str = "The track notifications on Linux follow Audacious's Desktop \
+const NOTIFY_PLUGIN_TEXT: &str = "The track notifications follow Audacious's Desktop \
 	Notifications plugin: a quiet popup when a new track starts, with the title over the artist \
 	and album, the cover art, and Pause and Next buttons. Only the ideas are borrowed; no code \
 	was copied.";
