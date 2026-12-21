@@ -44,8 +44,10 @@
 //! covering the part of the globe a little further from the sun than the last (see
 //! [`shade_shape`]), so the darkness builds up smoothly, with a faint warm glow along the
 //! twilight (see [`paint_twilight_glow`]). The fuller the Moon, the less dark the night (see
-//! [`night_light`]). On the night side, the world's cities light up, brighter the more people
-//! live there (see [`crate::earth_land::CITIES`]), and the Moon glints on the sea.
+//! [`night_light`]). On the night side, the Earth's real lights shine where NASA's Black
+//! Marble satellite map sees them, from the bright sprawl of the big cities to the faint
+//! threads of towns along roads and rivers (see [`crate::earth_lights::NIGHT_LIGHTS`] and
+//! [`paint_night_lights`]), and the Moon glints on the sea.
 //!
 //! **Clouds.** Clouds float just above the ground, gathered where real clouds gather (see
 //! [`cloud_home`]), drifting slowly westwards near the equator and eastwards further out (see
@@ -85,9 +87,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::canyon::smoothstep;
 use crate::earth_land::{
-	CITIES, DEEP_SEA, DEEPEST_SEA, DESERTS, HIGH_MOUNTAINS, HIGHLANDS, HILLS, ICE, LAND, SHELF,
-	SNOW, WATER,
+	DEEP_SEA, DEEPEST_SEA, DESERTS, HIGH_MOUNTAINS, HIGHLANDS, HILLS, ICE, LAND, SHELF, SNOW, WATER,
 };
+use crate::earth_lights::{LIGHT_SQUARE, NIGHT_LIGHTS};
 use crate::earth_stars::BRIGHT_STARS;
 use crate::lava_lamp::mix;
 use crate::lines::{eased, unit};
@@ -213,14 +215,18 @@ const SHADE_LAYERS: usize = 64;
 const SHADE_REACH: f32 = 1.75;
 /// Points along the curved edge of each layer.
 const EDGE_POINTS: usize = 72;
-/// A city light's size (pixels, for a globe 500 pixels across; it scales with the globe),
-/// and how far its specks spread around the city (degrees, for the biggest cities).
-const CITY_SIZE: f32 = 1.6;
-const CITY_SPREAD: f32 = 0.9;
-/// Cities at least this bright (0 to 1, see [`crate::earth_land::CITIES`]) also get a soft
-/// glow around them, `CITY_GLOW_SIZE` times the size of a speck.
-const CITY_GLOW: f32 = 0.6;
-const CITY_GLOW_SIZE: f32 = 7.0;
+/// How much bigger than its square each night light's dot is drawn, so neighbouring squares
+/// overlap and a city's lights run together into one patch instead of a grid of dots.
+const LIGHT_OVERLAP: f32 = 1.6;
+/// The smallest night light dot (pixels), so lights stay visible on a small, far globe.
+const LIGHT_MIN_SIZE: f32 = 1.2;
+/// How far (a share of a square) each dot is nudged off its square's middle, so the
+/// squares don't line up in rows when the camera comes close.
+const LIGHT_JITTER: f32 = 0.6;
+/// Squares at least this bright (0 to 1, see [`crate::earth_lights::NIGHT_LIGHTS`]), the
+/// hearts of the big cities, also get a soft glow `LIGHT_GLOW_SIZE` times their dot's size.
+const LIGHT_GLOW: f32 = 0.75;
+const LIGHT_GLOW_SIZE: f32 = 6.0;
 /// The size of a star's dot (pixels): a little over a pixel, so even the faintest don't blur
 /// away to nothing. Only stars brighter than [`STAR_FULL`] are drawn bigger (see
 /// [`star_look`]).
@@ -502,7 +508,7 @@ impl EarthColors {
 	/// City lights on the night side.
 	fn lights(self) -> Hsla {
 		match self {
-			EarthColors::Natural => hsla(40.0 / 360.0, 0.9, 0.68, 1.0),
+			EarthColors::Natural => hsla(45.0 / 360.0, 0.35, 0.9, 1.0),
 			EarthColors::Theme { accent, .. } => accent,
 			EarthColors::Dynamic { line, light, .. } => light.unwrap_or(line),
 		}
@@ -1384,10 +1390,11 @@ fn paint_twilight_glow(camera: Camera, sun: Vector, colors: EarthColors, window:
 	}
 }
 
-/// Paint the city lights on the night side: each city a few specks scattered round it, more,
-/// bigger and brighter the more people live there, the biggest with a soft glow, fading in
-/// through twilight and towards the globe's edge.
-fn paint_cities(
+/// Paint the Earth's lights on the night side: a soft dot on every lit square of
+/// [`NIGHT_LIGHTS`], sized to the square so neighbours run together, brighter where the map
+/// is brighter, the brightest with a soft glow, fading in through twilight and towards the
+/// globe's edge.
+fn paint_night_lights(
 	camera: Camera,
 	sun: Vector,
 	exposure: f32,
@@ -1395,10 +1402,14 @@ fn paint_cities(
 	window: &mut Window,
 ) {
 	let light = colors.lights();
-	let scale = (camera.screen_radius() / 250.0).clamp(0.5, 2.0);
+	let square = degrees(LIGHT_SQUARE);
+	// How wide a square looks in the middle of the globe, in pixels.
+	let square_pixels = camera.screen_radius() * square.to_radians();
+	let diameter = (LIGHT_OVERLAP * square_pixels).max(LIGHT_MIN_SIZE);
 	let h = horizon();
-	for (i, &[lon, lat, size]) in CITIES.as_chunks::<3>().0.iter().enumerate() {
-		let (lon, lat, size) = (degrees(lon), degrees(lat), degrees(size));
+	for (i, &[lon, lat, brightness]) in NIGHT_LIGHTS.iter().enumerate() {
+		let (lon, lat) = (degrees(lon), degrees(lat));
+		let brightness = f32::from(brightness) / 100.0;
 		let place = surface(lon.to_radians(), lat.to_radians());
 		let facing_camera = dot(place, camera.eye);
 		let dark = smoothstep(0.02, -0.12, dot(place, sun));
@@ -1406,31 +1417,25 @@ fn paint_cities(
 			continue;
 		}
 		let alpha =
-			((0.35 + 0.65 * size) * dark * smoothstep(h, h + 0.12, facing_camera) * exposure)
+			((0.2 + 0.8 * brightness) * dark * smoothstep(h, h + 0.12, facing_camera) * exposure)
 				.min(1.0);
-		let specks = 1 + (size * 3.0) as u32;
-		for s in 0..specks {
-			let seed = (i as u32).wrapping_mul(8).wrapping_add(s);
-			let spread = CITY_SPREAD * size * if s == 0 { 0.0 } else { 1.0 };
-			let dx = spread * (unit(seed) - 0.5);
-			let dy = spread * (unit(seed ^ 0x5555_5555) - 0.5);
-			let speck = surface((lon + dx).to_radians(), (lat + dy).to_radians());
-			let (x, y) = project(camera, speck);
-			let diameter = CITY_SIZE * scale * (0.7 + 0.6 * size);
-			let dot_alpha = alpha * if s == 0 { 1.0 } else { 0.7 };
-			window.paint_quad(
-				fill(circle(x, y, diameter), light.opacity(dot_alpha))
-					.corner_radii(px(diameter / 2.0)),
-			);
-		}
-		if size >= CITY_GLOW {
-			let (x, y) = project(camera, place);
-			let glow = CITY_SIZE * scale * CITY_GLOW_SIZE * size;
+		let seed = i as u32;
+		let dx = LIGHT_JITTER * square * (unit(seed) - 0.5);
+		let dy = LIGHT_JITTER * square * (unit(seed ^ 0x5555_5555) - 0.5);
+		let (x, y) = project(
+			camera,
+			surface((lon + dx).to_radians(), (lat + dy).to_radians()),
+		);
+		window.paint_quad(
+			fill(circle(x, y, diameter), light.opacity(alpha)).corner_radii(px(diameter / 2.0)),
+		);
+		if brightness >= LIGHT_GLOW {
+			let glow = diameter * LIGHT_GLOW_SIZE * brightness;
 			window.paint_shadows(
 				circle(x, y, glow),
 				Corners::all(px(glow / 2.0)),
 				&[BoxShadow {
-					color: light.opacity(0.25 * alpha),
+					color: light.opacity(0.2 * alpha),
 					offset: point(px(0.0), px(0.0)),
 					blur_radius: px(glow),
 					spread_radius: px(0.0),
@@ -2865,7 +2870,7 @@ pub fn paint_earth(
 		paint_cloud_shadows(camera, sun, &puffs, window);
 		paint_shade(camera, sun, night_light(sky), colors, window);
 		paint_twilight_glow(camera, sun, colors, window);
-		paint_cities(camera, sun, exposure, colors, window);
+		paint_night_lights(camera, sun, exposure, colors, window);
 		paint_moon_glint(camera, sky, exposure, colors, window);
 		// The haze is drawn under the clouds: they stand above most of the air.
 		paint_haze(camera, sky, colors, window);
@@ -4204,11 +4209,33 @@ mod tests {
 	}
 
 	#[test]
-	fn the_city_data_is_well_formed() {
-		assert!(CITIES.len().is_multiple_of(3) && CITIES.len() / 3 > 1000);
-		for &[lon, lat, size] in CITIES.as_chunks::<3>().0 {
+	fn the_night_light_data_is_well_formed() {
+		assert!(NIGHT_LIGHTS.len() > 1000);
+		for &[lon, lat, brightness] in NIGHT_LIGHTS {
 			assert!((-18000..=18000).contains(&lon) && (-9000..=9000).contains(&lat));
-			assert!((0..=100).contains(&size));
+			assert!((0..=100).contains(&brightness));
+		}
+	}
+
+	#[test]
+	fn the_night_lights_are_where_the_big_cities_are() {
+		// Paris, Tokyo, New York and Cairo shine; the middle of the Sahara and the
+		// middle of the Pacific stay dark.
+		let lit = |lon: f32, lat: f32| {
+			NIGHT_LIGHTS
+				.iter()
+				.any(|&[l, b, _]| (degrees(l) - lon).abs() < 0.5 && (degrees(b) - lat).abs() < 0.5)
+		};
+		for (lon, lat) in [
+			(2.35, 48.86),
+			(139.69, 35.69),
+			(-74.0, 40.71),
+			(31.24, 30.04),
+		] {
+			assert!(lit(lon, lat), "({lon}, {lat}) should be lit");
+		}
+		for (lon, lat) in [(10.0, 23.0), (-150.0, 0.0)] {
+			assert!(!lit(lon, lat), "({lon}, {lat}) should be dark");
 		}
 	}
 

@@ -3,8 +3,7 @@
 
 Natural Earth (https://www.naturalearthdata.com) is in the public domain: free to use for any
 purpose, with no credit required. This script downloads its simplified world land outlines
-(1:110m), its populated places (1:50m), its ice sheets and glaciers (1:110m), its named
-regions (1:50m, for the deserts) and its map of where the sea is deeper than 200 metres
+(1:110m), its ice sheets and glaciers (1:110m), its named regions (1:50m, for the deserts) and its map of where the sea is deeper than 200 metres
 (1:10m, for the shallow seas), as GeoJSON.
 
 ETOPO 2022 (NOAA National Centers for Environmental Information, 2022: ETOPO 2022 15
@@ -15,12 +14,13 @@ traces where the land rises above a few heights, where snow lies, and where the 
 deepest.
 
 It writes them all as Rust constants for the Earth visualizer: the land to draw, its ice,
-deserts, heights and snow, the shallow and deep seas round it, and where its city lights go.
+deserts, heights and snow, and the shallow and deep seas round it. (The lights at night come
+from NASA's Black Marble instead, see `gen-earth-lights.py`.)
 
 Usage (from the repository root):
     python3 scripts/gen-earth-land.py        # download, then write the file
-    python3 scripts/gen-earth-land.py LAND.geojson PLACES.geojson ICE.geojson REGIONS.geojson \
-        DEEP.geojson ETOPO.csv               # use downloaded files instead
+    python3 scripts/gen-earth-land.py LAND.geojson ICE.geojson REGIONS.geojson DEEP.geojson \
+        ETOPO.csv                            # use downloaded files instead
 Then run `cargo fmt` to lay the numbers out in the usual style.
 """
 
@@ -34,7 +34,6 @@ from pathlib import Path
 
 BASE = "https://raw.githubusercontent.com/nvkelso/natural-earth-vector/master/geojson/"
 LAND_SOURCE = BASE + "ne_110m_land.geojson"
-PLACES_SOURCE = BASE + "ne_50m_populated_places_simple.geojson"
 ICE_SOURCE = BASE + "ne_110m_glaciated_areas.geojson"
 REGIONS_SOURCE = BASE + "ne_50m_geography_regions_polys.geojson"
 DEEP_SOURCE = BASE + "ne_10m_bathymetry_K_200.geojson"
@@ -46,11 +45,6 @@ OUTPUT = Path(__file__).resolve().parent.parent / "crates/audious-gui/src/earth_
 # Coordinates are stored as whole hundredths of a degree (about a kilometre, far finer than
 # the 1:110m outlines), which fit an i16 and keep the file small.
 SCALE = 100
-# Populations are turned into a brightness from 0 to 1 on a log scale: a town of this many
-# people (or fewer) is the dimmest, a city of `BIGGEST` (or more) the brightest.
-SMALLEST = 30_000
-BIGGEST = 20_000_000
-DIMMEST = 5  # hundredths
 # Regions Natural Earth files as deserts that aren't sandy to look at from space: Punjab is
 # farmland and the Caatinga dry scrub.
 NOT_SANDY = {"PUNJAB", "CAATINGAS"}
@@ -107,25 +101,6 @@ def load_text(path, source):
 
 def hundredths(degrees):
 	return int(round(degrees * SCALE))
-
-
-def brightness(population):
-	"""How bright a place's lights are, in hundredths (DIMMEST to 100), from its population."""
-	if population <= SMALLEST:
-		return DIMMEST
-	share = math.log(population / SMALLEST) / math.log(BIGGEST / SMALLEST)
-	return max(DIMMEST, min(100, int(round(share * 100))))
-
-
-def cities(data):
-	"""Flat `lon, lat, brightness` text for every populated place."""
-	numbers = []
-	for feature in data["features"]:
-		lon, lat = feature["geometry"]["coordinates"][:2]
-		population = feature["properties"].get("pop_max") or 0
-		for n in (hundredths(lon), hundredths(lat), brightness(population)):
-			numbers.append(str(n))
-	return ", ".join(numbers), len(data["features"])
 
 
 def rings(data):
@@ -440,11 +415,10 @@ def rust_list(name, doc, outlines):
 
 def main():
 	land_path = sys.argv[1] if len(sys.argv) > 1 else None
-	places_path = sys.argv[2] if len(sys.argv) > 2 else None
-	ice_path = sys.argv[3] if len(sys.argv) > 3 else None
-	regions_path = sys.argv[4] if len(sys.argv) > 4 else None
-	deep_path = sys.argv[5] if len(sys.argv) > 5 else None
-	etopo_path = sys.argv[6] if len(sys.argv) > 6 else None
+	ice_path = sys.argv[2] if len(sys.argv) > 2 else None
+	regions_path = sys.argv[3] if len(sys.argv) > 3 else None
+	deep_path = sys.argv[4] if len(sys.argv) > 4 else None
+	etopo_path = sys.argv[5] if len(sys.argv) > 5 else None
 	data = load(land_path, LAND_SOURCE)
 	ice = [r for r in (thinned(outer) for outer, _ in rings(load(ice_path, ICE_SOURCE))) if r]
 	regions = load(regions_path, REGIONS_SOURCE)
@@ -453,15 +427,14 @@ def main():
 	average, highest = relief_grids(load_text(etopo_path, ETOPO_SOURCE))
 	(hills, highlands, high_mountains), snow = relief(average, highest, ice)
 	deep_sea, deepest_sea = depths(average)
-	city_text, city_count = cities(load(places_path, PLACES_SOURCE))
 	land, water = [], []
 	for outer, holes in rings(data):
 		land.append(outer)
 		water.extend(holes)
 	header = (
-		"//! The world's land, ice, deserts, shallow seas and cities, from Natural Earth's\n"
-		"//! 1:110m land polygons and glaciated areas, 1:50m geography regions and populated\n"
-		"//! places, and 1:10m bathymetry (<https://www.naturalearthdata.com>), which are in\n"
+		"//! The world's land, ice, deserts and shallow seas, from Natural Earth's 1:110m land\n"
+		"//! polygons and glaciated areas, 1:50m geography regions and 1:10m bathymetry\n"
+		"//! (<https://www.naturalearthdata.com>), which are in\n"
 		"//! the public domain; and the land's heights, its snow and the deep seas, from NOAA's\n"
 		"//! ETOPO 2022 (NOAA National Centers for Environmental Information, 2022: ETOPO 2022\n"
 		"//! 15 Arc-Second Global Relief Model, <https://doi.org/10.25921/fd45-gt74>), which may\n"
@@ -529,10 +502,7 @@ def main():
 			"/// The deepest basins and trenches: sea deeper than 5,500 metres, as for [`DEEP_SEA`].",
 			deepest_sea,
 		)
-		+ "\n\n"
-		+ "/// Where people live, for the city lights: flat `longitude, latitude, brightness`\n"
-		+ "/// triples, brightness from 0 to 100 rising with the population (on a log scale).\n"
-		+ f"pub const CITIES: &[i16] = &[{city_text}];\n"
+		+ "\n"
 	)
 	OUTPUT.write_text(text, encoding="utf-8")
 	points = sum(len(r) - 1 for r in land + water)
@@ -543,7 +513,7 @@ def main():
 		f"heights {[sum(map(len, b)) for b in (hills, highlands, high_mountains)]} points, "
 		f"snow {sum(map(len, snow))} points, "
 		f"depths {[sum(map(len, b)) for b in (deep_sea, deepest_sea)]} points, "
-		f"{len(shelf)} shelf outlines ({sum(map(len, shelf))} points), {city_count} cities"
+		f"{len(shelf)} shelf outlines ({sum(map(len, shelf))} points)"
 	)
 
 

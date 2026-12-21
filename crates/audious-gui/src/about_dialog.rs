@@ -4,7 +4,7 @@
 //! Removal and Extra Stereo plugins, its Desktop Notifications plugin, meltform, CAVA and the
 //! PlayStation 3's music visualizers), the map
 //! data of the Earth
-//! visualizers (Natural Earth, NOAA's ETOPO 2022 and ESA's Hipparcos stars), the built-in color themes with their licences,
+//! visualizers (Natural Earth, NOAA's ETOPO 2022, NASA's Black Marble and ESA's Hipparcos stars), the built-in color themes with their licences,
 //! plus the licence notices for code taken from other projects. "Show licence texts" opens the
 //! full licence text of every theme and of everything in [`NOTICES`].
 //!
@@ -153,8 +153,7 @@ const NATURAL_EARTH_TEXT: &str = "The Earth visualizers draw the real planet fro
 	Earth's free map data: the continents and islands (1:110m land outlines), the ice sheets \
 	and glaciers (1:110m glaciated areas), the deserts (1:50m geography regions), the \
 	shallow seas over the continental shelves (1:10m bathymetry, where the sea \
-	is less than 200 metres deep) and the city lights (1:50m populated places, brighter for \
-	bigger cities). Natural Earth is in the public domain and is made by volunteers and \
+	is less than 200 metres deep). Natural Earth is in the public domain and is made by volunteers and \
 	supported by the North American Cartographic Information Society (NACIS). The files were \
 	fetched from the natural-earth-vector copy on GitHub and thinned out by \
 	scripts/gen-earth-land.py.";
@@ -170,6 +169,18 @@ const ETOPO_TEXT: &str = "The Earth visualizers' hills, highlands and high mount
 	point every quarter degree was fetched from NOAA's CoastWatch ERDDAP server and traced \
 	into outlines by scripts/gen-earth-land.py. Audious is not affiliated with or endorsed by \
 	NOAA.";
+
+const BLACK_MARBLE_URL: &str = "https://earthobservatory.nasa.gov/features/NightLights";
+const BLACK_MARBLE_TITLE: &str = "Black Marble 2016 (night lights for the Earth visualizers)";
+/// NASA lets its Earth Observatory images be re-used freely, even commercially, asking only
+/// to be credited, so no licence text has to come along. This is the image's own credit line.
+const BLACK_MARBLE_TEXT: &str = "The Earth visualizers' lights on the night side are where \
+	NASA's Black Marble 2016 map of the Earth at night sees them: NASA Earth Observatory \
+	images by Joshua Stevens, using Suomi NPP VIIRS data from Miguel Román, NASA's Goddard \
+	Space Flight Center. NASA lets its Earth Observatory images be re-used freely, crediting \
+	NASA. The greyscale world map (one pixel every 0.1 degrees) was averaged into squares and \
+	its lit squares kept by scripts/gen-earth-lights.py. Audious is not affiliated with or \
+	endorsed by NASA.";
 
 const HIPPARCOS_URL: &str = "https://www.cosmos.esa.int/web/hipparcos/catalogues";
 const HIPPARCOS_TITLE: &str = "Hipparcos Catalogue (stars for the Earth visualizers)";
@@ -429,6 +440,15 @@ pub fn body(scroll: &ScrollHandle, window: &mut Window, cx: &mut App) -> impl In
 					ETOPO_TITLE,
 					ETOPO_TEXT,
 					ETOPO_URL,
+					scroll,
+					window,
+					cx,
+				))
+				.child(project_section(
+					"black-marble-link",
+					BLACK_MARBLE_TITLE,
+					BLACK_MARBLE_TEXT,
+					BLACK_MARBLE_URL,
 					scroll,
 					window,
 					cx,
@@ -883,7 +903,7 @@ mod tests {
 	fn credits_natural_earth_for_the_earth_maps() {
 		assert_eq!(NATURAL_EARTH_URL, "https://www.naturalearthdata.com");
 		assert!(NATURAL_EARTH_TITLE.contains("Natural Earth"));
-		for data in ["continents", "ice", "deserts", "shallow seas", "city"] {
+		for data in ["continents", "ice", "deserts", "shallow seas"] {
 			assert!(NATURAL_EARTH_TEXT.contains(data), "{data} is not credited");
 		}
 		assert!(NATURAL_EARTH_TEXT.contains("public domain"));
@@ -903,6 +923,22 @@ mod tests {
 		));
 		assert!(ETOPO_TEXT.contains("used and redistributed for free"));
 		assert!(ETOPO_TEXT.contains("not affiliated with or endorsed by NOAA"));
+	}
+
+	#[test]
+	fn credits_nasa_black_marble_for_the_night_lights() {
+		assert_eq!(
+			BLACK_MARBLE_URL,
+			"https://earthobservatory.nasa.gov/features/NightLights"
+		);
+		assert!(BLACK_MARBLE_TITLE.contains("Black Marble"));
+		assert!(BLACK_MARBLE_TEXT.contains("night side"));
+		// The image's own credit line, and that NASA doesn't stand behind Audious.
+		assert!(BLACK_MARBLE_TEXT.contains(
+			"NASA Earth Observatory images by Joshua Stevens, using Suomi NPP VIIRS data from \
+			 Miguel Román, NASA's Goddard Space Flight Center"
+		));
+		assert!(BLACK_MARBLE_TEXT.contains("not affiliated with or endorsed by NASA"));
 	}
 
 	#[test]
