@@ -2171,8 +2171,28 @@ fn paint_rim(camera: Camera, sun: Vector, colors: EarthColors, window: &mut Wind
 			outer_middle,
 			outer_start,
 		];
-		if let Some(path) = fill_path(&[&band]) {
+		if let Some(mut path) = fill_path(&[&band]) {
+			widen_bounds(&mut path, &band);
 			window.paint_path(path, color.opacity(RIM_ALPHA * lit));
+		}
+	}
+}
+
+/// Make the box GPUI cuts `path` off at (its *bounds*) a pixel bigger on every side than its
+/// `outline`, without changing what is drawn.
+///
+/// GPUI leaves out any pixel whose middle is outside that box, even if the shape covers part of
+/// it. Where two pieces of the rim meet along a level or upright line, that lost one piece's
+/// share of a whole row of pixels, which showed as a dark notch across the rim.
+fn widen_bounds(path: &mut Path<Pixels>, outline: &[Point<Pixels>]) {
+	let margin = px(1.0);
+	for corner in outline {
+		for shift in [point(-margin, -margin), point(margin, margin)] {
+			// A triangle with all its corners in one spot draws nothing, but the box still
+			// grows to take it in.
+			let spot = *corner + shift;
+			let flat = point(0.0, 1.0);
+			path.push_triangle((spot, spot, spot), (flat, flat, flat));
 		}
 	}
 }
