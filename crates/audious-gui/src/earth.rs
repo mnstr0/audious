@@ -314,6 +314,11 @@ const AIR_LIT: f32 = 0.15;
 const RIM_PIECES: usize = 96;
 const RIM_WIDTH: f32 = 0.012;
 const RIM_ALPHA: f32 = 0.85;
+/// Where the rim's color changes quickly, its pieces are cut finer so that next to each other
+/// they differ by about this much (a share of the whole change from blue to orange, or from
+/// dark to lit), but each of the [`RIM_PIECES`] is cut into at most `RIM_MOST_CUTS`.
+const RIM_STEP: f32 = 0.03;
+const RIM_MOST_CUTS: usize = 12;
 /// The sun's reflection on the sea: its size (a share of the globe's radius) and how visible
 /// it is.
 const GLINT_SIZE: f32 = 0.14;
@@ -1961,32 +1966,88 @@ fn ring(camera: Camera, scale: f32) -> Vec<Point<Pixels>> {
 		.collect()
 }
 
-/// Paint the rim of air round the globe's edge, in [`RIM_PIECES`] pieces, each lit by where
-/// the sun is for that stretch of the edge: blue by day, orange where the edge crosses from
-/// day into night, fading out on the night side. (The haze inside it is [`paint_haze`].)
+/// Paint the rim of air round the globe's edge, in pieces each lit by where the sun is for
+/// that stretch of the edge: blue by day, orange where the edge crosses from day into night,
+/// fading out on the night side. Each piece is one flat color, so where the color changes
+/// quickly the pieces are cut finer (see [`rim_angles`]), or the steps between them would
+/// show. (The haze inside it is [`paint_haze`].)
 fn paint_rim(camera: Camera, sky: Sky, colors: EarthColors, window: &mut Window) {
 	let radius = camera.screen_radius();
 	let (air, sunset) = (colors.air(), colors.sunset());
 	let width = (RIM_WIDTH * radius).max(1.2);
 	let light = EdgeLight::new(camera, sky.sun);
-	for piece in 0..RIM_PIECES {
-		let start = TAU * piece as f32 / RIM_PIECES as f32;
-		let end = TAU * (piece + 1) as f32 / RIM_PIECES as f32;
-		let facing = light.facing((start + end) / 2.0);
-		let lit = smoothstep(AIR_DARK, AIR_LIT, facing);
+	// The rim's inner and outer edge at `angle`: the globe's edge there, moved half the rim's
+	// width towards the globe's middle or away from it.
+	let edges = |angle: f32| {
+		let (x, y) = project(camera, limb_at(camera, angle));
+		let (dx, dy) = (x - camera.centre_x, y - camera.centre_y);
+		let reach = (dx * dx + dy * dy).sqrt().max(1e-3);
+		let at = |shift: f32| {
+			let scale = (reach + shift) / reach;
+			point(
+				px(camera.centre_x + dx * scale),
+				px(camera.centre_y + dy * scale),
+			)
+		};
+		(at(-width / 2.0), at(width / 2.0))
+	};
+	// Each piece is a filled band, its ends sharing their corners exactly with the pieces next
+	// to it. (Stroked lines overlapped a little at their ends and left a gap on the outside,
+	// so the see-through rim looked beaded: brighter where pieces doubled up, darker between.)
+	for pair in rim_angles(light).windows(2) {
+		let (start, end) = (pair[0], pair[1]);
+		let (sunset_share, lit) = rim_look(light, (start + end) / 2.0);
 		if lit <= 0.0 {
 			continue;
 		}
-		let color = mix(air, sunset, (-(facing / 0.18).powi(2)).exp());
-		let along = |angle: f32| {
-			let (x, y) = project(camera, limb_at(camera, angle));
-			point(px(x), px(y))
-		};
-		let line = [along(start), along((start + end) / 2.0), along(end)];
-		if let Some(path) = stroke_path(&line, width) {
+		let color = mix(air, sunset, sunset_share);
+		let (inner_start, outer_start) = edges(start);
+		let (inner_middle, outer_middle) = edges((start + end) / 2.0);
+		let (inner_end, outer_end) = edges(end);
+		let band = [
+			inner_start,
+			inner_middle,
+			inner_end,
+			outer_end,
+			outer_middle,
+			outer_start,
+		];
+		if let Some(path) = fill_path(&[&band]) {
 			window.paint_path(path, color.opacity(RIM_ALPHA * lit));
 		}
 	}
+}
+
+/// How the rim looks at `angle` round the edge: how far its color has turned from the day's
+/// blue to the sunset's orange (0 to 1), and how lit it is (0 dark to 1 fully lit).
+fn rim_look(light: EdgeLight, angle: f32) -> (f32, f32) {
+	let facing = light.facing(angle);
+	let sunset_share = (-(facing / 0.18).powi(2)).exp();
+	(sunset_share, smoothstep(AIR_DARK, AIR_LIT, facing))
+}
+
+/// Where the rim's pieces start and end, as angles round the edge from 0 to a full turn: the
+/// edge is cut into [`RIM_PIECES`], and each of those is cut again into smaller pieces where
+/// the rim's color or brightness changes (see [`rim_look`]), so that next to each other the
+/// pieces differ by about [`RIM_STEP`] at most.
+fn rim_angles(light: EdgeLight) -> Vec<f32> {
+	let mut angles = vec![0.0];
+	for piece in 0..RIM_PIECES {
+		let start = TAU * piece as f32 / RIM_PIECES as f32;
+		let end = TAU * (piece + 1) as f32 / RIM_PIECES as f32;
+		// How much the look changes across the piece, measured through its middle so a
+		// change that rises and falls again inside it still counts.
+		let (a, b, c) = (
+			rim_look(light, start),
+			rim_look(light, (start + end) / 2.0),
+			rim_look(light, end),
+		);
+		let change = |x: (f32, f32), y: (f32, f32)| (x.0 - y.0).abs().max((x.1 - y.1).abs());
+		let total = change(a, b) + change(b, c);
+		let cuts = ((total / RIM_STEP).ceil() as usize).clamp(1, RIM_MOST_CUTS);
+		angles.extend((1..=cuts).map(|cut| start + (end - start) * cut as f32 / cuts as f32));
+	}
+	angles
 }
 
 /// Where light from direction `light` (the sun's or the Moon's) bounces off the globe straight
@@ -2291,20 +2352,6 @@ fn bloom_tints(color: Hsla) -> (Hsla, Hsla) {
 	let fringe = mix(color, hsla(215.0 / 360.0, 1.0, 0.75, 1.0), 0.5);
 	let core = mix(color, hsla(0.0, 0.0, 1.0, 1.0), 0.3);
 	(fringe, core)
-}
-
-/// A line `width` pixels wide through `points`, or `None` if there is nothing to draw.
-fn stroke_path(points: &[Point<Pixels>], width: f32) -> Option<Path<Pixels>> {
-	let (first, rest) = points.split_first()?;
-	if rest.is_empty() {
-		return None;
-	}
-	let mut path = PathBuilder::stroke(px(width));
-	path.move_to(*first);
-	for p in rest {
-		path.line_to(*p);
-	}
-	path.build().ok()
 }
 
 /// One puff of cloud: where it is (a direction from the Earth's middle, one unit long), how
@@ -3627,6 +3674,26 @@ mod tests {
 				let actual = dot(limb_at(c, angle), sun);
 				assert!((light.facing(angle) - actual).abs() < 1e-4);
 			}
+		}
+	}
+
+	#[test]
+	fn the_rim_changes_color_in_small_steps() {
+		let c = camera_at(0.4);
+		for sun in [surface(1.2, 0.3), surface(-2.0, -0.5), surface(3.0, 0.1)] {
+			let light = EdgeLight::new(c, sun);
+			let angles = rim_angles(light);
+			assert_eq!(angles[0], 0.0);
+			assert!((angles[angles.len() - 1] - TAU).abs() < 1e-4);
+			let middles: Vec<f32> = angles.windows(2).map(|p| (p[0] + p[1]) / 2.0).collect();
+			for pair in middles.windows(2) {
+				assert!(pair[0] < pair[1]);
+				let (a, b) = (rim_look(light, pair[0]), rim_look(light, pair[1]));
+				assert!((a.0 - b.0).abs() <= 0.04, "color jumps at {}", pair[0]);
+				assert!((a.1 - b.1).abs() <= 0.04, "brightness jumps at {}", pair[0]);
+			}
+			// Where nothing changes the rim stays in big pieces, so it stays cheap to draw.
+			assert!(angles.len() < RIM_PIECES * 4, "{} pieces", angles.len());
 		}
 	}
 
