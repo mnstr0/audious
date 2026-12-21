@@ -221,9 +221,14 @@ const SHADE_LAYERS: usize = 64;
 const SHADE_REACH: f32 = 1.75;
 /// Points along the curved edge of each layer.
 const EDGE_POINTS: usize = 72;
-/// How much bigger than its square each night light's dot is drawn, so neighbouring squares
-/// overlap and a city's lights run together into one patch instead of a grid of dots.
-const LIGHT_OVERLAP: f32 = 1.6;
+/// How wide each night light's dot is drawn, as a share of its square: one square, so a
+/// city's neighbouring squares just touch, running together without piling up into a solid
+/// sheet that hides the land beneath.
+const LIGHT_OVERLAP: f32 = 1.0;
+/// The opacity of the faintest night lights. Opacity rises with the square of a square's
+/// brightness (see [`night_light_opacity`]), so the haze of small towns stays a faint
+/// sprinkle the land shows through and only the cities' hearts shine fully.
+const LIGHT_FAINTEST: f32 = 0.08;
 /// The smallest night light dot (pixels), so lights stay visible on a small, far globe.
 const LIGHT_MIN_SIZE: f32 = 1.2;
 /// How far (a share of a square) each dot is nudged off its square's middle, so the
@@ -536,7 +541,7 @@ impl EarthColors {
 	/// City lights on the night side.
 	fn lights(self) -> Hsla {
 		match self {
-			EarthColors::Natural => hsla(45.0 / 360.0, 0.35, 0.9, 1.0),
+			EarthColors::Natural => hsla(42.5 / 360.0, 0.62, 0.79, 1.0),
 			EarthColors::Theme { accent, .. } => accent,
 			EarthColors::Dynamic { line, light, .. } => light.unwrap_or(line),
 		}
@@ -1496,9 +1501,11 @@ fn paint_night_lights(
 		if facing_camera < h || dark <= 0.0 {
 			continue;
 		}
-		let alpha =
-			((0.2 + 0.8 * brightness) * dark * smoothstep(h, h + 0.12, facing_camera) * exposure)
-				.min(1.0);
+		let alpha = (night_light_opacity(brightness)
+			* dark
+			* smoothstep(h, h + 0.12, facing_camera)
+			* exposure)
+			.min(1.0);
 		let seed = i as u32;
 		let dx = LIGHT_JITTER * square * (unit(seed) - 0.5);
 		let dy = LIGHT_JITTER * square * (unit(seed ^ 0x5555_5555) - 0.5);
@@ -1523,6 +1530,12 @@ fn paint_night_lights(
 			);
 		}
 	}
+}
+
+/// How opaque a night light is drawn, from its square's brightness (0 to 1): faint squares
+/// barely show, and opacity climbs steeply towards the brightest.
+fn night_light_opacity(brightness: f32) -> f32 {
+	LIGHT_FAINTEST + (1.0 - LIGHT_FAINTEST) * brightness * brightness
 }
 
 /// The square around a circle `diameter` pixels wide centred on `(x, y)`.
@@ -4376,6 +4389,16 @@ mod tests {
 			assert!((-18000..=18000).contains(&lon) && (-9000..=9000).contains(&lat));
 			assert!((0..=100).contains(&brightness));
 		}
+	}
+
+	#[test]
+	fn faint_night_lights_are_much_fainter_than_bright_ones() {
+		assert_eq!(night_light_opacity(1.0), 1.0);
+		assert!((night_light_opacity(0.0) - LIGHT_FAINTEST).abs() < 1e-6);
+		// A town at a fifth of the brightest shows at under an eighth of the opacity, so
+		// crowded regions of small lights don't hide the land.
+		assert!(night_light_opacity(0.2) < 0.125);
+		assert!(night_light_opacity(0.5) < night_light_opacity(0.8));
 	}
 
 	#[test]
