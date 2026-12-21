@@ -12,7 +12,10 @@
 //! from its middle, and the camera circles it [`CAMERA_DISTANCE`] away, always looking at its
 //! middle, so the globe is drawn as a circle (see [`Camera`]). Like the PS3's camera, it also
 //! glides slowly in and out, from a close view where the globe overflows the band to a far one
-//! where it sits small among the stars (see [`EarthScene::globe_share`]).
+//! where it sits small among the stars (see [`EarthScene::globe_share`]). Every two minutes
+//! of play the picture fades to black and back on another view: from the south or high over
+//! a pole, nearer or further, sometimes tilted or with the globe off to one side (see
+//! [`VIEWS`] and [`view_at`]).
 //!
 //! **The far side.** The camera can only see the part of the globe facing it, a cap that ends
 //! at the globe's visible edge (its *limb*). Continents that wrap round the back are cut at
@@ -101,9 +104,59 @@ const EXPOSE_NIGHT: f32 = 0.3;
 const EXPOSURE: (f32, f32) = (0.65, 1.3);
 /// How much a lifted exposure brightens the night side's darkest parts.
 const EXPOSURE_LIFT: f32 = 0.12;
-/// How far north of the equator the camera circles (radians, about 20 degrees), so the globe
-/// is seen a little from above.
+/// How far north of the equator the camera circles in its first view (radians, about 20
+/// degrees), so the globe is seen a little from above.
 const CAMERA_LATITUDE: f32 = 0.35;
+/// The camera's views, taken in turn (see [`view_at`]): like the PS3's Earth, it looks at the
+/// globe from different latitudes and distances, sometimes tilted or with the globe off to
+/// one side. The first is the classic view.
+const VIEWS: [View; 6] = [
+	View {
+		latitude: CAMERA_LATITUDE,
+		roll: 0.0,
+		scale: 1.0,
+		shift: (0.0, 0.0),
+	},
+	// From the south, slightly tilted, the globe a little to the right.
+	View {
+		latitude: -0.6,
+		roll: 0.25,
+		scale: 0.85,
+		shift: (0.15, 0.0),
+	},
+	// High over the Arctic, tilted the other way.
+	View {
+		latitude: 1.1,
+		roll: -0.35,
+		scale: 0.8,
+		shift: (-0.1, 0.1),
+	},
+	// Far out over the equator, the globe small among the stars.
+	View {
+		latitude: 0.05,
+		roll: 0.0,
+		scale: 0.6,
+		shift: (0.0, 0.0),
+	},
+	// Over the Antarctic, well tilted.
+	View {
+		latitude: -1.05,
+		roll: 0.5,
+		scale: 0.9,
+		shift: (-0.15, -0.05),
+	},
+	// Close in, the globe to one side and its edge curving across the band.
+	View {
+		latitude: 0.3,
+		roll: -0.15,
+		scale: 1.25,
+		shift: (0.3, 0.1),
+	},
+];
+/// How long each view lasts (seconds of scene time, which only runs while music plays), and
+/// how long the picture takes to fade to black and back again on either side of a change.
+const VIEW_TIME: f32 = 120.0;
+const VIEW_FADE: f32 = 1.5;
 /// How far east of the point under the sun the camera starts (radians, about 50 degrees), so
 /// the evening side of the Earth, where day turns to night, is in view.
 const VIEW_OFFSET: f32 = 0.87;
@@ -526,6 +579,14 @@ impl EarthScene {
 	fn globe_share(self) -> f32 {
 		GLOBE_SHARE + GLIDE * (TAU * self.time / GLIDE_PERIOD).sin()
 	}
+
+	/// The camera's view now and how dark the picture is (see [`view_at`]). A scene that has
+	/// drifted to a halt in the middle of a fade isn't left dimmed: the darkness eases away with
+	/// its speed.
+	fn view(self) -> (View, f32) {
+		let (view, dark) = view_at(self.time);
+		(view, dark * self.speed)
+	}
 }
 
 /// The direction from the Earth's middle to the sun (one unit long, in the same frame as
@@ -734,6 +795,37 @@ fn surface(longitude: f32, latitude: f32) -> Vector {
 	(cos_lat * sin_lon, sin_lat, cos_lat * cos_lon)
 }
 
+/// One of the camera's views (see [`VIEWS`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct View {
+	/// How far north of the equator the camera is (radians; south is negative).
+	latitude: f32,
+	/// How far the picture is turned (radians, clockwise), so north isn't always straight up.
+	roll: f32,
+	/// How big the globe is, compared with the camera's glide.
+	scale: f32,
+	/// How far the globe's middle is from the band's, as shares of its half width and height
+	/// (right and down are positive).
+	shift: (f32, f32),
+}
+
+/// The view at scene time `time` (seconds) and how dark the picture is (0 to 1): each view
+/// lasts [`VIEW_TIME`], and the picture fades to black and back over [`VIEW_FADE`] on either
+/// side of a change, so the camera never jumps in plain sight.
+fn view_at(time: f32) -> (View, f32) {
+	let step = (time / VIEW_TIME).floor();
+	let view = VIEWS[(step as i64).rem_euclid(VIEWS.len() as i64) as usize];
+	let into = time - step * VIEW_TIME;
+	let ending = smoothstep(VIEW_FADE, 0.0, VIEW_TIME - into);
+	// The very first view fades in from nothing only after a change, not at the start.
+	let starting = if step >= 1.0 {
+		smoothstep(VIEW_FADE, 0.0, into)
+	} else {
+		0.0
+	};
+	(view, ending.max(starting))
+}
+
 /// The camera: where it is, which way is right and up in the picture, and how it turns 3D
 /// points into screen positions.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -749,7 +841,8 @@ struct Camera {
 	/// the camera glides in and out: coming closer to the Earth makes it look bigger, not the
 	/// sky.
 	sky_focal: f32,
-	/// Where the Earth's middle is on screen (pixels), which is also the band's middle.
+	/// Where the Earth's middle is on screen (pixels): the band's middle, moved by the view's
+	/// [`View::shift`].
 	centre_x: f32,
 	centre_y: f32,
 	/// Half the band's size (pixels).
@@ -758,13 +851,26 @@ struct Camera {
 }
 
 impl Camera {
-	/// The camera above `longitude` (radians) at [`CAMERA_LATITUDE`], for a band of the given
-	/// size and position, close enough that the globe is `share` of the band's shorter side.
-	fn new(longitude: f32, share: f32, left: f32, top: f32, width: f32, height: f32) -> Self {
-		let eye = surface(longitude, CAMERA_LATITUDE);
-		// East is to the right; "up" is then at right angles to both, towards the north.
-		let right = normalised(cross((0.0, 1.0, 0.0), eye));
+	/// The camera in `view` above `longitude` (radians), for a band of the given size and
+	/// position, close enough that the globe is `share` of the band's shorter side (before the
+	/// view's own [`View::scale`]).
+	fn new(
+		view: View,
+		longitude: f32,
+		share: f32,
+		left: f32,
+		top: f32,
+		width: f32,
+		height: f32,
+	) -> Self {
+		let eye = surface(longitude, view.latitude);
+		// East is to the right and north up, then both turned by the view's roll.
+		let east = normalised(cross((0.0, 1.0, 0.0), eye));
+		let north = cross(eye, east);
+		let (sin, cos) = view.roll.sin_cos();
+		let right = plus(scaled(east, cos), scaled(north, -sin));
 		let up = cross(eye, right);
+		let share = share * view.scale;
 		let enlarge = (CAMERA_DISTANCE * CAMERA_DISTANCE - 1.0).sqrt();
 		let radius = share * width.min(height) / 2.0;
 		let sky_radius = GLOBE_SHARE * width.min(height) / 2.0;
@@ -774,8 +880,8 @@ impl Camera {
 			up,
 			focal: radius * enlarge,
 			sky_focal: sky_radius * enlarge,
-			centre_x: left + width / 2.0,
-			centre_y: top + height / 2.0,
+			centre_x: left + width / 2.0 * (1.0 + view.shift.0),
+			centre_y: top + height / 2.0 * (1.0 + view.shift.1),
 			half_width: width / 2.0,
 			half_height: height / 2.0,
 		}
@@ -2486,7 +2592,9 @@ pub fn paint_earth(
 	if width <= 0.0 || height <= 0.0 {
 		return;
 	}
+	let (view, dark) = scene.view();
 	let camera = Camera::new(
+		view,
 		scene.camera_longitude(longitude_of(sun)),
 		scene.globe_share(),
 		f32::from(bounds.origin.x),
@@ -2541,6 +2649,9 @@ pub fn paint_earth(
 		paint_rim(camera, sky, colors, window);
 		paint_sun_spill(camera, sky, colors, window);
 		paint_sunrise(camera, sky, colors, window);
+		if dark > 0.0 {
+			window.paint_quad(fill(bounds, colors.space().opacity(dark)));
+		}
 	});
 }
 
@@ -2574,7 +2685,7 @@ mod tests {
 	use super::*;
 
 	fn camera_at(longitude: f32) -> Camera {
-		Camera::new(longitude, GLOBE_SHARE, 0.0, 0.0, 800.0, 400.0)
+		Camera::new(VIEWS[0], longitude, GLOBE_SHARE, 0.0, 0.0, 800.0, 400.0)
 	}
 
 	fn close(a: Vector, b: Vector) -> bool {
@@ -3030,8 +3141,8 @@ mod tests {
 
 	#[test]
 	fn gliding_in_enlarges_the_globe_but_not_the_sky() {
-		let far = Camera::new(0.3, 0.5, 0.0, 0.0, 800.0, 400.0);
-		let near = Camera::new(0.3, 1.0, 0.0, 0.0, 800.0, 400.0);
+		let far = Camera::new(VIEWS[0], 0.3, 0.5, 0.0, 0.0, 800.0, 400.0);
+		let near = Camera::new(VIEWS[0], 0.3, 1.0, 0.0, 0.0, 800.0, 400.0);
 		assert!((near.screen_radius() - 2.0 * far.screen_radius()).abs() < 1e-3);
 		let star = star_direction(7);
 		assert_eq!(project_far(far, star), project_far(near, star));
@@ -3389,6 +3500,55 @@ mod tests {
 		assert!(roughness.iter().all(|r| (0.2..=1.0).contains(r)));
 		assert!(roughness.iter().any(|&r| r < 0.3));
 		assert!(roughness.iter().any(|&r| r > 0.9));
+	}
+
+	#[test]
+	fn the_view_changes_every_two_minutes_behind_a_fade() {
+		assert_eq!(view_at(0.0), (VIEWS[0], 0.0));
+		assert_eq!(view_at(60.0), (VIEWS[0], 0.0));
+		// Fading out just before the change, black at it, and back again after.
+		let (before, dark_before) = view_at(VIEW_TIME - 0.01);
+		let (after, dark_after) = view_at(VIEW_TIME + 0.01);
+		assert_eq!((before, after), (VIEWS[0], VIEWS[1]));
+		assert!(dark_before > 0.99 && dark_after > 0.99);
+		assert_eq!(view_at(VIEW_TIME + VIEW_FADE).1, 0.0);
+		// After the last view comes the first again.
+		assert_eq!(view_at(VIEW_TIME * VIEWS.len() as f32 + 30.0).0, VIEWS[0]);
+		// The darkness never jumps.
+		for step in 0..4000 {
+			let time = step as f32 * 0.07;
+			let gap = (view_at(time + 0.07).1 - view_at(time).1).abs();
+			assert!(gap < 0.2, "{time}: {gap}");
+		}
+	}
+
+	#[test]
+	fn a_halted_scene_is_not_left_dark() {
+		let mid_fade = EarthScene {
+			time: VIEW_TIME - 0.5,
+			speed: 1.0,
+		};
+		assert!(mid_fade.view().1 > 0.5);
+		let halted = EarthScene {
+			speed: 0.0,
+			..mid_fade
+		};
+		assert_eq!(halted.view().1, 0.0);
+	}
+
+	#[test]
+	fn every_view_looks_at_the_globe_upright_or_tilted() {
+		for view in VIEWS {
+			let c = Camera::new(view, 0.7, GLOBE_SHARE, 0.0, 0.0, 800.0, 400.0);
+			// The picture's axes are at right angles to each other and to the view.
+			assert!(dot(c.right, c.up).abs() < 1e-5 && dot(c.right, c.eye).abs() < 1e-5);
+			assert!((length(c.right) - 1.0).abs() < 1e-5 && (length(c.up) - 1.0).abs() < 1e-5);
+			// The tilt is the view's roll; the globe's middle stays inside the band.
+			let north = cross(c.eye, normalised(cross((0.0, 1.0, 0.0), c.eye)));
+			assert!((dot(c.up, north) - view.roll.cos()).abs() < 1e-4);
+			assert!((0.0..800.0).contains(&c.centre_x) && (0.0..400.0).contains(&c.centre_y));
+			assert!(view.latitude.abs() < 1.2 && view.scale > 0.0);
+		}
 	}
 
 	#[test]
