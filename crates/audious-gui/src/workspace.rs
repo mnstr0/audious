@@ -1288,8 +1288,7 @@ impl Workspace {
 			} else if let Some(x) = &s.exclusive {
 				t.push_str(&format!(" · exclusive: {}", format::card_name(&x.card)));
 			}
-			let ok = n.path.is_unaltered();
-			(t, if ok { theme.success } else { theme.warning })
+			(t, crate::now_playing::path_color(&n.path, &theme))
 		});
 		let playlist_info = s.session.playlists.get(s.session.active).map(|p| {
 			let total = s.playlist_duration(s.session.active);

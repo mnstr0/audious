@@ -514,8 +514,19 @@ fn label_value(
 		)
 }
 
+/// The color of the signal-path text (see [`format::PathTone`]): green only when bit-perfect,
+/// neutral when Audious changes nothing but can't promise more (shared output, a lossy file),
+/// amber when Audious changes the audio. Used here and in the status bar.
+pub fn path_color(path: &SignalPath, theme: &crate::ui::Theme) -> gpui::Hsla {
+	match format::path_tone(path) {
+		format::PathTone::BitPerfect => theme.success,
+		format::PathTone::Untouched => theme.muted_foreground,
+		format::PathTone::Altered => theme.warning,
+	}
+}
+
 /// Tooltip listing every audio detail (from [`format::audio_details`]) as label/value rows.
-/// Used on the green/orange signal-path text here and in the status bar.
+/// Used on the signal-path text here and in the status bar.
 pub fn audio_tooltip(rows: Vec<(&'static str, String)>) -> Tooltip {
 	Tooltip::element(move |_, cx| {
 		let theme = cx.theme();
@@ -653,11 +664,7 @@ impl Render for NowPlayingPanel {
 			.when(showing_lyrics, |d| d.child(self.lyrics.clone()))
 			.children(eyedropper);
 
-		let path_color = if now.path.is_unaltered() {
-			theme.success
-		} else {
-			theme.warning
-		};
+		let path_color = path_color(&now.path, &theme);
 		// Just the DAC's name, or the sound server's when shared (there's no single card).
 		let output = match &s.exclusive {
 			Some(x) => format::card_name(&x.card).to_string(),
@@ -702,8 +709,7 @@ impl Render for NowPlayingPanel {
 				))
 			});
 
-		// The green (bit-perfect / lossless) or orange (altered) signal-path line; hovering it
-		// shows every audio detail.
+		// The signal-path line, colored by `path_color`; hovering it shows every audio detail.
 		// Cloning an `Entity` copies a handle to the state, not the state itself.
 		let tooltip_state = self.state.clone();
 		// The label can be long ("ReplayGain · otherwise bit-perfect · extra stereo · ..."), so

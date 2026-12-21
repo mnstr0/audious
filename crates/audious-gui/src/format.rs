@@ -418,6 +418,30 @@ fn gain_and_peak(gain_db: Option<f32>, peak: Option<f32>) -> Option<String> {
 	}
 }
 
+/// How the signal-path label is colored. Only real bit-perfect playback gets the "all good"
+/// color, so shared output never looks like a guarantee it can't give.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PathTone {
+	/// The file reaches the DAC bit for bit (exclusive mode, nothing changed). Green.
+	BitPerfect,
+	/// Audious changes nothing, but it can't promise more: the sound server in between may
+	/// still mix or resample (shared output), or the file is lossy to begin with. Neutral.
+	Untouched,
+	/// Audious changes the audio (resampling, volume, effects, ...). Amber.
+	Altered,
+}
+
+/// The [`PathTone`] for `path`.
+pub fn path_tone(path: &SignalPath) -> PathTone {
+	if path.is_bit_perfect() {
+		PathTone::BitPerfect
+	} else if path.is_unaltered() {
+		PathTone::Untouched
+	} else {
+		PathTone::Altered
+	}
+}
+
 /// The signal-path label cut into its parts at the " · " separators, with the separator kept
 /// at the end of every part but the last (`["ReplayGain ·", "extra stereo"]`). The Now Playing
 /// dock lays the parts out so that a long label wraps between parts, never in the middle of one.
@@ -619,6 +643,31 @@ mod tests {
 			Some("0:00")
 		);
 		assert_eq!(remaining_time(Duration::from_secs(10), None), None);
+	}
+
+	#[test]
+	fn only_bit_perfect_paths_get_the_bit_perfect_tone() {
+		assert_eq!(path_tone(&clean_path(true)), PathTone::BitPerfect);
+		assert_eq!(
+			path_tone(&clean_path(false)),
+			PathTone::Untouched,
+			"shared output: lossless to the sound server, not bit-perfect"
+		);
+		let lossy = SignalPath {
+			lossy_source: true,
+			..clean_path(true)
+		};
+		assert_eq!(path_tone(&lossy), PathTone::Untouched, "lossy source");
+		let resampled = SignalPath {
+			resampling: Some((44_100, 48_000)),
+			..clean_path(false)
+		};
+		assert_eq!(path_tone(&resampled), PathTone::Altered);
+		let quieter = SignalPath {
+			volume_scaled: true,
+			..clean_path(true)
+		};
+		assert_eq!(path_tone(&quieter), PathTone::Altered);
 	}
 
 	/// A signal path that changes nothing: lossless file, native rate, full volume. In exclusive
