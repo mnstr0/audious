@@ -53,9 +53,9 @@
 //! [`shade_shape`]), so the darkness builds up smoothly, with a faint warm glow along the
 //! twilight (see [`paint_twilight_glow`]). The fuller the Moon, the less dark the night (see
 //! [`night_light`]). On the night side, the Earth's real lights shine where NASA's Black
-//! Marble satellite map sees them, from the bright sprawl of the big cities to the faint
-//! threads of towns along roads and rivers (see [`crate::earth_lights::NIGHT_LIGHTS`] and
-//! [`paint_night_lights`]), and the Moon glints on the sea.
+//! Marble satellite map sees them (see [`TOWNS`] and [`paint_towns`]), joined by thin threads
+//! of light where the map shows the way between them lit (see [`THREADS`] and
+//! [`paint_threads`]), and the Moon glints on the sea.
 //!
 //! **Clouds.** Clouds float just above the ground, gathered where real clouds gather (see
 //! [`cloud_home`]), drifting slowly westwards near the equator and eastwards further out (see
@@ -102,7 +102,7 @@ use crate::canyon::smoothstep;
 use crate::earth_land::{
 	DEEP_SEA, DEEPEST_SEA, DESERTS, HIGH_MOUNTAINS, HIGHLANDS, HILLS, ICE, LAND, SHELF, SNOW, WATER,
 };
-use crate::earth_lights::{LIGHT_SQUARE, NIGHT_LIGHTS};
+use crate::earth_lights::{THREADS, TOWNS};
 use crate::earth_moon::{MOON_FACE, MOON_FACE_CELLS};
 use crate::earth_stars::BRIGHT_STARS;
 use crate::lava_lamp::mix;
@@ -239,23 +239,29 @@ const SHADE_REACH: f32 = 1.77;
 const EDGE_POINTS: usize = 72;
 /// How many points the outline of the filled globe has (see [`paint_disc`]).
 const DISC_POINTS: usize = 360;
-/// How wide each night light's dot is drawn, as a share of its square: one square, so a
-/// city's neighbouring squares just touch, running together without piling up into a solid
-/// sheet that hides the land beneath.
-const LIGHT_OVERLAP: f32 = 1.0;
-/// The opacity of the faintest night lights. Opacity rises with the square of a square's
-/// brightness (see [`night_light_opacity`]), so the haze of small towns stays a faint
-/// sprinkle the land shows through and only the cities' hearts shine fully.
-const LIGHT_FAINTEST: f32 = 0.08;
-/// The smallest night light dot (pixels), so lights stay visible on a small, far globe.
-const LIGHT_MIN_SIZE: f32 = 1.2;
-/// How far (a share of a square) each dot is nudged off its square's middle, so the
-/// squares don't line up in rows when the camera comes close.
-const LIGHT_JITTER: f32 = 0.6;
-/// Squares at least this bright (0 to 1, see [`crate::earth_lights::NIGHT_LIGHTS`]), the
-/// hearts of the big cities, also get a soft glow `LIGHT_GLOW_SIZE` times their dot's size.
-const LIGHT_GLOW: f32 = 0.75;
-const LIGHT_GLOW_SIZE: f32 = 6.0;
+/// How wide a town's dot is drawn on the night side (degrees), from the faintest town to the
+/// brightest: small next to the gaps between towns, so the threads joining them show.
+const TOWN_SIZE: (f32, f32) = (0.1, 0.28);
+/// The opacity of the faintest towns. Opacity rises with the square of a town's brightness
+/// (see [`town_opacity`]), so the many small towns stay faint and the cities stand out.
+const TOWN_FAINTEST: f32 = 0.16;
+/// The smallest town dot (pixels), so lights stay visible on a small, far globe.
+const TOWN_MIN_SIZE: f32 = 1.2;
+/// Towns at least this bright (0 to 1, see [`TOWNS`]), the hearts of the big cities, also get
+/// a soft glow this wide (degrees).
+const CITY_GLOW: f32 = 0.6;
+const CITY_GLOW_SIZE: f32 = 1.8;
+/// Towns further than this outside the picture (degrees) are skipped. Their dots are tiny, but
+/// a thread can reach 1 degree into the picture and a city's glow about 6.3 (half
+/// [`CITY_GLOW_SIZE`], plus the 3 times its blur that GPUI draws).
+const TOWN_MARGIN: f32 = 6.5;
+/// How wide the threads of light between towns are drawn (degrees), and at least (pixels).
+const THREAD_WIDTH: f32 = 0.07;
+const THREAD_MIN_WIDTH: f32 = 0.9;
+/// The opacity of a thread along the faintest way, and along a fully lit one.
+const THREAD_ALPHA: (f32, f32) = (0.07, 0.5);
+/// The threads are drawn in this many steps of opacity, each step one shape for the GPU.
+const THREAD_SHADES: usize = 10;
 /// The size of a star's dot (pixels): a little over a pixel, so even the faintest don't blur
 /// away to nothing. Only stars brighter than [`STAR_FULL`] are drawn bigger (see
 /// [`star_look`]).
@@ -1631,49 +1637,153 @@ fn paint_twilight_glow(camera: Camera, sun: Vector, colors: EarthColors, window:
 	}
 }
 
-/// Paint the Earth's lights on the night side: a soft dot on every lit square of
-/// [`NIGHT_LIGHTS`], sized to the square so neighbours run together, brighter where the map
-/// is brighter, the brightest with a soft glow, fading in through twilight and towards the
-/// globe's edge.
-fn paint_night_lights(
+/// Where every town in [`TOWNS`] is on the globe, worked out once, then kept.
+fn town_places() -> &'static [Vector] {
+	static PLACES: OnceLock<Vec<Vector>> = OnceLock::new();
+	PLACES.get_or_init(|| {
+		TOWNS
+			.iter()
+			.map(|&[lon, lat, _]| map_place(degrees(lon).to_radians(), degrees(lat).to_radians()))
+			.collect()
+	})
+}
+
+/// A town of [`TOWNS`] as the camera sees it: where on screen (pixels), and how much its light
+/// shows (0 to 1), fading in through twilight and out towards the globe's edge.
+#[derive(Clone, Copy)]
+struct SeenTown {
+	x: f32,
+	y: f32,
+	shows: f32,
+}
+
+/// Every town as the camera sees it, in the order of [`TOWNS`]: `None` for those in daylight,
+/// behind the globe, or so far outside the picture (`bounds`) that none of their light
+/// reaches into it (see [`TOWN_MARGIN`]).
+fn seen_towns(camera: Camera, sun: Vector, bounds: Bounds<Pixels>) -> Vec<Option<SeenTown>> {
+	let h = camera.round.horizon;
+	let in_reach = bounds.dilate(px(TOWN_MARGIN * degree_pixels(camera)));
+	town_places()
+		.iter()
+		.map(|&place| {
+			let shows = smoothstep(h, h + 0.12, dot(place, camera.round.eye))
+				* smoothstep(SUNSET + 0.02, SUNSET - 0.12, dot(place, sun));
+			if shows <= 0.0 {
+				return None;
+			}
+			let (x, y) = project(camera, place);
+			in_reach
+				.contains(&point(px(x), px(y)))
+				.then_some(SeenTown { x, y, shows })
+		})
+		.collect()
+}
+
+/// How many pixels a degree of the ground is in the middle of the globe.
+fn degree_pixels(camera: Camera) -> f32 {
+	camera.screen_radius() * 1f32.to_radians()
+}
+
+/// Paint the threads of light joining the `towns` (see [`THREADS`]) into a web: thin
+/// lines, brighter the brighter the way between the towns is. Threads of about the same
+/// opacity are drawn together as one shape, as thousands of single ones would be slow.
+fn paint_threads(
 	camera: Camera,
-	sun: Vector,
+	towns: &[Option<SeenTown>],
+	exposure: f32,
+	colors: EarthColors,
+	window: &mut Window,
+) {
+	let true_width = THREAD_WIDTH * degree_pixels(camera);
+	let width = true_width.max(THREAD_MIN_WIDTH);
+	// On a small globe the threads are drawn wider than they are, so they are drawn fainter to
+	// match, or they would outshine the cities.
+	let thinned = true_width / width;
+	let mut shades: [Option<Path<Pixels>>; THREAD_SHADES] = Default::default();
+	for &[a, b, lit] in THREADS.as_chunks::<3>().0 {
+		let (Some(a), Some(b)) = (towns[usize::from(a)], towns[usize::from(b)]) else {
+			continue;
+		};
+		let alpha = thread_opacity(f32::from(lit) / 100.0) * a.shows.min(b.shows);
+		let Some(shade) = thread_shade(alpha) else {
+			continue;
+		};
+		let path = shades[shade].get_or_insert_with(|| Path::new(point(px(a.x), px(a.y))));
+		add_line(path, (a.x, a.y), (b.x, b.y), width);
+	}
+	for (shade, path) in shades.into_iter().enumerate() {
+		if let Some(path) = path {
+			let alpha = (shade_opacity(shade) * thinned * exposure).min(1.0);
+			window.paint_path(path, colors.lights().opacity(alpha));
+		}
+	}
+}
+
+/// How opaque a thread is, from how lit the way along it is (0 to 1).
+fn thread_opacity(lit: f32) -> f32 {
+	THREAD_ALPHA.0 + (THREAD_ALPHA.1 - THREAD_ALPHA.0) * lit * lit
+}
+
+/// Which of the [`THREAD_SHADES`] a thread of opacity `alpha` is drawn in, or `None` if it is
+/// too faint to see.
+fn thread_shade(alpha: f32) -> Option<usize> {
+	let step = (alpha / THREAD_ALPHA.1 * THREAD_SHADES as f32).round() as usize;
+	step.checked_sub(1)
+		.map(|shade| shade.min(THREAD_SHADES - 1))
+}
+
+/// The opacity the threads of `shade` (see [`thread_shade`]) are drawn with.
+fn shade_opacity(shade: usize) -> f32 {
+	THREAD_ALPHA.1 * (shade + 1) as f32 / THREAD_SHADES as f32
+}
+
+/// Add a straight line `width` pixels wide to `path`, as two triangles.
+fn add_line(path: &mut Path<Pixels>, from: (f32, f32), to: (f32, f32), width: f32) {
+	let (dx, dy) = (to.0 - from.0, to.1 - from.1);
+	let long = (dx * dx + dy * dy).sqrt();
+	if long < 1e-3 {
+		return;
+	}
+	// Half the width, at right angles to the line.
+	let (ox, oy) = (-dy / long * width / 2.0, dx / long * width / 2.0);
+	let corner = |(x, y): (f32, f32), side: f32| point(px(x + ox * side), px(y + oy * side));
+	let corners = [
+		corner(from, 1.0),
+		corner(from, -1.0),
+		corner(to, 1.0),
+		corner(to, -1.0),
+	];
+	// Tells GPUI the triangles are filled whole, with no curved side.
+	let solid = point(0.0, 1.0);
+	let solid = (solid, solid, solid);
+	path.push_triangle((corners[0], corners[1], corners[2]), solid);
+	path.push_triangle((corners[1], corners[2], corners[3]), solid);
+}
+
+/// Paint the `towns` on the night side: a dot each, bigger and brighter the brighter the town,
+/// the hearts of the big cities with a soft glow.
+fn paint_towns(
+	camera: Camera,
+	towns: &[Option<SeenTown>],
 	exposure: f32,
 	colors: EarthColors,
 	window: &mut Window,
 ) {
 	let light = colors.lights();
-	let square = degrees(LIGHT_SQUARE);
-	// How wide a square looks in the middle of the globe, in pixels.
-	let square_pixels = camera.screen_radius() * square.to_radians();
-	let diameter = (LIGHT_OVERLAP * square_pixels).max(LIGHT_MIN_SIZE);
-	let h = camera.round.horizon;
-	for (i, &[lon, lat, brightness]) in NIGHT_LIGHTS.iter().enumerate() {
-		let (lon, lat) = (degrees(lon), degrees(lat));
-		let brightness = f32::from(brightness) / 100.0;
-		let place = map_place(lon.to_radians(), lat.to_radians());
-		let facing_camera = dot(place, camera.round.eye);
-		let dark = smoothstep(SUNSET + 0.02, SUNSET - 0.12, dot(place, sun));
-		if facing_camera < h || dark <= 0.0 {
+	let degree = degree_pixels(camera);
+	for (&[_, _, brightness], town) in TOWNS.iter().zip(towns) {
+		let Some(SeenTown { x, y, shows }) = *town else {
 			continue;
-		}
-		let alpha = (night_light_opacity(brightness)
-			* dark
-			* smoothstep(h, h + 0.12, facing_camera)
-			* exposure)
-			.min(1.0);
-		let seed = i as u32;
-		let dx = LIGHT_JITTER * square * (unit(seed) - 0.5);
-		let dy = LIGHT_JITTER * square * (unit(seed ^ 0x5555_5555) - 0.5);
-		let (x, y) = project(
-			camera,
-			map_place((lon + dx).to_radians(), (lat + dy).to_radians()),
-		);
+		};
+		let brightness = f32::from(brightness) / 100.0;
+		let alpha = (town_opacity(brightness) * shows * exposure).min(1.0);
+		let (small, big) = TOWN_SIZE;
+		let diameter = ((small + (big - small) * brightness) * degree).max(TOWN_MIN_SIZE);
 		window.paint_quad(
 			fill(circle(x, y, diameter), light.opacity(alpha)).corner_radii(px(diameter / 2.0)),
 		);
-		if brightness >= LIGHT_GLOW {
-			let glow = diameter * LIGHT_GLOW_SIZE * brightness;
+		if brightness >= CITY_GLOW {
+			let glow = CITY_GLOW_SIZE * degree * brightness;
 			window.paint_shadows(
 				circle(x, y, glow),
 				Corners::all(px(glow / 2.0)),
@@ -1688,10 +1798,10 @@ fn paint_night_lights(
 	}
 }
 
-/// How opaque a night light is drawn, from its square's brightness (0 to 1): faint squares
-/// barely show, and opacity climbs steeply towards the brightest.
-fn night_light_opacity(brightness: f32) -> f32 {
-	LIGHT_FAINTEST + (1.0 - LIGHT_FAINTEST) * brightness * brightness
+/// How opaque a town is drawn, from its brightness (0 to 1): faint towns barely show, and
+/// opacity climbs steeply towards the brightest.
+fn town_opacity(brightness: f32) -> f32 {
+	TOWN_FAINTEST + (1.0 - TOWN_FAINTEST) * brightness * brightness
 }
 
 /// The square around a circle `diameter` pixels wide centred on `(x, y)`.
@@ -3239,8 +3349,11 @@ pub fn paint_earth(
 		});
 		paint_shade(camera, sunlight, night_light(sky), colors, window);
 		paint_twilight_glow(camera, sunlight, colors, window);
+		let towns = seen_towns(camera, sunlight, bounds);
+		// The threads are paths, so they stay out of the layer (see above).
+		paint_threads(camera, &towns, exposure, colors, window);
 		window.paint_layer(bounds, |window| {
-			paint_night_lights(camera, sunlight, exposure, colors, window)
+			paint_towns(camera, &towns, exposure, colors, window)
 		});
 		window.paint_layer(bounds, |window| {
 			paint_moon_glint(camera, sky, exposure, colors, window)
@@ -4829,21 +4942,98 @@ mod tests {
 
 	#[test]
 	fn the_night_light_data_is_well_formed() {
-		assert!(NIGHT_LIGHTS.len() > 1000);
-		for &[lon, lat, brightness] in NIGHT_LIGHTS {
+		assert!(TOWNS.len() > 1000);
+		for &[lon, lat, brightness] in TOWNS {
 			assert!((-18000..=18000).contains(&lon) && (-9000..=9000).contains(&lat));
 			assert!((0..=100).contains(&brightness));
+		}
+		assert_eq!(town_places().len(), TOWNS.len());
+		let (threads, rest) = THREADS.as_chunks::<3>();
+		assert!(threads.len() > 1000 && rest.is_empty());
+		for &[a, b, lit] in threads {
+			assert!(a != b && usize::from(a.max(b)) < TOWNS.len());
+			assert!(lit <= 100);
 		}
 	}
 
 	#[test]
-	fn faint_night_lights_are_much_fainter_than_bright_ones() {
-		assert_eq!(night_light_opacity(1.0), 1.0);
-		assert!((night_light_opacity(0.0) - LIGHT_FAINTEST).abs() < 1e-6);
-		// A town at a fifth of the brightest shows at under an eighth of the opacity, so
+	fn threads_only_join_neighbouring_towns() {
+		let places = town_places();
+		for &[a, b, _] in THREADS.as_chunks::<3>().0 {
+			let apart = plus(places[usize::from(a)], scaled(places[usize::from(b)], -1.0));
+			// A thread is at most 1 degree long; a little more for rounding.
+			assert!(length(apart) < 1.1f32.to_radians(), "{a} to {b}");
+		}
+	}
+
+	#[test]
+	fn only_towns_well_outside_the_picture_are_skipped() {
+		// Close in, so much of the globe is outside the picture, with Europe at midnight.
+		let picture = |width: f32, height: f32| {
+			Bounds::new(point(px(0.0), px(0.0)), size(px(width), px(height)))
+		};
+		let bounds = picture(800.0, 400.0);
+		let longitude = 22f32.to_radians();
+		let camera = Camera::new(VIEWS[5], longitude, 2.0, 0.0, 0.0, 800.0, 400.0);
+		let midnight = surface(longitude + TAU / 2.0, -0.4);
+		let huge = bounds.dilate(px(1e6));
+		let all = seen_towns(camera, midnight, huge);
+		let kept = seen_towns(camera, midnight, bounds);
+		let margin = TOWN_MARGIN * degree_pixels(camera);
+		let mut skipped = 0;
+		for (town, kept) in all.iter().zip(&kept) {
+			let Some(town) = town else {
+				assert!(kept.is_none());
+				continue;
+			};
+			let outside = (-town.x)
+				.max(town.x - 800.0)
+				.max(-town.y)
+				.max(town.y - 400.0);
+			if kept.is_none() {
+				skipped += 1;
+				assert!(
+					outside >= margin - 0.01,
+					"skipped only {outside} pixels out"
+				);
+			}
+		}
+		assert!(skipped > 0, "some towns are far outside the picture");
+	}
+
+	#[test]
+	fn every_thread_follows_real_light() {
+		// The generator only joins towns where every step between them is at least a fifth
+		// lit, so no thread can be less lit than that.
+		for &[a, b, lit] in THREADS.as_chunks::<3>().0 {
+			assert!(lit >= 20, "{a} to {b} is only {lit}% lit");
+		}
+	}
+
+	#[test]
+	fn thread_shades_are_close_to_the_opacity_asked_for() {
+		assert_eq!(thread_shade(0.0), None);
+		assert_eq!(thread_shade(THREAD_ALPHA.1), Some(THREAD_SHADES - 1));
+		assert!(
+			thread_shade(thread_opacity(0.0)).is_some(),
+			"faint ways show"
+		);
+		let half_step = THREAD_ALPHA.1 / THREAD_SHADES as f32 / 2.0;
+		for lit in [0.0, 0.3, 0.7, 1.0] {
+			let alpha = thread_opacity(lit);
+			let shade = thread_shade(alpha).expect("bright enough to see");
+			assert!((shade_opacity(shade) - alpha).abs() <= half_step + 1e-6);
+		}
+	}
+
+	#[test]
+	fn faint_towns_are_much_fainter_than_bright_ones() {
+		assert_eq!(town_opacity(1.0), 1.0);
+		assert!((town_opacity(0.0) - TOWN_FAINTEST).abs() < 1e-6);
+		// A town at a fifth of the brightest shows at under a fifth of the opacity, so
 		// crowded regions of small lights don't hide the land.
-		assert!(night_light_opacity(0.2) < 0.125);
-		assert!(night_light_opacity(0.5) < night_light_opacity(0.8));
+		assert!(town_opacity(0.2) < 0.2);
+		assert!(town_opacity(0.5) < town_opacity(0.8));
 	}
 
 	#[test]
@@ -4851,7 +5041,7 @@ mod tests {
 		// Paris, Tokyo, New York and Cairo shine; the middle of the Sahara and the
 		// middle of the Pacific stay dark.
 		let lit = |lon: f32, lat: f32| {
-			NIGHT_LIGHTS
+			TOWNS
 				.iter()
 				.any(|&[l, b, _]| (degrees(l) - lon).abs() < 0.5 && (degrees(b) - lat).abs() < 0.5)
 		};

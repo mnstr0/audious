@@ -9,8 +9,12 @@ Joshua Stevens, using Suomi NPP VIIRS data from Miguel Román, NASA's Goddard Sp
 Center"). Earth Observatory images are free to re-use, including commercially; NASA asks
 to be credited.
 
-It averages the map into squares of SQUARE degrees and keeps every square at least DIMMEST
-bright, as the night lights of the Earth visualizer.
+From the map it works out two things for the Earth visualizer:
+- Towns: the brightest spots, at least SPACING degrees apart, each in its true place.
+- Threads: thin lines joining neighbouring towns into a web, only where the map itself shows
+  light the whole way from one to the other. Nothing is filled in across the dark. Where
+  several towns are close together, two are joined when no third makes a better stop between
+  them, and brighter ways count as shorter.
 
 Needs Pillow (`pacman -S python-pillow`, or `pip install pillow`) to read the GeoTIFF.
 
@@ -21,11 +25,12 @@ Then run `cargo fmt` to lay the numbers out in the usual style.
 """
 
 import io
+import math
 import sys
 import urllib.request
 from pathlib import Path
 
-from PIL import Image
+from PIL import Image, ImageFilter
 
 SOURCE = (
 	"https://assets.science.nasa.gov/content/dam/science/esd/eo/images/imagerecords/"
@@ -34,12 +39,16 @@ SOURCE = (
 OUTPUT = Path(__file__).resolve().parent.parent / "crates/audious-gui/src/earth_lights.rs"
 # The map's pixels are this many degrees across, starting at 180 degrees west and 90 north.
 PIXEL = 0.1
-# How many pixels, across and down, are averaged into one square of light.
-GROUP = 3
-SQUARE = PIXEL * GROUP
-# The dimmest square kept (the map's brightness, 0 to 255). Below it is the faint haze of
-# villages and farms, which would cost many more squares for little light.
-DIMMEST = 30
+# The dimmest pixel (0 to 255) that can be a town. Lower finds more villages, but every town
+# and thread has to be drawn on every frame.
+DIMMEST = 20
+# The closest two towns can be, and the longest a thread can be (degrees).
+SPACING = 0.25
+REACH = 1.0
+# A pixel this bright counts as fully lit along a thread. One below DARK counts as unlit, and
+# no thread crosses it.
+LIT = 40
+DARK = 8
 
 
 def load(path):
@@ -50,45 +59,115 @@ def load(path):
 		return Image.open(io.BytesIO(response.read()))
 
 
-def squares(image):
-	"""Every square bright enough to keep, as `(longitude, latitude, brightness)`: its middle
-	in whole hundredths of a degree, its brightness in hundredths (of the map's brightest)."""
-	grey = image.getchannel(0).reduce(GROUP)
-	width, height = grey.size
-	values = grey.tobytes()
-	found = []
-	for row in range(height):
-		for column in range(width):
-			value = values[row * width + column]
-			if value < DIMMEST:
-				continue
-			lon = -180.0 + (column + 0.5) * SQUARE
-			lat = 90.0 - (row + 0.5) * SQUARE
-			found.append((round(lon * 100), round(lat * 100), round(value * 100 / 255)))
-	return found
+class Towns:
+	"""The towns found so far, kept by the whole degree they are in, to find neighbours fast."""
+
+	def __init__(self):
+		self.places = []
+		self.cells = {}
+
+	def add(self, lon, lat):
+		cell = (math.floor(lon), math.floor(lat))
+		self.cells.setdefault(cell, []).append(len(self.places))
+		self.places.append((lon, lat))
+
+	def near(self, lon, lat, reach):
+		"""Each town closer than `reach` degrees, as `(its number, how far it is)`."""
+		# Degrees of longitude get narrower towards the poles.
+		narrow = max(math.cos(math.radians(lat)), 0.1)
+		down, across = math.ceil(reach), math.ceil(reach / narrow)
+		for y in range(math.floor(lat) - down, math.floor(lat) + down + 1):
+			for x in range(math.floor(lon) - across, math.floor(lon) + across + 1):
+				for town in self.cells.get((x, y), ()):
+					other = self.places[town]
+					distance = math.hypot((other[0] - lon) * narrow, other[1] - lat)
+					if distance < reach:
+						yield town, distance
+
+
+def find_towns(values, width):
+	"""The brightest pixels that aren't too close to a brighter one."""
+	towns = Towns()
+	bright = [i for i, value in enumerate(values) if value >= DIMMEST]
+	bright.sort(key=lambda i: (-values[i], i))
+	for i in bright:
+		lon = -180 + (i % width + 0.5) * PIXEL
+		lat = 90 - (i // width + 0.5) * PIXEL
+		if next(towns.near(lon, lat, SPACING), None) is None:
+			towns.add(lon, lat)
+	return towns
+
+
+def route(start, end, distance, values, width):
+	"""How long the way between two towns counts as, and how lit it is (0 to 1), or `None`
+	if any of it is dark."""
+	steps = max(2, math.ceil(distance / PIXEL * 1.5))
+	lit = 0
+	for step in range(1, steps):
+		share = step / steps
+		lon = start[0] + (end[0] - start[0]) * share
+		lat = start[1] + (end[1] - start[1]) * share
+		at = int((90 - lat) / PIXEL) * width + int((lon + 180) / PIXEL)
+		if values[at] < DARK:
+			return None
+		lit += min(1, values[at] / LIT)
+	lit /= steps - 1
+	return distance * (1.8 - lit), lit
+
+
+def find_threads(towns, values, width):
+	"""The threads, as `(town, town, how lit the way is)`."""
+	routes = [{} for _ in towns.places]
+	for a, place in enumerate(towns.places):
+		for b, distance in towns.near(*place, REACH):
+			if b > a:
+				found = route(place, towns.places[b], distance, values, width)
+				if found:
+					routes[a][b] = routes[b][a] = found
+	threads = []
+	for a, ways in enumerate(routes):
+		for b, (length, lit) in ways.items():
+			better_stop = any(
+				first < length and stop in routes[b] and routes[b][stop][0] < length
+				for stop, (first, _) in ways.items()
+			)
+			if b > a and not better_stop:
+				threads.append((a, b, lit))
+	return threads
 
 
 def main():
-	lights = squares(load(sys.argv[1] if len(sys.argv) > 1 else None))
-	rows = ", ".join(f"[{lon}, {lat}, {b}]" for lon, lat, b in lights)
+	image = load(sys.argv[1] if len(sys.argv) > 1 else None).getchannel(0)
+	width = image.width
+	values = image.tobytes()
+	towns = find_towns(values, width)
+	threads = find_threads(towns, values, width)
+	# A town is as bright as the 3 by 3 pixels round it, so a big city outshines a lone lamp.
+	around = image.filter(ImageFilter.BoxBlur(1)).tobytes()
+	rows = []
+	for lon, lat in towns.places:
+		at = int((90 - lat) / PIXEL) * width + int((lon + 180) / PIXEL)
+		rows.append(f"[{round(lon * 100)}, {round(lat * 100)}, {round(around[at] * 100 / 255)}]")
+	ends = ", ".join(f"{a}, {b}, {round(lit * 100)}" for a, b, lit in threads)
 	text = (
 		"//! The Earth's lights at night, from NASA's Black Marble 2016 (NASA Earth Observatory\n"
 		"//! images by Joshua Stevens, using Suomi NPP VIIRS data from Miguel Román, NASA's\n"
 		"//! Goddard Space Flight Center), which NASA lets anyone re-use, crediting NASA.\n"
 		"//!\n"
-		"//! Generated by `scripts/gen-earth-lights.py`; don't edit by hand. The map is averaged\n"
-		f"//! into squares {SQUARE:.1f} degrees across, and every square at least {DIMMEST}/255\n"
-		"//! bright is kept, as `[longitude, latitude, brightness]`: the square's middle in whole\n"
-		"//! hundredths of a degree, and its brightness in hundredths of the map's brightest.\n"
+		"//! Generated by `scripts/gen-earth-lights.py`; don't edit by hand. The towns are the\n"
+		f"//! map's brightest spots, at least {SPACING} degrees apart. A thread joins two\n"
+		"//! neighbouring towns only where the map shows light the whole way between them.\n"
 		"\n"
-		f"/// How many degrees across each square of [`NIGHT_LIGHTS`] is, in hundredths.\n"
-		f"pub const LIGHT_SQUARE: i16 = {round(SQUARE * 100)};\n"
+		"/// Every town, brightest spot first, as `[longitude, latitude, brightness]`: its place in\n"
+		"/// hundredths of a degree, and its brightness in hundredths of the map's brightest.\n"
+		f"pub const TOWNS: &[[i16; 3]] = &[{', '.join(rows)}];\n"
 		"\n"
-		"/// Every lit square of the night side, from west to east within rows north to south.\n"
-		f"pub const NIGHT_LIGHTS: &[[i16; 3]] = &[{rows}];\n"
+		"/// The threads of light joining neighbouring towns, three numbers each: the two towns\n"
+		"/// (their places in [`TOWNS`]), and how lit the way between them is, in hundredths.\n"
+		f"pub const THREADS: &[u16] = &[{ends}];\n"
 	)
 	OUTPUT.write_text(text, encoding="utf-8")
-	print(f"wrote {OUTPUT}: {len(lights)} lit squares")
+	print(f"wrote {OUTPUT}: {len(rows)} towns, {len(threads)} threads")
 
 
 if __name__ == "__main__":
