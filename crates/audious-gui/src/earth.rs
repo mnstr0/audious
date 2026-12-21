@@ -61,7 +61,7 @@
 //! magnitude 6) from ESA's Hipparcos Catalogue (see [`crate::earth_stars::BRIGHT_STARS`]), in their real places as the
 //! Earth turns under them (see [`star_turn`]), each giving its true share of light (see [`star_look`]). Then the real Moon (in its real place and phase, see
 //! [`moon_direction`]) and the sun: a burnt-out white disc in a warm, layered halo with a long
-//! faint tail, and thin, still spikes of light (see [`paint_sun`]). Near the Earth's edge its
+//! faint tail, like a hot ball of gas far away (see [`paint_sun`]). Near the Earth's edge its
 //! glow spills over the globe (see [`sun_spill`]). When the sun is just at the Earth's edge, a
 //! sunrise flash with a long streak of light blooms there (see [`paint_sunrise`]). Each star
 //! has its real color, from how hot it is: blue-white, white, warm white or orange (see
@@ -244,30 +244,19 @@ const MOON_SCALE: f32 = 1.5;
 /// The Moon's true size seen from the Earth: the tangent of its radius's angle (about a
 /// quarter of a degree).
 const MOON_RADIUS: f32 = 0.0045;
-/// The sun's disc, so bright it burns out to flat white with a hard edge: its size (a share
-/// of the globe's radius on screen) and how close to pure white it is. A soft core
-/// [`SUN_CORE`] across sits round it.
-const SUN_DISC: f32 = 0.03;
-const SUN_DISC_WHITE: f32 = 0.85;
-const SUN_CORE: f32 = 0.07;
+/// The sun's disc, a ball of gas so bright it burns out to flat white: its size (a share of
+/// the globe's radius on screen) and how close to pure white it is. A soft white-hot glow
+/// [`SUN_CORE`] across sits round it, so its edge glows rather than being cut sharp.
+const SUN_DISC: f32 = 0.09;
+const SUN_DISC_WHITE: f32 = 0.95;
+const SUN_CORE: f32 = 0.16;
 /// The sun's halo, drawn as glows of growing size (a share of the globe's radius), each
-/// fainter: added up, they make a bright tight halo with a long, faint tail, as a real lens
-/// does. The second one also gets the blue fringe of [`paint_bloom`].
-const SUN_HALO: [(f32, f32); 4] = [(0.12, 0.5), (0.35, 0.35), (1.0, 0.12), (2.5, 0.05)];
+/// fainter: added up, they make a warm glow that is bright close to the sun and fades
+/// smoothly into a long, faint tail, as a real lens does.
+const SUN_HALO: [(f32, f32); 4] = [(0.3, 0.35), (0.7, 0.16), (1.4, 0.07), (2.8, 0.03)];
 /// The share of the halo drawn over the globe rather than behind it, so a visible sun's glow
 /// spills across the Earth's edge (see [`sun_spill`]).
 const SUN_SPILL: f32 = 0.5;
-/// The sun's spikes of light: how many, how far each is nudged from even spacing (a share of
-/// the gap between them), how long at most and how wide at the base (shares of the globe's
-/// radius). Each is a short bright spike over a long faint one, so it fades fast near the sun.
-const SUN_SPIKES: usize = 15;
-const SPIKE_JITTER: f32 = 0.4;
-const SPIKE_LENGTH: f32 = 0.8;
-const SPIKE_WIDTH: f32 = 0.006;
-/// The short bright part of a spike: its length (a share of the spike's) and how visible; and
-/// how visible the long faint part is.
-const SPIKE_BRIGHT: (f32, f32) = (0.25, 0.8);
-const SPIKE_FAINT: f32 = 0.3;
 /// The sunrise flash peaks when the sun is exactly at the Earth's edge on screen and fades
 /// as it moves this far from it (a share of the globe's radius), in or out.
 const FLASH_REACH: f32 = 0.05;
@@ -314,11 +303,11 @@ const RELIEF: [&[&[i16]]; 3] = [HILLS, HIGHLANDS, HIGH_MOUNTAINS];
 /// [`EarthColors::relief`]).
 const RELIEF_TINTS: [f32; 3] = [0.3, 0.65, 1.0];
 /// How far a height band's lit and shadowed edges reach out from it (a share of the globe's
-/// radius, for the lowest band; each band higher reaches half as far again), and how visible
-/// the shadow and the light are.
-const RELIEF_SHIFT: f32 = 0.005;
-const RELIEF_SHADOW: f32 = 0.35;
-const RELIEF_LIGHT: f32 = 0.18;
+/// radius, the same for every band, so the edges of bands inside each other don't stack up),
+/// and how visible the shadow and the light are: faint, so they shade rather than outline.
+const RELIEF_SHIFT: f32 = 0.003;
+const RELIEF_SHADOW: f32 = 0.16;
+const RELIEF_LIGHT: f32 = 0.06;
 /// How much darker the deep ocean floor and the deepest basins are than the sea (see
 /// [`EarthColors::deep_sea`]).
 const DEEP_SEA_SHADES: [f32; 2] = [0.15, 0.3];
@@ -1081,7 +1070,12 @@ struct Stretch {
 
 /// The outline `lon_lat` (flat longitude, latitude pairs in hundredths of a degree, see
 /// [`crate::earth_land`]) as seen by `camera`, cut to the side of the globe facing it, as one
-/// or more shapes to fill. `None` if none of it is visible.
+/// or more shapes to fill. `None` if none of it is visible, or if it encloses nothing.
+///
+/// An outline that only runs out and back along a line (the map has a few such slivers)
+/// encloses nothing, and has no way round to keep its inside on the inside, so it is skipped:
+/// where the globe's edge cut it, it could otherwise be joined the long way round the edge
+/// and cover the whole globe for a moment.
 ///
 /// An outline that goes behind the globe is cut into visible stretches, joined along the
 /// globe's edge. Two rules make the joins right:
@@ -1095,6 +1089,9 @@ struct Stretch {
 ///   dips behind the globe here and there.
 fn outline_points(camera: Camera, lon_lat: &[i16]) -> Option<Vec<Vec<Point<Pixels>>>> {
 	let pairs = lon_lat.as_chunks::<2>().0;
+	if signed_area(pairs) == 0.0 {
+		return None;
+	}
 	let points: Vec<Vector> = pairs
 		.iter()
 		.map(|&[lon, lat]| surface(degrees(lon).to_radians(), degrees(lat).to_radians()))
@@ -1217,15 +1214,21 @@ fn along_edge(camera: Camera, from: f32, to: f32, anticlockwise: bool, seen: &mu
 
 /// Whether the outline `pairs` (longitude, latitude) goes anticlockwise round the shape it
 /// encloses on the flat map, with east to the right and north up (the same way round as it
-/// looks on the globe from outside). Worked out from the outline's area with the "shoelace"
-/// sum, which comes out positive for anticlockwise outlines.
+/// looks on the globe from outside): its [`signed_area`] is positive.
 fn goes_anticlockwise(pairs: &[[i16; 2]]) -> bool {
+	signed_area(pairs) > 0.0
+}
+
+/// Twice the area the outline `pairs` (longitude, latitude) encloses on the flat map, by the
+/// "shoelace" sum: positive if it goes anticlockwise, negative if clockwise, and exactly 0 for
+/// an outline that only runs out and back along a line (whole numbers, so no rounding).
+fn signed_area(pairs: &[[i16; 2]]) -> f64 {
 	let mut twice_area = 0.0_f64;
 	for (i, &[x1, y1]) in pairs.iter().enumerate() {
 		let [x2, y2] = pairs[(i + 1) % pairs.len()];
 		twice_area += f64::from(x1) * f64::from(y2) - f64::from(x2) * f64::from(y1);
 	}
-	twice_area > 0.0
+	twice_area
 }
 
 /// The part of the visible globe where the sun is `facing` less than `threshold` (see
@@ -1635,10 +1638,9 @@ fn paint_moon(camera: Camera, sky: Sky, colors: EarthColors, window: &mut Window
 	);
 }
 
-/// Paint the sun, if it is in view: a hard white disc in a soft core, a layered halo and
-/// thin spikes of light. It is drawn before the globe, so the globe hides it when it is
-/// behind; [`paint_sun_spill`] adds the part of the halo that spills over the globe. Its
-/// spikes fade as it nears the globe's edge, so they don't poke out from behind it.
+/// Paint the sun, if it is in view: a white disc in a soft white-hot glow, inside a warm,
+/// layered halo. It is drawn before the globe, so the globe hides it when it is behind;
+/// [`paint_sun_spill`] adds the part of the halo that spills over the globe.
 fn paint_sun(camera: Camera, sky: Sky, colors: EarthColors, window: &mut Window) {
 	let Some((x, y)) = project_far(camera, sky.sun) else {
 		return;
@@ -1649,31 +1651,6 @@ fn paint_sun(camera: Camera, sky: Sky, colors: EarthColors, window: &mut Window)
 	glow(window, x, y, SUN_CORE * radius, sun_disc_color(color));
 	let disc = SUN_DISC * radius;
 	window.paint_quad(fill(circle(x, y, disc), sun_disc_color(color)).corner_radii(px(disc / 2.0)));
-	let shown = smoothstep(0.98, 1.06, from_globe(camera, x, y));
-	if shown <= 0.0 {
-		return;
-	}
-	let (bright_share, bright_alpha) = SPIKE_BRIGHT;
-	for (angle, share) in sun_spikes() {
-		let length = SPIKE_LENGTH * radius * share * shown;
-		let width = SPIKE_WIDTH * radius;
-		paint_ray(
-			window,
-			(x, y),
-			angle,
-			length,
-			width,
-			color.opacity(SPIKE_FAINT * shown),
-		);
-		paint_ray(
-			window,
-			(x, y),
-			angle,
-			length * bright_share,
-			width,
-			color.opacity(bright_alpha * shown),
-		);
-	}
 }
 
 /// The color of the sun's disc and core: nearly white, as it burns out, while the halo
@@ -1688,27 +1665,9 @@ fn paint_sun_halo(window: &mut Window, x: f32, y: f32, radius: f32, color: Hsla,
 	if strength <= 0.0 {
 		return;
 	}
-	for (layer, (size, alpha)) in SUN_HALO.into_iter().enumerate() {
-		if layer == 1 {
-			paint_bloom(window, x, y, size * radius, color, alpha * strength);
-		} else {
-			glow(window, x, y, size * radius, color.opacity(alpha * strength));
-		}
+	for (size, alpha) in SUN_HALO {
+		glow(window, x, y, size * radius, color.opacity(alpha * strength));
 	}
-}
-
-/// The spikes of light round the sun: each one's angle (radians, as for [`paint_ray`]) and
-/// length (a share of [`SPIKE_LENGTH`]). They are nudged from even spacing and vary in
-/// length, like light catching a lens, and are fixed to the screen, so they hold still.
-fn sun_spikes() -> Vec<(f32, f32)> {
-	(0..SUN_SPIKES)
-		.map(|spike| {
-			let seed = 0x0900_0000 ^ spike as u32;
-			let nudge = SPIKE_JITTER * (unit(seed) - 0.5);
-			let angle = TAU * (spike as f32 + nudge) / SUN_SPIKES as f32;
-			(angle, 0.45 + 0.55 * unit(seed + 2))
-		})
-		.collect()
 }
 
 /// How much of the sun's halo to draw over the globe, for a sun at `(x, y)` on screen: up
@@ -1726,40 +1685,6 @@ fn paint_sun_spill(camera: Camera, sky: Sky, colors: EarthColors, window: &mut W
 	};
 	let strength = sun_spill(camera, x, y);
 	paint_sun_halo(window, x, y, camera.sky_radius(), colors.sun(), strength);
-}
-
-/// Paint one ray of light from `from` (pixels) at `angle` (radians, 0 is right, turning
-/// clockwise on screen): a thin wedge `width` pixels wide at its base, `length` pixels long,
-/// fading to nothing at its tip.
-fn paint_ray(
-	window: &mut Window,
-	from: (f32, f32),
-	angle: f32,
-	length: f32,
-	width: f32,
-	color: Hsla,
-) {
-	let (dx, dy) = (angle.cos(), angle.sin());
-	let (nx, ny) = (-dy * width / 2.0, dx * width / 2.0);
-	let corners = [
-		point(px(from.0 + nx), px(from.1 + ny)),
-		point(px(from.0 - nx), px(from.1 - ny)),
-		point(px(from.0 + dx * length), px(from.1 + dy * length)),
-	];
-	let Some(path) = fill_path(&[&corners]) else {
-		return;
-	};
-	// A gradient's angle is measured from "up", turning clockwise (90 is to the right), and
-	// it runs from the first color to the second that way: here from the sun outwards.
-	let gradient_angle = dx.atan2(-dy).to_degrees();
-	window.paint_path(
-		path,
-		linear_gradient(
-			gradient_angle,
-			linear_color_stop(color, 0.0),
-			linear_color_stop(color.opacity(0.0), 1.0),
-		),
-	);
 }
 
 /// Paint a soft round glow `diameter` pixels across centred on `(x, y)`.
@@ -2669,8 +2594,6 @@ fn paint_relief(camera: Camera, sun: Vector, colors: EarthColors, window: &mut W
 			continue;
 		}
 		if let Some((x, y)) = shift {
-			let reach = 1.0 + 0.5 * level as f32;
-			let (x, y) = (x * reach, y * reach);
 			let shadow = colors.night().opacity(RELIEF_SHADOW);
 			paint_layer(&shapes, (-x, -y), shadow, window);
 			paint_layer(&shapes, (x, y), colors.sun().opacity(RELIEF_LIGHT), window);
@@ -2680,7 +2603,7 @@ fn paint_relief(camera: Camera, sun: Vector, colors: EarthColors, window: &mut W
 }
 
 /// Which way, and how far (pixels), a height band's lit edge reaches out towards the sun on
-/// screen, for the lowest band; the shadowed edge reaches the other way. It is longest with
+/// screen; the shadowed edge reaches the other way. It is longest with
 /// the sun off to the side of the picture, and `None` with the sun straight behind the camera
 /// (or in front of it), where slopes are lit evenly all round.
 fn relief_shift(camera: Camera, sun: Vector) -> Option<(f32, f32)> {
@@ -4016,25 +3939,6 @@ mod tests {
 	}
 
 	#[test]
-	fn the_sun_has_uneven_spikes_all_round() {
-		let spikes = sun_spikes();
-		assert_eq!(spikes.len(), SUN_SPIKES);
-		let even = TAU / SUN_SPIKES as f32;
-		let gaps: Vec<f32> = spikes.windows(2).map(|w| w[1].0 - w[0].0).collect();
-		// Never bunched up or far apart, but not evenly spaced either.
-		assert!(
-			gaps.iter().all(|&g| g > 0.5 * even && g < 1.5 * even),
-			"{gaps:?}"
-		);
-		assert!(gaps.iter().any(|&g| (g - even).abs() > 0.05 * even));
-		for &(_, share) in &spikes {
-			assert!((0.45..=1.0).contains(&share));
-		}
-		// The same every frame, so they hold still.
-		assert_eq!(spikes, sun_spikes());
-	}
-
-	#[test]
 	fn the_halo_spills_over_the_globe_only_while_the_sun_is_in_sight() {
 		let c = camera_at(0.0);
 		let at = |reach: f32| sun_spill(c, c.centre_x + reach * c.screen_radius(), c.centre_y);
@@ -4218,6 +4122,29 @@ mod tests {
 		// The north-west Pacific's basin is among the deepest; the Gulf of Mexico isn't.
 		assert!(in_layer(DEEPEST_SEA, 160.0, 30.0));
 		assert!(!in_layer(DEEPEST_SEA, -90.0, 25.0));
+	}
+
+	#[test]
+	fn an_outline_with_no_area_never_covers_the_globe() {
+		// A snow "patch" that only runs out and back along 73.25° N. Seen from here, the
+		// globe's edge cuts it where it turns back; it used to be joined the long way round
+		// the edge and flash the whole globe white.
+		let sliver: &[i16] = &[-7750, 7325, -7875, 7325, -8000, 7325, -7875, 7325];
+		assert_eq!(signed_area(sliver.as_chunks::<2>().0), 0.0);
+		let c = Camera::new(
+			VIEWS[5],
+			197.0_f32.to_radians(),
+			GLOBE_SHARE,
+			0.0,
+			0.0,
+			800.0,
+			400.0,
+		);
+		assert!(sliver.as_chunks::<2>().0.iter().any(|&[lon, lat]| {
+			let p = surface(degrees(lon).to_radians(), degrees(lat).to_radians());
+			dot(p, c.eye) >= horizon()
+		}));
+		assert_eq!(outline_points(c, sliver), None);
 	}
 
 	#[test]
