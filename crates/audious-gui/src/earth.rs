@@ -69,7 +69,8 @@
 //! with a faint earthshine on the dark side. Then the sun: a burnt-out white disc in a warm, layered halo with a long
 //! faint tail, like a hot ball of gas far away (see [`paint_sun`]). Near the Earth's edge its
 //! glow spills over the globe (see [`sun_spill`]). When the sun is just at the Earth's edge, a
-//! sunrise flash with a long streak of light blooms there (see [`paint_sunrise`]). Each star
+//! sunrise flash blooms there, a small copy of the sun's own white-hot core and layered halo
+//! (see [`paint_sunrise`]). Each star
 //! has its real color, from how hot it is: blue-white, white, warm white or orange (see
 //! [`star_color`]). The atmosphere is drawn
 //! as stacked shells of air, thicker near the ground, blue on the sunlit side and reddening
@@ -282,8 +283,10 @@ const SUN_SPILL: f32 = 0.5;
 /// The sunrise flash peaks when the sun is exactly at the Earth's edge on screen and fades
 /// as it moves this far from it (a share of the globe's radius), in or out.
 const FLASH_REACH: f32 = 0.05;
-/// The flash's streak of light: its length and height (shares of the globe's radius).
-const STREAK: (f32, f32) = (2.2, 0.03);
+/// How big the flash's halo is next to the sun's own (see [`SUN_HALO`]), and how wide its
+/// white-hot core is (a share of the globe's radius).
+const FLASH_HALO: f32 = 0.4;
+const FLASH_CORE: f32 = 0.12;
 /// The atmosphere's shells (see [`paint_atmosphere`]): how many, how high the top one
 /// reaches (a share of the globe's radius), and how visible a shell at the ground would be.
 const SHELLS: usize = 12;
@@ -1079,7 +1082,7 @@ impl Camera {
 		}
 	}
 
-	/// The size the sun's glow, rays and flash are drawn to (pixels): the globe's radius at
+	/// The size the sun's glow, halo and flash are drawn to (pixels): the globe's radius at
 	/// the middle of the camera's glide, so they keep their size as the camera glides.
 	fn sky_radius(self) -> f32 {
 		self.sky_focal / (CAMERA_DISTANCE * CAMERA_DISTANCE - 1.0).sqrt()
@@ -1800,8 +1803,8 @@ fn glow(window: &mut Window, x: f32, y: f32, diameter: f32, color: Hsla) {
 }
 
 /// Paint the sunrise flash: when the sun is right at the globe's edge (just about to come out
-/// from behind it, or just gone), a burst of light where it touches the edge with a long
-/// streak of light across it, like a camera catching the first ray of sunrise.
+/// from behind it, or just gone), a burst of light where it touches the edge. It is drawn
+/// like a small sun, a white-hot core in a warm, layered halo, so it matches the sun itself.
 fn paint_sunrise(camera: Camera, sky: Sky, colors: EarthColors, window: &mut Window) {
 	let Some((x, y)) = project_far(camera, sky.sun) else {
 		return;
@@ -1821,21 +1824,13 @@ fn paint_sunrise(camera: Camera, sky: Sky, colors: EarthColors, window: &mut Win
 	);
 	let color = colors.sun();
 	let scale = camera.sky_radius();
-	glow(window, ex, ey, 0.5 * scale, color.opacity(0.6 * flash));
-	glow(window, ex, ey, 0.12 * scale, color.opacity(flash));
-	let (long, tall) = (STREAK.0 * scale, STREAK.1 * scale);
-	window.paint_shadows(
-		Bounds::new(
-			point(px(ex - long / 2.0), px(ey - tall / 2.0)),
-			size(px(long), px(tall)),
-		),
-		Corners::all(px(tall / 2.0)),
-		&[BoxShadow {
-			color: color.opacity(0.55 * flash),
-			offset: point(px(0.0), px(0.0)),
-			blur_radius: px(tall * 2.0),
-			spread_radius: px(0.0),
-		}],
+	paint_sun_halo(window, ex, ey, FLASH_HALO * scale, color, flash);
+	glow(
+		window,
+		ex,
+		ey,
+		FLASH_CORE * scale,
+		sun_disc_color(color).opacity(flash),
 	);
 }
 
@@ -2906,8 +2901,8 @@ fn paint_exposure(disc: Bounds<Pixels>, exposure: f32, colors: EarthColors, wind
 
 /// Paint `scene` into `bounds` in `colors`, with the sun and Moon where `sky` says (see
 /// [`sky_now`]): space with its stars, the Moon and the sun, the atmosphere's halo, the globe
-/// (sea, land, day and night, city lights), the glint on the sea, the rim of air, and the
-/// sunrise flash.
+/// (sea, land, day and night, city lights), the glint on the sea, the rim of air, the sun's
+/// glow spilling over the globe, and the sunrise flash.
 pub fn paint_earth(
 	bounds: Bounds<Pixels>,
 	scene: EarthScene,
