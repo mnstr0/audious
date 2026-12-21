@@ -133,7 +133,7 @@ pub struct Settings {
 	pub show_position_column: bool,
 	/// Show the tab bar above the playlist, with a tab for each playlist. On by default.
 	pub show_playlist_tabs: bool,
-	/// Darken the whole window a little while music is paused or stopped. On by default.
+	/// Darken the whole window a little while music is paused or stopped. Off by default.
 	pub dim_when_paused: bool,
 	/// How dark the window gets when dimmed, as the opacity of a black layer: weak
 	/// ([`DIM_WEAK`]), medium ([`DIM_MEDIUM`], the default) or strong ([`DIM_STRONG`]).
@@ -627,7 +627,7 @@ impl Default for Settings {
 			seek_bar_at_top: false,
 			show_position_column: true,
 			show_playlist_tabs: true,
-			dim_when_paused: true,
+			dim_when_paused: false,
 			dim_intensity: DIM_MEDIUM,
 			track_notifications: true,
 			cover_cache_mb: crate::cover_cache::DEFAULT_LIMIT_MB,
@@ -915,12 +915,12 @@ mod tests {
 	}
 
 	#[test]
-	fn dimming_when_paused_is_on_by_default_and_in_older_files() {
-		assert!(Settings::default().dim_when_paused);
+	fn dimming_when_paused_is_off_by_default_and_kept_when_saved_on() {
+		assert!(!Settings::default().dim_when_paused);
 		let older: Settings = serde_json::from_str(r#"{"shuffle": true}"#).unwrap();
-		assert!(older.dim_when_paused);
-		let off: Settings = serde_json::from_str(r#"{"dim_when_paused": false}"#).unwrap();
-		assert!(!off.dim_when_paused);
+		assert!(!older.dim_when_paused);
+		let on: Settings = serde_json::from_str(r#"{"dim_when_paused": true}"#).unwrap();
+		assert!(on.dim_when_paused);
 	}
 
 	#[test]
