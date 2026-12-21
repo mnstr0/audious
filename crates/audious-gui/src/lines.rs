@@ -945,6 +945,13 @@ struct Speck {
 /// Paint `scene` into `bounds` in `colors`: the background and its glow, the particles behind
 /// the ribbon, the ribbon, then the particles in front of it. Without `glitter` there are no
 /// particles.
+///
+/// The particles and the bloom are each painted in a layer (`paint_layer`) covering the whole
+/// band. GPUI decides itself what to send to the GPU together, and without the layers it mixes
+/// them in between the ribbon's paths. Every switch back to paths makes the GPU clear and smooth
+/// a picture as big as the window, which is slow on small GPUs; the layers keep the paths
+/// together. The paths themselves must stay out of layers: GPUI takes shapes in one layer not
+/// to overlap, and would blend see-through ones twice.
 pub fn paint_lines(
 	bounds: Bounds<Pixels>,
 	scene: LinesScene,
@@ -1004,20 +1011,30 @@ pub fn paint_lines(
 	window.with_content_mask(Some(ContentMask { bounds }), |window| {
 		for ribbon in shape.ribbons().iter().rev() {
 			// Particles behind this ribbon go first, so the ribbon passes in front of them.
-			while let Some(speck) = specks.next_if(|s| s.depth > ribbon.depth) {
+			window.paint_layer(bounds, |window| {
+				while let Some(speck) = specks.next_if(|s| s.depth > ribbon.depth) {
+					paint_speck(speck, colors, window);
+				}
+			});
+			paint_ribbon(*ribbon, view, bounds, colors, window);
+		}
+		window.paint_layer(bounds, |window| {
+			for speck in specks {
 				paint_speck(speck, colors, window);
 			}
-			paint_ribbon(*ribbon, view, colors, window);
-		}
-		for speck in specks {
-			paint_speck(speck, colors, window);
-		}
+		});
 	});
 }
 
 /// Paint the ribbon: its see-through sheet, then its strands back to front, each with a soft
-/// glow underneath.
-fn paint_ribbon(ribbon: Ribbon, view: View, colors: LinesColors, window: &mut Window) {
+/// glow underneath, then its bloom in a layer over the band's `bounds` (see [`paint_lines`]).
+fn paint_ribbon(
+	ribbon: Ribbon,
+	view: View,
+	bounds: Bounds<Pixels>,
+	colors: LinesColors,
+	window: &mut Window,
+) {
 	let strands: Vec<(f32, Vec<Point<Pixels>>)> = (0..ribbon.strands)
 		.map(|strand| {
 			let offset = strand_offset(strand, ribbon.strands);
@@ -1045,7 +1062,9 @@ fn paint_ribbon(ribbon: Ribbon, view: View, colors: LinesColors, window: &mut Wi
 		}
 	}
 	if let (Some((_, front)), Some((_, back))) = (strands.first(), strands.last()) {
-		paint_bloom(ribbon, front, back, view, colors, window);
+		window.paint_layer(bounds, |window| {
+			paint_bloom(ribbon, front, back, view, colors, window)
+		});
 	}
 }
 

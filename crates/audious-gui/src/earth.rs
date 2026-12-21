@@ -8,15 +8,23 @@
 //! Earth doesn't react to the music: it turns while music plays and rests when it stops.
 //!
 //! **How the 3D works.** As in Lines and Canyon, the scene is kept in 3D and each frame every
-//! point is *projected* to where a camera would see it. The Earth is a ball one unit across
-//! from its middle, and the camera circles it [`CAMERA_DISTANCE`] away, always looking at its
-//! middle, so the globe is drawn as a circle (see [`Camera`]). Like the PS3's camera, it also
+//! point is *projected* to where a camera would see it. The Earth reaches one unit from its
+//! middle at the equator, and the camera circles it [`CAMERA_DISTANCE`] away, always looking at
+//! its middle (see [`Camera`]). Like the PS3's camera, it also
 //! glides slowly in and out, from a close view where the globe overflows the band to a far one
 //! where it sits small among the stars (see [`EarthScene::globe_share`]). After each shot,
 //! from under a minute to nearly five minutes of play (see [`SHOT_LENGTHS`]), the picture
 //! fades to black and back on another view: from the south or high over a pole,
 //! nearer or further, sometimes tilted or with the globe off to one side (see [`VIEWS`] and
 //! [`view_at`]).
+//!
+//! **The Earth's shape.** The Earth isn't quite a ball: its spin makes it bulge at the equator
+//! and flattens it at the poles, a shape called an *oblate spheroid*. It is 12,756 km across at
+//! the equator but about 43 km less from pole to pole, one part in 298.257 (see [`FLATTENING`]).
+//! That shape is a ball squashed along one line, which keeps the sums simple: everything on
+//! the ground is kept on a round ball one unit in radius, and [`project`] squashes it on its way
+//! to the screen. Which side of the ball the camera sees is worked out by stretching the
+//! camera's place to match (see [`RoundView`]), so the globe's edge is exactly right too.
 //!
 //! **The far side.** The camera can only see the part of the globe facing it, a cap that ends
 //! at the globe's visible edge (its *limb*). Continents that wrap round the back are cut at
@@ -108,6 +116,9 @@ use gpui::{
 
 /// How far the camera is from the Earth's middle, in Earth radii.
 const CAMERA_DISTANCE: f32 = 3.2;
+/// How much shorter the Earth is from pole to pole than across the equator, as a share of its
+/// width there (its *oblateness*): the real Earth's, one part in 298.257.
+const FLATTENING: f32 = 1.0 / 298.257;
 /// How wide the globe is drawn, as a share of the band's shorter side, halfway through the
 /// camera's glide (see [`EarthScene::globe_share`]), and how far either way the glide takes it:
 /// in until the globe overflows the band, out until it sits small among the stars.
@@ -202,25 +213,32 @@ const DAY_FLOOR: f32 = 0.3;
 const DAY_CURVE: f32 = 0.7;
 /// The night side's brightness: dark, but the land can still just be made out.
 const NIGHT: f32 = 0.08;
-/// Twilight: daylight starts to fade this far before the sunset line, and is gone this far
-/// past it (both as how far the sun is above or below the horizon, roughly in radians).
+/// Where the sun sets: how much it is facing the ground (see [`brightness`]) as the last of it
+/// goes out of sight. That is a little below 0, with the sun's middle 0.833 degrees under the
+/// horizon: the sun is a disc, whose top edge sets last, and the air bends its light over the
+/// horizon. (This is the sine of that angle.) So a little more than half the Earth has the sun up.
+const SUNSET: f32 = -0.01454;
+/// Twilight: daylight starts to fade this far before the sunset line ([`SUNSET`]), and is gone
+/// this far past it (both as how far the sun is above or below the horizon, roughly in radians).
 const TWILIGHT_ABOVE: f32 = 0.06;
 const TWILIGHT_BELOW: f32 = 0.18;
 /// How much brighter (like [`NIGHT`]) a full Moon makes the night side.
 const MOONLIGHT: f32 = 0.05;
 /// The warm glow along the twilight, where the ground sees the sun low and red: how many
 /// bands draw it, where it starts and ends (how much the sun faces the ground, see
-/// [`brightness`]), and how strong it is at its middle.
+/// [`brightness`], more than at [`SUNSET`]), and how strong it is at its middle.
 const GLOW_BANDS: usize = 24;
 const GLOW_REACH: (f32, f32) = (0.04, -0.08);
 const GLOW_ALPHA: f32 = 0.06;
 /// Day and night are drawn as this many layers of darkness (see [`shade_layers`]).
 const SHADE_LAYERS: usize = 64;
-/// How far from the point under the sun the last layer begins (radians, about 100 degrees):
+/// How far from the point under the sun the last layer begins (radians, about 101 degrees):
 /// past it, it is full night.
-const SHADE_REACH: f32 = 1.75;
+const SHADE_REACH: f32 = 1.77;
 /// Points along the curved edge of each layer.
 const EDGE_POINTS: usize = 72;
+/// How many points the outline of the filled globe has (see [`paint_disc`]).
+const DISC_POINTS: usize = 360;
 /// How wide each night light's dot is drawn, as a share of its square: one square, so a
 /// city's neighbouring squares just touch, running together without piling up into a solid
 /// sheet that hides the land beneath.
@@ -307,8 +325,8 @@ const SHELL_ALPHA: f32 = 0.11;
 const AIR_THINNING: f32 = 0.04;
 /// The air is dark where the sun faces it less than `AIR_DARK` (see [`brightness`]) and fully
 /// lit from `AIR_LIT`. It still glows a little past sunset, as high air catches the light.
-const AIR_DARK: f32 = -0.2;
-const AIR_LIT: f32 = 0.15;
+const AIR_DARK: f32 = SUNSET - 0.2;
+const AIR_LIT: f32 = SUNSET + 0.15;
 /// The rim of air round the globe's edge: how many pieces it is drawn in, how wide its thin
 /// bright line is (a share of the globe's radius), and how visible.
 const RIM_PIECES: usize = 96;
@@ -899,10 +917,11 @@ fn longitude_of(p: Vector) -> f32 {
 
 /// How bright the ground is (0 to 1) where the sun is `facing` (the [`dot`] of the ground's
 /// direction with the sun's: 1 overhead, 0 on the horizon, below 0 set): full daylight
-/// overhead, dimmer at a slant, then a twilight fade into the night's [`NIGHT`].
+/// overhead, dimmer at a slant, then a twilight fade around [`SUNSET`] into the night's
+/// [`NIGHT`].
 fn brightness(facing: f32) -> f32 {
 	let day = DAY_FLOOR + (1.0 - DAY_FLOOR) * facing.max(0.0).powf(DAY_CURVE);
-	let light = smoothstep(-TWILIGHT_BELOW, TWILIGHT_ABOVE, facing);
+	let light = smoothstep(SUNSET - TWILIGHT_BELOW, SUNSET + TWILIGHT_ABOVE, facing);
 	NIGHT + (day - NIGHT) * light
 }
 
@@ -990,6 +1009,41 @@ fn surface(longitude: f32, latitude: f32) -> Vector {
 	(cos_lat * sin_lon, sin_lat, cos_lat * cos_lon)
 }
 
+/// The point on the round globe (see [`FLATTENING`]) for the place at `longitude` and `latitude`
+/// (radians) on a map.
+///
+/// A map's latitude is the angle the ground there faces, not the angle from the Earth's middle.
+/// On a ball the two are the same, but the Earth's flattened poles make them differ by up to a
+/// tenth of a degree, so the latitude is adjusted to land in the right place once squashed.
+fn map_place(longitude: f32, latitude: f32) -> Vector {
+	squashed_unit(surface(longitude, latitude))
+}
+
+/// `p` squashed from pole to pole like the Earth (see [`FLATTENING`]).
+fn squashed(p: Vector) -> Vector {
+	(p.0, p.1 * (1.0 - FLATTENING), p.2)
+}
+
+/// `p` stretched from pole to pole: the opposite of [`squashed`].
+fn stretched(p: Vector) -> Vector {
+	(p.0, p.1 / (1.0 - FLATTENING), p.2)
+}
+
+/// The direction of [`stretched`] `p` (one unit long).
+///
+/// For the sun's direction, this is where it is as the round globe sees it (see [`RoundView`]).
+/// The flattened ground faces a slightly different way from the round globe's, and stretching the
+/// sun's direction allows for that: the line where the sun is exactly on the horizon comes out
+/// just right, and anywhere else how much the sun faces the ground is right to within 0.4%.
+fn stretched_unit(p: Vector) -> Vector {
+	normalised(stretched(p))
+}
+
+/// The direction of [`squashed`] `p` (one unit long).
+fn squashed_unit(p: Vector) -> Vector {
+	normalised(squashed(p))
+}
+
 /// One of the camera's views (see [`VIEWS`]).
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct View {
@@ -1055,6 +1109,8 @@ struct Camera {
 	/// Which way is right and up in the picture (one unit long each).
 	right: Vector,
 	up: Vector,
+	/// The same camera as the round globe sees it, for telling which side it sees.
+	round: RoundView,
 	/// How strongly points are enlarged (pixels per unit, one unit in front of the camera).
 	focal: f32,
 	/// The same for things infinitely far away (stars, the sun, the Moon). It doesn't change as
@@ -1068,6 +1124,38 @@ struct Camera {
 	/// Half the band's size (pixels).
 	half_width: f32,
 	half_height: f32,
+}
+
+/// How the round globe (the Earth before it is squashed, see [`FLATTENING`]) sees the camera.
+///
+/// Squashing the globe is the same as leaving it round and stretching everything else the other
+/// way. So with the camera's place stretched, the part of the round globe it sees is a plain cap,
+/// and squashing that cap gives exactly the part of the real Earth the camera sees.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct RoundView {
+	/// The direction from the globe's middle to the stretched camera (one unit long).
+	eye: Vector,
+	/// Which way is right and up, at right angles to `eye` (one unit long each).
+	right: Vector,
+	up: Vector,
+	/// How far towards the camera a point must be (its [`dot`] with `eye`) to be on the visible
+	/// side. It isn't 0, because from close by a camera sees a bit less than half a ball.
+	horizon: f32,
+}
+
+impl RoundView {
+	/// For a camera in direction `eye` with `right` to its right (one unit long each).
+	fn new(eye: Vector, right: Vector) -> Self {
+		let distance = CAMERA_DISTANCE * length(stretched(eye));
+		let eye = stretched_unit(eye);
+		let right = normalised(plus(right, scaled(eye, -dot(right, eye))));
+		RoundView {
+			eye,
+			right,
+			up: cross(eye, right),
+			horizon: 1.0 / distance,
+		}
+	}
 }
 
 impl Camera {
@@ -1098,6 +1186,7 @@ impl Camera {
 			eye,
 			right,
 			up,
+			round: RoundView::new(eye, right),
 			focal: radius * enlarge,
 			sky_focal: sky_radius * enlarge,
 			centre_x: left + width / 2.0 * (1.0 + view.shift.0),
@@ -1113,21 +1202,18 @@ impl Camera {
 		self.sky_focal / (CAMERA_DISTANCE * CAMERA_DISTANCE - 1.0).sqrt()
 	}
 
-	/// How big the globe is drawn: the radius of its circle on screen (pixels).
+	/// How big the globe is drawn: its radius on screen at the equator (pixels). Towards the
+	/// poles it is very slightly less (see [`FLATTENING`] and [`from_globe`]).
 	fn screen_radius(self) -> f32 {
 		self.focal / (CAMERA_DISTANCE * CAMERA_DISTANCE - 1.0).sqrt()
 	}
 }
 
-/// How far towards the camera a point must be (its [`dot`] with [`Camera::eye`]) to be on the
-/// visible side. It isn't 0, because from close by a camera sees a bit less than half a ball.
-fn horizon() -> f32 {
-	1.0 / CAMERA_DISTANCE
-}
-
-/// Where the point `p` (on or inside the globe) appears on screen (pixels). The camera is
-/// outside the globe looking at its middle, so every such point is in front of it.
+/// Where the point `p` (on or inside the round globe) appears on screen (pixels), once squashed
+/// to the Earth's shape (see [`FLATTENING`]). The camera is outside the globe looking at its
+/// middle, so every such point is in front of it.
 fn project(camera: Camera, p: Vector) -> (f32, f32) {
+	let p = squashed(p);
 	let depth = CAMERA_DISTANCE - dot(p, camera.eye);
 	let x = camera.centre_x + camera.focal * dot(p, camera.right) / depth;
 	let y = camera.centre_y - camera.focal * dot(p, camera.up) / depth;
@@ -1138,36 +1224,35 @@ fn project(camera: Camera, p: Vector) -> (f32, f32) {
 /// where a hidden point is slid to, so hidden coastline runs along the edge.
 fn limb_point(camera: Camera, p: Vector) -> Vector {
 	// The part of `p` that is across the view, at right angles to the camera's direction.
-	let across = plus(p, scaled(camera.eye, -dot(p, camera.eye)));
+	let view = camera.round;
+	let across = plus(p, scaled(view.eye, -dot(p, view.eye)));
 	let direction = if length(across) > 1e-4 {
 		normalised(across)
 	} else {
-		camera.right // straight behind the middle: any direction will do
+		view.right // straight behind the middle: any direction will do
 	};
-	let h = horizon();
-	plus(
-		scaled(camera.eye, h),
-		scaled(direction, (1.0 - h * h).sqrt()),
-	)
+	let h = view.horizon;
+	plus(scaled(view.eye, h), scaled(direction, (1.0 - h * h).sqrt()))
 }
 
 /// The angle of a point on the globe's edge round the picture (radians), for following the
 /// edge between two hidden points.
 fn limb_angle(camera: Camera, p: Vector) -> f32 {
-	dot(p, camera.up).atan2(dot(p, camera.right))
+	dot(p, camera.round.up).atan2(dot(p, camera.round.right))
 }
 
 /// The point on the globe's edge at `angle` round the picture (see [`limb_angle`]).
 fn limb_at(camera: Camera, angle: f32) -> Vector {
-	let h = horizon();
-	let direction = plus(
-		scaled(camera.right, angle.cos()),
-		scaled(camera.up, angle.sin()),
-	);
-	plus(
-		scaled(camera.eye, h),
-		scaled(direction, (1.0 - h * h).sqrt()),
-	)
+	limb_towards(camera, angle.cos(), angle.sin())
+}
+
+/// The point on the globe's edge in the direction `across` to the right and `upwards` in the
+/// picture (together one unit long).
+fn limb_towards(camera: Camera, across: f32, upwards: f32) -> Vector {
+	let view = camera.round;
+	let h = view.horizon;
+	let direction = plus(scaled(view.right, across), scaled(view.up, upwards));
+	plus(scaled(view.eye, h), scaled(direction, (1.0 - h * h).sqrt()))
 }
 
 /// A visible stretch of an outline: from where it comes into view over the globe's edge
@@ -1179,14 +1264,75 @@ struct Stretch {
 	leaves: f32,
 }
 
-/// The outline `lon_lat` (flat longitude, latitude pairs in hundredths of a degree, see
-/// [`crate::earth_land`]) as seen by `camera`, cut to the side of the globe facing it, as one
-/// or more shapes to fill. `None` if none of it is visible, or if it encloses nothing.
-///
-/// An outline that only runs out and back along a line (the map has a few such slivers)
-/// encloses nothing, and has no way round to keep its inside on the inside, so it is skipped:
-/// where the globe's edge cut it, it could otherwise be joined the long way round the edge
-/// and cover the whole globe for a moment.
+/// One outline of the map, placed on the globe. The camera moves round it, but the outline
+/// itself never changes, so this is worked out once and kept (see [`globe_map`]).
+struct Outline {
+	/// Its points, on the globe's surface (one unit from the Earth's middle).
+	points: Vec<Vector>,
+	/// Which way round it goes (see [`goes_anticlockwise`]).
+	anticlockwise: bool,
+}
+
+impl Outline {
+	/// The outline `lon_lat` (flat longitude, latitude pairs in hundredths of a degree, see
+	/// [`crate::earth_land`]), or `None` if it encloses nothing.
+	///
+	/// An outline that only runs out and back along a line (the map has a few such slivers)
+	/// encloses nothing, and has no way round to keep its inside on the inside, so it is
+	/// skipped: where the globe's edge cut it, it could otherwise be joined the long way round
+	/// the edge and cover the whole globe for a moment.
+	fn new(lon_lat: &[i16]) -> Option<Self> {
+		let pairs = lon_lat.as_chunks::<2>().0;
+		if signed_area(pairs) == 0.0 {
+			return None;
+		}
+		Some(Self {
+			points: pairs
+				.iter()
+				.map(|&[lon, lat]| map_place(degrees(lon).to_radians(), degrees(lat).to_radians()))
+				.collect(),
+			anticlockwise: goes_anticlockwise(pairs),
+		})
+	}
+}
+
+/// Every layer of the map (see [`crate::earth_land`]), placed on the globe.
+struct GlobeMap {
+	land: Vec<Outline>,
+	water: Vec<Outline>,
+	ice: Vec<Outline>,
+	deserts: Vec<Outline>,
+	snow: Vec<Outline>,
+	shelf: Vec<Outline>,
+	/// The deep sea, then its deepest parts.
+	sea_depths: [Vec<Outline>; 2],
+	/// The land's height bands, lowest first (see [`RELIEF`]).
+	relief: [Vec<Outline>; 3],
+}
+
+/// The map placed on the globe, worked out the first time it is needed, then kept, so each
+/// frame only has to work out where the camera sees it (see [`outline_points`]).
+fn globe_map() -> &'static GlobeMap {
+	static MAP: OnceLock<GlobeMap> = OnceLock::new();
+	MAP.get_or_init(|| {
+		let place = |outlines: &[&[i16]]| -> Vec<Outline> {
+			outlines.iter().filter_map(|o| Outline::new(o)).collect()
+		};
+		GlobeMap {
+			land: place(LAND),
+			water: place(WATER),
+			ice: place(ICE),
+			deserts: place(DESERTS),
+			snow: place(SNOW),
+			shelf: place(SHELF),
+			sea_depths: [DEEP_SEA, DEEPEST_SEA].map(place),
+			relief: RELIEF.map(place),
+		}
+	})
+}
+
+/// `outline` as seen by `camera`, cut to the side of the globe facing it, as one or more
+/// shapes to fill. `None` if none of it is visible.
 ///
 /// An outline that goes behind the globe is cut into visible stretches, joined along the
 /// globe's edge. Two rules make the joins right:
@@ -1198,17 +1344,12 @@ struct Stretch {
 ///   round) where a stretch enters, which isn't always the next stretch along the outline. So
 ///   one outline can make several separate shapes: the visible bits of a continent whose coast
 ///   dips behind the globe here and there.
-fn outline_points(camera: Camera, lon_lat: &[i16]) -> Option<Vec<Vec<Point<Pixels>>>> {
-	let pairs = lon_lat.as_chunks::<2>().0;
-	if signed_area(pairs) == 0.0 {
-		return None;
-	}
-	let points: Vec<Vector> = pairs
-		.iter()
-		.map(|&[lon, lat]| surface(degrees(lon).to_radians(), degrees(lat).to_radians()))
-		.collect();
-	let h = horizon();
-	let shows = |p: Vector| dot(p, camera.eye) >= h;
+fn outline_points(camera: Camera, outline: &Outline) -> Option<Vec<Vec<Point<Pixels>>>> {
+	let points = &outline.points;
+	let anticlockwise = outline.anticlockwise;
+	let h = camera.round.horizon;
+	let eye = camera.round.eye;
+	let shows = |p: Vector| dot(p, eye) >= h;
 	if !points.iter().any(|&p| shows(p)) {
 		return None;
 	}
@@ -1217,7 +1358,7 @@ fn outline_points(camera: Camera, lon_lat: &[i16]) -> Option<Vec<Vec<Point<Pixel
 	// outline that never goes out of view is drawn as it is.
 	let Some(start) = (0..count).find(|&i| !shows(points[i]) && shows(points[(i + 1) % count]))
 	else {
-		return Some(vec![projected(camera, &points)]);
+		return Some(vec![projected(camera, points)]);
 	};
 	let mut stretches: Vec<Stretch> = Vec::new();
 	let mut current: Option<Stretch> = None;
@@ -1233,7 +1374,7 @@ fn outline_points(camera: Camera, lon_lat: &[i16]) -> Option<Vec<Vec<Point<Pixel
 			continue;
 		}
 		// The outline crosses the edge between these two points: find where.
-		let (here, there) = (dot(p, camera.eye), dot(next, camera.eye));
+		let (here, there) = (dot(p, eye), dot(next, eye));
 		let t = (h - here) / (there - here);
 		let crossing = limb_point(camera, plus(scaled(p, 1.0 - t), scaled(next, t)));
 		let angle = limb_angle(camera, crossing);
@@ -1251,7 +1392,6 @@ fn outline_points(camera: Camera, lon_lat: &[i16]) -> Option<Vec<Vec<Point<Pixel
 			});
 		}
 	}
-	let anticlockwise = goes_anticlockwise(pairs);
 	// For each stretch, the one whose start is nearest round the edge from its end.
 	let joins: Vec<usize> = stretches
 		.iter()
@@ -1364,7 +1504,8 @@ enum Shade {
 /// case the shape is that stretch, closed off along the globe's edge on whichever side is
 /// darker.
 fn shade_shape(camera: Camera, sun: Vector, threshold: f32) -> Shade {
-	let h = horizon();
+	let h = camera.round.horizon;
+	let eye = camera.round.eye;
 	let ring = (1.0 - threshold * threshold).max(0.0).sqrt();
 	// Two directions at right angles to the sun, to walk round the circle with.
 	let helper = if sun.1.abs() < 0.9 {
@@ -1386,11 +1527,11 @@ fn shade_shape(camera: Camera, sun: Vector, threshold: f32) -> Shade {
 	};
 	// How far towards the camera the circle's point at angle `a` is:
 	// `base + sway * cos(a - middle)`.
-	let base = threshold * dot(sun, camera.eye);
-	let (ue, ve) = (dot(u, camera.eye), dot(v, camera.eye));
+	let base = threshold * dot(sun, eye);
+	let (ue, ve) = (dot(u, eye), dot(v, eye));
 	let sway = ring * (ue * ue + ve * ve).sqrt();
 	let middle = ve.atan2(ue);
-	let under_camera_dark = dot(camera.eye, sun) < threshold;
+	let under_camera_dark = dot(eye, sun) < threshold;
 	let cut = if sway > 1e-6 {
 		(h - base) / sway
 	} else if base >= h {
@@ -1438,12 +1579,7 @@ fn shade_shape(camera: Camera, sun: Vector, threshold: f32) -> Shade {
 
 /// The globe's outline on screen, as a polygon.
 fn disc_outline(camera: Camera) -> Vec<Point<Pixels>> {
-	(0..EDGE_POINTS)
-		.map(|i| {
-			let (x, y) = project(camera, limb_at(camera, TAU * i as f32 / EDGE_POINTS as f32));
-			point(px(x), px(y))
-		})
-		.collect()
+	ring(camera, 1.0)
 }
 
 /// The outlines that fill `shade` on the globe whose outline is `disc`. GPUI fills shapes
@@ -1479,7 +1615,7 @@ fn paint_twilight_glow(camera: Camera, sun: Vector, colors: EarthColors, window:
 	let color = colors.sunset();
 	let disc = disc_outline(camera);
 	let (from, to) = GLOW_REACH;
-	let edge = |band: usize| from + (to - from) * band as f32 / GLOW_BANDS as f32;
+	let edge = |band: usize| SUNSET + from + (to - from) * band as f32 / GLOW_BANDS as f32;
 	for band in 0..GLOW_BANDS {
 		let mut outlines = shade_outlines(shade_shape(camera, sun, edge(band)), &disc);
 		outlines.extend(shade_outlines(
@@ -1511,13 +1647,13 @@ fn paint_night_lights(
 	// How wide a square looks in the middle of the globe, in pixels.
 	let square_pixels = camera.screen_radius() * square.to_radians();
 	let diameter = (LIGHT_OVERLAP * square_pixels).max(LIGHT_MIN_SIZE);
-	let h = horizon();
+	let h = camera.round.horizon;
 	for (i, &[lon, lat, brightness]) in NIGHT_LIGHTS.iter().enumerate() {
 		let (lon, lat) = (degrees(lon), degrees(lat));
 		let brightness = f32::from(brightness) / 100.0;
-		let place = surface(lon.to_radians(), lat.to_radians());
-		let facing_camera = dot(place, camera.eye);
-		let dark = smoothstep(0.02, -0.12, dot(place, sun));
+		let place = map_place(lon.to_radians(), lat.to_radians());
+		let facing_camera = dot(place, camera.round.eye);
+		let dark = smoothstep(SUNSET + 0.02, SUNSET - 0.12, dot(place, sun));
 		if facing_camera < h || dark <= 0.0 {
 			continue;
 		}
@@ -1531,7 +1667,7 @@ fn paint_night_lights(
 		let dy = LIGHT_JITTER * square * (unit(seed ^ 0x5555_5555) - 0.5);
 		let (x, y) = project(
 			camera,
-			surface((lon + dx).to_radians(), (lat + dy).to_radians()),
+			map_place((lon + dx).to_radians(), (lat + dy).to_radians()),
 		);
 		window.paint_quad(
 			fill(circle(x, y, diameter), light.opacity(alpha)).corner_radii(px(diameter / 2.0)),
@@ -1579,10 +1715,20 @@ fn project_far(camera: Camera, direction: Vector) -> Option<(f32, f32)> {
 	Some((x, y))
 }
 
-/// How far `(x, y)` is from the middle of the globe on screen, as a share of its radius (so
-/// below 1 is in front of the globe).
+/// How far `(x, y)` is from the middle of the globe on screen, as a share of the way to the
+/// globe's edge in that direction (so below 1 is in front of the globe).
 fn from_globe(camera: Camera, x: f32, y: f32) -> f32 {
-	((x - camera.centre_x).powi(2) + (y - camera.centre_y).powi(2)).sqrt() / camera.screen_radius()
+	let from_middle = |x: f32, y: f32| (x - camera.centre_x).hypot(y - camera.centre_y);
+	let distance = from_middle(x, y);
+	if distance < 1e-3 {
+		return 0.0;
+	}
+	let (across, upwards) = (
+		(x - camera.centre_x) / distance,
+		(camera.centre_y - y) / distance,
+	);
+	let (edge_x, edge_y) = project(camera, limb_towards(camera, across, upwards));
+	distance / from_middle(edge_x, edge_y)
 }
 
 /// The direction (in the frame of [`surface`]) of `star` (`[right ascension, declination,
@@ -1852,18 +1998,16 @@ fn paint_sunrise(camera: Camera, sky: Sky, colors: EarthColors, window: &mut Win
 	let Some((x, y)) = project_far(camera, sky.sun) else {
 		return;
 	};
-	let radius = camera.screen_radius();
-	let off_edge = from_globe(camera, x, y) - 1.0;
+	let share = from_globe(camera, x, y);
+	let off_edge = share - 1.0;
 	let flash = (-(off_edge / FLASH_REACH).powi(2)).exp();
 	if flash < 0.02 {
 		return;
 	}
 	// Where the sun touches the globe's edge, on screen.
-	let (dx, dy) = (x - camera.centre_x, y - camera.centre_y);
-	let reach = (dx * dx + dy * dy).sqrt().max(1e-3);
 	let (ex, ey) = (
-		camera.centre_x + dx / reach * radius,
-		camera.centre_y + dy / reach * radius,
+		camera.centre_x + (x - camera.centre_x) / share,
+		camera.centre_y + (y - camera.centre_y) / share,
 	);
 	let color = colors.sun_glow();
 	let scale = camera.sky_radius();
@@ -1882,8 +2026,8 @@ fn paint_sunrise(camera: Camera, sky: Sky, colors: EarthColors, window: &mut Win
 /// looks paler, high air a deeper blue. Each shell is lit by the sun, blue on the day side and
 /// reddening towards the night side, where it fades out. Drawn before the globe, which covers
 /// their middles.
-fn paint_atmosphere(camera: Camera, sky: Sky, colors: EarthColors, window: &mut Window) {
-	let light = EdgeLight::new(camera, sky.sun);
+fn paint_atmosphere(camera: Camera, sun: Vector, colors: EarthColors, window: &mut Window) {
+	let light = EdgeLight::new(camera, sun);
 	let (air, sunset) = (colors.air(), colors.sunset());
 	for shell in (0..SHELLS).rev() {
 		let share = (shell + 1) as f32 / SHELLS as f32;
@@ -1911,10 +2055,11 @@ struct EdgeLight {
 
 impl EdgeLight {
 	fn new(camera: Camera, sun: Vector) -> Self {
-		let h = horizon();
-		let (across, upwards) = (dot(sun, camera.right), dot(sun, camera.up));
+		let view = camera.round;
+		let h = view.horizon;
+		let (across, upwards) = (dot(sun, view.right), dot(sun, view.up));
 		EdgeLight {
-			middle: h * dot(camera.eye, sun),
+			middle: h * dot(view.eye, sun),
 			swing: (1.0 - h * h).sqrt() * across.hypot(upwards),
 			towards: upwards.atan2(across),
 		}
@@ -1952,18 +2097,32 @@ impl EdgeLight {
 	}
 }
 
-/// The outline of a circle round the globe's middle on screen, `scale` times the globe's size.
+/// The globe's outline on screen, `scale` times its size.
 fn ring(camera: Camera, scale: f32) -> Vec<Point<Pixels>> {
-	let radius = camera.screen_radius() * scale;
 	(0..EDGE_POINTS)
-		.map(|i| {
-			let angle = TAU * i as f32 / EDGE_POINTS as f32;
-			point(
-				px(camera.centre_x + radius * angle.cos()),
-				px(camera.centre_y - radius * angle.sin()),
-			)
-		})
+		.map(|i| edge_point(camera, TAU * i as f32 / EDGE_POINTS as f32, scale))
 		.collect()
+}
+
+/// The point at `angle` round the globe's edge (see [`limb_angle`]) on screen, moved in or out
+/// to `scale` times as far from the globe's middle.
+fn edge_point(camera: Camera, angle: f32, scale: f32) -> Point<Pixels> {
+	let (x, y) = project(camera, limb_at(camera, angle));
+	point(
+		px(camera.centre_x + (x - camera.centre_x) * scale),
+		px(camera.centre_y + (y - camera.centre_y) * scale),
+	)
+}
+
+/// Fill the whole globe with `color`. Its outline has more points than [`ring`]'s, as this one
+/// is seen against the black of space, where corners would show.
+fn paint_disc(camera: Camera, color: Hsla, window: &mut Window) {
+	let outline: Vec<Point<Pixels>> = (0..DISC_POINTS)
+		.map(|i| edge_point(camera, TAU * i as f32 / DISC_POINTS as f32, 1.0))
+		.collect();
+	if let Some(path) = fill_path(&[&outline]) {
+		window.paint_path(path, color);
+	}
 }
 
 /// Paint the rim of air round the globe's edge, in pieces each lit by where the sun is for
@@ -1971,11 +2130,11 @@ fn ring(camera: Camera, scale: f32) -> Vec<Point<Pixels>> {
 /// fading out on the night side. Each piece is one flat color, so where the color changes
 /// quickly the pieces are cut finer (see [`rim_angles`]), or the steps between them would
 /// show. (The haze inside it is [`paint_haze`].)
-fn paint_rim(camera: Camera, sky: Sky, colors: EarthColors, window: &mut Window) {
+fn paint_rim(camera: Camera, sun: Vector, colors: EarthColors, window: &mut Window) {
 	let radius = camera.screen_radius();
 	let (air, sunset) = (colors.air(), colors.sunset());
 	let width = (RIM_WIDTH * radius).max(1.2);
-	let light = EdgeLight::new(camera, sky.sun);
+	let light = EdgeLight::new(camera, sun);
 	// The rim's inner and outer edge at `angle`: the globe's edge there, moved half the rim's
 	// width towards the globe's middle or away from it.
 	let edges = |angle: f32| {
@@ -2022,7 +2181,7 @@ fn paint_rim(camera: Camera, sky: Sky, colors: EarthColors, window: &mut Window)
 /// blue to the sunset's orange (0 to 1), and how lit it is (0 dark to 1 fully lit).
 fn rim_look(light: EdgeLight, angle: f32) -> (f32, f32) {
 	let facing = light.facing(angle);
-	let sunset_share = (-(facing / 0.18).powi(2)).exp();
+	let sunset_share = (-((facing - SUNSET) / 0.18).powi(2)).exp();
 	(sunset_share, smoothstep(AIR_DARK, AIR_LIT, facing))
 }
 
@@ -2057,11 +2216,11 @@ fn rim_angles(light: EdgeLight) -> Vec<f32> {
 fn reflection_spot(camera: Camera, light: Vector) -> Option<(Vector, f32)> {
 	let spot = normalised(plus(light, camera.eye));
 	let (facing_camera, facing_light) = (dot(spot, camera.eye), dot(spot, light));
-	if facing_camera < horizon() + 0.02 || facing_light < 0.05 {
+	let h = camera.round.horizon;
+	if facing_camera < h + 0.02 || facing_light < 0.05 {
 		return None;
 	}
-	let shown =
-		smoothstep(0.05, 0.4, facing_light) * smoothstep(horizon(), horizon() + 0.2, facing_camera);
+	let shown = smoothstep(0.05, 0.4, facing_light) * smoothstep(h, h + 0.2, facing_camera);
 	Some((spot, shown))
 }
 
@@ -2094,8 +2253,16 @@ fn reflection_glare(camera: Camera, p: Vector, x: f32, y: f32) -> Glare {
 
 /// Paint the sun's reflection on the sea: a soft highlight where the sea's surface would
 /// bounce sunlight straight to the camera. Drawn before the land, so the land hides it and
-/// the coast cuts it off sharply; [`paint_land_glint`] adds the sheen on land on top.
-fn paint_sea_glint(camera: Camera, sky: Sky, time: f32, colors: EarthColors, window: &mut Window) {
+/// the coast cuts it off sharply; [`paint_land_glint`] adds the sheen on land on top. Its soft
+/// parts go in layers over the band's `bounds` (see [`paint_earth`]).
+fn paint_sea_glint(
+	camera: Camera,
+	sky: Sky,
+	time: f32,
+	bounds: Bounds<Pixels>,
+	colors: EarthColors,
+	window: &mut Window,
+) {
 	let Some((spot, shown)) = reflection_spot(camera, sky.sun) else {
 		return;
 	};
@@ -2103,38 +2270,42 @@ fn paint_sea_glint(camera: Camera, sky: Sky, time: f32, colors: EarthColors, win
 	let glare = reflection_glare(camera, spot, x, y);
 	let radius = camera.screen_radius();
 	let color = colors.sun();
-	paint_glare(
-		window,
-		glare,
-		GLINT_SIZE * radius,
-		color,
-		GLINT_ALPHA * shown,
-	);
-	paint_glare(
-		window,
-		glare,
-		GLINT_CORE * radius,
-		color,
-		GLINT_CORE_ALPHA * shown,
-	);
+	window.paint_layer(bounds, |window| {
+		paint_glare(
+			window,
+			glare,
+			GLINT_SIZE * radius,
+			color,
+			GLINT_ALPHA * shown,
+		);
+		paint_glare(
+			window,
+			glare,
+			GLINT_CORE * radius,
+			color,
+			GLINT_CORE_ALPHA * shown,
+		);
+	});
 	let hot = glare_outline(glare, HOT_CORE * radius);
 	if let Some(path) = fill_path(&[&hot]) {
 		let white = mix(color, hsla(0.0, 0.0, 1.0, 1.0), HOT_CORE_WHITE);
 		window.paint_path(path, white.opacity(HOT_CORE_ALPHA * shown));
 	}
 	let side = (SPARKLE_SIZE * radius).max(1.0);
-	for (p, strength) in sea_sparkles(camera, sky.sun, spot, time) {
-		let alpha = SPARKLE_ALPHA * strength * shown;
-		if alpha < FAINTEST_SPARKLE {
-			continue;
+	window.paint_layer(bounds, |window| {
+		for (p, strength) in sea_sparkles(camera, sky.sun, spot, time) {
+			let alpha = SPARKLE_ALPHA * strength * shown;
+			if alpha < FAINTEST_SPARKLE {
+				continue;
+			}
+			let (x, y) = project(camera, p);
+			let square = Bounds::new(
+				point(px(x - side / 2.0), px(y - side / 2.0)),
+				size(px(side), px(side)),
+			);
+			window.paint_quad(fill(square, color.opacity(alpha)));
 		}
-		let (x, y) = project(camera, p);
-		let square = Bounds::new(
-			point(px(x - side / 2.0), px(y - side / 2.0)),
-			size(px(side), px(side)),
-		);
-		window.paint_quad(fill(square, color.opacity(alpha)));
-	}
+	});
 }
 
 /// The glitter round the sun's glint at scene time `time`: points fixed to the sea's surface
@@ -2260,7 +2431,8 @@ fn paint_moon_glint(
 		return;
 	};
 	let full = (1.0 - dot(sky.moon, sky.sun)) / 2.0;
-	let dark = smoothstep(0.05, -0.15, dot(spot, sky.sun));
+	let facing = dot(spot, stretched_unit(sky.sun));
+	let dark = smoothstep(SUNSET + 0.05, SUNSET - 0.15, facing);
 	let strength = MOON_GLINT_ALPHA * shown * full * dark * exposure * sheen(spot);
 	if strength < 0.01 {
 		return;
@@ -2549,7 +2721,8 @@ fn shadow_of(at: Vector, sun: Vector) -> Vector {
 /// fading to nothing towards the edge (so soft puffs never spill over it), or `None` once it
 /// has gone.
 fn edge_fade(camera: Camera, p: Vector) -> Option<f32> {
-	let fade = smoothstep(horizon() + 0.02, horizon() + 0.3, dot(p, camera.eye));
+	let view = camera.round;
+	let fade = smoothstep(view.horizon + 0.02, view.horizon + 0.3, dot(p, view.eye));
 	(fade > 0.0).then_some(fade)
 }
 
@@ -2557,7 +2730,7 @@ fn edge_fade(camera: Camera, p: Vector) -> Option<f32> {
 /// twilight fades them like the ground they fall on.
 fn paint_cloud_shadows(camera: Camera, sun: Vector, puffs: &[Puff], window: &mut Window) {
 	for puff in puffs {
-		let day = smoothstep(0.0, 0.25, dot(puff.at, sun));
+		let day = smoothstep(SUNSET, 0.25, dot(puff.at, sun));
 		// Thin cells and veils cast too faint a shadow to be worth drawing.
 		if day <= 0.0 || puff.thickness < SHADOW_THICKNESS {
 			continue;
@@ -2610,7 +2783,7 @@ fn paint_clouds(
 /// How much the setting sun tints a cloud the sun is `facing` (see [`brightness`]): up to
 /// [`SUNSET_TINT`] right at the twilight line, nothing beyond [`SUNSET_REACH`] or so.
 fn sunset_tint(facing: f32) -> f32 {
-	SUNSET_TINT * (-(facing / SUNSET_REACH).powi(2)).exp()
+	SUNSET_TINT * (-((facing - SUNSET) / SUNSET_REACH).powi(2)).exp()
 }
 
 /// How wide (pixels) to draw a puff of radius `size` (an angle on the globe) at `(x, y)` on
@@ -2695,8 +2868,8 @@ fn haze_layers() -> Vec<(f32, f32)> {
 ///
 /// Each ring's inner edge wobbles a little (see [`wobbly_ring`]), by up to the gap to the
 /// next ring, so the faint steps between rings don't line up into visible circles.
-fn paint_haze(camera: Camera, sky: Sky, colors: EarthColors, window: &mut Window) {
-	let light = EdgeLight::new(camera, sky.sun);
+fn paint_haze(camera: Camera, sun: Vector, colors: EarthColors, window: &mut Window) {
+	let light = EdgeLight::new(camera, sun);
 	let day = mix(colors.air(), hsla(0.0, 0.0, 1.0, 1.0), 0.25);
 	let edge = ring(camera, 1.0);
 	let layers = haze_layers();
@@ -2713,22 +2886,17 @@ fn paint_haze(camera: Camera, sky: Sky, colors: EarthColors, window: &mut Window
 /// Like [`ring`], but each point is moved in or out by up to half of `wobble` (a share of
 /// the globe's radius), differently for each `seed` and the same every frame.
 fn wobbly_ring(camera: Camera, scale: f32, wobble: f32, seed: u32) -> Vec<Point<Pixels>> {
-	let radius = camera.screen_radius();
 	(0..EDGE_POINTS)
 		.map(|i| {
 			let angle = TAU * i as f32 / EDGE_POINTS as f32;
 			let shift = wobble * (unit(0x0F00_0000 ^ (seed * 1000 + i as u32)) - 0.5);
-			let r = radius * (scale + shift).max(0.0);
-			point(
-				px(camera.centre_x + r * angle.cos()),
-				px(camera.centre_y - r * angle.sin()),
-			)
+			edge_point(camera, angle, (scale + shift).max(0.0))
 		})
 		.collect()
 }
 
 /// Paint each of `outlines` (land, deserts, ice or lakes) as its own shape in `color`.
-fn paint_ground(camera: Camera, outlines: &[&[i16]], color: Hsla, window: &mut Window) {
+fn paint_ground(camera: Camera, outlines: &[Outline], color: Hsla, window: &mut Window) {
 	for outline in outlines {
 		let Some(shapes) = outline_points(camera, outline) else {
 			continue;
@@ -2745,7 +2913,7 @@ fn paint_ground(camera: Camera, outlines: &[&[i16]], color: Hsla, window: &mut W
 /// seams.
 fn paint_shelf(camera: Camera, colors: EarthColors, window: &mut Window) {
 	paint_layer(
-		&layer_shapes(camera, SHELF),
+		&layer_shapes(camera, &globe_map().shelf),
 		(0.0, 0.0),
 		colors.shelf(),
 		window,
@@ -2754,7 +2922,7 @@ fn paint_shelf(camera: Camera, colors: EarthColors, window: &mut Window) {
 
 /// Paint the deep ocean floor and, darker, the deepest basins and trenches over the sea.
 fn paint_sea_depths(camera: Camera, colors: EarthColors, window: &mut Window) {
-	for (level, outlines) in [DEEP_SEA, DEEPEST_SEA].into_iter().enumerate() {
+	for (level, outlines) in globe_map().sea_depths.iter().enumerate() {
 		let shapes = layer_shapes(camera, outlines);
 		paint_layer(&shapes, (0.0, 0.0), colors.deep_sea(level), window);
 	}
@@ -2766,7 +2934,7 @@ fn paint_sea_depths(camera: Camera, colors: EarthColors, window: &mut Window) {
 /// the side facing the sun, the way slopes catch the light (see [`relief_shift`]).
 fn paint_relief(camera: Camera, sun: Vector, colors: EarthColors, window: &mut Window) {
 	let shift = relief_shift(camera, sun);
-	for (level, outlines) in RELIEF.into_iter().enumerate() {
+	for (level, outlines) in globe_map().relief.iter().enumerate() {
 		let shapes = layer_shapes(camera, outlines);
 		if shapes.is_empty() {
 			continue;
@@ -2797,7 +2965,7 @@ fn relief_shift(camera: Camera, sun: Vector) -> Option<(f32, f32)> {
 }
 
 /// The on-screen shapes of all of `outlines` (see [`outline_points`]), for [`paint_layer`].
-fn layer_shapes(camera: Camera, outlines: &[&[i16]]) -> Vec<Vec<Point<Pixels>>> {
+fn layer_shapes(camera: Camera, outlines: &[Outline]) -> Vec<Vec<Point<Pixels>>> {
 	outlines
 		.iter()
 		.filter_map(|outline| outline_points(camera, outline))
@@ -2972,22 +3140,28 @@ fn sun_in_frame(camera: Camera, sun: Vector) -> f32 {
 		* smoothstep(0.98, 1.06, from_globe(camera, x, y))
 }
 
-/// Paint the camera's `exposure` (see [`exposure`]) over the globe `disc`: a see-through dark
+/// Paint the camera's `exposure` (see [`exposure`]) over the globe: a see-through dark
 /// layer to dim it, or a faint glow of air color to lift its darkest parts.
-fn paint_exposure(disc: Bounds<Pixels>, exposure: f32, colors: EarthColors, window: &mut Window) {
-	let radius = disc.size.width / 2.0;
+fn paint_exposure(camera: Camera, exposure: f32, colors: EarthColors, window: &mut Window) {
 	let layer = if exposure < 1.0 {
 		hsla(0.0, 0.0, 0.0, 1.0 - exposure)
 	} else {
 		colors.air().opacity(EXPOSURE_LIFT * (exposure - 1.0))
 	};
-	window.paint_quad(fill(disc, layer).corner_radii(radius));
+	paint_disc(camera, layer, window);
 }
 
 /// Paint `scene` into `bounds` in `colors`, with the sun and Moon where `sky` says (see
 /// [`sky_now`]): space with its stars, the Moon and the sun, the atmosphere's halo, the globe
 /// (sea, land, day and night, city lights), the glint on the sea, the rim of air, the sun's
 /// glow spilling over the globe, and the sunrise flash.
+///
+/// Everything made of many dots or soft glows is painted in a layer (`paint_layer`) covering the
+/// whole band. GPUI decides itself what to send to the GPU together, and without the layers it
+/// mixes the dots in between the paths (land, shade, haze). Every switch back to paths makes the
+/// GPU clear and smooth a picture as big as the window, which is slow on small GPUs; the layers
+/// keep the paths together. The paths themselves must stay out of layers: GPUI takes shapes in
+/// one layer not to overlap, and would blend see-through ones twice.
 pub fn paint_earth(
 	bounds: Bounds<Pixels>,
 	scene: EarthScene,
@@ -2996,6 +3170,8 @@ pub fn paint_earth(
 	window: &mut Window,
 ) {
 	let sun = sky.sun;
+	// The same sun, for lighting the round globe (see `stretched_unit`).
+	let sunlight = stretched_unit(sun);
 	window.paint_quad(fill(bounds, colors.space()));
 	let width = f32::from(bounds.size.width);
 	let height = f32::from(bounds.size.height);
@@ -3012,47 +3188,57 @@ pub fn paint_earth(
 		width,
 		height,
 	);
-	let radius = camera.screen_radius();
-	let disc = Bounds::new(
-		point(px(camera.centre_x - radius), px(camera.centre_y - radius)),
-		size(px(2.0 * radius), px(2.0 * radius)),
-	);
 	let exposure = exposure(camera, sky);
+	let map = globe_map();
 	window.with_content_mask(Some(ContentMask { bounds }), |window| {
-		paint_stars(camera, sky.stars, exposure, colors, window);
-		paint_moon(camera, sky, colors, window);
-		paint_sun(camera, sky, colors, window);
-		paint_atmosphere(camera, sky, colors, window);
-		window.paint_quad(fill(disc, colors.sea()).corner_radii(px(radius)));
+		window.paint_layer(bounds, |window| {
+			paint_stars(camera, sky.stars, exposure, colors, window)
+		});
+		window.paint_layer(bounds, |window| paint_moon(camera, sky, colors, window));
+		window.paint_layer(bounds, |window| paint_sun(camera, sky, colors, window));
+		paint_atmosphere(camera, sunlight, colors, window);
+		paint_disc(camera, colors.sea(), window);
 		paint_sea_depths(camera, colors, window);
 		paint_shelf(camera, colors, window);
-		paint_sea_glint(camera, sky, scene.time, colors, window);
-		paint_ground(camera, LAND, colors.land(), window);
+		paint_sea_glint(camera, sky, scene.time, bounds, colors, window);
+		paint_ground(camera, &map.land, colors.land(), window);
 		paint_relief(camera, sun, colors, window);
-		paint_ground(camera, DESERTS, colors.sand(), window);
+		paint_ground(camera, &map.deserts, colors.sand(), window);
 		paint_layer(
-			&layer_shapes(camera, SNOW),
+			&layer_shapes(camera, &map.snow),
 			(0.0, 0.0),
 			colors.snow(),
 			window,
 		);
-		paint_ground(camera, ICE, colors.ice(), window);
-		paint_ground(camera, WATER, colors.sea(), window);
-		paint_ground_dots(camera, colors, window);
+		paint_ground(camera, &map.ice, colors.ice(), window);
+		paint_ground(camera, &map.water, colors.sea(), window);
+		window.paint_layer(bounds, |window| paint_ground_dots(camera, colors, window));
 		let puffs = cloud_puffs(scene.time);
-		paint_cloud_shadows(camera, sun, &puffs, window);
-		paint_shade(camera, sun, night_light(sky), colors, window);
-		paint_twilight_glow(camera, sun, colors, window);
-		paint_night_lights(camera, sun, exposure, colors, window);
-		paint_moon_glint(camera, sky, exposure, colors, window);
+		window.paint_layer(bounds, |window| {
+			paint_cloud_shadows(camera, sunlight, &puffs, window)
+		});
+		paint_shade(camera, sunlight, night_light(sky), colors, window);
+		paint_twilight_glow(camera, sunlight, colors, window);
+		window.paint_layer(bounds, |window| {
+			paint_night_lights(camera, sunlight, exposure, colors, window)
+		});
+		window.paint_layer(bounds, |window| {
+			paint_moon_glint(camera, sky, exposure, colors, window)
+		});
 		// The haze is drawn under the clouds: they stand above most of the air.
-		paint_haze(camera, sky, colors, window);
-		paint_clouds(camera, sun, &puffs, colors, window);
-		paint_exposure(disc, exposure, colors, window);
-		paint_land_glint(camera, sky, colors, window);
-		paint_rim(camera, sky, colors, window);
-		paint_sun_spill(camera, sky, colors, window);
-		paint_sunrise(camera, sky, colors, window);
+		paint_haze(camera, sunlight, colors, window);
+		window.paint_layer(bounds, |window| {
+			paint_clouds(camera, sunlight, &puffs, colors, window)
+		});
+		paint_exposure(camera, exposure, colors, window);
+		window.paint_layer(bounds, |window| {
+			paint_land_glint(camera, sky, colors, window)
+		});
+		paint_rim(camera, sunlight, colors, window);
+		window.paint_layer(bounds, |window| {
+			paint_sun_spill(camera, sky, colors, window)
+		});
+		window.paint_layer(bounds, |window| paint_sunrise(camera, sky, colors, window));
 		if dark > 0.0 {
 			window.paint_quad(fill(bounds, colors.space().opacity(dark)));
 		}
@@ -3128,7 +3314,9 @@ mod tests {
 	#[test]
 	fn the_point_under_the_camera_is_drawn_in_the_middle() {
 		let c = camera_at(0.5);
-		let (x, y) = project(c, surface(0.5, CAMERA_LATITUDE));
+		// The ground on the line from the Earth's middle to the camera. (On the flattened Earth
+		// its latitude on a map is a little different from the camera's angle.)
+		let (x, y) = project(c, c.round.eye);
 		assert!((x - 400.0).abs() < 1e-3 && (y - 200.0).abs() < 1e-3);
 	}
 
@@ -3148,21 +3336,121 @@ mod tests {
 	}
 
 	#[test]
-	fn edge_points_land_on_the_globes_circle() {
+	fn the_globe_is_flattened_from_pole_to_pole_like_the_earth() {
+		// Seen from above the equator with north up, at every longitude, and from over a pole.
+		let level = View {
+			latitude: 0.0,
+			roll: 0.0,
+			scale: 1.0,
+			shift: (0.0, 0.0),
+		};
+		let camera = |view: View, longitude: f32| {
+			Camera::new(view, longitude, GLOBE_SHARE, 0.0, 0.0, 20_000.0, 20_000.0)
+		};
+		let radius_at = |c: Camera, angle: f32| {
+			let (x, y) = project(c, limb_at(c, angle));
+			(x - c.centre_x).hypot(y - c.centre_y)
+		};
+		for longitude in [0.0, 1.0, 2.5, -2.0] {
+			let c = camera(level, longitude);
+			let (equator, pole) = (radius_at(c, 0.0), radius_at(c, TAU / 4.0));
+			assert!((equator - c.screen_radius()).abs() < 0.02, "{equator}");
+			let flattening = (equator - pole) / equator;
+			assert!((1.0 / flattening - 298.257).abs() < 1.0, "{flattening}");
+			// On the real Earth, 6,378 km from middle to equator, that is about 21 km.
+			assert!((flattening * 6378.0 - 21.4).abs() < 0.1);
+		}
+		// Looking straight down on a pole, the globe is a true circle.
+		let over_pole = camera(
+			View {
+				latitude: TAU / 4.0 - 0.001,
+				..level
+			},
+			0.0,
+		);
+		let first = radius_at(over_pole, 0.0);
+		for step in 1..8 {
+			let radius = radius_at(over_pole, step as f32 * TAU / 8.0);
+			assert!((radius / first - 1.0).abs() < 1e-5, "{radius} and {first}");
+		}
+	}
+
+	#[test]
+	fn map_places_face_the_way_their_latitude_says() {
+		for latitude in [-1.4, -0.8, 0.0, 0.3, 0.8, 1.2] {
+			let p = map_place(0.7, latitude);
+			assert!((length(p) - 1.0).abs() < 1e-6, "on the round globe");
+			// The squashed globe's ground there points along the round globe's, stretched.
+			let up = stretched_unit(p);
+			assert!(close(up, surface(0.7, latitude)), "{latitude}");
+		}
+	}
+
+	#[test]
+	fn the_sun_lights_the_flattened_ground_the_right_way() {
+		// The sun at midsummer, midwinter, an equinox and in between.
+		for declination in [23.44_f32, -23.44, 0.0, 10.0] {
+			let sun = surface(0.4, declination.to_radians());
+			let sunlight = stretched_unit(sun);
+			for i in 0..72 {
+				for j in -17..=17 {
+					let p = surface(i as f32 * TAU / 72.0, j as f32 * TAU / 72.0);
+					let actual = dot(stretched_unit(p), sun);
+					let used = dot(p, sunlight);
+					assert!((used - actual).abs() <= 0.004 * actual.abs() + 1e-6);
+				}
+			}
+			// Where the sun is exactly on the horizon, there is no error at all.
+			let along = normalised(cross(sunlight, (0.0, 1.0, 0.0)));
+			let across = cross(sunlight, along);
+			for step in 0..36 {
+				let (sin, cos) = (step as f32 * TAU / 36.0).sin_cos();
+				let p = plus(scaled(along, cos), scaled(across, sin));
+				assert!(dot(stretched_unit(p), sun).abs() < 1e-6);
+			}
+		}
+	}
+
+	#[test]
+	fn the_sun_sets_just_below_the_horizon() {
+		assert!((SUNSET - (-0.833_f32).to_radians().sin()).abs() < 1e-5);
+		// The warmest light is right at sunset, and it is dark by the last layer of shade.
+		assert!(sunset_tint(SUNSET) > sunset_tint(SUNSET + 0.01));
+		assert!(sunset_tint(SUNSET) > sunset_tint(SUNSET - 0.01));
+		assert!((brightness(SHADE_REACH.cos()) - NIGHT).abs() < 1e-6);
+		// Away from sunset the day side is as bright as ever.
+		let day = DAY_FLOOR + (1.0 - DAY_FLOOR) * 0.5_f32.powf(DAY_CURVE);
+		assert!((brightness(0.5) - day).abs() < 1e-6);
+	}
+
+	#[test]
+	fn the_edge_is_where_the_camera_just_grazes_the_ground() {
+		// From every view, the line from the camera to an edge point runs along the ground
+		// there: at right angles to the way the squashed ground faces.
+		for view in VIEWS {
+			let c = Camera::new(view, 0.8, GLOBE_SHARE, 0.0, 0.0, 800.0, 400.0);
+			for step in 0..36 {
+				let p = limb_at(c, step as f32 * TAU / 36.0);
+				let up = stretched_unit(p);
+				let to_camera = plus(scaled(c.eye, CAMERA_DISTANCE), scaled(squashed(p), -1.0));
+				assert!(dot(up, to_camera).abs() < 1e-5);
+			}
+		}
+	}
+
+	#[test]
+	fn edge_points_land_on_the_globes_edge() {
 		let c = camera_at(1.0);
 		for step in 0..36 {
 			let p = limb_at(c, step as f32 * TAU / 36.0);
 			assert!((length(p) - 1.0).abs() < 1e-5, "on the surface");
 			assert!(
-				(dot(p, c.eye) - horizon()).abs() < 1e-5,
+				(dot(p, c.round.eye) - c.round.horizon).abs() < 1e-5,
 				"on the visible edge"
 			);
 			let (x, y) = project(c, p);
-			let from_middle = ((x - c.centre_x).powi(2) + (y - c.centre_y).powi(2)).sqrt();
-			assert!(
-				(from_middle - c.screen_radius()).abs() < 0.01,
-				"{from_middle}"
-			);
+			let share = from_globe(c, x, y);
+			assert!((share - 1.0).abs() < 0.01 / c.screen_radius(), "{share}");
 		}
 	}
 
@@ -3170,13 +3458,19 @@ mod tests {
 	fn hidden_points_slide_onto_the_edge() {
 		let c = camera_at(0.0);
 		let behind = surface(2.5, -0.4);
-		assert!(dot(behind, c.eye) < horizon());
+		assert!(dot(behind, c.round.eye) < c.round.horizon);
 		let slid = limb_point(c, behind);
-		assert!((dot(slid, c.eye) - horizon()).abs() < 1e-5);
+		assert!((dot(slid, c.round.eye) - c.round.horizon).abs() < 1e-5);
 		assert!((length(slid) - 1.0).abs() < 1e-5);
 		// Straight behind the middle still gives a point on the edge.
-		let opposite = scaled(c.eye, -1.0);
-		assert!((dot(limb_point(c, opposite), c.eye) - horizon()).abs() < 1e-5);
+		let opposite = scaled(c.round.eye, -1.0);
+		let slid = limb_point(c, opposite);
+		assert!((dot(slid, c.round.eye) - c.round.horizon).abs() < 1e-5);
+	}
+
+	/// How `camera` sees the flat outline `lon_lat`: `None` if it encloses nothing or is hidden.
+	fn seen(camera: Camera, lon_lat: &[i16]) -> Option<Vec<Vec<Point<Pixels>>>> {
+		outline_points(camera, &Outline::new(lon_lat)?)
 	}
 
 	#[test]
@@ -3185,14 +3479,14 @@ mod tests {
 			let c = camera_at(longitude);
 			let mut drawn = 0;
 			for outline in LAND {
-				let Some(points) = outline_points(c, outline) else {
+				let Some(points) = seen(c, outline) else {
 					continue;
 				};
 				drawn += 1;
 				for p in points.into_iter().flatten() {
 					let (x, y) = (f32::from(p.x), f32::from(p.y));
-					let from_middle = ((x - c.centre_x).powi(2) + (y - c.centre_y).powi(2)).sqrt();
-					assert!(from_middle <= c.screen_radius() + 0.01, "{from_middle}");
+					let share = from_globe(c, x, y);
+					assert!(share <= 1.0 + 0.01 / c.screen_radius(), "{share}");
 				}
 			}
 			assert!(drawn > 0, "something is visible from {longitude}");
@@ -3226,17 +3520,14 @@ mod tests {
 		// where the map's straight edges and the drawing's straight edges differ slightly).
 		for turn in 0..180 {
 			let c = camera_at(turn as f32 * TAU / 180.0);
-			let outlines: Vec<Vec<Point<Pixels>>> = LAND
-				.iter()
-				.filter_map(|o| outline_points(c, o))
-				.flatten()
-				.collect();
+			let outlines: Vec<Vec<Point<Pixels>>> =
+				LAND.iter().filter_map(|o| seen(c, o)).flatten().collect();
 			let (mut checked, mut wrong) = (0, 0);
 			for lat in (-80..=80).step_by(8) {
 				for lon in (-180..180).step_by(8) {
 					let (lon, lat) = (lon as f32, lat as f32);
-					let place = surface(lon.to_radians(), lat.to_radians());
-					if dot(place, c.eye) < horizon() + 0.15
+					let place = map_place(lon.to_radians(), lat.to_radians());
+					if dot(place, c.round.eye) < c.round.horizon + 0.15
 						|| WATER.iter().any(|w| inside(w, lon, lat))
 					{
 						continue;
@@ -3255,6 +3546,44 @@ mod tests {
 	}
 
 	#[test]
+	fn the_kept_map_is_exactly_the_flat_map() {
+		let map = globe_map();
+		let layers = [
+			(&map.land, LAND),
+			(&map.water, WATER),
+			(&map.ice, ICE),
+			(&map.deserts, DESERTS),
+			(&map.snow, SNOW),
+			(&map.shelf, SHELF),
+			(&map.sea_depths[0], DEEP_SEA),
+			(&map.sea_depths[1], DEEPEST_SEA),
+			(&map.relief[0], HILLS),
+			(&map.relief[1], HIGHLANDS),
+			(&map.relief[2], HIGH_MOUNTAINS),
+		];
+		for (kept, flat) in layers {
+			// Outlines that enclose nothing are left out; the rest keep their order.
+			let flat: Vec<&[[i16; 2]]> = flat
+				.iter()
+				.map(|o| o.as_chunks::<2>().0)
+				.filter(|pairs| signed_area(pairs) != 0.0)
+				.collect();
+			assert_eq!(kept.len(), flat.len());
+			for (outline, pairs) in kept.iter().zip(flat) {
+				assert_eq!(outline.anticlockwise, goes_anticlockwise(pairs));
+				let places: Vec<Vector> = pairs
+					.iter()
+					.map(|&[lon, lat]| {
+						map_place(degrees(lon).to_radians(), degrees(lat).to_radians())
+					})
+					.collect();
+				// Exactly equal, not just close: keeping the points loses no precision.
+				assert_eq!(outline.points, places);
+			}
+		}
+	}
+
+	#[test]
 	fn outlines_know_which_way_round_they_go() {
 		// A square walked east, north, west, south is anticlockwise; backwards, clockwise.
 		let square = [[0, 0], [1000, 0], [1000, 1000], [0, 1000]];
@@ -3267,8 +3596,8 @@ mod tests {
 	fn an_outline_entirely_behind_is_skipped() {
 		// A small square around longitude 180 on the equator, seen from longitude 0.
 		let square = [17900, -100, 17900, 100, -17900, 100, -17900, -100];
-		assert!(outline_points(camera_at(0.0), &square).is_none());
-		assert!(outline_points(camera_at(TAU / 2.0), &square).is_some());
+		assert!(seen(camera_at(0.0), &square).is_none());
+		assert!(seen(camera_at(TAU / 2.0), &square).is_some());
 	}
 
 	#[test]
@@ -3285,7 +3614,7 @@ mod tests {
 		for &lon in longitudes.iter().rev() {
 			band.extend([lon, -500]);
 		}
-		let shapes = outline_points(c, &band).expect("half of it faces the camera");
+		let shapes = seen(c, &band).expect("half of it faces the camera");
 		assert_eq!(shapes.len(), 1, "one visible stretch makes one shape");
 		let longest = shapes[0]
 			.windows(2)
@@ -3498,8 +3827,8 @@ mod tests {
 				};
 				for p in outline {
 					let (x, y) = (f32::from(p.x), f32::from(p.y));
-					let from_middle = ((x - c.centre_x).powi(2) + (y - c.centre_y).powi(2)).sqrt();
-					assert!(from_middle <= c.screen_radius() + 0.05, "{from_middle}");
+					let share = from_globe(c, x, y);
+					assert!(share <= 1.0 + 0.05 / c.screen_radius(), "{share}");
 				}
 			}
 		}
@@ -3958,7 +4287,7 @@ mod tests {
 
 	#[test]
 	fn only_clouds_right_at_the_twilight_turn_orange() {
-		assert!((sunset_tint(0.0) - SUNSET_TINT).abs() < 1e-6);
+		assert!((sunset_tint(SUNSET) - SUNSET_TINT).abs() < 1e-6);
 		assert!(sunset_tint(0.15) < 0.01 && sunset_tint(-0.15) < 0.01);
 	}
 
@@ -4098,7 +4427,7 @@ mod tests {
 		);
 		for &(p, strength) in &sparkles {
 			assert!((length(p) - 1.0).abs() < 1e-4);
-			assert!(dot(p, c.eye) > horizon());
+			assert!(dot(p, c.round.eye) > c.round.horizon);
 			assert!((FAINTEST_SPARKLE..=1.0).contains(&strength));
 		}
 		// The same moment always glitters the same way.
@@ -4416,10 +4745,10 @@ mod tests {
 			400.0,
 		);
 		assert!(sliver.as_chunks::<2>().0.iter().any(|&[lon, lat]| {
-			let p = surface(degrees(lon).to_radians(), degrees(lat).to_radians());
-			dot(p, c.eye) >= horizon()
+			let p = map_place(degrees(lon).to_radians(), degrees(lat).to_radians());
+			dot(p, c.round.eye) >= c.round.horizon
 		}));
-		assert_eq!(outline_points(c, sliver), None);
+		assert_eq!(seen(c, sliver), None);
 	}
 
 	#[test]
