@@ -24,7 +24,8 @@ pub struct Settings {
 	pub volume: f32,
 	/// Output device selector (see `audious devices`). `None` = system default.
 	pub output_device: Option<String>,
-	/// ALSA card for exclusive mode (e.g. `USB`). Remembered even when exclusive mode is off.
+	/// Sound card for exclusive mode: an ALSA card id on Linux (e.g. `USB`), a Core Audio
+	/// device UID on macOS. Remembered even when exclusive mode is off.
 	pub exclusive_card: Option<String>,
 	pub exclusive: bool,
 	/// Sound cards (by full name, e.g. `Schiit Bifrost 2 Unison USB`) whose volume is fixed at

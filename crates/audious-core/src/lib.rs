@@ -4,6 +4,8 @@
 pub mod alsa_out;
 mod background_music;
 pub mod codecs;
+#[cfg(target_os = "macos")]
+pub mod coreaudio_exclusive;
 mod crossfade;
 pub mod decode;
 pub mod display;
@@ -20,6 +22,7 @@ mod mono;
 pub mod netfs;
 pub mod output;
 mod pass_timer;
+pub mod physical_format;
 mod preload;
 mod priority;
 pub mod replay_gain;

@@ -58,7 +58,7 @@ enum ItemKind {
 	Playlist(usize),
 	/// Index into `Palette::releases`.
 	Release(usize),
-	/// ALSA card id (e.g. `USB`).
+	/// Sound card id: an ALSA card id on Linux (e.g. `USB`), a Core Audio device UID on macOS.
 	Card(String),
 	/// Index into `Palette::themes`.
 	Theme(usize),
@@ -375,7 +375,7 @@ impl Palette {
 				self.cards
 					.iter()
 					.filter_map(|(id, name)| {
-						let label = format!("{name}  ({id})");
+						let label = card_label(id, name, "  ");
 						let highlights = subsequence(&label.to_lowercase(), &q)?;
 						Some(Item {
 							label: label.into(),
@@ -563,7 +563,8 @@ fn release_detail(release: &Release) -> String {
 	}
 }
 
-/// Sound cards as `(id, name)`, e.g. `("USB", "Schiit Bifrost 2 Unison USB")`.
+/// Sound cards as `(id, name)`, e.g. `("USB", "Schiit Bifrost 2 Unison USB")` on Linux. On
+/// macOS the id is Core Audio's long device UID, which [`card_label`] leaves out.
 pub(crate) fn sound_cards() -> Vec<(String, String)> {
 	#[cfg(target_os = "linux")]
 	{
@@ -571,9 +572,30 @@ pub(crate) fn sound_cards() -> Vec<(String, String)> {
 			.map(|cards| cards.into_iter().map(|c| (c.id, c.name)).collect())
 			.unwrap_or_default()
 	}
-	#[cfg(not(target_os = "linux"))]
+	#[cfg(target_os = "macos")]
+	{
+		audious_core::coreaudio_exclusive::cards()
+			.map(|cards| cards.into_iter().map(|c| (c.uid, c.name)).collect())
+			.unwrap_or_default()
+	}
+	#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 	{
 		Vec::new()
+	}
+}
+
+/// How a sound card is listed: `Name  (id)` (with `gap` between them) where the id is short
+/// and worth showing (Linux: `USB`), just the name on macOS, where the id is a long internal
+/// string like `AppleUSBAudioEngine:Schiit Audio:Unison:1234:1`.
+pub(crate) fn card_label(id: &str, name: &str, gap: &str) -> String {
+	card_label_in(id, name, gap, cfg!(target_os = "macos"))
+}
+
+fn card_label_in(id: &str, name: &str, gap: &str, mac: bool) -> String {
+	if mac {
+		name.to_string()
+	} else {
+		format!("{name}{gap}({id})")
 	}
 }
 
@@ -774,6 +796,21 @@ impl Render for Palette {
 #[cfg(test)]
 mod tests {
 	use super::*;
+
+	#[test]
+	fn card_labels_show_the_id_only_where_it_is_short() {
+		let name = "Schiit Unison USB";
+		assert_eq!(
+			card_label_in("USB", name, "  ", false),
+			"Schiit Unison USB  (USB)"
+		);
+		assert_eq!(
+			card_label_in("USB", name, " ", false),
+			"Schiit Unison USB (USB)"
+		);
+		let uid = "AppleUSBAudioEngine:Schiit Audio:Unison:1234:1";
+		assert_eq!(card_label_in(uid, name, "  ", true), "Schiit Unison USB");
+	}
 
 	#[test]
 	fn subsequence_matching() {

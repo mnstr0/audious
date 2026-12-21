@@ -16,7 +16,7 @@ A local hi-res music player for Linux, written in Rust, with an early, experimen
 **Playback**
 
 - Bit-perfect output when the device and the source match; automatic resampling when they don't
-- Exclusive mode (Linux): bypasses PipeWire and plays straight to the DAC, which switches to each file's sample rate
+- Exclusive mode (Linux): bypasses PipeWire and plays straight to the DAC, which switches to each file's sample rate. On macOS it keeps other apps off the device with Core Audio's hog mode (new, still being tested)
 - FLAC, MP3, Ogg Vorbis, Opus, M4A and more
 
 **Library and playlists**
@@ -124,7 +124,7 @@ The macOS version is **early and experimental**. Apple Silicon Macs can use the 
 3. `git clone` this repository, `cargo build`, then `cargo run --bin audious-gui`.
 4. Optionally run `./scripts/bundle-macos.sh` to make `Audious.app` for Launchpad, the Dock and Finder.
 
-**Follow the full guide, [docs/MACOS.md](docs/MACOS.md)**, for the exact commands, a check after each step, the folder permissions macOS asks for, updating, uninstalling, troubleshooting, and [what's different on macOS](docs/MACOS.md#whats-different-on-macos) (in short: `⌘` instead of `Ctrl`, the system menu bar, Core Audio with no exclusive mode, and no media keys yet).
+**Follow the full guide, [docs/MACOS.md](docs/MACOS.md)**, for the exact commands, a check after each step, the folder permissions macOS asks for, updating, uninstalling, troubleshooting, and [what's different on macOS](docs/MACOS.md#whats-different-on-macos) (in short: `⌘` instead of `Ctrl`, the system menu bar, Core Audio, with an exclusive mode that is new and still being tested, and no media keys yet).
 
 ## Keyboard shortcuts
 
@@ -155,7 +155,7 @@ A Cargo workspace of four crates:
 
 | Crate | Purpose |
 |---|---|
-| `audious-core` | Decoding and playback engine: `cpal`, `symphonia`, `rubato`, `opusic-sys` (libopus), `alsa` and `zbus` (exclusive mode, Linux) |
+| `audious-core` | Decoding and playback engine: `cpal`, `symphonia`, `rubato`, `opusic-sys` (libopus), `alsa` and `zbus` (exclusive mode, Linux), `objc2-core-audio` (exclusive mode, macOS) |
 | `audious-library` | Library scanning, tags, search, playlists, playlist import and export, settings: `lofty`, `walkdir`, `nucleo-matcher`, `serde` |
 | `audious-gui` | Desktop player on `gpui` (from Zed), with our own widget kit in `src/ui/`; `mpris-server` (Linux) |
 | `audious-cli` | Terminal player: `clap` |

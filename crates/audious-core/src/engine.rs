@@ -174,8 +174,9 @@ pub struct PlayerConfig {
 	pub volume: f32,
 	/// Ring buffer length in milliseconds.
 	pub buffer_ms: u32,
-	/// Play exclusively to this ALSA card (index, id or name substring), bypassing the sound
-	/// server. Overrides `device`. Linux only.
+	/// Play exclusively to this sound card, bypassing the sound server (Linux: an ALSA card's
+	/// index, id or name substring) or keeping other apps off it (macOS: a Core Audio device's
+	/// UID or name substring). Overrides `device`.
 	pub exclusive: Option<String>,
 	/// ReplayGain settings to start with (see [`Command::SetReplayGain`]).
 	pub replay_gain: ReplayGainSettings,
@@ -248,8 +249,8 @@ impl Player {
 
 		// Only work out which card is meant here; taking it from the sound server can block, so
 		// that happens on the engine thread. Exclusive mode points `config.device` at the card,
-		// so only Linux needs `config` to be changeable.
-		#[cfg(target_os = "linux")]
+		// so only the systems that have it need `config` to be changeable.
+		#[cfg(any(target_os = "linux", target_os = "macos"))]
 		let mut config = config;
 		#[cfg(target_os = "linux")]
 		let (exclusive, card) = match config.exclusive.as_deref() {
@@ -265,9 +266,27 @@ impl Player {
 			}
 			None => (None, None),
 		};
-		#[cfg(not(target_os = "linux"))]
+		#[cfg(target_os = "macos")]
+		let (exclusive, card) = match config.exclusive.as_deref() {
+			Some(sel) => {
+				let card = crate::coreaudio_exclusive::resolve_card(sel)?;
+				config.device = Some(card.device_id());
+				let info = ExclusiveInfo {
+					card: card.to_string(),
+					name: card.name.clone(),
+					hardware_volume: card.volume_control(),
+				};
+				(Some(info), Some(card))
+			}
+			None => (None, None),
+		};
+		#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 		let exclusive = match config.exclusive {
-			Some(_) => return Err(Error::Unsupported("exclusive mode is Linux-only".into())),
+			Some(_) => {
+				return Err(Error::Unsupported(
+					"exclusive mode needs Linux or macOS".into(),
+				));
+			}
 			None => None,
 		};
 
@@ -288,6 +307,20 @@ impl Player {
 						let _ = evt_tx.send(Event::Error {
 							path: None,
 							message: format!("{e}; trying to open the card anyway"),
+						});
+						None
+					}
+					None => None,
+				};
+				// The same on macOS: keep other apps off the device (hog mode) until the engine
+				// has closed its stream.
+				#[cfg(target_os = "macos")]
+				let _hog = match card.as_ref().map(crate::coreaudio_exclusive::Hog::acquire) {
+					Some(Ok(hog)) => Some(hog),
+					Some(Err(e)) => {
+						let _ = evt_tx.send(Event::Error {
+							path: None,
+							message: format!("{e}; playing without exclusive access"),
 						});
 						None
 					}
@@ -418,6 +451,9 @@ struct Engine {
 	/// puts the control back to how it was found.
 	#[cfg(target_os = "linux")]
 	hw_volume: Option<crate::hw_volume::HardwareVolume>,
+	/// The same on macOS (see [`crate::coreaudio_exclusive::DeviceVolume`]).
+	#[cfg(target_os = "macos")]
+	hw_volume: Option<crate::coreaudio_exclusive::DeviceVolume>,
 
 	queue: Vec<PathBuf>,
 	sink: Option<Sink>,
@@ -483,12 +519,21 @@ impl Engine {
 		} else {
 			None
 		};
+		#[cfg(target_os = "macos")]
+		let hw_volume = if config.exclusive.is_some() {
+			config
+				.device
+				.as_deref()
+				.and_then(crate::coreaudio_exclusive::DeviceVolume::open)
+		} else {
+			None
+		};
 		let engine = Self {
 			device,
 			shared: Arc::new(shared),
 			config,
 			events,
-			#[cfg(target_os = "linux")]
+			#[cfg(any(target_os = "linux", target_os = "macos"))]
 			hw_volume,
 			queue: Vec::new(),
 			sink: None,
@@ -522,7 +567,7 @@ impl Engine {
 	/// as the volume (and tell the UI), instead of setting the card to the slider's level: a
 	/// slider left at 100% would otherwise send the card to full volume without warning.
 	fn adopt_card_volume(&self) {
-		#[cfg(target_os = "linux")]
+		#[cfg(any(target_os = "linux", target_os = "macos"))]
 		if let Some(level) = self.hw_volume.as_ref().and_then(|hw| hw.level()) {
 			// The card covers the whole level by itself: the samples are untouched.
 			self.shared
@@ -552,7 +597,7 @@ impl Engine {
 	/// Move the card's own volume control to `volume`, if there is one, and return the gain
 	/// software still has to apply (all of `volume` without a control).
 	fn card_volume(&self, volume: f32) -> f32 {
-		#[cfg(target_os = "linux")]
+		#[cfg(any(target_os = "linux", target_os = "macos"))]
 		if let Some(hw) = &self.hw_volume {
 			return hw.set(volume);
 		}
@@ -1342,12 +1387,29 @@ impl Engine {
 				holder: Some(h.to_string()),
 			};
 		}
+		// On macOS: another app holds the device in hog mode.
+		#[cfg(target_os = "macos")]
+		if self.config.exclusive.is_some()
+			&& let Some(id) = self.config.device.as_deref()
+			&& let Some(pid) = crate::coreaudio_exclusive::other_hog_owner(id)
+		{
+			let device =
+				cpal::traits::DeviceTrait::description(&self.device).map(|d| d.to_string());
+			return Error::DeviceBusy {
+				device: device.unwrap_or_else(|_| id.to_string()),
+				holder: Some(format!("process {pid}")),
+			};
+		}
 		err
 	}
 
-	/// In exclusive mode, ask the kernel what the sound card was really set to and compare that
+	/// In exclusive mode, ask the system what the sound card was really set to and compare that
 	/// with what we asked for. The stream must already be open.
-	fn verify_device(&self, format: &OutputFormat) -> DeviceCheck {
+	///
+	/// Takes the format to change because on macOS the card's own sample format may hold fewer
+	/// bits than the float samples we hand macOS; `format` then shows the card's, so the signal
+	/// path judges bit-perfect by what really reaches the DAC.
+	fn verify_device(&self, format: &mut OutputFormat) -> DeviceCheck {
 		#[cfg(target_os = "linux")]
 		if self.config.exclusive.is_some()
 			&& let Some(card) = self
@@ -1370,8 +1432,36 @@ impl Engine {
 			);
 			return DeviceCheck::Mismatch;
 		}
-		// Only Linux has a kernel report to read.
-		#[cfg(not(target_os = "linux"))]
+		#[cfg(target_os = "macos")]
+		if self.config.exclusive.is_some()
+			&& let Some(id) = self.config.device.as_deref()
+			&& let Some((rate, actual)) = crate::coreaudio_exclusive::running_format(id)
+		{
+			use crate::physical_format::{narrower, runs_at};
+			let card_format = actual.sample_format();
+			if runs_at(rate, &actual, format.sample_rate, format.channels)
+				&& let Some(card_format) = card_format
+			{
+				format.sample_format = narrower(format.sample_format, card_format);
+				log::info!(
+					"Core Audio confirms the sound card is running at {rate} Hz / {} ch / \
+					 {card_format}",
+					actual.channels
+				);
+				return DeviceCheck::Confirmed;
+			}
+			self.emit_error(
+				None,
+				format!(
+					"the sound card is running at {rate} Hz / {} ch / {} bits, not the requested \
+					 {format}; playback is not bit-perfect",
+					actual.channels, actual.bits
+				),
+			);
+			return DeviceCheck::Mismatch;
+		}
+		// Only Linux and macOS have a report to read.
+		#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 		let _ = format;
 		DeviceCheck::Unverified
 	}
@@ -1386,7 +1476,7 @@ impl Engine {
 		self.frames_pushed = 0;
 		let (mut output, producer) = self.open_output(&spec)?;
 		let format = output.format;
-		output.format.check = self.verify_device(&output.format);
+		output.format.check = self.verify_device(&mut output.format);
 		let resampler = if format.sample_rate != spec.sample_rate {
 			log::warn!(
 				"device can't run at {} Hz; resampling to {} Hz (not bit-perfect)",
@@ -1440,6 +1530,18 @@ impl Engine {
 		let format = output::choose_format(&self.device, spec)?;
 		let (producer, consumer) = self.ring_buffer(&format);
 		let output = Output::open(&self.device, format, consumer, self.shared.clone())?;
+		// On macOS, cpal has switched the device to the track's rate; now pick the DAC's own
+		// sample format with the most bits at that rate.
+		#[cfg(target_os = "macos")]
+		if self.config.exclusive.is_some()
+			&& let Some(id) = self.config.device.as_deref()
+		{
+			crate::coreaudio_exclusive::use_best_physical_format(
+				id,
+				format.sample_rate,
+				format.channels,
+			);
+		}
 		Ok((output, producer))
 	}
 

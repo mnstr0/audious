@@ -33,8 +33,8 @@ pub enum Error {
 	#[error("audio device error: {0}")]
 	Device(String),
 
-	#[error("{device} is in use{}.\n  Stop other apps playing to it, or disable it in the sound server \
-		(pavucontrol → Configuration → profile Off)", .holder.as_ref().map(|h| format!(" by {h}")).unwrap_or_default())]
+	#[error("{device} is in use{}.\n  {}", .holder.as_ref().map(|h| format!(" by {h}")).unwrap_or_default(),
+		busy_advice(cfg!(target_os = "macos")))]
 	DeviceBusy {
 		device: String,
 		holder: Option<String>,
@@ -81,4 +81,42 @@ impl Error {
 	}
 }
 
+/// What to do about a sound card another app holds: on Linux it's the sound server (or an app
+/// playing to the card directly); on macOS an app holding it exclusively ("hog mode").
+fn busy_advice(mac: bool) -> &'static str {
+	if mac {
+		"Quit the other app using it exclusively, or choose another device."
+	} else {
+		"Stop other apps playing to it, or disable it in the sound server \
+		 (pavucontrol → Configuration → profile Off)"
+	}
+}
+
 pub type Result<T, E = Error> = std::result::Result<T, E>;
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	#[test]
+	fn busy_advice_fits_each_system() {
+		assert_eq!(
+			busy_advice(false),
+			"Stop other apps playing to it, or disable it in the sound server (pavucontrol → \
+			 Configuration → profile Off)"
+		);
+		assert_eq!(
+			busy_advice(true),
+			"Quit the other app using it exclusively, or choose another device."
+		);
+		let busy = Error::DeviceBusy {
+			device: "USB DAC".into(),
+			holder: Some("process 42".into()),
+		};
+		let advice = busy_advice(cfg!(target_os = "macos"));
+		assert_eq!(
+			busy.to_string(),
+			format!("USB DAC is in use by process 42.\n  {advice}")
+		);
+	}
+}

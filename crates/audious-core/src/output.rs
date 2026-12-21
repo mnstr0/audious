@@ -156,11 +156,11 @@ pub struct OutputFormat {
 	pub packed: bool,
 }
 
-/// The result of asking the kernel what a sound card was actually set to (exclusive mode).
+/// The result of asking the system what a sound card was actually set to (exclusive mode).
 ///
-/// We ask ALSA for a rate and sample format, but it may pick a "nearest" one, and the audio
-/// library doesn't tell us what it got. So after opening the device we read the kernel's own
-/// report and compare.
+/// We ask ALSA (Linux) or Core Audio (macOS) for a rate and sample format, but it may pick a
+/// "nearest" one, and the audio library doesn't tell us what it got. So after opening the
+/// device we read the system's own report and compare.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum DeviceCheck {
 	/// Not checked: a sound server sits in between (shared mode), or the kernel's report
@@ -177,6 +177,8 @@ impl fmt::Display for DeviceCheck {
 	fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
 		f.write_str(match self {
 			DeviceCheck::Unverified => "not checked",
+			// Who reported it: the kernel's ALSA driver on Linux, Core Audio on macOS.
+			DeviceCheck::Confirmed if cfg!(target_os = "macos") => "confirmed by Core Audio",
 			DeviceCheck::Confirmed => "confirmed by ALSA",
 			DeviceCheck::Mismatch => "MISMATCH: the card is not running at these settings",
 		})

@@ -1397,6 +1397,11 @@ impl Workspace {
 						.child(
 							Button::new("toggle-exclusive")
 								.label(match &s.exclusive {
+									// The card's id where it is short (Linux: `USB`), its name
+									// on macOS, where the id is a long internal string.
+									Some(x) if cfg!(target_os = "macos") => {
+										format!("Exclusive: {}", x.card)
+									}
 									Some(_) => format!(
 										"Exclusive: {}",
 										s.settings.exclusive_card.clone().unwrap_or_default()
@@ -2311,7 +2316,7 @@ impl Workspace {
 		.detach();
 	}
 
-	/// Switch between shared (PipeWire) and exclusive output. The first time, ask which card.
+	/// Switch between shared and exclusive output. The first time, ask which card.
 	fn toggle_exclusive(
 		&mut self,
 		_: &ToggleExclusive,

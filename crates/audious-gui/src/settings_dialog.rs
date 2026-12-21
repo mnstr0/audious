@@ -96,7 +96,21 @@ fn cards_with_own_volume() -> Vec<(String, String)> {
 			})
 			.unwrap_or_default()
 	}
-	#[cfg(not(target_os = "linux"))]
+	#[cfg(target_os = "macos")]
+	{
+		audious_core::coreaudio_exclusive::cards()
+			.map(|cards| {
+				cards
+					.into_iter()
+					.filter_map(|card| {
+						let control = card.volume_control()?;
+						Some((card.uid, control))
+					})
+					.collect()
+			})
+			.unwrap_or_default()
+	}
+	#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 	{
 		Vec::new()
 	}
@@ -1118,14 +1132,15 @@ fn output_device_item(ctx: &Ctx) -> SettingItem {
 fn exclusive_output_group(ctx: &Ctx, cx: &App) -> SettingGroup {
 	SettingGroup::new()
 		.title("Exclusive (bit-perfect) output")
-		.description(
+		.description(format!(
 			"Switch between shared and exclusive output with the button in the \
-			 bottom-right corner of the window. Shared plays through PipeWire, so other \
+			 bottom-right corner of the window. Shared plays through {}, so other \
 			 apps can make sound at the same time, but your music may be resampled. \
 			 Exclusive gives the sound card to Audious alone, so the file's sample rate \
 			 and bit depth reach the DAC unchanged (bit-perfect); other apps can't play \
 			 on that card while it's on.",
-		)
+			crate::sound_server::name()
+		))
 		.item(show_output_mode_item())
 		.item(exclusive_card_item(ctx))
 		.item(fixed_volume_item(ctx, cx))
@@ -1136,7 +1151,12 @@ fn exclusive_card_item(ctx: &Ctx) -> SettingItem {
 		.choices
 		.cards
 		.iter()
-		.map(|(id, name)| (id.clone().into(), format!("{name} ({id})").into()))
+		.map(|(id, name)| {
+			(
+				id.clone().into(),
+				crate::palette::card_label(id, name, " ").into(),
+			)
+		})
 		.collect();
 	let (read, write) = (ctx.clone(), ctx.clone());
 	SettingItem::new(

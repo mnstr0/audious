@@ -193,7 +193,13 @@ Xcode, Homebrew, CMake and Rust stay installed for other uses; remove them separ
 ## What's different on macOS
 
 - **Shortcuts:** `Ctrl` in the [keyboard shortcuts](SHORTCUTS.md) is `⌘ Cmd` on a Mac (`⌘ O` opens files, `⌘ Q` quits). In text fields, jumping a word at a time uses `⌥ Option`, as in other Mac apps.
-- **Sound** goes through Core Audio. Exclusive (bit-perfect) mode is Linux-only, so its menu entries, shortcuts, settings and status-bar button are hidden.
+- **Sound** goes through Core Audio. **Exclusive (bit-perfect) output** is new on macOS and still being tested. It works differently from Linux:
+  - It uses Core Audio's *hog mode*: while it's on, Audious has the device to itself, and other apps and the system's alert sounds can't play through it (on Linux, PipeWire hands the sound card over instead).
+  - The DAC switches to each file's sample rate, and Audious picks the DAC's sample format with the most bits at that rate. When exclusive mode ends, the device goes back to the format it had before.
+  - Audious hands macOS 32-bit float samples, which carry 24 bits exactly, so files up to 24 bits reach the DAC unchanged. A 32-bit file keeps its top 24 bits (as on Linux, where Audious works in the same 24 bits).
+  - The **Device check** row in the audio details says "confirmed by Core Audio" once macOS reports the device running at the track's rate. The sample format shown is the DAC's own when it holds fewer bits than Audious sends.
+  - The volume slider moves the device's own volume when it has one (the one the menu bar's volume control uses), so the samples stay untouched. Otherwise it turns the samples down, which isn't bit-perfect; **Fixed volume** in Settings → Audio keeps it at 100%.
+  - Devices are listed by name only, since Core Audio's ids are long internal strings. In the terminal player, `-x` takes part of the device's name.
 - **Audio thread priority:** on Linux, Audious asks RealtimeKit to run its audio threads before other work. On a Mac it asks for nothing, since Core Audio already runs its own sound thread at real-time priority.
 - **No media keys or Control Center** "Now Playing" controls yet (MPRIS, which provides them on Linux, doesn't exist on macOS).
 - **No desktop notification when a track changes** (Linux-only: it uses D-Bus, which macOS doesn't have), so its switch under **Settings → Playlist** is hidden.

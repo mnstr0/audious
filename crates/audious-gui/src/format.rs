@@ -715,7 +715,13 @@ mod tests {
 		);
 		assert_eq!(row(&rows, "Resampling"), Some("none"));
 		assert_eq!(row(&rows, "Device"), Some("exclusive: USB DAC"));
-		assert_eq!(row(&rows, "Device check"), Some("confirmed by ALSA"));
+		// Named for who checked: the kernel's ALSA driver on Linux, Core Audio on macOS.
+		let checked_by = if cfg!(target_os = "macos") {
+			"confirmed by Core Audio"
+		} else {
+			"confirmed by ALSA"
+		};
+		assert_eq!(row(&rows, "Device check"), Some(checked_by));
 		assert_eq!(row(&rows, "Buffer"), Some("882 frames (20.0 ms)"));
 		assert_eq!(row(&rows, "Volume"), Some("100%"));
 		assert_eq!(row(&rows, "File"), Some("/music/a.flac"));
