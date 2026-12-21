@@ -307,7 +307,9 @@ from [Natural Earth](https://www.naturalearthdata.com), fetched from the
 
 - Continents and islands: `ne_110m_land`.
 - Ice sheets and glaciers: `ne_110m_glaciated_areas`.
-- Deserts: `ne_50m_geography_regions_polys`.
+- Deserts and mountain ranges: `ne_50m_geography_regions_polys`.
+- Shallow seas over the continental shelves: `ne_10m_bathymetry_K_200` (where the sea is
+  less than 200 metres deep).
 - City lights: `ne_50m_populated_places_simple`.
 
 Natural Earth is in the public domain: it can be used for any purpose, with no credit

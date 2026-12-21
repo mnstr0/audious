@@ -180,7 +180,7 @@ It also includes work from:
 - **[audacious-plugins](https://github.com/audacious-media-player/audacious-plugins)**: the Background Music effect is a port of Michel Fleur's plugin.
 - **Color themes**, converted from their Zed versions: [Catppuccin](https://github.com/catppuccin/zed), [Dracula](https://github.com/dracula/zed), [Nightfox](https://github.com/cange/nightfox.zed), [Tokyo Night](https://github.com/ssaunderss/zed-tokyo-night) and Zed's own [One Dark and One Light](https://github.com/zed-industries/zed/tree/main/assets/themes/one).
 - **[Lucide](https://lucide.dev)**: most of the icons.
-- **[Natural Earth](https://www.naturalearthdata.com)**: public-domain map data behind the Earth visualizers (land, ice, deserts and city lights), thinned out by `scripts/gen-earth-land.py`.
+- **[Natural Earth](https://www.naturalearthdata.com)**: public-domain map data behind the Earth visualizers (land, ice, deserts, mountain ranges, shallow seas and city lights), thinned out by `scripts/gen-earth-land.py`.
 - **[Symphonia](https://github.com/pdeljanov/Symphonia)**: audio decoding, with a small gapless-playback patch kept in [`vendor/`](vendor/README.md).
 
 And takes inspiration from (only the ideas are borrowed; no code was copied):
@@ -207,6 +207,7 @@ Work from other projects stays under its own licence:
 | What | Licence | Where to find it |
 |---|---|---|
 | Background Music effect (from audacious-plugins), the built-in themes, GPUI, Lucide icons, libopus (built into the macOS app), and the patched crates in `vendor/` (xattr, blade-util, Symphonia) | BSD-style, MIT, Apache-2.0, ISC, MPL-2.0 | [`THIRD-PARTY-NOTICES.md`](THIRD-PARTY-NOTICES.md), with the licence files next to each part ([themes](crates/audious-gui/assets/themes/README.md), [icons](crates/audious-gui/assets/icons/LICENSE-LUCIDE), [`vendor/`](vendor/README.md), [`crates/audious-gui/assets/licences/`](crates/audious-gui/assets/licences/)) |
+| Map data for the Earth visualizers, from [Natural Earth](https://www.naturalearthdata.com) | Public domain (no licence terms; credited as a courtesy) | [`THIRD-PARTY-NOTICES.md`](THIRD-PARTY-NOTICES.md), with the files it comes from |
 | Every Rust crate Audious is built from | Mostly MIT or Apache-2.0 | [`THIRD-PARTY-CRATES.md`](THIRD-PARTY-CRATES.md), regenerated with `scripts/update-crate-licences.sh` after changing dependencies |
 
 The app shows the same credits and licence texts under **Help → About Audious…** (on macOS,

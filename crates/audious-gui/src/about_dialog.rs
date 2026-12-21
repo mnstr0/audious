@@ -151,11 +151,13 @@ const NATURAL_EARTH_TITLE: &str = "Natural Earth (map data for the Earth visuali
 /// its own heading instead of sitting under "Inspired by".
 const NATURAL_EARTH_TEXT: &str = "The Earth visualizers draw the real planet from Natural \
 	Earth's free map data: the continents and islands (1:110m land outlines), the ice sheets \
-	and glaciers (1:110m glaciated areas), the deserts (1:50m geography regions) and the city \
-	lights (1:50m populated places, brighter for bigger cities). Natural Earth is in the \
-	public domain and is made by volunteers and supported by the North American Cartographic \
-	Information Society (NACIS). The files were fetched from the natural-earth-vector copy on \
-	GitHub and thinned out by scripts/gen-earth-land.py.";
+	and glaciers (1:110m glaciated areas), the deserts and mountain ranges (1:50m geography \
+	regions), the shallow seas over the continental shelves (1:10m bathymetry, where the sea \
+	is less than 200 metres deep) and the city lights (1:50m populated places, brighter for \
+	bigger cities). Natural Earth is in the public domain and is made by volunteers and \
+	supported by the North American Cartographic Information Society (NACIS). The files were \
+	fetched from the natural-earth-vector copy on GitHub and thinned out by \
+	scripts/gen-earth-land.py.";
 
 const THEMES_HEADING: &str = "Built-in themes";
 const THEMES_TEXT: &str = "These color themes come with Audious, converted from their \
@@ -838,7 +840,14 @@ mod tests {
 	fn credits_natural_earth_for_the_earth_maps() {
 		assert_eq!(NATURAL_EARTH_URL, "https://www.naturalearthdata.com");
 		assert!(NATURAL_EARTH_TITLE.contains("Natural Earth"));
-		for data in ["continents", "ice", "deserts", "city"] {
+		for data in [
+			"continents",
+			"ice",
+			"deserts",
+			"mountain",
+			"shallow seas",
+			"city",
+		] {
 			assert!(NATURAL_EARTH_TEXT.contains(data), "{data} is not credited");
 		}
 		assert!(NATURAL_EARTH_TEXT.contains("public domain"));
