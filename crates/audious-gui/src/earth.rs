@@ -22,11 +22,14 @@
 //! at the globe's visible edge (its *limb*). Continents that wrap round the back are cut at
 //! that edge, and their visible stretches joined along it (see [`outline_points`]).
 //!
-//! **The ground.** Land is green, with the great sandy deserts tan, the mountain ranges
-//! brown and the ice sheets white, and the shallow seas over the continental shelves a lighter
-//! blue than the deep sea (also from Natural Earth, see [`crate::earth_land::DESERTS`],
-//! [`crate::earth_land::MOUNTAINS`], [`crate::earth_land::ICE`] and
-//! [`crate::earth_land::SHELF`]). GPUI can't wrap a picture round a ball, so the ground's
+//! **The ground.** Land is green, with the great sandy deserts tan and the ice sheets white,
+//! and the shallow seas over the continental shelves a lighter blue than the deep sea (also
+//! from Natural Earth, see [`crate::earth_land::DESERTS`], [`crate::earth_land::ICE`] and
+//! [`crate::earth_land::SHELF`]). The land's heights come from NOAA's ETOPO 2022: it browns
+//! as it rises through three heights, each with a lit edge facing the sun and a shadowed one
+//! away from it, the highest peaks carry snow, and the deep ocean floor and its deepest
+//! basins are darker blue (see [`paint_relief`] and [`paint_sea_depths`]). GPUI can't wrap a
+//! picture round a ball, so the ground's
 //! texture is hundreds of soft, see-through blotches fixed to the globe, each a slightly
 //! different tone of the climate there (see [`ground_dots`] and [`climate`]).
 //!
@@ -78,7 +81,10 @@ use std::sync::OnceLock;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::canyon::smoothstep;
-use crate::earth_land::{CITIES, DESERTS, ICE, LAND, MOUNTAINS, SHELF, WATER};
+use crate::earth_land::{
+	CITIES, DEEP_SEA, DEEPEST_SEA, DESERTS, HIGH_MOUNTAINS, HIGHLANDS, HILLS, ICE, LAND, SHELF,
+	SNOW, WATER,
+};
 use crate::lava_lamp::mix;
 use crate::lines::{eased, unit};
 use crate::state::Transport;
@@ -287,6 +293,21 @@ const GLARE_OUTLINE_POINTS: usize = 24;
 const FLATTEST_GLARE: f32 = 0.25;
 /// The Moon's reflection on the night sea, as strong as this at full Moon.
 const MOON_GLINT_ALPHA: f32 = 0.12;
+/// The land's height bands, lowest first (see [`paint_relief`]): land above 500, 1,500 and
+/// 3,000 metres.
+const RELIEF: [&[&[i16]]; 3] = [HILLS, HIGHLANDS, HIGH_MOUNTAINS];
+/// How far each height band's color goes from the land's towards the mountains' (see
+/// [`EarthColors::relief`]).
+const RELIEF_TINTS: [f32; 3] = [0.3, 0.65, 1.0];
+/// How far a height band's lit and shadowed edges reach out from it (a share of the globe's
+/// radius, for the lowest band; each band higher reaches half as far again), and how visible
+/// the shadow and the light are.
+const RELIEF_SHIFT: f32 = 0.005;
+const RELIEF_SHADOW: f32 = 0.35;
+const RELIEF_LIGHT: f32 = 0.18;
+/// How much darker the deep ocean floor and the deepest basins are than the sea (see
+/// [`EarthColors::deep_sea`]).
+const DEEP_SEA_SHADES: [f32; 2] = [0.15, 0.3];
 /// The glint's small, sharp core, where the sea mirrors the sun most directly: its size (a
 /// share of the globe's radius) and how bright it is.
 const GLINT_CORE: f32 = 0.035;
@@ -483,7 +504,7 @@ impl EarthColors {
 		}
 	}
 
-	/// The mountain ranges.
+	/// The highest mountains; lower ground shades towards it (see [`EarthColors::relief`]).
 	fn mountains(self) -> Hsla {
 		match self {
 			EarthColors::Natural => hsla(30.0 / 360.0, 0.2, 0.27, 1.0),
@@ -510,6 +531,25 @@ impl EarthColors {
 			_ if dot.sand => toned(self.sand()),
 			_ => toned(self.land()),
 		}
+	}
+
+	/// The land in height band `level` (0 is the lowest, see [`RELIEF`]): browner the higher.
+	fn relief(self, level: usize) -> Hsla {
+		mix(self.land(), self.mountains(), RELIEF_TINTS[level])
+	}
+
+	/// Snow on the high peaks.
+	fn snow(self) -> Hsla {
+		match self {
+			EarthColors::Natural => hsla(210.0 / 360.0, 0.15, 0.9, 1.0),
+			_ => self.ice(),
+		}
+	}
+
+	/// The sea over depth band `level` (0 the deep ocean floor, 1 the deepest basins): darker
+	/// the deeper.
+	fn deep_sea(self, level: usize) -> Hsla {
+		mix(self.sea(), self.night(), DEEP_SEA_SHADES[level])
 	}
 
 	/// The great sandy deserts.
@@ -2450,18 +2490,109 @@ fn wobbly_ring(camera: Camera, scale: f32, wobble: f32, seed: u32) -> Vec<Point<
 		.collect()
 }
 
+/// Paint each of `outlines` (land, deserts, ice or lakes) as its own shape in `color`.
+fn paint_ground(camera: Camera, outlines: &[&[i16]], color: Hsla, window: &mut Window) {
+	for outline in outlines {
+		let Some(shapes) = outline_points(camera, outline) else {
+			continue;
+		};
+		let shapes: Vec<&[Point<Pixels>]> = shapes.iter().map(Vec::as_slice).collect();
+		if let Some(path) = fill_path(&shapes) {
+			window.paint_path(path, color);
+		}
+	}
+}
+
 /// Paint the shallow seas over the continental shelves, lighter than the deep sea. All the
 /// outlines make one shape (see [`crate::earth_land::SHELF`]), so the pieces meet without
 /// seams.
 fn paint_shelf(camera: Camera, colors: EarthColors, window: &mut Window) {
-	let shapes: Vec<Vec<Point<Pixels>>> = SHELF
+	paint_layer(
+		&layer_shapes(camera, SHELF),
+		(0.0, 0.0),
+		colors.shelf(),
+		window,
+	);
+}
+
+/// Paint the deep ocean floor and, darker, the deepest basins and trenches over the sea.
+fn paint_sea_depths(camera: Camera, colors: EarthColors, window: &mut Window) {
+	for (level, outlines) in [DEEP_SEA, DEEPEST_SEA].into_iter().enumerate() {
+		let shapes = layer_shapes(camera, outlines);
+		paint_layer(&shapes, (0.0, 0.0), colors.deep_sea(level), window);
+	}
+}
+
+/// Paint the land's height bands, lowest first, each browner than the last (see
+/// [`EarthColors::relief`]). Under each band go a shadowed copy moved away from the sun and a
+/// lit copy moved towards it, so a thin dark edge peeks out on its far side and a light one on
+/// the side facing the sun, the way slopes catch the light (see [`relief_shift`]).
+fn paint_relief(camera: Camera, sun: Vector, colors: EarthColors, window: &mut Window) {
+	let shift = relief_shift(camera, sun);
+	for (level, outlines) in RELIEF.into_iter().enumerate() {
+		let shapes = layer_shapes(camera, outlines);
+		if shapes.is_empty() {
+			continue;
+		}
+		if let Some((x, y)) = shift {
+			let reach = 1.0 + 0.5 * level as f32;
+			let (x, y) = (x * reach, y * reach);
+			let shadow = colors.night().opacity(RELIEF_SHADOW);
+			paint_layer(&shapes, (-x, -y), shadow, window);
+			paint_layer(&shapes, (x, y), colors.sun().opacity(RELIEF_LIGHT), window);
+		}
+		paint_layer(&shapes, (0.0, 0.0), colors.relief(level), window);
+	}
+}
+
+/// Which way, and how far (pixels), a height band's lit edge reaches out towards the sun on
+/// screen, for the lowest band; the shadowed edge reaches the other way. It is longest with
+/// the sun off to the side of the picture, and `None` with the sun straight behind the camera
+/// (or in front of it), where slopes are lit evenly all round.
+fn relief_shift(camera: Camera, sun: Vector) -> Option<(f32, f32)> {
+	// The part of the sun's direction across the picture, rather than towards the camera.
+	let across = plus(sun, scaled(camera.eye, -dot(sun, camera.eye)));
+	let (x, y) = (dot(across, camera.right), -dot(across, camera.up));
+	let sideways = (x * x + y * y).sqrt();
+	if sideways < 0.05 {
+		return None;
+	}
+	let length = RELIEF_SHIFT * camera.screen_radius() * sideways.min(1.0);
+	Some((x / sideways * length, y / sideways * length))
+}
+
+/// The on-screen shapes of all of `outlines` (see [`outline_points`]), for [`paint_layer`].
+fn layer_shapes(camera: Camera, outlines: &[&[i16]]) -> Vec<Vec<Point<Pixels>>> {
+	outlines
 		.iter()
 		.filter_map(|outline| outline_points(camera, outline))
 		.flatten()
-		.collect();
-	let shapes: Vec<&[Point<Pixels>]> = shapes.iter().map(Vec::as_slice).collect();
-	if let Some(path) = fill_path(&shapes) {
-		window.paint_path(path, colors.shelf());
+		.collect()
+}
+
+/// Paint `shapes` (from [`layer_shapes`]) as one shape in `color`, moved by `offset`
+/// (pixels): where one outline lies inside another, it cuts a hole (and one inside that fills
+/// it again), so lakes and valleys stay open.
+fn paint_layer(
+	shapes: &[Vec<Point<Pixels>>],
+	offset: (f32, f32),
+	color: Hsla,
+	window: &mut Window,
+) {
+	let moved: Vec<Vec<Point<Pixels>>>;
+	let shapes = if offset == (0.0, 0.0) {
+		shapes
+	} else {
+		let (dx, dy) = (px(offset.0), px(offset.1));
+		moved = shapes
+			.iter()
+			.map(|shape| shape.iter().map(|p| point(p.x + dx, p.y + dy)).collect())
+			.collect();
+		&moved
+	};
+	let slices: Vec<&[Point<Pixels>]> = shapes.iter().map(Vec::as_slice).collect();
+	if let Some(path) = fill_path(&slices) {
+		window.paint_path(path, color);
 	}
 }
 
@@ -2658,26 +2789,20 @@ pub fn paint_earth(
 		paint_sun(camera, sky, colors, window);
 		paint_atmosphere(camera, sky, colors, window);
 		window.paint_quad(fill(disc, colors.sea()).corner_radii(px(radius)));
+		paint_sea_depths(camera, colors, window);
 		paint_shelf(camera, colors, window);
 		paint_sea_glint(camera, sky, scene.time, colors, window);
-		let ground = [
-			(LAND, colors.land()),
-			(DESERTS, colors.sand()),
-			(MOUNTAINS, colors.mountains()),
-			(ICE, colors.ice()),
-			(WATER, colors.sea()),
-		];
-		for (outlines, color) in ground {
-			for outline in outlines {
-				let Some(shapes) = outline_points(camera, outline) else {
-					continue;
-				};
-				let shapes: Vec<&[Point<Pixels>]> = shapes.iter().map(Vec::as_slice).collect();
-				if let Some(path) = fill_path(&shapes) {
-					window.paint_path(path, color);
-				}
-			}
-		}
+		paint_ground(camera, LAND, colors.land(), window);
+		paint_relief(camera, sun, colors, window);
+		paint_ground(camera, DESERTS, colors.sand(), window);
+		paint_layer(
+			&layer_shapes(camera, SNOW),
+			(0.0, 0.0),
+			colors.snow(),
+			window,
+		);
+		paint_ground(camera, ICE, colors.ice(), window);
+		paint_ground(camera, WATER, colors.sea(), window);
 		paint_ground_dots(camera, colors, window);
 		let puffs = cloud_puffs(scene.time);
 		paint_cloud_shadows(camera, sun, &puffs, window);
@@ -3734,7 +3859,15 @@ mod tests {
 
 	#[test]
 	fn the_shallow_seas_are_where_the_sea_is_shallow() {
-		for outline in SHELF.iter().chain(MOUNTAINS) {
+		let layers = [
+			HILLS,
+			HIGHLANDS,
+			HIGH_MOUNTAINS,
+			SNOW,
+			DEEP_SEA,
+			DEEPEST_SEA,
+		];
+		for outline in SHELF.iter().chain(layers.into_iter().flatten()) {
 			assert!(outline.len() >= 6 && outline.len().is_multiple_of(2));
 			for &[lon, lat] in outline.as_chunks::<2>().0 {
 				assert!((-18000..=18000).contains(&lon) && (-9000..=9000).contains(&lat));
@@ -3756,12 +3889,97 @@ mod tests {
 		assert!(shallow(20.0, 50.0) && shallow(-100.0, 40.0));
 	}
 
+	/// Whether the place is inside `outlines` drawn as one shape (an outline inside another
+	/// cuts a hole, as [`paint_layer`] draws them).
+	fn in_layer(outlines: &[&[i16]], lon: f32, lat: f32) -> bool {
+		outlines.iter().filter(|o| inside(o, lon, lat)).count() % 2 == 1
+	}
+
 	#[test]
-	fn the_mountains_are_where_the_ranges_are() {
-		let in_range = |lon: f32, lat: f32| MOUNTAINS.iter().any(|o| inside(o, lon, lat));
-		// The Alps and the Andes (round La Paz) are mountains; Paris and the Amazon aren't.
-		assert!(in_range(10.0, 46.5) && in_range(-68.0, -16.5));
-		assert!(!in_range(2.35, 48.85) && !in_range(-60.0, -5.0));
+	fn the_land_rises_where_the_mountains_and_plateaus_are() {
+		// Tibet and the Altiplano round La Paz are high mountains.
+		for (lon, lat) in [(88.0, 32.0), (-68.0, -16.5)] {
+			assert!(in_layer(HIGH_MOUNTAINS, lon, lat), "({lon}, {lat}) is high");
+		}
+		// The Ethiopian Highlands and Mexico's central plateau are highlands, not high
+		// mountains.
+		for (lon, lat) in [(39.0, 9.0), (-101.5, 22.5)] {
+			assert!(in_layer(HIGHLANDS, lon, lat), "({lon}, {lat}) is highland");
+			assert!(!in_layer(HIGH_MOUNTAINS, lon, lat), "({lon}, {lat})");
+		}
+		// Spain's plateau and South Africa's are hills; Paris, the Amazon and the Netherlands
+		// aren't, nor are the ice sheets of Greenland and Antarctica (the ice covers them).
+		for (lon, lat) in [(-4.0, 40.0), (25.0, -29.0)] {
+			assert!(in_layer(HILLS, lon, lat), "({lon}, {lat}) is hilly");
+		}
+		for (lon, lat) in [
+			(2.35, 48.85),
+			(-60.0, -5.0),
+			(5.5, 52.5),
+			(-40.0, 72.0),
+			(0.0, -80.0),
+		] {
+			assert!(!in_layer(HILLS, lon, lat), "({lon}, {lat}) is low or iced");
+		}
+	}
+
+	#[test]
+	fn snow_lies_on_the_highest_peaks_and_lower_towards_the_poles() {
+		// The Himalaya round Everest, and Alaska's St. Elias Mountains (lower, but far north).
+		for (lon, lat) in [(86.9, 27.9), (-140.5, 60.4)] {
+			assert!(in_layer(SNOW, lon, lat), "({lon}, {lat}) is snowy");
+		}
+		// The Ethiopian Highlands are high, but too near the equator; the Sahara isn't high.
+		for (lon, lat) in [(39.0, 9.0), (10.0, 23.0)] {
+			assert!(!in_layer(SNOW, lon, lat), "({lon}, {lat}) has no snow");
+		}
+	}
+
+	#[test]
+	fn the_sea_is_deepest_far_from_land() {
+		// The middle of the Pacific and the Atlantic's basin are deep; the North Sea and the
+		// Azores, on the Mid-Atlantic Ridge, aren't.
+		for (lon, lat) in [(-150.0, 10.0), (-50.0, 25.0)] {
+			assert!(in_layer(DEEP_SEA, lon, lat), "({lon}, {lat}) is deep");
+		}
+		for (lon, lat) in [(3.0, 56.0), (-28.5, 38.5)] {
+			assert!(!in_layer(DEEP_SEA, lon, lat), "({lon}, {lat}) is shallower");
+		}
+		// The north-west Pacific's basin is among the deepest; the Gulf of Mexico isn't.
+		assert!(in_layer(DEEPEST_SEA, 160.0, 30.0));
+		assert!(!in_layer(DEEPEST_SEA, -90.0, 25.0));
+	}
+
+	#[test]
+	fn slopes_catch_the_light_from_the_side_the_sun_is_on() {
+		let c = camera_at(0.3);
+		let full = RELIEF_SHIFT * c.screen_radius();
+		// The sun straight behind the camera lights every slope evenly.
+		assert_eq!(relief_shift(c, c.eye), None);
+		// The sun to the right lights slopes facing right; above, slopes facing up (screen y
+		// runs down).
+		let (x, y) = relief_shift(c, c.right).expect("the sun is to the side");
+		assert!((x - full).abs() < 1e-3 && y.abs() < 1e-3, "({x}, {y})");
+		let (x, y) = relief_shift(c, c.up).expect("the sun is to the side");
+		assert!(x.abs() < 1e-3 && (y + full).abs() < 1e-3, "({x}, {y})");
+	}
+
+	#[test]
+	fn the_land_browns_as_it_rises_and_the_sea_darkens_as_it_deepens() {
+		let colors = EarthColors::Natural;
+		// The highest band is the mountains' color (to within rounding: mixing goes through
+		// RGB and back).
+		let (top, mountains) = (
+			colors.relief(RELIEF.len() - 1).to_rgb(),
+			colors.mountains().to_rgb(),
+		);
+		let gap =
+			(top.r - mountains.r).abs() + (top.g - mountains.g).abs() + (top.b - mountains.b).abs();
+		assert!(gap < 1e-3, "{gap}");
+		let lightness = |c: Hsla| c.l;
+		assert!(lightness(colors.relief(0)) < lightness(colors.land()) + 1e-3);
+		let depths = [colors.sea(), colors.deep_sea(0), colors.deep_sea(1)];
+		assert!(depths.windows(2).all(|w| lightness(w[1]) < lightness(w[0])));
 	}
 
 	#[test]
