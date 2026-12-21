@@ -272,16 +272,21 @@ const EARTHSHINE: f32 = 0.1;
 /// the stars: right ascension and declination (degrees). The Moon's axis points within a
 /// degree and a half of it, so it is the Moon's north (see [`moon_face`]).
 const ECLIPTIC_POLE: (f32, f32) = (270.0, 66.56);
-/// The sun's disc, a ball of gas so bright it burns out to flat white: its size (a share of
-/// the globe's radius on screen) and how close to pure white it is. A soft white-hot glow
-/// [`SUN_CORE`] across sits round it, so its edge glows rather than being cut sharp.
+/// The sun's disc: its size (a share of the globe's radius on screen) and how far its color
+/// is paled from the halo's orange towards white, so it reads as a hot, pale peach rather
+/// than flat white. A soft glow [`SUN_CORE`] across sits round it, so its edge glows rather
+/// than being cut sharp.
 const SUN_DISC: f32 = 0.09;
-const SUN_DISC_WHITE: f32 = 0.95;
+const SUN_DISC_WHITE: f32 = 0.775;
 const SUN_CORE: f32 = 0.16;
+/// The soft blur round the disc, like light diffusing through a lens: a glow this wide (a
+/// share of the globe's radius), between the disc's color and the halo's, this visible.
+const SUN_BLUR: f32 = 0.32;
+const SUN_BLUR_ALPHA: f32 = 0.55;
 /// The sun's halo, drawn as glows of growing size (a share of the globe's radius), each
 /// fainter: added up, they make a warm glow that is bright close to the sun and fades
 /// smoothly into a long, faint tail, as a real lens does.
-const SUN_HALO: [(f32, f32); 4] = [(0.3, 0.35), (0.7, 0.16), (1.4, 0.07), (2.8, 0.03)];
+const SUN_HALO: [(f32, f32); 4] = [(0.3, 0.4), (0.7, 0.18), (1.4, 0.08), (2.8, 0.03)];
 /// The share of the halo drawn over the globe rather than behind it, so a visible sun's glow
 /// spills across the Earth's edge (see [`sun_spill`]).
 const SUN_SPILL: f32 = 0.5;
@@ -517,6 +522,16 @@ impl EarthColors {
 			EarthColors::Dynamic { line, light, .. } => {
 				mix(light.unwrap_or(line), hsla(0.0, 0.0, 1.0, 1.0), 0.6)
 			}
+		}
+	}
+
+	/// The sun's own disc and halo (and the sunrise flash, which is drawn like a small sun):
+	/// a warm light orange in the natural colors, warmer than the light it casts on the Earth
+	/// ([`EarthColors::sun`]); the theme's sun color otherwise.
+	fn sun_glow(self) -> Hsla {
+		match self {
+			EarthColors::Natural => hsla(32.5 / 360.0, 1.0, 0.755, 1.0),
+			_ => self.sun(),
 		}
 	}
 
@@ -1752,7 +1767,7 @@ fn paint_moon(camera: Camera, sky: Sky, colors: EarthColors, window: &mut Window
 	}
 }
 
-/// Paint the sun, if it is in view: a white disc in a soft white-hot glow, inside a warm,
+/// Paint the sun, if it is in view: a pale, hot disc in a soft blur, inside a warm orange,
 /// layered halo. It is drawn before the globe, so the globe hides it when it is behind;
 /// [`paint_sun_spill`] adds the part of the halo that spills over the globe.
 fn paint_sun(camera: Camera, sky: Sky, colors: EarthColors, window: &mut Window) {
@@ -1760,15 +1775,18 @@ fn paint_sun(camera: Camera, sky: Sky, colors: EarthColors, window: &mut Window)
 		return;
 	};
 	let radius = camera.sky_radius();
-	let color = colors.sun();
+	let color = colors.sun_glow();
+	let disc_color = sun_disc_color(color);
 	paint_sun_halo(window, x, y, radius, color, 1.0 - sun_spill(camera, x, y));
-	glow(window, x, y, SUN_CORE * radius, sun_disc_color(color));
+	let blur = mix(color, disc_color, 0.5).opacity(SUN_BLUR_ALPHA);
+	glow(window, x, y, SUN_BLUR * radius, blur);
+	glow(window, x, y, SUN_CORE * radius, disc_color);
 	let disc = SUN_DISC * radius;
-	window.paint_quad(fill(circle(x, y, disc), sun_disc_color(color)).corner_radii(px(disc / 2.0)));
+	window.paint_quad(fill(circle(x, y, disc), disc_color).corner_radii(px(disc / 2.0)));
 }
 
-/// The color of the sun's disc and core: nearly white, as it burns out, while the halo
-/// round it keeps the sun's warmer color.
+/// The color of the sun's disc and core: the halo's color paled towards white, as it burns
+/// out, while the halo round it keeps the sun's full warm color.
 fn sun_disc_color(color: Hsla) -> Hsla {
 	mix(color, hsla(0.0, 0.0, 1.0, 1.0), SUN_DISC_WHITE)
 }
@@ -1798,7 +1816,14 @@ fn paint_sun_spill(camera: Camera, sky: Sky, colors: EarthColors, window: &mut W
 		return;
 	};
 	let strength = sun_spill(camera, x, y);
-	paint_sun_halo(window, x, y, camera.sky_radius(), colors.sun(), strength);
+	paint_sun_halo(
+		window,
+		x,
+		y,
+		camera.sky_radius(),
+		colors.sun_glow(),
+		strength,
+	);
 }
 
 /// Paint a soft round glow `diameter` pixels across centred on `(x, y)`.
@@ -1835,7 +1860,7 @@ fn paint_sunrise(camera: Camera, sky: Sky, colors: EarthColors, window: &mut Win
 		camera.centre_x + dx / reach * radius,
 		camera.centre_y + dy / reach * radius,
 	);
-	let color = colors.sun();
+	let color = colors.sun_glow();
 	let scale = camera.sky_radius();
 	paint_sun_halo(window, ex, ey, FLASH_HALO * scale, color, flash);
 	glow(
@@ -4127,10 +4152,14 @@ mod tests {
 	}
 
 	#[test]
-	fn the_sun_burns_white_in_a_warmer_halo_with_a_long_tail() {
-		let warm = hsla(45.0 / 360.0, 1.0, 0.93, 1.0);
+	fn the_sun_is_a_pale_warm_disc_in_an_orange_halo_with_a_long_tail() {
+		let warm = EarthColors::Natural.sun_glow();
 		let (disc, halo) = (sun_disc_color(warm).to_rgb(), warm.to_rgb());
-		assert!(disc.b > halo.b && disc.b > 0.95);
+		// The halo is a warm orange: more red than green, more green than blue.
+		assert!(halo.r > 0.95 && halo.r > halo.g && halo.g > halo.b && halo.b < 0.6);
+		// The disc is paler than the halo but still warm, not white.
+		assert!(disc.b > halo.b && disc.g > halo.g);
+		assert!(disc.r > disc.g && disc.g > disc.b);
 		for pair in SUN_HALO.windows(2) {
 			let ((size, alpha), (next_size, next_alpha)) = (pair[0], pair[1]);
 			assert!(next_size > size && next_alpha < alpha);
