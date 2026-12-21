@@ -448,6 +448,7 @@ impl Drop for AlsaStream {
 
 /// Body of the writer thread: one period at a time until asked to stop.
 fn write_loop(mut parts: Parts, format: OutputFormat, stop: &AtomicBool, play_out: &AtomicBool) {
+	crate::priority::raise_current_thread("audious-alsa");
 	let channels = format.channels as usize;
 	let period = format
 		.period_frames

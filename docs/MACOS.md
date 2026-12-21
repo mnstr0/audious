@@ -194,6 +194,7 @@ Xcode, Homebrew, CMake and Rust stay installed for other uses; remove them separ
 
 - **Shortcuts:** `Ctrl` in the [keyboard shortcuts](SHORTCUTS.md) is `⌘ Cmd` on a Mac (`⌘ O` opens files, `⌘ Q` quits). In text fields, jumping a word at a time uses `⌥ Option`, as in other Mac apps.
 - **Sound** goes through Core Audio. Exclusive (bit-perfect) mode is Linux-only, so its menu entries, shortcuts, settings and status-bar button are hidden.
+- **Audio thread priority:** on Linux, Audious asks RealtimeKit to run its audio threads before other work. On a Mac it asks for nothing, since Core Audio already runs its own sound thread at real-time priority.
 - **No media keys or Control Center** "Now Playing" controls yet (MPRIS, which provides them on Linux, doesn't exist on macOS).
 - **No desktop notification when a track changes** (Linux-only: it uses D-Bus, which macOS doesn't have), so its switch under **Settings → Playlist** is hidden.
 - **Menus** are in the menu bar at the top of the screen: About, Settings and Quit under **Audious**, and the playlist (tab) commands under **File**. Mac menus can't show checkmarks, so on/off entries say what they will do ("Hide Visualizer" / "Show Visualizer", "Turn Shuffle On"). They can't be greyed out either: **Rescan Library** stays in the menu while a library or ReplayGain scan runs, and choosing it shows a notification saying which scan is in progress. `F10` and `⌥ F` don't open menus (`⌥ F` types `ƒ`, as usual).

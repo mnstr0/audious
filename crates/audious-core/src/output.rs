@@ -531,8 +531,15 @@ where
 {
 	let channels = config.channels as usize;
 	let mut state = PeriodState::new(config.sample_rate, &shared);
+	// cpal runs the callback on its own thread; ask for that thread to be raised the first
+	// time the callback runs on it.
+	let mut raised = false;
 
 	let callback = move |data: &mut [T], _: &cpal::OutputCallbackInfo| {
+		if !raised {
+			raised = true;
+			crate::priority::raise_current_thread("audio output");
+		}
 		fill_period(&mut consumer, &shared, &mut state, data, channels);
 	};
 

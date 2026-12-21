@@ -259,6 +259,11 @@ pub struct VisualizerPanel {
 	/// For Earth: when the orbit was last moved on; `None` while paused or still, so it
 	/// doesn't jump when playback resumes.
 	last_earth: Option<Instant>,
+	/// For Earth: how many times Earth has been arrived at since the app started, which is
+	/// also the view the next visit opens on (see [`EarthScene::starting_on`]).
+	earth_visits: usize,
+	/// The visualizer drawn last time, to notice arriving at Earth from another one.
+	last_preset: Option<VisualizerPreset>,
 	/// When the last frame was drawn, to space the next one out when limited to 60 FPS.
 	last_frame: Instant,
 	/// The pending timer that draws the next frame while limited to 60 FPS. Replacing it
@@ -299,6 +304,8 @@ impl VisualizerPanel {
 			canyon_ground: Rc::default(),
 			earth: EarthScene::default(),
 			last_earth: None,
+			earth_visits: 0,
+			last_preset: None,
 			last_frame: Instant::now(),
 			next_frame: None,
 		}
@@ -672,6 +679,13 @@ impl VisualizerPanel {
 		moving
 	}
 
+	/// For Earth: start a fresh scene on the next view, so each visit opens differently.
+	fn arrive_at_earth(&mut self) {
+		self.earth = EarthScene::starting_on(self.earth_visits);
+		self.last_earth = None;
+		self.earth_visits += 1;
+	}
+
 	/// For Earth: move the camera round its orbit by the time since the last frame (see
 	/// [`EarthScene::advance`]). Returns whether to keep animating.
 	fn update_earth(&mut self, cx: &Context<Self>) -> bool {
@@ -757,6 +771,10 @@ impl Render for VisualizerPanel {
 	fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
 		self.last_frame = Instant::now();
 		let preset = self.state.read(cx).settings.visualizer_preset;
+		if arrives_at_earth(self.last_preset, preset) {
+			self.arrive_at_earth();
+		}
+		self.last_preset = Some(preset);
 		let content = match preset {
 			VisualizerPreset::BlurScope => {
 				self.shown = None;
@@ -890,9 +908,38 @@ fn album_key(album: Option<&str>, path: &Path) -> String {
 	}
 }
 
+/// Whether one of Earth's presets is drawn in place of `last` (`None` before anything was
+/// drawn), so Earth has just been arrived at. Switching between Earth's own color versions
+/// isn't arriving: they keep the same shot.
+fn arrives_at_earth(last: Option<VisualizerPreset>, now: VisualizerPreset) -> bool {
+	is_earth(now) && !last.is_some_and(is_earth)
+}
+
+/// Whether `preset` is one of Earth's (natural, theme or dynamic colors).
+fn is_earth(preset: VisualizerPreset) -> bool {
+	matches!(
+		preset,
+		VisualizerPreset::Earth | VisualizerPreset::ThemeEarth | VisualizerPreset::DynamicEarth
+	)
+}
+
 #[cfg(test)]
 mod tests {
 	use super::*;
+
+	#[test]
+	fn coming_from_another_visualizer_arrives_at_earth() {
+		use VisualizerPreset::{BlurScope, DynamicEarth, Earth, ThemeEarth};
+		// At start-up, or coming from another visualizer, is arriving.
+		assert!(arrives_at_earth(None, Earth));
+		assert!(arrives_at_earth(Some(BlurScope), ThemeEarth));
+		// Staying on Earth, or switching between its colors, isn't; nor is leaving it.
+		assert!(!arrives_at_earth(Some(Earth), Earth));
+		assert!(!arrives_at_earth(Some(Earth), DynamicEarth));
+		assert!(!arrives_at_earth(Some(DynamicEarth), ThemeEarth));
+		assert!(!arrives_at_earth(Some(Earth), BlurScope));
+		assert!(!arrives_at_earth(None, BlurScope));
+	}
 
 	#[test]
 	fn lines_and_ribbons_have_their_own_options() {

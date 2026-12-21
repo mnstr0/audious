@@ -4,7 +4,7 @@
 //! Removal and Extra Stereo plugins, its Desktop Notifications plugin, meltform, CAVA and the
 //! PlayStation 3's music visualizers), the map
 //! data of the Earth
-//! visualizers (Natural Earth), the built-in color themes with their licences,
+//! visualizers (Natural Earth, NOAA's ETOPO 2022 and ESA's Hipparcos stars), the built-in color themes with their licences,
 //! plus the licence notices for code taken from other projects. "Show licence texts" opens the
 //! full licence text of every theme and of everything in [`NOTICES`].
 //!
@@ -151,11 +151,38 @@ const NATURAL_EARTH_TITLE: &str = "Natural Earth (map data for the Earth visuali
 /// its own heading instead of sitting under "Inspired by".
 const NATURAL_EARTH_TEXT: &str = "The Earth visualizers draw the real planet from Natural \
 	Earth's free map data: the continents and islands (1:110m land outlines), the ice sheets \
-	and glaciers (1:110m glaciated areas), the deserts (1:50m geography regions) and the city \
-	lights (1:50m populated places, brighter for bigger cities). Natural Earth is in the \
-	public domain and is made by volunteers and supported by the North American Cartographic \
-	Information Society (NACIS). The files were fetched from the natural-earth-vector copy on \
-	GitHub and thinned out by scripts/gen-earth-land.py.";
+	and glaciers (1:110m glaciated areas), the deserts (1:50m geography regions), the \
+	shallow seas over the continental shelves (1:10m bathymetry, where the sea \
+	is less than 200 metres deep) and the city lights (1:50m populated places, brighter for \
+	bigger cities). Natural Earth is in the public domain and is made by volunteers and \
+	supported by the North American Cartographic Information Society (NACIS). The files were \
+	fetched from the natural-earth-vector copy on GitHub and thinned out by \
+	scripts/gen-earth-land.py.";
+
+const ETOPO_URL: &str = "https://doi.org/10.25921/fd45-gt74";
+const ETOPO_TITLE: &str = "ETOPO 2022 (heights and depths for the Earth visualizers)";
+/// NOAA's terms let the data be used and redistributed for free, so no licence text has to come
+/// along; NOAA asks for this citation.
+const ETOPO_TEXT: &str = "The Earth visualizers' hills, highlands and high mountains, the snow \
+	on the highest peaks and the deep ocean floor come from NOAA's global relief model: NOAA \
+	National Centers for Environmental Information, 2022: ETOPO 2022 15 Arc-Second Global \
+	Relief Model. It may be used and redistributed for free and comes with no warranty. A \
+	point every quarter degree was fetched from NOAA's CoastWatch ERDDAP server and traced \
+	into outlines by scripts/gen-earth-land.py. Audious is not affiliated with or endorsed by \
+	NOAA.";
+
+const HIPPARCOS_URL: &str = "https://www.cosmos.esa.int/web/hipparcos/catalogues";
+const HIPPARCOS_TITLE: &str = "Hipparcos Catalogue (stars for the Earth visualizers)";
+/// ESA's licence (CC BY-NC 3.0 IGO) asks for "Credit: ESA" and a link to the licence; its full
+/// text is online, so it isn't shipped in [`NOTICES`].
+const HIPPARCOS_TEXT: &str = "The Earth visualizers' stars are the real ones, in their real \
+	places, brightness and colors: the 5,000 or so the eye can see from ESA's Hipparcos Catalogue (ESA, \
+	1997: The Hipparcos and Tycho Catalogues, ESA SP-1200). Credit: ESA. The catalogue is \
+	distributed under the CC BY-NC 3.0 IGO licence \
+	(https://creativecommons.org/licenses/by-nc/3.0/igo/), so this star table may be used and \
+	shared freely but not for commercial purposes. The stars were taken from NASA HEASARC's \
+	copy of the catalogue, with close pairs merged into one, by scripts/gen-earth-stars.py. \
+	Audious is not affiliated with or endorsed by ESA.";
 
 const THEMES_HEADING: &str = "Built-in themes";
 const THEMES_TEXT: &str = "These color themes come with Audious, converted from their \
@@ -393,6 +420,24 @@ pub fn body(scroll: &ScrollHandle, window: &mut Window, cx: &mut App) -> impl In
 					NATURAL_EARTH_TITLE,
 					NATURAL_EARTH_TEXT,
 					NATURAL_EARTH_URL,
+					scroll,
+					window,
+					cx,
+				))
+				.child(project_section(
+					"etopo-link",
+					ETOPO_TITLE,
+					ETOPO_TEXT,
+					ETOPO_URL,
+					scroll,
+					window,
+					cx,
+				))
+				.child(project_section(
+					"hipparcos-link",
+					HIPPARCOS_TITLE,
+					HIPPARCOS_TEXT,
+					HIPPARCOS_URL,
 					scroll,
 					window,
 					cx,
@@ -838,10 +883,41 @@ mod tests {
 	fn credits_natural_earth_for_the_earth_maps() {
 		assert_eq!(NATURAL_EARTH_URL, "https://www.naturalearthdata.com");
 		assert!(NATURAL_EARTH_TITLE.contains("Natural Earth"));
-		for data in ["continents", "ice", "deserts", "city"] {
+		for data in ["continents", "ice", "deserts", "shallow seas", "city"] {
 			assert!(NATURAL_EARTH_TEXT.contains(data), "{data} is not credited");
 		}
 		assert!(NATURAL_EARTH_TEXT.contains("public domain"));
+	}
+
+	#[test]
+	fn credits_noaa_etopo_for_the_heights_and_depths() {
+		assert_eq!(ETOPO_URL, "https://doi.org/10.25921/fd45-gt74");
+		assert!(ETOPO_TITLE.contains("ETOPO 2022"));
+		for data in ["hills", "mountains", "snow", "deep ocean"] {
+			assert!(ETOPO_TEXT.contains(data), "{data} is not credited");
+		}
+		// NOAA's citation, its terms, and that NOAA doesn't stand behind Audious.
+		assert!(ETOPO_TEXT.contains(
+			"NOAA National Centers for Environmental Information, 2022: ETOPO 2022 15 \
+			 Arc-Second Global Relief Model"
+		));
+		assert!(ETOPO_TEXT.contains("used and redistributed for free"));
+		assert!(ETOPO_TEXT.contains("not affiliated with or endorsed by NOAA"));
+	}
+
+	#[test]
+	fn credits_esa_hipparcos_for_the_stars() {
+		assert_eq!(
+			HIPPARCOS_URL,
+			"https://www.cosmos.esa.int/web/hipparcos/catalogues"
+		);
+		assert!(HIPPARCOS_TITLE.contains("Hipparcos"));
+		// ESA's required credit, its licence with a link, and that it rules out commercial use.
+		assert!(HIPPARCOS_TEXT.contains("Credit: ESA."));
+		assert!(HIPPARCOS_TEXT.contains("CC BY-NC 3.0 IGO"));
+		assert!(HIPPARCOS_TEXT.contains("https://creativecommons.org/licenses/by-nc/3.0/igo/"));
+		assert!(HIPPARCOS_TEXT.contains("not for commercial purposes"));
+		assert!(HIPPARCOS_TEXT.contains("not affiliated with or endorsed by ESA"));
 	}
 
 	#[test]

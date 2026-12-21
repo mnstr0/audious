@@ -21,6 +21,9 @@ extended-description = "A local hi-res music player with bit-perfect and exclusi
 section = "sound"
 # Worked out from the programs' linked libraries (libopus, libasound, xkbcommon, ...).
 depends = "$auto"
+# Installed alongside by default, but not required: RealtimeKit lets the audio threads run
+# before other work (see audious-core's priority.rs). Without it, playback works as before.
+recommends = "rtkit"
 assets = [
 	["target/release/audious-gui", "usr/bin/", "755"],
 	["target/release/audious", "usr/bin/", "755"],

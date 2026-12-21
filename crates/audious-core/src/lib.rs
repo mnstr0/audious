@@ -21,6 +21,7 @@ pub mod netfs;
 pub mod output;
 mod pass_timer;
 mod preload;
+mod priority;
 pub mod replay_gain;
 pub mod resample;
 pub mod scope;
