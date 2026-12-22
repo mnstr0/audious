@@ -4,7 +4,7 @@ Audious itself is licensed under the Apache Licence 2.0 ([`LICENSE-APACHE`](LICE
 with its own copyright notice in [`NOTICE`](NOTICE). It also contains, or is
 built with, work from the projects below, each under its own licence. This file lists the parts
 taken from Audacious and Zed, the bundled themes and icons, the data behind the Earth
-visualizers (Natural Earth, NOAA's ETOPO 2022, NASA's Black Marble, NASA's CGI Moon Kit and
+visualizers (Natural Earth, NOAA's ETOPO 2022, NASA's Blue Marble and Black Marble, NASA's CGI Moon Kit and
 ESA's Hipparcos Catalogue), the crates patched in `vendor/`,
 libopus (built into the macOS app), and the MPL-2.0 crates (whose licence asks binaries to say where their source is). Every Rust crate
 built into Audious, with its licence text, is listed in
@@ -310,7 +310,6 @@ from [Natural Earth](https://www.naturalearthdata.com), fetched from the
 
 - Continents and islands: `ne_110m_land`.
 - Ice sheets and glaciers: `ne_110m_glaciated_areas`.
-- Deserts: `ne_50m_geography_regions_polys`.
 - Shallow seas over the continental shelves: `ne_10m_bathymetry_K_200` (where the sea is
   less than 200 metres deep).
 
@@ -343,6 +342,20 @@ Audious is not affiliated with or endorsed by NOAA. Only the traced outlines are
 (land above 500, 1,500 and 3,000 metres; snow above a snowline falling from about 5,000
 metres in the tropics to 1,000 metres near the poles; sea deeper than 3,000 and 5,500 metres),
 not the data itself.
+
+## Blue Marble dry land (NASA)
+
+The Earth visualizers' deserts and dry grasslands (`DRY_GRASSLAND`, `NEAR_DESERT` and `SAND` in
+`earth_land.rs`) are traced by `scripts/gen-earth-land.py` from the colors of NASA's Blue
+Marble: Next Generation, the August 2004 base map (`world.200408.3x5400x2700.jpg`), from NASA
+Earth Observatory's
+[Blue Marble](https://science.nasa.gov/earth/earth-observatory/blue-marble-next-generation/)
+pages:
+
+> NASA Earth Observatory images by Reto Stöckli, NASA's Goddard Space Flight Center.
+
+It may be used on the same terms as Black Marble below. Audious is not affiliated with or
+endorsed by NASA. Only the traced outlines are included, not the picture itself.
 
 ## Black Marble night lights (NASA)
 

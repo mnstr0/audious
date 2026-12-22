@@ -4,7 +4,7 @@
 //! Removal and Extra Stereo plugins, its Desktop Notifications plugin, meltform, CAVA and the
 //! PlayStation 3's music visualizers), the map
 //! data of the Earth
-//! visualizers (Natural Earth, NOAA's ETOPO 2022, NASA's Black Marble and CGI Moon Kit, and ESA's Hipparcos stars), the built-in color themes with their licences,
+//! visualizers (Natural Earth, NOAA's ETOPO 2022, NASA's Blue Marble, Black Marble and CGI Moon Kit, and ESA's Hipparcos stars), the built-in color themes with their licences,
 //! plus the licence notices for code taken from other projects. "Show licence texts" opens the
 //! full licence text of every theme and of everything in [`NOTICES`].
 //!
@@ -151,7 +151,7 @@ const NATURAL_EARTH_TITLE: &str = "Natural Earth (map data for the Earth visuali
 /// its own heading instead of sitting under "Inspired by".
 const NATURAL_EARTH_TEXT: &str = "The Earth visualizers draw the real planet from Natural \
 	Earth's free map data: the continents and islands (1:110m land outlines), the ice sheets \
-	and glaciers (1:110m glaciated areas), the deserts (1:50m geography regions), the \
+	and glaciers (1:110m glaciated areas), and the \
 	shallow seas over the continental shelves (1:10m bathymetry, where the sea \
 	is less than 200 metres deep). Natural Earth is in the public domain and is made by volunteers and \
 	supported by the North American Cartographic Information Society (NACIS). The files were \
@@ -169,6 +169,18 @@ const ETOPO_TEXT: &str = "The Earth visualizers' hills, highlands and high mount
 	point every quarter degree was fetched from NOAA's CoastWatch ERDDAP server and traced \
 	into outlines by scripts/gen-earth-land.py. Audious is not affiliated with or endorsed by \
 	NOAA.";
+
+const BLUE_MARBLE_URL: &str =
+	"https://science.nasa.gov/earth/earth-observatory/blue-marble-next-generation/";
+const BLUE_MARBLE_TITLE: &str = "Blue Marble: Next Generation (dry land for the Earth visualizers)";
+/// Free to use like Black Marble (see [`BLACK_MARBLE_TEXT`]), with the image's own credit.
+const BLUE_MARBLE_TEXT: &str = "The Earth visualizers' deserts and dry grasslands are where \
+	NASA's Blue Marble: Next Generation picture of the Earth (August 2004) shows dry ground: \
+	NASA Earth Observatory images by Reto Stöckli, NASA's Goddard Space Flight Center. NASA's \
+	images are generally not subject to copyright in the US and may be used freely, and NASA \
+	asks for this credit. The dry land was worked out from the picture's colors and traced \
+	into outlines by scripts/gen-earth-land.py; the picture itself is not included. Audious \
+	is not affiliated with or endorsed by NASA.";
 
 const BLACK_MARBLE_URL: &str = "https://earthobservatory.nasa.gov/features/NightLights";
 const BLACK_MARBLE_TITLE: &str = "Black Marble 2016 (night lights for the Earth visualizers)";
@@ -456,6 +468,15 @@ pub fn body(scroll: &ScrollHandle, window: &mut Window, cx: &mut App) -> impl In
 					ETOPO_TITLE,
 					ETOPO_TEXT,
 					ETOPO_URL,
+					scroll,
+					window,
+					cx,
+				))
+				.child(project_section(
+					"blue-marble-link",
+					BLUE_MARBLE_TITLE,
+					BLUE_MARBLE_TEXT,
+					BLUE_MARBLE_URL,
 					scroll,
 					window,
 					cx,
@@ -928,7 +949,7 @@ mod tests {
 	fn credits_natural_earth_for_the_earth_maps() {
 		assert_eq!(NATURAL_EARTH_URL, "https://www.naturalearthdata.com");
 		assert!(NATURAL_EARTH_TITLE.contains("Natural Earth"));
-		for data in ["continents", "ice", "deserts", "shallow seas"] {
+		for data in ["continents", "ice", "shallow seas"] {
 			assert!(NATURAL_EARTH_TEXT.contains(data), "{data} is not credited");
 		}
 		assert!(NATURAL_EARTH_TEXT.contains("public domain"));
@@ -948,6 +969,15 @@ mod tests {
 		));
 		assert!(ETOPO_TEXT.contains("used and redistributed for free"));
 		assert!(ETOPO_TEXT.contains("not affiliated with or endorsed by NOAA"));
+	}
+
+	#[test]
+	fn credits_nasa_blue_marble_for_the_dry_land() {
+		assert!(BLUE_MARBLE_URL.contains("blue-marble-next-generation"));
+		assert!(BLUE_MARBLE_TITLE.contains("Blue Marble"));
+		assert!(BLUE_MARBLE_TEXT.contains("deserts"));
+		assert!(BLUE_MARBLE_TEXT.contains("Reto Stöckli, NASA's Goddard Space Flight Center"));
+		assert!(BLUE_MARBLE_TEXT.contains("not affiliated with or endorsed by NASA"));
 	}
 
 	#[test]

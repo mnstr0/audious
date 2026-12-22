@@ -30,9 +30,10 @@
 //! at the globe's visible edge (its *limb*). Continents that wrap round the back are cut at
 //! that edge, and their visible stretches joined along it (see [`outline_points`]).
 //!
-//! **The ground.** Land is green, with the great sandy deserts tan and the ice sheets white,
+//! **The ground.** Land is green, turning tan in three steps where NASA's Blue Marble shows
+//! it is dry (see [`paint_dry_land`]), with the ice sheets white,
 //! and the shallow seas over the continental shelves a lighter blue than the deep sea (also
-//! from Natural Earth, see [`crate::earth_land::DESERTS`], [`crate::earth_land::ICE`] and
+//! from Natural Earth, see [`crate::earth_land::ICE`] and
 //! [`crate::earth_land::SHELF`]). The land's heights come from NOAA's ETOPO 2022: it browns
 //! as it rises through three heights, each with a lit edge facing the sun and a shadowed one
 //! away from it, the highest peaks carry snow, and the deep ocean floor and its deepest
@@ -100,7 +101,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::canyon::smoothstep;
 use crate::earth_land::{
-	DEEP_SEA, DEEPEST_SEA, DESERTS, HIGH_MOUNTAINS, HIGHLANDS, HILLS, ICE, LAND, SHELF, SNOW, WATER,
+	DEEP_SEA, DEEPEST_SEA, DRY_GRASSLAND, HIGH_MOUNTAINS, HIGHLANDS, HILLS, ICE, LAND, NEAR_DESERT,
+	SAND, SHELF, SNOW, WATER,
 };
 use crate::earth_lights::{THREADS, TOWNS};
 use crate::earth_moon::{MOON_FACE, MOON_FACE_CELLS};
@@ -366,6 +368,12 @@ const RELIEF: [&[&[i16]]; 3] = [HILLS, HIGHLANDS, HIGH_MOUNTAINS];
 /// How far each height band's color goes from the land's towards the mountains' (see
 /// [`EarthColors::relief`]).
 const RELIEF_TINTS: [f32; 3] = [0.3, 0.65, 1.0];
+/// The dry land's steps, greenest first: dry grassland, near-desert and bare sand. Each lies
+/// inside the one before.
+const DRY_LAND: [&[&[i16]]; 3] = [DRY_GRASSLAND, NEAR_DESERT, SAND];
+/// How strongly each step is painted in the sand's color. They are see-through, so they add up
+/// (the sand ends up about three quarters sand-colored) and the hills show through them.
+const DRY_ALPHAS: [f32; 3] = [0.3, 0.35, 0.45];
 /// How far a height band's lit and shadowed edges reach out from it (a share of the globe's
 /// radius, the same for every band, so the edges of bands inside each other don't stack up),
 /// and how visible the shadow and the light are: faint, so they shade rather than outline.
@@ -621,10 +629,8 @@ impl EarthColors {
 			}
 		};
 		match self {
-			EarthColors::Natural if dot.sand => toned(self.sand()),
-			EarthColors::Natural => toned(climate(dot.latitude)),
-			_ if dot.sand => toned(self.sand()),
-			_ => toned(self.land()),
+			EarthColors::Natural => toned(mix(climate(dot.latitude), self.sand(), dot.dry)),
+			_ => toned(mix(self.land(), self.sand(), dot.dry)),
 		}
 	}
 
@@ -647,7 +653,7 @@ impl EarthColors {
 		mix(self.sea(), self.night(), DEEP_SEA_SHADES[level])
 	}
 
-	/// The great sandy deserts.
+	/// Bare desert; other dry land is part of the way to it (see [`DRY_ALPHAS`]).
 	fn sand(self) -> Hsla {
 		match self {
 			EarthColors::Natural => hsla(36.0 / 360.0, 0.38, 0.42, 1.0),
@@ -904,6 +910,24 @@ fn inside(lon_lat: &[i16], lon: f32, lat: f32) -> bool {
 		}
 	}
 	inside
+}
+
+/// Whether `(lon, lat)` (degrees) is in the shape `outlines` make together, where one inside
+/// another cuts a hole (see [`paint_layer`]): it is inside an odd number of them.
+fn in_layer(outlines: &[&[i16]], lon: f32, lat: f32) -> bool {
+	outlines.iter().filter(|o| inside(o, lon, lat)).count() % 2 == 1
+}
+
+/// How much of the ground's color at `(lon, lat)` (degrees) is the sand's, from 0 in green
+/// land up to about three quarters in bare desert: what the steps of [`DRY_LAND`] there add
+/// up to.
+fn dryness(lon: f32, lat: f32) -> f32 {
+	let green = DRY_LAND
+		.iter()
+		.zip(DRY_ALPHAS)
+		.filter(|(step, _)| in_layer(step, lon, lat))
+		.fold(1.0, |green, (_, alpha)| green * (1.0 - alpha));
+	1.0 - green
 }
 
 /// Whether the place at `(lon, lat)` (degrees) is land rather than sea.
@@ -1307,7 +1331,8 @@ struct GlobeMap {
 	land: Vec<Outline>,
 	water: Vec<Outline>,
 	ice: Vec<Outline>,
-	deserts: Vec<Outline>,
+	/// The dry land's steps, greenest first (see [`DRY_LAND`]).
+	dry_land: [Vec<Outline>; 3],
 	snow: Vec<Outline>,
 	shelf: Vec<Outline>,
 	/// The deep sea, then its deepest parts.
@@ -1328,7 +1353,7 @@ fn globe_map() -> &'static GlobeMap {
 			land: place(LAND),
 			water: place(WATER),
 			ice: place(ICE),
-			deserts: place(DESERTS),
+			dry_land: DRY_LAND.map(place),
 			snow: place(SNOW),
 			shelf: place(SHELF),
 			sea_depths: [DEEP_SEA, DEEPEST_SEA].map(place),
@@ -2538,7 +2563,7 @@ fn sheen(p: Vector) -> f32 {
 	let (lon, lat) = (longitude_of(p).to_degrees(), latitude_of(p).to_degrees());
 	if !on_land(lon, lat) {
 		1.0
-	} else if DESERTS.iter().any(|o| inside(o, lon, lat)) {
+	} else if in_layer(SAND, lon, lat) {
 		DESERT_SHEEN
 	} else if ICE.iter().any(|o| inside(o, lon, lat)) {
 		ICE_SHEEN
@@ -3025,7 +3050,7 @@ fn wobbly_ring(camera: Camera, scale: f32, wobble: f32, seed: u32) -> Vec<Point<
 		.collect()
 }
 
-/// Paint each of `outlines` (land, deserts, ice or lakes) as its own shape in `color`.
+/// Paint each of `outlines` (land, ice or lakes) as its own shape in `color`.
 fn paint_ground(camera: Camera, outlines: &[Outline], color: Hsla, window: &mut Window) {
 	for outline in outlines {
 		let Some(shapes) = outline_points(camera, outline) else {
@@ -3075,6 +3100,15 @@ fn paint_relief(camera: Camera, sun: Vector, colors: EarthColors, window: &mut W
 			paint_layer(&shapes, (x, y), colors.sun().opacity(RELIEF_LIGHT), window);
 		}
 		paint_layer(&shapes, (0.0, 0.0), colors.relief(level), window);
+	}
+}
+
+/// Tint the dry land towards the sand's color, a little more with each step, so green land
+/// turns gradually to desert. The steps are see-through, so the hills under them still show.
+fn paint_dry_land(camera: Camera, colors: EarthColors, window: &mut Window) {
+	for (outlines, alpha) in globe_map().dry_land.iter().zip(DRY_ALPHAS) {
+		let shapes = layer_shapes(camera, outlines);
+		paint_layer(&shapes, (0.0, 0.0), colors.sand().opacity(alpha), window);
 	}
 }
 
@@ -3157,8 +3191,8 @@ struct GroundDot {
 	at: Vector,
 	/// Its latitude (degrees), for its climate (see [`climate`]).
 	latitude: f32,
-	/// Whether it is in a sandy desert.
-	sand: bool,
+	/// How dry the ground is there (see [`dryness`]).
+	dry: f32,
 	/// How much darker (-1) or lighter (1) than the ground around it.
 	tone: f32,
 	/// Its radius, as an angle on the globe (radians), within [`DOT_SIZE`].
@@ -3200,7 +3234,7 @@ fn ground_dots() -> &'static [GroundDot] {
 	static DOTS: OnceLock<Vec<GroundDot>> = OnceLock::new();
 	DOTS.get_or_init(|| {
 		let (land, water) = (bounding_boxes(LAND), bounding_boxes(WATER));
-		let (ice, sand) = (bounding_boxes(ICE), bounding_boxes(DESERTS));
+		let ice = bounding_boxes(ICE);
 		(0..GROUND_DOTS)
 			.filter_map(|i| {
 				let seed = 0x0E00_0000 ^ (i as u32).wrapping_mul(4);
@@ -3216,7 +3250,7 @@ fn ground_dots() -> &'static [GroundDot] {
 				Some(GroundDot {
 					at: surface(longitude.to_radians(), latitude.to_radians()),
 					latitude,
-					sand: on(DESERTS, &sand),
+					dry: dryness(longitude, latitude),
 					tone: 2.0 * unit(seed + 2) - 1.0,
 					size: DOT_SIZE.0 + (DOT_SIZE.1 - DOT_SIZE.0) * unit(seed + 3),
 				})
@@ -3333,7 +3367,7 @@ pub fn paint_earth(
 		paint_sea_glint(camera, sky, scene.time, bounds, colors, window);
 		paint_ground(camera, &map.land, colors.land(), window);
 		paint_relief(camera, sun, colors, window);
-		paint_ground(camera, &map.deserts, colors.sand(), window);
+		paint_dry_land(camera, colors, window);
 		paint_layer(
 			&layer_shapes(camera, &map.snow),
 			(0.0, 0.0),
@@ -3685,7 +3719,9 @@ mod tests {
 			(&map.land, LAND),
 			(&map.water, WATER),
 			(&map.ice, ICE),
-			(&map.deserts, DESERTS),
+			(&map.dry_land[0], DRY_GRASSLAND),
+			(&map.dry_land[1], NEAR_DESERT),
+			(&map.dry_land[2], SAND),
 			(&map.snow, SNOW),
 			(&map.shelf, SHELF),
 			(&map.sea_depths[0], DEEP_SEA),
@@ -4758,7 +4794,7 @@ mod tests {
 			assert!((-1.0..=1.0).contains(&dot.tone));
 			assert!((DOT_SIZE.0..=DOT_SIZE.1).contains(&dot.size));
 		}
-		assert!(dots.iter().any(|dot| dot.sand) && dots.iter().any(|dot| !dot.sand));
+		assert!(dots.iter().any(|dot| dot.dry > 0.7) && dots.iter().any(|dot| dot.dry == 0.0));
 	}
 
 	#[test]
@@ -4798,12 +4834,6 @@ mod tests {
 		}
 		// Inland, everything counts as shallow (the land is drawn over it).
 		assert!(shallow(20.0, 50.0) && shallow(-100.0, 40.0));
-	}
-
-	/// Whether the place is inside `outlines` drawn as one shape (an outline inside another
-	/// cuts a hole, as [`paint_layer`] draws them).
-	fn in_layer(outlines: &[&[i16]], lon: f32, lat: f32) -> bool {
-		outlines.iter().filter(|o| inside(o, lon, lat)).count() % 2 == 1
 	}
 
 	#[test]
@@ -4917,8 +4947,8 @@ mod tests {
 	}
 
 	#[test]
-	fn the_ice_and_desert_data_is_well_formed() {
-		for outline in ICE.iter().chain(DESERTS) {
+	fn the_ice_and_dry_land_data_is_well_formed() {
+		for outline in ICE.iter().chain(DRY_LAND.into_iter().flatten()) {
 			assert!(outline.len() >= 6 && outline.len().is_multiple_of(2));
 			for &[lon, lat] in outline.as_chunks::<2>().0 {
 				assert!((-18000..=18000).contains(&lon) && (-9000..=9000).contains(&lat));
@@ -4927,16 +4957,41 @@ mod tests {
 		let in_any =
 			|outlines: &[&[i16]], lon: f32, lat: f32| outlines.iter().any(|o| inside(o, lon, lat));
 		// Inland Greenland is ice; the Sahara, Arabia's Empty Quarter and Australia's Great
-		// Sandy Desert are sand; the Amazon, the Congo and Western Europe are neither.
+		// Sandy and Simpson deserts are sand; the Amazon, the Congo and Western Europe are
+		// neither.
 		assert!(in_any(ICE, -40.0, 72.0));
-		for (lon, lat) in [(10.0, 23.0), (50.0, 20.0), (124.0, -21.0)] {
-			assert!(in_any(DESERTS, lon, lat), "({lon}, {lat}) is desert");
+		for (lon, lat) in [(10.0, 23.0), (50.0, 20.0), (124.0, -21.0), (137.0, -25.0)] {
+			assert!(in_layer(SAND, lon, lat), "({lon}, {lat}) is desert");
 		}
 		for (lon, lat) in [(-60.0, -5.0), (22.0, 0.0), (5.0, 48.0)] {
 			assert!(
-				!in_any(DESERTS, lon, lat) && !in_any(ICE, lon, lat),
+				dryness(lon, lat) == 0.0 && !in_any(ICE, lon, lat),
 				"({lon}, {lat})"
 			);
+		}
+	}
+
+	#[test]
+	fn land_dries_in_steps_from_green_to_sand() {
+		// Iowa, the Great Plains, Iran and the Sahara, each drier than the last.
+		let places = [(-94.0, 42.0), (-103.0, 38.0), (56.0, 33.0), (10.0, 23.0)];
+		let dry = places.map(|(lon, lat)| dryness(lon, lat));
+		assert_eq!(dry[0], 0.0);
+		assert!(dry.windows(2).all(|w| w[0] < w[1]), "{dry:?}");
+		assert!(dry[3] < 1.0, "hills must show through the sand");
+	}
+
+	#[test]
+	fn dry_land_stops_at_the_coast() {
+		// Every half degree of the globe, off the grid the land was traced on.
+		for row in 0..360 {
+			for column in 0..720 {
+				let (lon, lat) = (column as f32 / 2.0 - 179.87, row as f32 / 2.0 - 89.87);
+				if dryness(lon, lat) > 0.0 {
+					let on_land = LAND.iter().any(|o| inside(o, lon, lat));
+					assert!(on_land, "({lon}, {lat}) is dry but in the sea");
+				}
+			}
 		}
 	}
 
