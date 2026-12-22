@@ -5,7 +5,7 @@ use std::time::{Duration, UNIX_EPOCH};
 
 use audious_core::replay_gain;
 use lofty::config::ParseOptions;
-use lofty::file::{AudioFile, TaggedFileExt};
+use lofty::file::{AudioFile, FileType, TaggedFileExt};
 use lofty::picture::PictureType;
 use lofty::prelude::ItemKey;
 use lofty::probe::Probe;
@@ -191,6 +191,13 @@ pub fn read_track(path: &Path) -> Result<Track> {
 				apply_tag(&mut track, tag);
 			}
 			track.replay_gain = read_replay_gain(file.tags());
+			// Several recordings joined into one file: lofty gets the length wrong.
+			if matches!(file.file_type(), FileType::Opus | FileType::Vorbis)
+				&& let Some(info) = audious_core::decode::chained_ogg_info(path)
+			{
+				track.duration_ms = info.duration.map_or(0, |d| d.as_millis() as u64);
+				track.bitrate_kbps = info.bitrate_kbps;
+			}
 		}
 		Err(lofty_err) => {
 			// Fall back to symphonia, which reads some containers lofty doesn't (e.g. MKA, CAF).
@@ -373,6 +380,18 @@ mod tests {
 					t.duration_ms
 				);
 			}
+		}
+	}
+
+	#[test]
+	fn chained_ogg_files_have_their_full_length() {
+		for name in ["chained_48k.opus", "chained_vorbis_48k.ogg"] {
+			let Some(path) = test_file(name) else {
+				eprintln!("skipping: run scripts/gen-test-audio.sh");
+				return;
+			};
+			let track = read_track(&path).unwrap_or_else(|e| panic!("{name}: {e}"));
+			assert_eq!(track.duration_ms, 10_000, "{name}");
 		}
 	}
 

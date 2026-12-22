@@ -32,6 +32,21 @@ ff 48000  -c:a libopus    -b:a 160k                               opus_48k.opus
 ff 44100  -c:a aac        -b:a 256k                               aac_44k.m4a
 ff 44100  -c:a aac        -b:a 256k                               aac_adts_44k.aac
 
+# Surround: a 50 Hz tone in every channel, each louder than the one before, to tell them apart.
+tones=""
+for level in 0.02 0.04 0.06 0.08 0.10 0.12; do tones+="|$level*sin(2*PI*50*t)"; done
+ffmpeg -hide_banner -loglevel error -y -f lavfi -i "aevalsrc=${tones#|}:c=5.1:s=48000:d=$DUR" \
+	-c:a libopus -b:a 510k                                        opus_5_1_48k.opus
+
+# Chained Ogg: recordings joined end to end, each a complete Ogg file (as some radio recorders
+# save them). ffmpeg gives every file a new serial number, which is what tells them apart.
+ff 48000  -c:a libopus    -b:a 160k                               part.opus
+cat opus_48k.opus part.opus opus_5_1_48k.opus                   > chained_then_surround.opus
+cat opus_48k.opus part.opus                                     > chained_48k.opus
+ff 48000  -c:a libvorbis  -q:a 6                                  part.ogg
+cat vorbis_48k.ogg part.ogg                                     > chained_vorbis_48k.ogg
+rm part.opus part.ogg
+
 # Mono
 ff 44100  -c:a flac -ac 1                                         flac_mono_44k.flac
 

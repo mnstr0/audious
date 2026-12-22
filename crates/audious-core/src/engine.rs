@@ -2630,6 +2630,31 @@ mod tests {
 		assert_eq!(switched, plain);
 	}
 
+	/// A chained Ogg file plays on past its first recording, and a surround file plays at all.
+	#[test]
+	#[cfg(target_os = "linux")] // uses the helpers above
+	#[ignore = "needs an audio output device"]
+	fn chained_and_surround_opus_play_through_the_engine() {
+		let (mut engine, events) = silent_engine();
+		engine.handle(Command::SetQueue {
+			paths: vec![
+				test_file("chained_48k.opus"),
+				test_file("opus_5_1_48k.opus"),
+			],
+			start: 0,
+			position: Some(Duration::from_millis(4_500)),
+		});
+		run_until(&mut engine, "the second recording", |e| {
+			e.position().is_some_and(|p| p.as_secs_f64() > 5.5)
+		});
+		assert_eq!(engine.current_index(), Some(0), "still the same track");
+		engine.handle(Command::Seek(Duration::from_secs(9)));
+		run_until(&mut engine, "the surround file", |e| {
+			e.audible.as_ref().is_some_and(|a| a.index == Some(1))
+		});
+		assert_eq!(errors(&events), Vec::<String>::new());
+	}
+
 	/// A card that isn't there, for a lost output that can't be found again.
 	#[cfg(target_os = "linux")]
 	fn missing_card() -> Card {

@@ -1,7 +1,9 @@
 //! Opus decoder backed by libopus, plugged into symphonia's codec registry.
 //!
 //! Symphonia demuxes Ogg Opus (and Opus in MKV/WebM) itself but has no Opus decoder. This
-//! wraps the system libopus so those packets decode like any other codec.
+//! wraps the system libopus so those packets decode like any other codec. Surround sound is a
+//! few mono and stereo Opus streams side by side in each packet; libopus's "multistream" decoder
+//! takes those apart, and plain mono and stereo (a single stream) as well.
 
 use symphonia::core::audio::{
 	AsGenericAudioBufferRef, AudioBuffer, AudioMut, AudioSpec, GenericAudioBufferRef,
@@ -21,18 +23,27 @@ const RATE: u32 = 48_000;
 const MAX_FRAMES: usize = 5760;
 
 /// Minimal safe wrapper over a libopus decoder handle.
-struct LibOpus(std::ptr::NonNull<opusic_sys::OpusDecoder>);
+struct LibOpus(std::ptr::NonNull<opusic_sys::OpusMSDecoder>);
 
 // SAFETY: a libopus decoder has no thread affinity; we only access it through `&mut self`.
 unsafe impl Send for LibOpus {}
 unsafe impl Sync for LibOpus {}
 
 impl LibOpus {
-	fn new(channels: usize) -> Option<Self> {
+	fn new(layout: &Layout) -> Option<Self> {
 		let mut err = 0;
-		// SAFETY: valid rate/channel arguments; `err` is a valid out-pointer.
-		let ptr =
-			unsafe { opusic_sys::opus_decoder_create(RATE as i32, channels as i32, &mut err) };
+		// SAFETY: `mapping` has an entry for each of the channels passed, and libopus copies it
+		// and turns down numbers that make no sense; `err` is a valid out-pointer.
+		let ptr = unsafe {
+			opusic_sys::opus_multistream_decoder_create(
+				RATE as i32,
+				layout.mapping.len() as i32,
+				i32::from(layout.streams),
+				i32::from(layout.coupled),
+				layout.mapping.as_ptr(),
+				&mut err,
+			)
+		};
 		if err != opusic_sys::OPUS_OK {
 			return None;
 		}
@@ -45,7 +56,7 @@ impl LibOpus {
 		// SAFETY: `packet` and `out` are valid for the lengths passed; `out` holds
 		// `max_frames * channels` samples.
 		let n = unsafe {
-			opusic_sys::opus_decode_float(
+			opusic_sys::opus_multistream_decode_float(
 				self.0.as_ptr(),
 				packet.as_ptr(),
 				packet.len() as i32,
@@ -60,20 +71,27 @@ impl LibOpus {
 	fn set_gain(&mut self, q8_db: i32) {
 		// SAFETY: OPUS_SET_GAIN takes one opus_int32 argument.
 		unsafe {
-			opusic_sys::opus_decoder_ctl(self.0.as_ptr(), opusic_sys::OPUS_SET_GAIN_REQUEST, q8_db)
+			opusic_sys::opus_multistream_decoder_ctl(
+				self.0.as_ptr(),
+				opusic_sys::OPUS_SET_GAIN_REQUEST,
+				q8_db,
+			)
 		};
 	}
 
 	fn reset(&mut self) {
 		// SAFETY: OPUS_RESET_STATE takes no arguments.
-		unsafe { opusic_sys::opus_decoder_ctl(self.0.as_ptr(), opusic_sys::OPUS_RESET_STATE) };
+		unsafe {
+			opusic_sys::opus_multistream_decoder_ctl(self.0.as_ptr(), opusic_sys::OPUS_RESET_STATE)
+		};
 	}
 }
 
 impl Drop for LibOpus {
 	fn drop(&mut self) {
-		// SAFETY: the pointer came from opus_decoder_create and is destroyed exactly once.
-		unsafe { opusic_sys::opus_decoder_destroy(self.0.as_ptr()) };
+		// SAFETY: the pointer came from opus_multistream_decoder_create and is destroyed exactly
+		// once.
+		unsafe { opusic_sys::opus_multistream_decoder_destroy(self.0.as_ptr()) };
 	}
 }
 
@@ -106,11 +124,10 @@ impl OpusDecoder {
 			.clone()
 			.ok_or(Error::Unsupported("opus: unknown channels"))?;
 		let n = channels.count();
-		if !(1..=2).contains(&n) {
-			return unsupported_error("opus: only mono/stereo streams are supported");
-		}
+		let layout = Layout::new(n, params.extra_data.as_deref().unwrap_or_default())
+			.ok_or(Error::Unsupported("opus: unknown surround layout"))?;
 		let mut inner =
-			LibOpus::new(n).ok_or(Error::Unsupported("opus: failed to create decoder"))?;
+			LibOpus::new(&layout).ok_or(Error::Unsupported("opus: failed to create decoder"))?;
 
 		let head = params
 			.extra_data
@@ -172,6 +189,64 @@ impl OpusDecoder {
 		}
 		self.buf.trim(start, end);
 		Ok(())
+	}
+}
+
+/// How the channels are spread over the Opus streams inside a packet.
+#[derive(Debug, PartialEq, Eq)]
+struct Layout {
+	/// How many streams a packet holds.
+	streams: u8,
+	/// How many of those are stereo. They come first.
+	coupled: u8,
+	/// For each channel we want out, in order, the decoded channel it is.
+	mapping: Vec<u8>,
+}
+
+impl Layout {
+	/// The layout for `channels` channels, given the OpusHead header `head`. Mono and stereo are
+	/// always one stream unless the header says otherwise. `None` if it doesn't add up.
+	fn new(channels: usize, head: &[u8]) -> Option<Self> {
+		let family = head.get(18).copied().unwrap_or(0);
+		if family == 0 {
+			return match channels {
+				1 | 2 => Some(Self {
+					streams: 1,
+					coupled: channels as u8 - 1,
+					mapping: (0..channels as u8).collect(),
+				}),
+				_ => None,
+			};
+		}
+		// Opus stores surround in Vorbis's order (front left, centre, front right, ...). The rest
+		// of the program uses the WAV order (front left, front right, centre, ...).
+		let order: &[usize] = match channels {
+			1 => &[0],
+			2 => &[0, 1],
+			3 => &[0, 2, 1],
+			4 => &[0, 1, 2, 3],
+			5 => &[0, 2, 1, 3, 4],
+			6 => &[0, 2, 1, 5, 3, 4],
+			7 => &[0, 2, 1, 6, 5, 3, 4],
+			8 => &[0, 2, 1, 7, 5, 6, 3, 4],
+			_ => return None,
+		};
+		// Family 1 is surround. The others are for channels that aren't speakers.
+		let mapping = head.get(21..21 + channels).filter(|_| family == 1)?;
+		Some(Self {
+			streams: head[19],
+			coupled: head[20],
+			mapping: order.iter().map(|&channel| mapping[channel]).collect(),
+		})
+	}
+}
+
+/// Make the header in `params` say there is no pre-skip, for a caller that drops it itself.
+pub(crate) fn clear_pre_skip(params: &mut AudioCodecParameters) {
+	if let Some(head) = params.extra_data.as_deref_mut()
+		&& let Some(pre_skip) = head.get_mut(10..12)
+	{
+		pre_skip.fill(0);
 	}
 }
 
@@ -277,6 +352,42 @@ mod tests {
 				output_gain: -384
 			})
 		);
+	}
+
+	#[test]
+	fn the_pre_skip_can_be_cleared() {
+		let mut params = AudioCodecParameters::new();
+		params.with_extra_data(header().into());
+		clear_pre_skip(&mut params);
+		let head = params.extra_data.as_deref().and_then(OpusHead::parse);
+		let head = head.expect("still a header");
+		assert_eq!((head.pre_skip, head.output_gain), (0, -384));
+	}
+
+	#[test]
+	fn surround_comes_out_in_wav_order() {
+		// The usual 5.1 header: streams (left, right), (rear left, rear right), centre, LFE.
+		let mut head = header();
+		head[9] = 6;
+		head[18] = 1;
+		head.extend([4, 2, 0, 4, 1, 2, 3, 5]);
+		let layout = Layout::new(6, &head).expect("valid");
+		assert_eq!((layout.streams, layout.coupled), (4, 2));
+		assert_eq!(layout.mapping, [0, 1, 4, 5, 2, 3], "FL FR C LFE RL RR");
+
+		assert_eq!(Layout::new(6, &head[..26]), None, "cut short");
+		assert_eq!(Layout::new(6, &header()), None, "a stereo header");
+	}
+
+	#[test]
+	fn stereo_needs_no_layout_in_the_header() {
+		let expected = Layout {
+			streams: 1,
+			coupled: 1,
+			mapping: vec![0, 1],
+		};
+		assert_eq!(Layout::new(2, &header()), Some(expected));
+		assert_eq!(Layout::new(1, &[]).expect("mono").coupled, 0);
 	}
 
 	#[test]

@@ -4,6 +4,8 @@
 mod common;
 use common::test_file;
 
+use std::time::Duration;
+
 use audious_core::Decoder;
 
 const DURATION_SECS: f64 = 5.0;
@@ -326,6 +328,112 @@ fn opus_pre_skip_is_dropped_again_after_seeking_to_the_start() {
 		full.len(),
 		"same length as a decode from the start"
 	);
+}
+
+/// Surround Opus: every channel comes out, in the order the rest of the program expects. The
+/// test file has the same tone in each, louder from one channel to the next.
+#[test]
+fn surround_opus_keeps_its_channels_in_order() {
+	let Some((rate, channels, _, samples)) = decode_all("opus_5_1_48k.opus") else {
+		return;
+	};
+	assert_eq!((rate, channels), (48_000, 6));
+	assert_eq!(samples.len(), 5 * 48_000 * 6);
+	for channel in 0..6 {
+		let tone = samples.iter().skip(48_000 * 6 + channel).step_by(6);
+		let peak = tone.take(48_000).fold(0.0f32, |peak, s| peak.max(s.abs()));
+		let expected = 0.02 * (channel + 1) as f32;
+		assert!(
+			(peak - expected).abs() < 0.005,
+			"channel {channel}: {peak}, expected {expected}"
+		);
+	}
+}
+
+/// Chained Ogg: recordings joined into one file play one after the other, with nothing lost or
+/// added at the join, and count as one long track.
+#[test]
+fn chained_ogg_plays_every_recording() {
+	for (chained, single) in [
+		("chained_48k.opus", "opus_48k.opus"),
+		("chained_vorbis_48k.ogg", "vorbis_48k.ogg"),
+	] {
+		let (Some(path), Some((_, _, _, once))) = (test_file(chained), decode_all(single)) else {
+			continue;
+		};
+		// Both recordings in the file are of the same sound.
+		let expected = [once.as_slice(), once.as_slice()].concat();
+		let mut dec = Decoder::open(&path).expect("open");
+		assert_eq!(dec.info().duration, Some(Duration::from_secs(10)));
+		assert_eq!(dec.info().total_frames, Some(480_000), "{chained}");
+		let mut played = 0;
+		let mut samples = Vec::new();
+		while let Some(chunk) = dec.next_chunk().expect("decode") {
+			let at = chunk.position.expect("a position").as_secs_f64();
+			let expected = f64::from(played) / 48_000.0;
+			assert!(
+				(at - expected).abs() < 1e-6,
+				"{chained}: {at} at {expected}"
+			);
+			played += chunk.samples.len() as u32 / 2;
+			samples.extend_from_slice(chunk.samples);
+		}
+		assert!(samples == expected, "{chained}: not the same samples");
+
+		// Back and forth between the two, right at the join, and at the ends.
+		for secs in [7.5, 2.0, 4.95, 5.0, 0.0, 4.9999, 5.0001, 9.8] {
+			let target = Duration::from_secs_f64(secs);
+			let reached = dec.seek(target).expect("seek").as_secs_f64();
+			assert!((reached - secs).abs() < 1e-4, "{chained}: {reached}");
+			let rest = decode_rest(&mut dec);
+			let from = (reached * 48_000.0).round() as usize * 2;
+			assert_eq!(rest.len(), expected.len() - from, "{chained}: {secs} s");
+			// A decoder needs a moment to settle after a seek.
+			let settled = 48_000 / 5;
+			let furthest = rest
+				.iter()
+				.zip(&expected[from..])
+				.skip(settled)
+				.fold(0.0f32, |far, (a, b)| far.max((a - b).abs()));
+			assert!(furthest < 0.01, "{chained}: {secs} s, {furthest} off");
+		}
+	}
+}
+
+/// The rest of the player can't change the channel count in the middle of a track, so a chain
+/// ends before a recording with another one.
+#[test]
+fn chained_ogg_stops_before_another_format() {
+	let Some((_, channels, _, samples)) = decode_all("chained_then_surround.opus") else {
+		return;
+	};
+	assert_eq!((channels, samples.len()), (2, 10 * 48_000 * 2));
+	let path = test_file("chained_then_surround.opus").expect("checked above");
+	let dec = Decoder::open(&path).expect("open");
+	assert_eq!(dec.info().duration, Some(Duration::from_secs(10)));
+}
+
+/// Opus counts its pre-skip in its time stamps, which must not shift where a seek lands.
+#[test]
+fn opus_seeks_line_up_with_a_full_decode() {
+	let Some((_, _, _, full)) = decode_all("opus_48k.opus") else {
+		return;
+	};
+	let path = test_file("opus_48k.opus").expect("checked above");
+	let mut dec = Decoder::open(&path).expect("open");
+	assert_eq!(dec.info().duration, Some(Duration::from_secs(5)));
+	for secs in [0.01, 1.0, 3.3] {
+		dec.seek(Duration::from_secs_f64(secs)).expect("seek");
+		let rest = decode_rest(&mut dec);
+		let from = (secs * 48_000.0) as usize * 2;
+		assert_eq!(rest.len(), full.len() - from, "{secs} s");
+		// Close to the full decode from the first moment, not only once the decoder has settled.
+		let furthest = rest
+			.iter()
+			.zip(&full[from..])
+			.fold(0.0f32, |far, (a, b)| far.max((a - b).abs()));
+		assert!(furthest < 0.08, "{secs} s: {furthest} off");
+	}
 }
 
 /// The bit-perfect label relies on telling lossless codecs from lossy ones. Bit depth can't be

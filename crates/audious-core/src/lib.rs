@@ -22,6 +22,7 @@ mod hw_volume;
 mod limiter;
 mod mpeg_header;
 pub mod netfs;
+mod ogg_chain;
 pub mod output;
 mod pass_timer;
 pub mod physical_format;

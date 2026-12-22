@@ -1,6 +1,6 @@
 //! Codec registry: symphonia's built-in decoders plus our own additions.
 
-mod opus;
+pub(crate) mod opus;
 
 use std::sync::OnceLock;
 
