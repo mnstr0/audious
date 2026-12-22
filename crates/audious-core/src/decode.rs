@@ -7,7 +7,8 @@ use std::time::{Duration, Instant};
 use symphonia::core::codecs::audio::{AudioCodecId, AudioDecoder, AudioDecoderOptions};
 use symphonia::core::errors::Error as SymError;
 use symphonia::core::formats::probe::Hint;
-use symphonia::core::formats::{FormatOptions, FormatReader, SeekMode, SeekTo, TrackType};
+use symphonia::core::formats::well_known::{FORMAT_ID_MP1, FORMAT_ID_MP2, FORMAT_ID_MP3};
+use symphonia::core::formats::{FormatOptions, FormatReader, SeekMode, SeekTo, Track, TrackType};
 use symphonia::core::io::{MediaSource, MediaSourceStream};
 use symphonia::core::meta::{MetadataOptions, StandardTag};
 use symphonia::core::units::{Time, TimeBase, Timestamp};
@@ -15,6 +16,7 @@ use symphonia::core::units::{Time, TimeBase, Timestamp};
 use crate::codecs;
 use crate::error::{Error, Result};
 use crate::format::StreamSpec;
+use crate::mpeg_header::hide_empty_header;
 use crate::preload::Preload;
 use crate::replay_gain::{self, MeasuredParts, ReplayGainTags};
 
@@ -127,19 +129,15 @@ impl Decoder {
 			hint.with_extension(ext);
 		}
 
-		let mut reader = symphonia::default::get_probe()
-			.probe(
-				&hint,
-				mss,
-				FormatOptions::default(),
-				MetadataOptions::default(),
-			)
-			.map_err(|e| Error::read(path, e))?;
+		let mut reader = probe(path, &hint, mss)?;
+		if is_mpeg_audio(reader.as_ref()) && audio_track(reader.as_ref())?.num_frames == Some(0) {
+			log::warn!("{}: its header gives no length", path.display());
+			let source = hide_empty_header(reader.into_inner())
+				.map_err(|e| Error::read(path, SymError::IoError(e)))?;
+			reader = probe(path, &hint, source)?;
+		}
 
-		let track = reader
-			.default_track(TrackType::Audio)
-			.or_else(|| reader.first_track_known_codec(TrackType::Audio))
-			.ok_or(Error::NoAudioTrack)?;
+		let track = audio_track(reader.as_ref())?;
 		let params = track
 			.codec_params
 			.as_ref()
@@ -149,8 +147,12 @@ impl Decoder {
 		let track_id = track.id;
 		let time_base = track.time_base;
 
-		let decoder =
-			codecs::registry().make_audio_decoder(&params, &AudioDecoderOptions::default())?;
+		// "Gapless" drops the padding an encoder adds around the music. An MP3 without a header
+		// that says how much there is has a length that is only a guess, and trimming the track to
+		// that would cut off its end.
+		let gapless = !is_mpeg_audio(reader.as_ref()) || track.delay.is_some();
+		let options = AudioDecoderOptions::default().gapless(gapless);
+		let decoder = codecs::registry().make_audio_decoder(&params, &options)?;
 
 		let duration = match (
 			track.duration,
@@ -352,6 +354,36 @@ impl Decoder {
 			.and_then(|tb| tb.calc_time(ts))
 			.map(time_to_duration)
 	}
+}
+
+/// Work out what kind of file `source` (the contents of `path`) is, and get ready to read it.
+fn probe(
+	path: &Path,
+	hint: &Hint,
+	source: MediaSourceStream<'static>,
+) -> Result<Box<dyn FormatReader>> {
+	symphonia::default::get_probe()
+		.probe(
+			hint,
+			source,
+			FormatOptions::default(),
+			MetadataOptions::default(),
+		)
+		.map_err(|e| Error::read(path, e))
+}
+
+/// The track to play: the file's default audio track, or else the first we know the codec of.
+fn audio_track(reader: &dyn FormatReader) -> Result<&Track> {
+	reader
+		.default_track(TrackType::Audio)
+		.or_else(|| reader.first_track_known_codec(TrackType::Audio))
+		.ok_or(Error::NoAudioTrack)
+}
+
+/// True for a plain MP3 file (or its older relatives MP1 and MP2), not one inside another
+/// container.
+fn is_mpeg_audio(reader: &dyn FormatReader) -> bool {
+	[FORMAT_ID_MP1, FORMAT_ID_MP2, FORMAT_ID_MP3].contains(&reader.format_info().format)
 }
 
 /// True for codecs that store the audio exactly: linear PCM and the lossless compressed codecs.

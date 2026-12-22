@@ -140,7 +140,7 @@ const SONORA_TEXT: &str = "Several improvements came out of studying Sonora, ano
 	any output of a sound card, showing when the sound server changes the sample rate, a sharper \
 	filter for sample rate conversion, volume and equalizer changes that glide instead of \
 	jumping (which Audious also does for mono, extra stereo and ReplayGain), an automatic \
-	equalizer preamp, a lower frame rate for the visualizers while the window is in the \
+	equalizer preamp, playing MP3s whose header says they are empty, a lower frame rate for the visualizers while the window is in the \
 	background, and build settings that make the downloads smaller. Only the ideas are borrowed \
 	from the player; no code was copied. The fix for 32-bit stereo FLAC files does come from \
 	Sonora's copy of the Symphonia library, and is listed with Symphonia in the licence texts.";
@@ -974,6 +974,7 @@ mod tests {
 			"sample rate conversion",
 			"volume and equalizer changes that glide",
 			"automatic equalizer preamp",
+			"MP3s whose header says they are empty",
 			"visualizers",
 			"downloads smaller",
 		] {

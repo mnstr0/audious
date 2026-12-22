@@ -144,6 +144,66 @@ fn aac_in_mp4_with_a_short_last_packet_decodes_to_the_exact_length() {
 	);
 }
 
+/// Open one of the small MP3s in `tests/fixtures`: 0.6 s of loud noise, then 2.4 s of a quiet
+/// tone, 3 s in all. Made with `lame -m m -V5`, so the noise takes far more room than the tone.
+fn open_mp3_fixture(name: &str) -> Decoder {
+	let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+		.join("tests/fixtures")
+		.join(name);
+	Decoder::open(&path).expect("open")
+}
+
+/// Decode the rest of a mono file.
+fn decode_rest(dec: &mut Decoder) -> Vec<f32> {
+	let mut samples = Vec::new();
+	while let Some(chunk) = dec.next_chunk().expect("decode") {
+		samples.extend_from_slice(chunk.samples);
+	}
+	samples
+}
+
+/// The MP3s below have no usable length, so they must play to the very end, with only the
+/// encoder's padding (under 0.1 s) on top.
+#[track_caller]
+fn assert_plays_all_3_seconds(samples: &[f32]) {
+	let seconds = samples.len() as f64 / 44_100.0;
+	assert!((3.0..3.1).contains(&seconds), "{seconds} s");
+	// The tone is still there just before the end.
+	let last = &samples[(2.8 * 44_100.0) as usize..][..4_410];
+	let peak = last.iter().fold(0.0f32, |peak, s| peak.max(s.abs()));
+	assert!(peak > 0.03, "only {peak} at the end");
+}
+
+/// Without a header the length is guessed from the first few frames, the loud ones here, so the
+/// guess is far too short. The track used to be cut off there. (`lame -t`: no header.)
+#[test]
+fn an_mp3_without_a_header_is_not_cut_short() {
+	let mut dec = open_mp3_fixture("mp3_vbr_no_header.mp3");
+	let guess = dec.info().duration.expect("a guess").as_secs_f64();
+	assert!(guess < 2.8, "the guess must be too short: {guess} s");
+	assert_plays_all_3_seconds(&decode_rest(&mut dec));
+}
+
+/// Some encoders write a header that says there are zero frames. Nothing at all was heard.
+#[test]
+fn an_mp3_whose_header_says_zero_frames_plays_and_seeks() {
+	let mut dec = open_mp3_fixture("mp3_zero_length_header.mp3");
+	let length = dec.info().duration.expect("a guess").as_secs_f64();
+	assert!(length > 0.5, "{length} s");
+	let whole = decode_rest(&mut dec);
+	assert_plays_all_3_seconds(&whole);
+
+	let mut dec = open_mp3_fixture("mp3_zero_length_header.mp3");
+	let reached = dec
+		.seek(std::time::Duration::from_millis(400))
+		.expect("seek");
+	let from = (reached.as_secs_f64() * 44_100.0).round() as usize;
+	let rest = decode_rest(&mut dec);
+	assert_eq!(rest.len(), whole.len() - from);
+	// The very first samples can differ a little: an MP3 frame leans on the ones before it.
+	assert_eq!(rest[8_000..], whole[from + 8_000..]);
+}
+
 /// The samples of `tests/fixtures/flac_32_side_channel.flac`, interleaved, worked out by the same
 /// sums that made the file: four blocks of 1024 frames, each with channels that resemble each
 /// other in another way, so that the encoder picked each kind of stereo coding FLAC has.

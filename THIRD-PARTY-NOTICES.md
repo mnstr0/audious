@@ -290,7 +290,8 @@ written from scratch, so no licence terms apply. They are listed for credit:
   (`exclusive.rs`), showing when PipeWire resamples (`engine.rs`, `signal.rs`), a sharper filter
   for sample rate conversion (`resample.rs`), gliding volume changes (`output.rs`) and equalizer
   changes (`equalizer.rs`; extended to mono, extra stereo and ReplayGain in `glide.rs`), an
-  automatic equalizer preamp (`equalizer.rs`), a lower frame rate for the visualizers while the
+  automatic equalizer preamp (`equalizer.rs`), playing MP3s whose header says they are empty
+  (`mpeg_header.rs`; done in a different way here), a lower frame rate for the visualizers while the
   window is in the background (`visualizer.rs`), and the build settings for smaller downloads
   (`release.yml`): these came out of studying
   [Sonora](https://github.com/sonorahq/sonora), a music player by the Sonora contributors (GPL,
