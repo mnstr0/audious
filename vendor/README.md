@@ -14,6 +14,9 @@ the upstream problem is fixed.
   (`gpui_renderer_wgpu`: Linux) and `src/shaders.metal` (`gpui_platform_apple`: macOS), marked
   with an `audious patch (dither)` comment. Nothing else is changed. Gradients look as they did
   in GPUI 0.2.2. The macOS one hasn't been compiled on Linux, where Apple's tools are missing.
+- **Keep `gpui_platform_apple/Cargo.lock`:** its build script asks Cargo where `gpui` is, from
+  inside that folder. Without the file, Cargo works out all the versions again and may download
+  them.
 - **Licence:** Apache-2.0, see each folder's `LICENSE-APACHE`.
 - **Upgrading:** both must be the same version as `gpui`, so carry them forward with it.
 - **Remove when:** GPUI can draw a gradient without the pattern. To check: comment out both lines
