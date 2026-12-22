@@ -144,6 +144,73 @@ fn aac_in_mp4_with_a_short_last_packet_decodes_to_the_exact_length() {
 	);
 }
 
+/// The samples of `tests/fixtures/flac_32_side_channel.flac`, interleaved, worked out by the same
+/// sums that made the file: four blocks of 1024 frames, each with channels that resemble each
+/// other in another way, so that the encoder picked each kind of stereo coding FLAC has.
+fn side_channel_samples() -> Vec<i32> {
+	const BLOCK: i64 = 1024;
+	/// A triangle wave between -`peak` and `peak` that repeats every 200 frames.
+	fn triangle(frame: i64, peak: i64) -> i64 {
+		let at = frame % 200;
+		-peak + 2 * peak * at.min(200 - at) / 100
+	}
+	let mut state = 0x9E37_79B9_u32;
+	// Noise centred on zero, quieter the larger `shift` is.
+	let mut noise = |shift: u32| {
+		state ^= state << 13;
+		state ^= state >> 17;
+		state ^= state << 5;
+		i64::from(state >> shift) - (1 << (31 - shift))
+	};
+	(0..4 * BLOCK)
+		.flat_map(|frame| {
+			let (small, large) = (noise(12), noise(4));
+			let (left, right) = match frame / BLOCK {
+				// Opposites, so their difference doesn't fit in 32 bits.
+				0 => {
+					let left = triangle(frame, 2_000_000_000);
+					(left, -left)
+				}
+				1 => {
+					let left = triangle(frame, 1_500_000_000) + small;
+					(left, left.div_euclid(2) + large)
+				}
+				2 => {
+					let right = triangle(frame, 1_500_000_000) + small;
+					(right.div_euclid(2) + large, right)
+				}
+				_ => {
+					let left = triangle(frame, 1_800_000_000) + small * 8;
+					(left, left + (large >> 6))
+				}
+			};
+			[left, right]
+		})
+		.map(|sample| i32::try_from(sample).expect("made to fit in 32 bits"))
+		.collect()
+}
+
+/// 32-bit stereo FLAC used to come out as noise: the difference between the channels needs 33
+/// bits, which the decoder cut off (see `vendor/README.md`).
+#[test]
+fn stereo_32_bit_flac_decodes_exactly() {
+	let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+		.join("tests/fixtures/flac_32_side_channel.flac");
+	let mut dec = Decoder::open(&path).expect("open");
+	assert_eq!(dec.info().spec.bits_per_sample, Some(32));
+	let mut samples = Vec::new();
+	while let Some(chunk) = dec.next_chunk().expect("decode") {
+		samples.extend_from_slice(chunk.samples);
+	}
+	let expected = side_channel_samples();
+	assert_eq!(samples.len(), expected.len(), "decoded length");
+	for (i, (&got, &want)) in samples.iter().zip(&expected).enumerate() {
+		// Rounded to `f32`, which is what the player works in.
+		let want = (f64::from(want) / 2f64.powi(31)) as f32;
+		assert_eq!(got, want, "sample {i}");
+	}
+}
+
 /// Seeking in a trimmed AAC file lands on the same audio as decoding straight through: the
 /// encoder delay is accounted for in the seek too.
 #[test]

@@ -165,10 +165,11 @@ text is in `crates/audious-gui/assets/licences/LICENSE-MPL-2.0` (and in each `ve
 folder). Their source is available at the links below.
 
 - [Symphonia](https://github.com/pdeljanov/Symphonia), audio decoding: Copyright (c) 2019-2026
-  The Project Symphonia Developers. Audious changes two of its crates,
-  `symphonia-format-isomp4` and `symphonia-codec-aac`. The changed source is in
-  `vendor/symphonia-format-isomp4` and `vendor/symphonia-codec-aac` (each edit marked
-  `audios patch (gapless)`; see `vendor/README.md`), and stays under the MPL-2.0.
+  The Project Symphonia Developers. Audious changes three of its
+  crates, `symphonia-format-isomp4`, `symphonia-codec-aac` and `symphonia-bundle-flac` (the last
+  with a fix by nolight132 from [Sonora's copy](https://github.com/sonorahq/Symphonia)). The
+  changed source is in the `vendor/symphonia-*` folders (each edit marked with an `audios patch`
+  or `audious patch` comment; see `vendor/README.md`), and stays under the MPL-2.0.
 - [mpris-server](https://github.com/SeaDve/mpris-server), KDE media controls: by Dave Patrick
   Caberto. Used unmodified.
 - [nucleo-matcher](https://github.com/helix-editor/nucleo), library search: by Pascal Kuthe.

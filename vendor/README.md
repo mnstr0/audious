@@ -60,3 +60,24 @@ the upstream problem is fixed.
   4. If `aac_in_mp4_decodes_to_the_exact_length` passes, upstream has it: done. If it fails
      (222208 frames instead of 220500), upstream doesn't yet: put the patches back, carried
      forward to the new version's source.
+
+## symphonia-bundle-flac 0.6.1 (32-bit stereo FLAC)
+
+- **Why:** FLAC can store a stereo track as one channel plus the difference between the two (the
+  "side" channel), which needs one bit more than the samples have. For 32-bit files that is 33
+  bits, and symphonia 0.6.1 squeezes it into 32: about half the samples came out wrong, some by
+  full scale, heard as loud noise. 16- and 24-bit files were never affected.
+- **Change:** only `src/decoder.rs`, marked with `audious patch (32-bit stereo)` comments. The
+  side channel of 32-bit frames is decoded in 64-bit numbers (`read_wide_subframe` and its
+  helpers); every other file takes the same path as before. The fix was written by nolight132
+  for Sonora: https://github.com/sonorahq/Symphonia, commit
+  `b8600e881fdecd27a77925b7f74119efa8630c3a`. Tested by `stereo_32_bit_flac_decodes_exactly` in
+  `crates/audious-core/tests/decode.rs`, with a small file in `tests/fixtures/`.
+- **Licence:** MPL-2.0, see the folder's `LICENSE`; the changed file stays under it.
+- **Remove when:** a symphonia release decodes these files. To check and revert:
+  1. Bump `symphonia` in `[workspace.dependencies]` in the root `Cargo.toml`.
+  2. Delete the `symphonia-bundle-flac` line under `[patch.crates-io]` and the folder here.
+  3. Run `cargo update -p symphonia`, then
+     `cargo test -p audious-core --test decode stereo_32_bit_flac`.
+  4. If it passes, upstream has it: done. If it fails, put the patch back, carried forward to
+     the new version's source.

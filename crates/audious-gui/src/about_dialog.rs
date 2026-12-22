@@ -247,8 +247,8 @@ const LICENCES_TEXT: &str = "Audious is licensed under Apache-2.0. It includes t
 	licence), the built-in themes listed above (MIT), GPUI (Copyright 2022 - 2025 Zed \
 	Industries, Inc., Apache-2.0), Lucide icons (ISC), libopus in the macOS app (Copyright 2001-2023 Xiph.Org and \
 	others, BSD-3-Clause) and Symphonia, mpris-server, nucleo-matcher and option-ext \
-	(MPL-2.0; their source, with Audious's changes to two Symphonia crates, is linked in the \
-	licence texts). Full notices:";
+	(MPL-2.0; their source, with Audious's changes to three Symphonia crates, one of them a fix \
+	from Sonora, is linked in the licence texts). Full notices:";
 
 const CRATES_URL: &str = "https://github.com/mnstr0/audious/blob/main/THIRD-PARTY-CRATES.md";
 /// Introduces the list of every Rust crate's licence (`THIRD-PARTY-CRATES.md`, made by
@@ -302,8 +302,9 @@ const NOTICES: &[Notice] = &[
 	Notice {
 		name: "Symphonia, mpris-server, nucleo-matcher and option-ext",
 		credit: "Symphonia: Copyright (c) 2019-2026 The Project Symphonia Developers, \
-			https://github.com/pdeljanov/Symphonia. Audious changes symphonia-format-isomp4 and \
-			symphonia-codec-aac; the changed source is in Audious's vendor folder, \
+			https://github.com/pdeljanov/Symphonia. Audious changes symphonia-format-isomp4, \
+			symphonia-codec-aac and symphonia-bundle-flac (the last with a fix by nolight132 from \
+			Sonora, https://github.com/sonorahq/Symphonia); the changed source is in Audious's vendor folder, \
 			https://github.com/mnstr0/audious/tree/main/vendor. \
 			mpris-server: Dave Patrick Caberto, https://github.com/SeaDve/mpris-server. \
 			nucleo-matcher: Pascal Kuthe, https://github.com/helix-editor/nucleo. \
@@ -1039,6 +1040,21 @@ mod tests {
 			);
 		}
 		assert!(NOTICES[0].licence.contains("Copyright 2023 Michel Fleur"));
+	}
+
+	#[test]
+	fn credits_sonora_for_the_flac_fix() {
+		let symphonia = NOTICES
+			.iter()
+			.find(|n| n.name.contains("Symphonia"))
+			.expect("Symphonia has a notice");
+		assert!(symphonia.credit.contains("nolight132"));
+		assert!(
+			symphonia
+				.credit
+				.contains("https://github.com/sonorahq/Symphonia")
+		);
+		assert!(LICENCES_TEXT.contains("Sonora"));
 	}
 
 	#[test]

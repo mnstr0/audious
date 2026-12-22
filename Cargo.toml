@@ -70,3 +70,6 @@ gpui_platform_apple = { path = "vendor/gpui_platform_apple" }
 # vendor/README.md.
 symphonia-format-isomp4 = { path = "vendor/symphonia-format-isomp4" }
 symphonia-codec-aac = { path = "vendor/symphonia-codec-aac" }
+# 32-bit stereo FLAC, which symphonia 0.6.1 decodes to noise. TO REVERT once a symphonia release
+# decodes it (check with the test `stereo_32_bit_flac_decodes_exactly`): see vendor/README.md.
+symphonia-bundle-flac = { path = "vendor/symphonia-bundle-flac" }
