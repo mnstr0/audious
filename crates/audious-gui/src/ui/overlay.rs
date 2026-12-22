@@ -70,7 +70,7 @@ const DIALOG_CONTEXT: &str = "AudiousDialog";
 /// Space between the notifications and the window's right edge, and between them and the
 /// top bars (see [`Overlay::notification_top`]).
 const NOTIFICATION_MARGIN: f32 = 16.0;
-/// Width of a notification.
+/// Width of a notification, where the window has room for it.
 const NOTIFICATION_WIDTH: f32 = 340.0;
 
 /// Like [`DIALOG_CONTEXT`], but off while a text box in the dialog has the keyboard, so letter
@@ -421,18 +421,23 @@ impl Overlay {
 	}
 
 	/// The notification stack in the top-right corner, below the top bars, newest at the bottom.
+	/// It spans the window between its margins, so that in a narrow window the notifications
+	/// shrink to fit instead of running off the left edge.
 	fn render_notifications(&self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
 		v_flex()
 			.absolute()
 			.top(self.notification_top.get())
 			.mt(rems_from_px(NOTIFICATION_MARGIN))
+			.left(rems_from_px(NOTIFICATION_MARGIN))
 			.right(rems_from_px(NOTIFICATION_MARGIN))
-			.w(rems_from_px(NOTIFICATION_WIDTH))
+			.items_end()
 			.gap_2()
 			.children(self.notifications.items().iter().map(|(id, note)| {
 				let id = *id;
 				h_flex()
 					.id(("notification", id as usize))
+					.w_full()
+					.max_w(rems_from_px(NOTIFICATION_WIDTH))
 					.occlude()
 					.items_start()
 					.gap_2()
