@@ -21,7 +21,7 @@ use crate::equalizer::{Equalizer, EqualizerSettings};
 use crate::error::{Error, Result};
 use crate::extra_stereo::{ExtraStereo, ExtraStereoSettings};
 use crate::format::{StreamSpec, remap_channels};
-use crate::mono;
+use crate::glide::Glide;
 use crate::output::{self, DeviceCheck, Output, OutputFormat, Shared};
 use crate::pass_timer::SlowestPass;
 use crate::preload::Preload;
@@ -112,7 +112,8 @@ pub enum Command {
 	/// the track. Both repeats are gapless.
 	SetRepeat(RepeatMode),
 	/// Change how ReplayGain is applied. Takes effect from the next decoded audio, so the
-	/// change is heard after the half second or so already buffered has played.
+	/// change is heard after the half second or so already buffered has played; it then glides
+	/// in, so it doesn't click.
 	SetReplayGain(ReplayGainSettings),
 	/// ReplayGain values measured by the library's ReplayGain scan, by file. When a file is
 	/// opened, any values its tags lack are taken from here; tags always win. Takes effect from
@@ -132,12 +133,12 @@ pub enum Command {
 	/// already buffered has played; it then glides in, so it doesn't click. While it is off or
 	/// completely flat the samples are left untouched, so bit-perfect output is kept.
 	SetEqualizer(EqualizerSettings),
-	/// Change the extra stereo effect (a wider or narrower stereo image). Heard once the half
-	/// second or so already buffered has played. While it is off, at intensity 1, or the music
+	/// Change the extra stereo effect (a wider or narrower stereo image). Glides in once the
+	/// half second or so already buffered has played. While it is off, at intensity 1, or the music
 	/// isn't stereo, the samples are left untouched, so bit-perfect output is kept.
 	SetExtraStereo(ExtraStereoSettings),
-	/// Turn mono on or off: both channels play the average of left and right. Heard once the
-	/// half second or so already buffered has played. While it is off, or the music isn't
+	/// Turn mono on or off: both channels play the average of left and right. Glides in once
+	/// the half second or so already buffered has played. While it is off, or the music isn't
 	/// stereo, the samples are left untouched, so bit-perfect output is kept.
 	SetMono(bool),
 	/// Turn background music on or off: the volume is kept even, within each track and from
@@ -403,7 +404,8 @@ struct Sink {
 	resampler: Option<Resampler>,
 	/// Runs on the output stream, after the resampler (see [`Engine::apply_output_effects`]).
 	equalizer: Equalizer,
-	/// Runs on the output stream, after the equalizer and before background music.
+	/// Extra stereo and mono. Runs on the output stream, after the equalizer and before
+	/// background music.
 	extra_stereo: ExtraStereo,
 	/// Runs on the output stream, after extra stereo. Holds back a little audio while it
 	/// measures ahead (see [`Engine::background_music_backlog`]).
@@ -416,6 +418,9 @@ struct Decoding {
 	id: u64,
 	index: Option<usize>,
 	dec: Decoder,
+	/// The ReplayGain factor its samples are multiplied by. It starts at the track's own gain and
+	/// only glides when the ReplayGain settings change while the track plays.
+	gain: Glide,
 	/// Trims this track's leading and trailing silence (passes everything when skip silence
 	/// is off).
 	silence: SilenceSkipper,
@@ -966,10 +971,15 @@ impl Engine {
 			Command::SetExtraStereo(settings) => self.changing_path(|e| {
 				e.config.extra_stereo = settings;
 				if let Some(sink) = e.sink.as_mut() {
-					sink.extra_stereo.set(settings);
+					sink.extra_stereo.set(settings, e.config.mono);
 				}
 			}),
-			Command::SetMono(on) => self.changing_path(|e| e.config.mono = on),
+			Command::SetMono(on) => self.changing_path(|e| {
+				e.config.mono = on;
+				if let Some(sink) = e.sink.as_mut() {
+					sink.extra_stereo.set(e.config.extra_stereo, on);
+				}
+			}),
 			Command::SetBackgroundMusic(on) => self.changing_path(|e| {
 				e.config.background_music = on;
 				if let Some(sink) = e.sink.as_mut() {
@@ -1307,6 +1317,10 @@ impl Engine {
 		Decoding {
 			id,
 			index,
+			gain: Glide::new(
+				self.replay_gain_factor(dec.info()),
+				dec.info().spec.sample_rate,
+			),
 			silence: self.silence_skipper(dec.info(), start),
 			tail: self.tail_hold(dec.info(), start),
 			dec,
@@ -1477,22 +1491,14 @@ impl Engine {
 		}
 	}
 
-	/// Run the output effects (the equalizer, mono, extra stereo, then background music) on the samples added to
-	/// `pending` from index `start` on. Called wherever audio enters `pending`, so every sample
-	/// goes through them exactly once, at the output's sample rate. Background music may hold
-	/// some of the new samples back, so `pending` can end up shorter.
+	/// Run the output effects (the equalizer, extra stereo or mono, then background music) on
+	/// the samples added to `pending` from index `start` on. Called wherever audio enters
+	/// `pending`, so every sample goes through them exactly once, at the output's sample rate.
+	/// Background music may hold some of the new samples back, so `pending` can end up shorter.
 	fn apply_output_effects(&mut self, start: usize) {
 		if let Some(sink) = self.sink.as_mut() {
 			sink.equalizer.process(&mut self.pending[start..]);
-			if self.config.mono {
-				mono::downmix(
-					&mut self.pending[start..],
-					sink.output.format.channels as usize,
-				);
-			}
-			if !self.config.mono {
-				sink.extra_stereo.process(&mut self.pending[start..]);
-			}
+			sink.extra_stereo.process(&mut self.pending[start..]);
 			let ready = sink.background_music.process(&mut self.pending[start..]);
 			self.pending.truncate(start + ready);
 		}
@@ -1736,6 +1742,7 @@ impl Engine {
 		);
 		let extra_stereo = ExtraStereo::new(
 			self.config.extra_stereo,
+			self.config.mono,
 			format.sample_rate,
 			format.channels as usize,
 		);
@@ -2072,7 +2079,8 @@ impl Engine {
 			let src_ch = d.dec.info().spec.channels as usize;
 			// Worked out per track, before resampling, so at a gapless join each track gets
 			// its own gain from its first sample.
-			let gain = d.dec.info().replay_gain.factor(self.config.replay_gain);
+			d.gain
+				.set(d.dec.info().replay_gain.factor(self.config.replay_gain));
 			match d.dec.next_chunk() {
 				Ok(Some(chunk)) => {
 					self.stage.clear();
@@ -2080,7 +2088,7 @@ impl Engine {
 					d.silence.apply(&mut self.stage);
 					let (id, skipped) = (d.id, d.silence.take_leading_skipped());
 					let rate = d.dec.info().spec.sample_rate;
-					apply_gain(&mut self.stage, gain);
+					apply_gain(&mut self.stage, ch, &mut d.gain);
 					// Mix in the previous track's tail, then hold back this track's own.
 					if let Some(fade) = self.fade.as_mut() {
 						fade.mix(&mut self.stage);
@@ -2323,14 +2331,18 @@ fn has_exclusive_access(asked: bool, card_taken: bool, macos: bool) -> bool {
 	asked && (card_taken || !macos)
 }
 
-/// Multiply every sample by `gain`. A gain of exactly 1.0 leaves the samples untouched, so
-/// bit-perfect playback is kept when ReplayGain is off or a file has no ReplayGain tags.
-fn apply_gain(samples: &mut [f32], gain: f32) {
-	if gain == 1.0 {
-		return;
-	}
-	for s in samples {
-		*s *= gain;
+/// Multiply every sample of `channels` interleaved channels by `gain`. A gain resting at exactly
+/// 1.0 leaves the samples untouched, so bit-perfect playback is kept when ReplayGain is off or a
+/// file has no ReplayGain tags.
+fn apply_gain(samples: &mut [f32], channels: usize, gain: &mut Glide) {
+	for frame in samples.chunks_mut(channels.max(1)) {
+		if !gain.is_moving() && gain.target() == 1.0 {
+			return;
+		}
+		let factor = gain.next_frame();
+		for s in frame {
+			*s *= factor;
+		}
 	}
 }
 
@@ -2755,10 +2767,38 @@ mod tests {
 	#[test]
 	fn gain_scales_samples_and_unity_leaves_them_alone() {
 		let mut samples = [0.5, -0.25, 1.0];
-		apply_gain(&mut samples, 1.0);
+		apply_gain(&mut samples, 1, &mut Glide::new(1.0, 48_000));
 		assert_eq!(samples, [0.5, -0.25, 1.0]);
-		apply_gain(&mut samples, 0.5);
+		apply_gain(&mut samples, 1, &mut Glide::new(0.5, 48_000));
 		assert_eq!(samples, [0.25, -0.125, 0.5]);
+	}
+
+	#[test]
+	fn a_changed_gain_glides_in_and_out_without_a_jump() {
+		let mut gain = Glide::new(1.0, 48_000);
+		// Steady stereo, so any change between frames comes from the gain.
+		let mut samples = vec![0.5; 2 * 4_800];
+		// Change it part way, so the step from the old gain to the new one is in view.
+		let (before, after) = samples.split_at_mut(2 * 100);
+		apply_gain(before, 2, &mut gain);
+		gain.set(0.4);
+		apply_gain(after, 2, &mut gain);
+		assert_eq!(samples.last(), Some(&0.2));
+		let biggest_step = |samples: &[f32]| {
+			let steps = samples.windows(3).map(|w| (w[2] - w[0]).abs());
+			steps.fold(0.0, f32::max)
+		};
+		assert!(biggest_step(&samples) < 0.001);
+		assert!(samples.as_chunks::<2>().0.iter().all(|[l, r]| l == r));
+
+		// Back to 1.0, the samples end up untouched again.
+		samples.fill(0.5);
+		let (before, after) = samples.split_at_mut(2 * 100);
+		apply_gain(before, 2, &mut gain);
+		gain.set(1.0);
+		apply_gain(after, 2, &mut gain);
+		assert!(biggest_step(&samples) < 0.001);
+		assert!(samples[2 * 2_100..].iter().all(|&s| s == 0.5));
 	}
 
 	#[test]

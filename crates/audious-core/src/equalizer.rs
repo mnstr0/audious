@@ -22,12 +22,11 @@ pub const BAND_FREQUENCIES: [f32; BAND_COUNT] = [
 /// The most a band (or the preamp) can boost or cut, in dB.
 pub const MAX_GAIN_DB: f32 = 12.0;
 
+use crate::glide::{GLIDE_SECONDS, ease};
+
 /// The lowest the preamp goes, in dB. Lower than its slider, because neighbouring bands add up:
 /// with all of them at +12 dB, [`auto_preamp_db`] needs more than 12 dB of room.
 pub const MIN_PREAMP_DB: f32 = -24.0;
-
-/// How long a change of settings takes to glide in, in seconds.
-const GLIDE_SECONDS: f64 = 0.04;
 
 /// How long the filters keep running after a glide, in seconds, even those now at 0 dB. A filter
 /// rings on for a moment, like a bell, and the lowest band longest. Cutting that off would itself
@@ -347,7 +346,7 @@ impl Equalizer {
 			return self.target;
 		}
 		let t = done as f32 / self.glide_frames as f32;
-		self.from.toward(&self.target, t * t * (3.0 - 2.0 * t))
+		self.from.toward(&self.target, ease(t))
 	}
 
 	/// Work out the filters for `curve`, and run them all.
@@ -444,6 +443,7 @@ impl Equalizer {
 #[cfg(test)]
 mod tests {
 	use super::*;
+	use crate::glide::sharpest_corner;
 
 	#[test]
 	fn skipping_flat_bands_gives_the_same_samples() {
@@ -691,15 +691,6 @@ mod tests {
 	fn preset(name: &str) -> [f32; BAND_COUNT] {
 		let found = PRESETS.iter().find(|p| p.name == name);
 		found.expect("a preset of that name").gains_db
-	}
-
-	/// The sharpest corner in a waveform. A smooth tone has only gentle ones; a click is a
-	/// sharp one.
-	fn sharpest_corner(samples: &[f32]) -> f32 {
-		samples
-			.windows(3)
-			.map(|w| (w[0] - 2.0 * w[1] + w[2]).abs())
-			.fold(0.0, f32::max)
 	}
 
 	#[test]
