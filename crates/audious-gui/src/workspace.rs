@@ -127,6 +127,16 @@ fn window_is_free(window: &Window) -> bool {
 	!(window.is_fullscreen() || window.is_maximized() || snapped)
 }
 
+/// Makes a free window fill the screen again: maximized, full screen or both.
+fn fill_screen(maximize: bool, full_screen: bool, window: &mut Window) {
+	if maximize {
+		window.zoom_window();
+	}
+	if full_screen {
+		window.toggle_fullscreen();
+	}
+}
+
 /// How much of a free window's width (and height) is the shadow drawn around it. Not measured,
 /// because a maximized or full-screen window has none until it is restored.
 fn window_shadow_width(window: &Window) -> Pixels {
@@ -2975,11 +2985,21 @@ impl Workspace {
 				size: mini.normal_size,
 				asked: false,
 			});
-			if mini.was_maximized {
-				window.zoom_window();
-			}
-			if mini.was_full_screen {
-				window.toggle_fullscreen();
+			if mini.was_maximized && cfg!(target_os = "linux") {
+				// Take the normal size before maximizing, for the desktop to remember as the
+				// window's place. If it remembered the small square instead, the window would
+				// move down and right on every trip, until it was off the screen. The desktop
+				// only learns the size with the next drawn frame, so maximize in the one after.
+				window.resize(mini.normal_size);
+				cx.on_next_frame(window, move |_, window, cx| {
+					cx.on_next_frame(window, move |this, window, _| {
+						if this.mini.is_none() {
+							fill_screen(true, mini.was_full_screen, window);
+						}
+					});
+				});
+			} else {
+				fill_screen(mini.was_maximized, mini.was_full_screen, window);
 			}
 		} else {
 			self.ask_for_size(mini.normal_size, window);
