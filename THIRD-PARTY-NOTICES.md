@@ -286,10 +286,13 @@ written from scratch, so no licence terms apply. They are listed for credit:
 - Spectrum visualizer (`spectrum.rs`): its smoothing, gravity fall, autosens, bar count and
   Monstercat smoothing follow [CAVA](https://github.com/karlstav/cava) by Karl Stavestrand.
   CAVA is under the MIT licence; none of its code is used.
-- Recovering when the sound card is unplugged (`engine.rs`), gliding volume changes
-  (`output.rs`), gliding equalizer changes and an automatic equalizer preamp (`equalizer.rs`), a
-  lower frame rate for the visualizers while the window is in the background, and a sharper
-  filter for sample rate conversion (`resample.rs`): these came out of studying
+- Recovering when the sound card is unplugged (`engine.rs`), choosing any output of a sound card
+  (`exclusive.rs`), showing when PipeWire resamples (`engine.rs`, `signal.rs`), a sharper filter
+  for sample rate conversion (`resample.rs`), gliding volume changes (`output.rs`) and equalizer
+  changes (`equalizer.rs`; extended to mono, extra stereo and ReplayGain in `glide.rs`), an
+  automatic equalizer preamp (`equalizer.rs`), a lower frame rate for the visualizers while the
+  window is in the background (`visualizer.rs`), and the build settings for smaller downloads
+  (`release.yml`): these came out of studying
   [Sonora](https://github.com/sonorahq/sonora), a music player by the Sonora contributors (GPL,
   version 3). None of Sonora's own code is used. The 32-bit FLAC fix, from its copy of
   Symphonia, is code and is listed under "Symphonia and other MPL-2.0 crates" above.

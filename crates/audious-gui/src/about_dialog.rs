@@ -136,12 +136,14 @@ const SONORA_TITLE: &str = "Sonora by the Sonora contributors (music player)";
 /// fix does include code: it comes from Sonora's copy of Symphonia (MPL-2.0), and is credited
 /// with Symphonia in [`NOTICES`].
 const SONORA_TEXT: &str = "Several improvements came out of studying Sonora, another music \
-	player made with Rust and GPUI: picking up again after the sound card is unplugged, volume \
-	and equalizer changes that glide instead of jumping, an automatic equalizer preamp, a lower frame rate for the visualizers while the \
-	window is in the background, and a sharper filter for sample rate conversion. Only the \
-	ideas are borrowed from the player; no code was copied. The fix for 32-bit stereo FLAC \
-	files does come from Sonora's copy of the Symphonia library, and is listed with Symphonia \
-	in the licence texts.";
+	player made with Rust and GPUI: picking up again after the sound card is unplugged, choosing \
+	any output of a sound card, showing when the sound server changes the sample rate, a sharper \
+	filter for sample rate conversion, volume and equalizer changes that glide instead of \
+	jumping (which Audious also does for mono, extra stereo and ReplayGain), an automatic \
+	equalizer preamp, a lower frame rate for the visualizers while the window is in the \
+	background, and build settings that make the downloads smaller. Only the ideas are borrowed \
+	from the player; no code was copied. The fix for 32-bit stereo FLAC files does come from \
+	Sonora's copy of the Symphonia library, and is listed with Symphonia in the licence texts.";
 
 const PS3_URL: &str = "https://en.wikipedia.org/wiki/PlayStation_3_system_software";
 const PS3_TITLE: &str = "PlayStation 3 system software by Sony (music visualizers)";
@@ -965,7 +967,16 @@ mod tests {
 	fn credits_sonora_for_its_ideas() {
 		assert_eq!(SONORA_URL, "https://github.com/sonorahq/sonora");
 		assert!(SONORA_TITLE.contains("Sonora"));
-		for idea in ["unplugged", "volume", "visualizers", "sample rate"] {
+		for idea in [
+			"unplugged",
+			"any output of a sound card",
+			"sound server changes the sample rate",
+			"sample rate conversion",
+			"volume and equalizer changes that glide",
+			"automatic equalizer preamp",
+			"visualizers",
+			"downloads smaller",
+		] {
 			assert!(SONORA_TEXT.contains(idea), "{idea} is not credited");
 		}
 		assert!(SONORA_TEXT.contains("no code was copied"));
