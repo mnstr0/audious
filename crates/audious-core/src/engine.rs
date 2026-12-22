@@ -2460,7 +2460,11 @@ mod tests {
 			.collect()
 	}
 
+	// The helpers below serve only the lost-output tests, which need an ALSA card and so run on
+	// Linux only. Anywhere else they would be unused code.
+
 	/// Run the engine's loop by hand until `done` says so.
+	#[cfg(target_os = "linux")]
 	fn run_until(engine: &mut Engine, what: &str, done: impl Fn(&Engine) -> bool) {
 		let deadline = Instant::now() + Duration::from_secs(5);
 		while !done(engine) {
@@ -2474,6 +2478,7 @@ mod tests {
 	}
 
 	/// An engine on the default output, silent, playing test files, and its events.
+	#[cfg(target_os = "linux")]
 	fn silent_engine() -> (Engine, Receiver<Event>) {
 		let (events, received) = crossbeam_channel::unbounded();
 		let config = PlayerConfig {
@@ -2485,6 +2490,7 @@ mod tests {
 		(engine, received)
 	}
 
+	#[cfg(target_os = "linux")]
 	fn test_file(name: &str) -> PathBuf {
 		let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
 			.join("../../test-audio")
@@ -2493,6 +2499,7 @@ mod tests {
 		path
 	}
 
+	#[cfg(target_os = "linux")]
 	fn errors(events: &Receiver<Event>) -> Vec<String> {
 		events
 			.try_iter()

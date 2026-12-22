@@ -508,8 +508,8 @@ impl Output {
 			}
 	}
 
-	/// Pretend the sound card was unplugged.
-	#[cfg(test)]
+	/// Pretend the sound card was unplugged. Only the Linux tests use it.
+	#[cfg(all(test, target_os = "linux"))]
 	pub(crate) fn simulate_failure(&self) {
 		self.failed.store(true, Ordering::Release);
 	}
