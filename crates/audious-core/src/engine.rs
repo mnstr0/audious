@@ -31,6 +31,53 @@ use crate::scope::Scope;
 use crate::signal::SignalPath;
 use crate::silence::SilenceSkipper;
 
+/// Taking a sound card for ourselves, on the systems that have it. Both modules offer the same
+/// functions and types, so the engine doesn't care which one it uses.
+#[cfg(target_os = "macos")]
+use crate::coreaudio_exclusive as card_api;
+#[cfg(target_os = "linux")]
+use crate::exclusive as card_api;
+
+/// The sound card used in exclusive mode.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+type Card = card_api::Card;
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+type Card = ();
+
+/// Keeps other programs off the [`Card`] until it is dropped.
+#[cfg(target_os = "linux")]
+type CardHold = card_api::Reservation;
+#[cfg(target_os = "macos")]
+type CardHold = card_api::Hog;
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+type CardHold = ();
+
+/// Take `card` for ourselves, if exclusive mode uses one. Reports a refusal to the UI and
+/// returns `None`; playback then goes on without it.
+fn hold_card(card: Option<&Card>, events: &Sender<Event>) -> Option<CardHold> {
+	#[cfg(any(target_os = "linux", target_os = "macos"))]
+	{
+		let then = if cfg!(target_os = "macos") {
+			"playing without exclusive access"
+		} else {
+			"trying to open the card anyway"
+		};
+		CardHold::acquire(card?)
+			.map_err(|e| {
+				let _ = events.send(Event::Error {
+					path: None,
+					message: format!("{e}; {then}"),
+				});
+			})
+			.ok()
+	}
+	#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+	{
+		let _ = (card, events);
+		None
+	}
+}
+
 /// Requests sent to the engine.
 #[derive(Debug, Clone)]
 pub enum Command {
@@ -252,24 +299,10 @@ impl Player {
 		// so only the systems that have it need `config` to be changeable.
 		#[cfg(any(target_os = "linux", target_os = "macos"))]
 		let mut config = config;
-		#[cfg(target_os = "linux")]
+		#[cfg(any(target_os = "linux", target_os = "macos"))]
 		let (exclusive, card) = match config.exclusive.as_deref() {
 			Some(sel) => {
-				let card = crate::exclusive::resolve_card(sel)?;
-				config.device = Some(card.hw_device_id());
-				let info = ExclusiveInfo {
-					card: card.to_string(),
-					name: card.name.clone(),
-					hardware_volume: card.volume_control(),
-				};
-				(Some(info), Some(card))
-			}
-			None => (None, None),
-		};
-		#[cfg(target_os = "macos")]
-		let (exclusive, card) = match config.exclusive.as_deref() {
-			Some(sel) => {
-				let card = crate::coreaudio_exclusive::resolve_card(sel)?;
+				let card = card_api::resolve_card(sel)?;
 				config.device = Some(card.device_id());
 				let info = ExclusiveInfo {
 					card: card.to_string(),
@@ -281,13 +314,13 @@ impl Player {
 			None => (None, None),
 		};
 		#[cfg(not(any(target_os = "linux", target_os = "macos")))]
-		let exclusive = match config.exclusive {
+		let (exclusive, card) = match config.exclusive {
 			Some(_) => {
 				return Err(Error::Unsupported(
 					"exclusive mode needs Linux or macOS".into(),
 				));
 			}
-			None => None,
+			None => (None, None),
 		};
 
 		// Resolve the device up front so a bad selector is reported to the caller.
@@ -297,42 +330,8 @@ impl Player {
 			.spawn(move || {
 				// Decoding is playback's own work, so it runs before ordinary work (drawing).
 				crate::priority::raise_current_thread("audious-engine");
-				// Exclusive mode: take the card from the sound server before touching it. The
-				// reservation is declared before the engine, so it is dropped after the engine
-				// has closed its stream, and the server only gets the card back once we're done.
-				#[cfg(target_os = "linux")]
-				let card_hold = match card.as_ref().map(crate::exclusive::Reservation::acquire) {
-					Some(Ok(reservation)) => Some(reservation),
-					Some(Err(e)) => {
-						let _ = evt_tx.send(Event::Error {
-							path: None,
-							message: format!("{e}; trying to open the card anyway"),
-						});
-						None
-					}
-					None => None,
-				};
-				// The same on macOS: keep other apps off the device (hog mode) until the engine
-				// has closed its stream.
-				#[cfg(target_os = "macos")]
-				let card_hold = match card.as_ref().map(crate::coreaudio_exclusive::Hog::acquire) {
-					Some(Ok(hog)) => Some(hog),
-					Some(Err(e)) => {
-						let _ = evt_tx.send(Event::Error {
-							path: None,
-							message: format!("{e}; playing without exclusive access"),
-						});
-						None
-					}
-					None => None,
-				};
-				#[cfg(not(any(target_os = "linux", target_os = "macos")))]
-				let card_hold: Option<()> = None;
-				let exclusive_access = has_exclusive_access(
-					config.exclusive.is_some(),
-					card_hold.is_some(),
-					cfg!(target_os = "macos"),
-				);
+				// Exclusive mode: take the card from the sound server before touching it.
+				let card_hold = hold_card(card.as_ref(), &evt_tx);
 				// cpal devices/streams aren't Send on every platform, so they live on this thread.
 				let device = match output::find_device(config.device.as_deref()) {
 					Ok(d) => d,
@@ -344,7 +343,7 @@ impl Player {
 						return;
 					}
 				};
-				Engine::new(device, config, exclusive_access, evt_tx, engine_scope).run(cmd_rx);
+				Engine::new(device, config, card, card_hold, evt_tx, engine_scope).run(cmd_rx);
 			})
 			.map_err(|e| Error::Device(format!("failed to spawn engine thread: {e}")))?;
 		Ok(Self {
@@ -509,13 +508,27 @@ struct Engine {
 	/// The previous track's tail, kept while the output is reopened for a next track with
 	/// another sample rate or channel count, then faded into it (see [`Engine::place_held_tail`]).
 	held_tail: Option<HeldTail>,
+	/// The volume last asked for, whether the card or software applies it.
+	volume: f32,
+	/// The sound card stopped working (it was unplugged, say), so it must be looked up again
+	/// before the output can be opened. Playback stays paused until that works.
+	output_lost: bool,
+	/// Where the current track continues once a lost output is back (see
+	/// [`Engine::lose_output`]). `None` while the output is fine.
+	resume_at: Option<Duration>,
+	/// In exclusive mode, the card we play on.
+	card: Option<Card>,
+	/// Keeps others off that card. Rust drops fields in the order they are declared, so this
+	/// must stay last: the stream (in `sink`) closes before the card is handed back.
+	card_hold: Option<CardHold>,
 }
 
 impl Engine {
 	fn new(
 		device: cpal::Device,
 		config: PlayerConfig,
-		exclusive_access: bool,
+		card: Option<Card>,
+		card_hold: Option<CardHold>,
 		events: Sender<Event>,
 		scope: Arc<Scope>,
 	) -> Self {
@@ -524,36 +537,17 @@ impl Engine {
 		shared
 			.soft_clip
 			.store(config.soft_clipping, Ordering::Relaxed);
-		#[cfg(target_os = "linux")]
-		let hw_volume = if config.exclusive.is_some() {
-			config
-				.device
-				.as_deref()
-				.and_then(output::raw_output)
-				.filter(|&(_, device)| crate::exclusive::has_card_volume(device))
-				.and_then(|(card, _)| crate::hw_volume::HardwareVolume::open(card))
-		} else {
-			None
-		};
-		#[cfg(target_os = "macos")]
-		let hw_volume = if config.exclusive.is_some() {
-			config
-				.device
-				.as_deref()
-				.and_then(crate::coreaudio_exclusive::DeviceVolume::open)
-		} else {
-			None
-		};
-		let engine = Self {
+		let volume = config.volume;
+		let mut engine = Self {
 			device,
 			shared: Arc::new(shared),
 			config,
-			exclusive_access,
+			exclusive_access: false,
 			server_rate: None,
 			server_rate_checked: Instant::now(),
 			events,
 			#[cfg(any(target_os = "linux", target_os = "macos"))]
-			hw_volume,
+			hw_volume: None,
 			queue: Vec::new(),
 			sink: None,
 			decoding: None,
@@ -577,21 +571,148 @@ impl Engine {
 			preloads: Vec::new(),
 			fade: None,
 			held_tail: None,
+			volume,
+			output_lost: false,
+			resume_at: None,
+			card,
+			card_hold,
 		};
+		engine.set_up_card();
 		engine.adopt_card_volume();
 		engine
+	}
+
+	/// After taking a card (or not): note whether we have it to ourselves, and open its own
+	/// volume control if it has one.
+	fn set_up_card(&mut self) {
+		self.exclusive_access = has_exclusive_access(
+			self.config.exclusive.is_some(),
+			self.card_hold.is_some(),
+			cfg!(target_os = "macos"),
+		);
+		let raw_device = self
+			.config
+			.device
+			.as_deref()
+			.filter(|_| self.config.exclusive.is_some());
+		#[cfg(target_os = "linux")]
+		{
+			self.hw_volume = raw_device
+				.and_then(output::raw_output)
+				.filter(|&(_, device)| crate::exclusive::has_card_volume(device))
+				.and_then(|(card, _)| crate::hw_volume::HardwareVolume::open(card));
+		}
+		#[cfg(target_os = "macos")]
+		{
+			self.hw_volume = raw_device.and_then(crate::coreaudio_exclusive::DeviceVolume::open);
+		}
+		#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+		let _ = raw_device;
+	}
+
+	/// Let go of the exclusive card, so other programs can use it.
+	fn release_card(&mut self) {
+		#[cfg(any(target_os = "linux", target_os = "macos"))]
+		{
+			self.hw_volume = None;
+		}
+		self.card_hold = None;
+	}
+
+	/// If the output ended by itself (the sound card was unplugged, the sound server quit), say
+	/// so and pause. Playback isn't moved to another device: music suddenly coming out of other
+	/// speakers would be an unpleasant surprise. Pressing play tries again.
+	fn check_output(&mut self) {
+		if self.sink.as_ref().is_some_and(|s| s.output.has_failed()) {
+			self.lose_output();
+		}
+	}
+
+	/// Close the broken output and keep only what is needed to continue the current track later:
+	/// which one it is and where it was.
+	fn lose_output(&mut self) {
+		let current = self.current_id();
+		// A track not heard yet has its start position in its boundary.
+		let position = self
+			.position()
+			.or_else(|| self.boundaries.front().map(|b| b.base_pos))
+			.unwrap_or_default();
+		if self.current_index().is_none() {
+			// The current track was removed from the queue: remember what follows it, which the
+			// tracks lined up (dropped below) would otherwise tell.
+			self.follow = self.next_index();
+		}
+		// Closed before `flush`, which would wait for an answer that never comes.
+		self.sink = None;
+		self.flush();
+		self.waiting = None;
+		self.held_tail = None;
+		if self.decoding.as_ref().map(|d| d.id) != current {
+			self.decoding = None;
+		}
+		self.output_lost = true;
+		self.resume_at = current.map(|_| position);
+		self.release_card();
+		self.emit_error(None, lost_output_message(self.card_name()));
+		self.set_paused(true);
+	}
+
+	/// The name of the card used in exclusive mode.
+	fn card_name(&self) -> Option<&str> {
+		#[cfg(any(target_os = "linux", target_os = "macos"))]
+		return self.card.as_ref().map(|c| c.name.as_str());
+		#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+		None
+	}
+
+	/// Look up the output device again after it was lost, and in exclusive mode take the card
+	/// again.
+	fn find_output_again(&mut self) -> Result<()> {
+		#[cfg(any(target_os = "linux", target_os = "macos"))]
+		if let Some(card) = &self.card {
+			let card = card.find_again()?;
+			self.config.device = Some(card.device_id());
+			self.card = Some(card);
+			self.card_hold = hold_card(self.card.as_ref(), &self.events);
+		}
+		self.device = output::find_device(self.config.device.as_deref())?;
+		self.set_up_card();
+		// A replugged card may have gone back to full volume: set the level that was in use.
+		self.set_volume(self.volume);
+		Ok(())
+	}
+
+	/// Continue the current track where a lost output left it. Returns false if the output still
+	/// can't be opened (the user has been told why); playback then stays paused.
+	fn resume_output(&mut self) -> bool {
+		let Some(position) = self.resume_at else {
+			return true;
+		};
+		self.restart_current_at(position);
+		if let Some(path) = self.audible_path() {
+			self.emit(Event::PathChanged(path));
+		}
+		self.sink.is_some()
+	}
+
+	/// The output is lost and can't be opened yet: keep `dec` as the current track, to start at
+	/// `position` when the user presses play.
+	fn wait_for_output(&mut self, id: u64, index: Option<usize>, dec: Decoder, position: Duration) {
+		self.decoding = Some(self.new_decoding(id, index, dec, position));
+		self.resume_at = Some(position);
 	}
 
 	/// In exclusive mode on a card with its own volume control, take the card's current level
 	/// as the volume (and tell the UI), instead of setting the card to the slider's level: a
 	/// slider left at 100% would otherwise send the card to full volume without warning.
-	fn adopt_card_volume(&self) {
+	fn adopt_card_volume(&mut self) {
 		#[cfg(any(target_os = "linux", target_os = "macos"))]
 		if let Some(level) = self.hw_volume.as_ref().and_then(|hw| hw.level()) {
 			// The card covers the whole level by itself: the samples are untouched.
 			self.shared
 				.volume
 				.store(1.0f32.to_bits(), Ordering::Relaxed);
+			self.volume = level;
 			self.emit(Event::VolumeChanged(level));
 		}
 	}
@@ -600,6 +721,7 @@ impl Engine {
 	/// (see [`crate::hw_volume`]), otherwise by scaling the samples.
 	fn set_volume(&mut self, volume: f32) {
 		let volume = volume.clamp(0.0, 1.0);
+		self.volume = volume;
 		let was_full = self.shared.volume() == 1.0;
 		let software = self.card_volume(volume);
 		self.shared
@@ -629,6 +751,7 @@ impl Engine {
 			let received = commands.recv_timeout(timeout);
 			// The pass starts once the wait is over: waiting for a command isn't work.
 			self.pass_started = Instant::now();
+			self.check_output();
 			match received {
 				Ok(cmd) => {
 					// Take everything already waiting, so a burst of seeks (an arrow key held
@@ -791,14 +914,23 @@ impl Engine {
 			}
 			Command::UpdateQueue { paths, playing } => self.update_queue(paths, playing),
 			Command::Play => {
+				if !self.resume_output() {
+					return;
+				}
 				if self.is_idle() && !self.queue.is_empty() {
 					self.play_from(0, None);
+					if self.resume_at.is_some() {
+						return; // the output is still missing
+					}
 				}
 				self.set_paused(false);
 			}
 			Command::Pause => self.set_paused(true),
 			Command::TogglePause => {
 				let paused = self.shared.paused.load(Ordering::Relaxed);
+				if paused && !self.resume_output() {
+					return;
+				}
 				self.set_paused(!paused);
 			}
 			Command::Stop => {
@@ -1044,7 +1176,10 @@ impl Engine {
 
 	fn position(&self) -> Option<Duration> {
 		let a = self.audible.as_ref()?;
-		let rate = self.sink.as_ref()?.output.format.sample_rate as f64;
+		let Some(sink) = self.sink.as_ref() else {
+			return self.resume_at;
+		};
+		let rate = sink.output.format.sample_rate as f64;
 		let frames = self.frames_played().saturating_sub(a.start_frame);
 		Some(a.base_pos + Duration::from_secs_f64(frames as f64 / rate))
 	}
@@ -1099,6 +1234,7 @@ impl Engine {
 		self.held_tail = None;
 		self.follow = None;
 		self.audible = None;
+		self.resume_at = None;
 	}
 
 	fn stop(&mut self) {
@@ -1136,11 +1272,14 @@ impl Engine {
 	/// Begin decoding `dec` as a new track instance, reconfiguring the output if its format
 	/// differs. It becomes audible (and is announced) when playback reaches its first sample.
 	fn start_track(&mut self, index: Option<usize>, dec: Decoder, base_pos: Duration) {
-		if !self.ensure_sink(dec.info()) {
-			return;
-		}
 		self.next_id += 1;
 		let id = self.next_id;
+		if !self.ensure_sink(dec.info()) {
+			if self.output_lost {
+				self.wait_for_output(id, index, dec, base_pos);
+			}
+			return;
+		}
 		self.boundaries.push_back(Boundary {
 			id,
 			// Audio of the previous track still inside the resampler plays first.
@@ -1211,15 +1350,27 @@ impl Engine {
 		// The new stream's background music carries on from what the old one measured.
 		let loudness = self.sink.as_ref().and_then(|s| s.background_music.memory());
 		self.sink = None;
+		if self.output_lost
+			&& let Err(e) = self.find_output_again()
+		{
+			self.release_card();
+			self.emit_error(None, e);
+			return false;
+		}
 		match self.open_sink(spec) {
 			Ok(mut sink) => {
 				if let Some(memory) = loudness {
 					sink.background_music.carry_on_from(memory);
 				}
 				self.sink = Some(sink);
+				self.output_lost = false;
 				true
 			}
 			Err(e) => {
+				if self.output_lost {
+					// Don't keep a card we can't play on from other programs.
+					self.release_card();
+				}
 				self.emit_error(Some(info.path.clone()), e);
 				false
 			}
@@ -1252,8 +1403,12 @@ impl Engine {
 				}
 			};
 		if !self.ensure_sink(dec.info()) {
+			if self.output_lost {
+				self.wait_for_output(id, index, dec, actual);
+			}
 			return;
 		}
+		self.resume_at = None;
 		self.decoding = Some(self.new_decoding(id, index, dec, actual));
 		self.continue_after_jump(actual);
 	}
@@ -1618,6 +1773,16 @@ impl Engine {
 		let Some(current) = self.current_id() else {
 			return;
 		};
+		if self.resume_at.is_some() {
+			// No output to play on yet: just move the place to continue from.
+			self.resume_at = Some(pos);
+			self.emit(Event::Position {
+				position: pos,
+				duration: self.audible.as_ref().and_then(|a| a.info.duration),
+				underruns: 0,
+			});
+			return;
+		}
 		let decoding_current = self.decoding.as_ref().is_some_and(|d| d.id == current);
 		if !decoding_current {
 			// The decoder already moved on to the next track (gapless pre-roll), or finished.
@@ -1677,6 +1842,12 @@ impl Engine {
 		}
 		for b in self.boundaries.iter_mut().filter(|b| b.id == current) {
 			b.index = new_index;
+		}
+
+		if self.resume_at.is_some() {
+			// The output is lost, so nothing is lined up; that happens once it is back.
+			self.follow = new_index.is_none().then_some(next);
+			return;
 		}
 
 		let expected_next = self.queue.get(next).cloned();
@@ -1743,6 +1914,7 @@ impl Engine {
 	fn prepare_next(&mut self) {
 		if self.decoding.is_none()
 			&& self.waiting.is_none()
+			&& self.resume_at.is_none()
 			&& self.audible.is_some()
 			&& let Some(next) = self.next_index()
 		{
@@ -2097,6 +2269,14 @@ fn log_slow_flush(waited: Duration, confirmed: bool) {
 	}
 }
 
+/// What the user is told when the output stops working. `card` is the exclusive card's name.
+fn lost_output_message(card: Option<&str>) -> String {
+	format!(
+		"{} was disconnected or stopped working. Playback is paused; press play to continue.",
+		card.unwrap_or("The sound output")
+	)
+}
+
 /// Whether nothing else can mix into what we play. `asked`: exclusive mode is on. `card_taken`:
 /// the card was handed to us (the D-Bus reservation on Linux, hog mode on macOS).
 ///
@@ -2278,6 +2458,217 @@ mod tests {
 				other => format!("{other:?}"),
 			})
 			.collect()
+	}
+
+	/// Run the engine's loop by hand until `done` says so.
+	fn run_until(engine: &mut Engine, what: &str, done: impl Fn(&Engine) -> bool) {
+		let deadline = Instant::now() + Duration::from_secs(5);
+		while !done(engine) {
+			assert!(Instant::now() < deadline, "timed out: {what}");
+			engine.check_output();
+			engine.tell_output_if_bit_perfect();
+			engine.pump();
+			engine.tick();
+			std::thread::sleep(Duration::from_millis(5));
+		}
+	}
+
+	/// An engine on the default output, silent, playing test files, and its events.
+	fn silent_engine() -> (Engine, Receiver<Event>) {
+		let (events, received) = crossbeam_channel::unbounded();
+		let config = PlayerConfig {
+			volume: 0.0,
+			..Default::default()
+		};
+		let device = output::find_device(None).expect("an output device");
+		let engine = Engine::new(device, config, None, None, events, Arc::default());
+		(engine, received)
+	}
+
+	fn test_file(name: &str) -> PathBuf {
+		let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+			.join("../../test-audio")
+			.join(name);
+		assert!(path.exists(), "run scripts/gen-test-audio.sh first");
+		path
+	}
+
+	fn errors(events: &Receiver<Event>) -> Vec<String> {
+		events
+			.try_iter()
+			.filter_map(|e| match e {
+				Event::Error { message, .. } => Some(message),
+				_ => None,
+			})
+			.collect()
+	}
+
+	/// A card that isn't there, for a lost output that can't be found again.
+	#[cfg(target_os = "linux")]
+	fn missing_card() -> Card {
+		Card {
+			index: 250,
+			id: "Gone".into(),
+			name: "Unplugged DAC".into(),
+			device: 0,
+		}
+	}
+
+	#[test]
+	#[cfg(target_os = "linux")] // builds an ALSA card by hand
+	#[ignore = "needs an audio output device"]
+	fn a_lost_output_pauses_and_continues_where_it_was() {
+		let (mut engine, events) = silent_engine();
+		engine.handle(Command::SetQueue {
+			paths: vec![test_file("wav_16_44k.wav"), test_file("flac_24_96k.flac")],
+			start: 0,
+			position: Some(Duration::from_secs(1)),
+		});
+		let past =
+			|secs: f64| move |e: &Engine| e.position().is_some_and(|p| p.as_secs_f64() > secs);
+		run_until(&mut engine, "playing", past(1.3));
+
+		let before = engine.position().expect("playing");
+		engine
+			.sink
+			.as_ref()
+			.expect("open")
+			.output
+			.simulate_failure();
+		engine.check_output();
+		assert!(engine.sink.is_none() && engine.shared.paused.load(Ordering::Relaxed));
+		let at = engine.position().expect("remembered");
+		assert!(at >= before && at < before + Duration::from_millis(200));
+		assert_eq!(errors(&events), [lost_output_message(None)], "said once");
+
+		// Still unplugged: pressing play explains, and stays paused at the same place.
+		engine.card = Some(missing_card());
+		engine.handle(Command::TogglePause);
+		assert!(engine.sink.is_none() && engine.shared.paused.load(Ordering::Relaxed));
+		let told = errors(&events);
+		assert!(
+			told.len() == 1 && told[0].contains("Unplugged DAC isn't connected"),
+			"{told:?}"
+		);
+		assert_eq!(engine.position(), Some(at));
+
+		// Seeking needs no output.
+		engine.handle(Command::Seek(Duration::from_secs(2)));
+		assert_eq!(engine.position(), Some(Duration::from_secs(2)));
+
+		// Plugged back in.
+		engine.card = None;
+		engine.handle(Command::TogglePause);
+		assert!(!engine.shared.paused.load(Ordering::Relaxed));
+		run_until(&mut engine, "playing again", past(2.3));
+		assert_eq!(engine.current_index(), Some(0));
+		assert!(engine.position().is_some_and(|p| p.as_secs_f64() < 3.0));
+		assert_eq!(errors(&events), Vec::<String>::new());
+	}
+
+	/// Plays silence on a real card in exclusive mode, so name the card to use:
+	/// `AUDIOUS_TEST_CARD=USB cargo test -p audious-core --lib -- --ignored exclusive_card`
+	#[test]
+	#[cfg(target_os = "linux")] // uses the ALSA card directly
+	#[ignore = "needs a sound card, named in AUDIOUS_TEST_CARD"]
+	fn a_lost_exclusive_card_is_released_and_taken_again() {
+		let Ok(selector) = std::env::var("AUDIOUS_TEST_CARD") else {
+			eprintln!("skipping: set AUDIOUS_TEST_CARD");
+			return;
+		};
+		let (events, received) = crossbeam_channel::unbounded();
+		let card = card_api::resolve_card(&selector).expect("the card");
+		let config = PlayerConfig {
+			device: Some(card.device_id()),
+			exclusive: Some(selector),
+			..Default::default()
+		};
+		let hold = hold_card(Some(&card), &events);
+		let device = output::find_device(config.device.as_deref()).expect("its device");
+		let mut engine = Engine::new(device, config, Some(card), hold, events, Arc::default());
+		// Silence, but at full volume, so that playback counts as bit-perfect.
+		let silence = std::env::temp_dir().join("audious-test-silence.wav");
+		write_silence(&silence, 3);
+		engine.handle(Command::SetQueue {
+			paths: vec![silence.clone()],
+			start: 0,
+			position: None,
+		});
+		let bit_perfect = |e: &Engine| {
+			e.position().is_some_and(|p| p > Duration::from_millis(300))
+				&& e.audible_path().is_some_and(|p| p.is_bit_perfect())
+		};
+		run_until(&mut engine, "playing", bit_perfect);
+
+		engine
+			.sink
+			.as_ref()
+			.expect("open")
+			.output
+			.simulate_failure();
+		engine.check_output();
+		assert!(engine.card_hold.is_none(), "others may use the card now");
+
+		engine.handle(Command::Play);
+		assert!(engine.card_hold.is_some(), "taken again");
+		run_until(&mut engine, "playing again", bit_perfect);
+		assert_eq!(errors(&received).len(), 1, "only the loss was reported");
+		let _ = std::fs::remove_file(silence);
+	}
+
+	/// Write a 16-bit 44.1 kHz stereo WAV file of `seconds` of silence.
+	#[cfg(target_os = "linux")]
+	fn write_silence(path: &Path, seconds: u32) {
+		let data = seconds * 44_100 * 4;
+		let mut wav = Vec::new();
+		wav.extend_from_slice(b"RIFF");
+		wav.extend_from_slice(&(36 + data).to_le_bytes());
+		wav.extend_from_slice(b"WAVEfmt ");
+		wav.extend_from_slice(&16u32.to_le_bytes());
+		wav.extend_from_slice(&1u16.to_le_bytes()); // PCM
+		wav.extend_from_slice(&2u16.to_le_bytes()); // channels
+		wav.extend_from_slice(&44_100u32.to_le_bytes());
+		wav.extend_from_slice(&(44_100u32 * 4).to_le_bytes()); // bytes per second
+		wav.extend_from_slice(&4u16.to_le_bytes()); // bytes per frame
+		wav.extend_from_slice(&16u16.to_le_bytes()); // bits
+		wav.extend_from_slice(b"data");
+		wav.extend_from_slice(&data.to_le_bytes());
+		wav.resize(wav.len() + data as usize, 0);
+		std::fs::write(path, wav).expect("write the test file");
+	}
+
+	#[test]
+	#[cfg(target_os = "linux")] // builds an ALSA card by hand
+	#[ignore = "needs an audio output device"]
+	fn a_track_picked_while_the_output_is_lost_plays_once_it_is_back() {
+		let (mut engine, events) = silent_engine();
+		engine.handle(Command::SetQueue {
+			paths: vec![test_file("wav_16_44k.wav"), test_file("flac_24_96k.flac")],
+			start: 0,
+			position: None,
+		});
+		run_until(&mut engine, "playing", |e| e.audible.is_some());
+		engine
+			.sink
+			.as_ref()
+			.expect("open")
+			.output
+			.simulate_failure();
+		engine.check_output();
+
+		engine.card = Some(missing_card());
+		engine.handle(Command::Next);
+		engine.handle(Command::Play);
+		assert!(engine.shared.paused.load(Ordering::Relaxed));
+
+		engine.card = None;
+		engine.handle(Command::Play);
+		run_until(&mut engine, "second track", |e| {
+			e.audible.as_ref().is_some_and(|a| a.index == Some(1))
+		});
+		assert!(events.try_iter().any(
+			|e| matches!(e, Event::TrackStarted { index: 1, output, .. } if output.sample_rate == 96_000)
+		));
 	}
 
 	#[test]

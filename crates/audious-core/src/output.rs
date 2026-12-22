@@ -422,6 +422,9 @@ enum Backend {
 pub struct Output {
 	backend: Backend,
 	started: bool,
+	/// Set by cpal's error callback, on another thread, when the stream has ended for good.
+	/// Each output has its own flag, so a late error from an old one can't stop a new one.
+	failed: Arc<AtomicBool>,
 	pub format: OutputFormat,
 }
 
@@ -446,16 +449,20 @@ impl Output {
 			log::debug!("fixed period rejected; using driver default buffer");
 			config.buffer_size = cpal::BufferSize::Default;
 		}
+		let failed = Arc::new(AtomicBool::new(false));
+		// The callback gets its own handle to the flag (`clone` copies the handle, not the flag).
+		let on_failure = failed.clone();
 		let stream = match format.sample_format {
-			SampleFormat::I32 => build::<i32>(device, &config, consumer, shared),
-			SampleFormat::I24 => build::<I24>(device, &config, consumer, shared),
-			SampleFormat::F32 => build::<f32>(device, &config, consumer, shared),
-			SampleFormat::I16 => build::<i16>(device, &config, consumer, shared),
+			SampleFormat::I32 => build::<i32>(device, &config, consumer, shared, on_failure),
+			SampleFormat::I24 => build::<I24>(device, &config, consumer, shared, on_failure),
+			SampleFormat::F32 => build::<f32>(device, &config, consumer, shared, on_failure),
+			SampleFormat::I16 => build::<i16>(device, &config, consumer, shared, on_failure),
 			other => return Err(Error::Device(format!("unsupported sample format {other}"))),
 		}?;
 		Ok(Output {
 			backend: Backend::Cpal(stream),
 			started: false,
+			failed,
 			format,
 		})
 	}
@@ -472,6 +479,7 @@ impl Output {
 		Output {
 			backend: Backend::Alsa(stream),
 			started: false,
+			failed: Arc::default(),
 			format,
 		}
 	}
@@ -487,6 +495,23 @@ impl Output {
 			self.started = true;
 		}
 		Ok(())
+	}
+
+	/// Whether the output has ended by itself and will never play again, e.g. because the sound
+	/// card was unplugged. It has to be opened anew.
+	pub fn has_failed(&self) -> bool {
+		self.failed.load(Ordering::Acquire)
+			|| match &self.backend {
+				Backend::Cpal(_) => false,
+				#[cfg(target_os = "linux")]
+				Backend::Alsa(stream) => stream.has_failed(),
+			}
+	}
+
+	/// Pretend the sound card was unplugged.
+	#[cfg(test)]
+	pub(crate) fn simulate_failure(&self) {
+		self.failed.store(true, Ordering::Release);
 	}
 
 	/// Wait until the sound card has played everything handed to it so far.
@@ -530,6 +555,7 @@ fn build<T>(
 	config: &StreamConfig,
 	mut consumer: rtrb::Consumer<f32>,
 	shared: Arc<Shared>,
+	failed: Arc<AtomicBool>,
 ) -> Result<cpal::Stream>
 where
 	T: SizedSample + FromSample<f32> + Send + 'static,
@@ -548,10 +574,94 @@ where
 		fill_period(&mut consumer, &shared, &mut state, data, channels);
 	};
 
-	let err_fn = |e: cpal::Error| log::warn!("output stream: {e}");
+	let err_fn = move |e: cpal::Error| {
+		log::warn!("output stream: {e}");
+		if ends_stream(e.kind()) {
+			failed.store(true, Ordering::Release);
+		}
+	};
 	device
 		.build_output_stream(*config, callback, err_fn, None)
 		.map_err(device_err)
+}
+
+/// Whether an error from a running cpal stream means it won't play again until it is reopened.
+/// The others are passing trouble (an underrun) or just news (the system moved the stream to
+/// another device, where it plays on).
+fn ends_stream(kind: cpal::ErrorKind) -> bool {
+	use cpal::ErrorKind::{DeviceNotAvailable, HostUnavailable, StreamInvalidated};
+	matches!(
+		kind,
+		DeviceNotAvailable | HostUnavailable | StreamInvalidated
+	)
+}
+
+/// How long a volume change takes to glide from the old level to the new one, in seconds.
+/// Changing it in one jump puts a small step in the waveform, and dragging the slider makes a
+/// row of them, heard as a faint crackle ("zipper noise").
+const VOLUME_GLIDE_SECONDS: f64 = 0.025;
+
+/// The software volume on its way from one level to another, moving a little every frame.
+#[derive(Debug, Clone, Copy)]
+struct VolumeGlide {
+	from: f32,
+	to: f32,
+	/// Frames of the glide already played, out of `total`.
+	done: usize,
+	total: usize,
+}
+
+impl VolumeGlide {
+	/// Resting at `volume`; later changes take `total` frames (`0` = at once).
+	fn new(volume: f32, total: usize) -> Self {
+		Self {
+			from: volume,
+			to: volume,
+			done: total,
+			total,
+		}
+	}
+
+	/// The volume after `frames` frames of the glide. Ends on exactly `to`, so that at 100% the
+	/// samples are untouched again.
+	fn at(&self, frames: usize) -> f32 {
+		if frames >= self.total {
+			self.to
+		} else {
+			self.from + (self.to - self.from) * (frames as f32 / self.total as f32)
+		}
+	}
+
+	fn now(&self) -> f32 {
+		self.at(self.done)
+	}
+
+	/// The volume for the frame `frame` places ahead of the ones already played.
+	fn gain(&self, frame: usize) -> f32 {
+		self.at(self.done + frame + 1)
+	}
+
+	/// Start gliding to `volume` from wherever the volume is now, unless already going there.
+	fn aim(&mut self, volume: f32) {
+		if volume != self.to {
+			self.from = self.now();
+			self.to = volume;
+			self.done = 0;
+		}
+	}
+
+	/// Go to `volume` at once, for when nothing is being heard.
+	fn snap(&mut self, volume: f32) {
+		*self = Self::new(volume, self.total);
+	}
+
+	fn advance(&mut self, frames: usize) {
+		self.done = (self.done + frames).min(self.total);
+	}
+
+	fn frames_left(&self) -> usize {
+		self.total - self.done
+	}
 }
 
 /// Length of the short fades that keep pause, resume, seek and skip from clicking, in seconds.
@@ -583,17 +693,22 @@ pub(crate) struct PeriodState {
 	fade_frames: usize,
 	/// Frames of fade-in still to apply to the audio that plays next. `0` = none.
 	fade_in_left: usize,
+	/// The volume being applied, which follows [`Shared::volume`] smoothly.
+	volume: VolumeGlide,
 }
 
 impl PeriodState {
 	/// State for a new output at `sample_rate`. An output opened while paused fades in when
 	/// playback resumes, since what is queued may start part-way through a track.
 	pub(crate) fn new(sample_rate: u32, shared: &Shared) -> Self {
-		let fade_frames = declick_frames(sample_rate);
-		Self::with_fade_frames(fade_frames, shared)
+		let glide_frames = (f64::from(sample_rate) * VOLUME_GLIDE_SECONDS).round() as usize;
+		Self {
+			volume: VolumeGlide::new(shared.volume(), glide_frames),
+			..Self::with_fade_frames(declick_frames(sample_rate), shared)
+		}
 	}
 
-	/// State with fades of `fade_frames` frames (`0` turns them off).
+	/// State with fades of `fade_frames` frames (`0` turns them off) and no volume glide.
 	fn with_fade_frames(fade_frames: usize, shared: &Shared) -> Self {
 		let paused = shared.paused.load(Ordering::Relaxed);
 		Self {
@@ -601,6 +716,7 @@ impl PeriodState {
 			was_paused: paused,
 			fade_frames,
 			fade_in_left: if paused { fade_frames } else { 0 },
+			volume: VolumeGlide::new(shared.volume(), 0),
 		}
 	}
 }
@@ -626,14 +742,14 @@ impl Ramp {
 	}
 }
 
-/// Like [`read_into`], but moves at most `max_frames` frames and multiplies each by `ramp`'s
-/// gain. Returns the number of samples written.
+/// Like [`read_into`], but moves at most `max_frames` frames and multiplies each by what `gain`
+/// gives for it (frame 0 is the first one moved). Returns the number of samples written.
 fn read_ramped<T>(
 	consumer: &mut rtrb::Consumer<f32>,
 	data: &mut [T],
 	channels: usize,
 	level: Level,
-	ramp: Ramp,
+	gain: impl Fn(usize) -> f32,
 	max_frames: usize,
 ) -> usize
 where
@@ -652,7 +768,7 @@ where
 		.zip(first.iter().chain(second))
 		.enumerate()
 	{
-		*out = T::from_sample(quantise::<T>(level.apply(s * ramp.gain(i / channels))));
+		*out = T::from_sample(quantise::<T>(level.apply(s * gain(i / channels))));
 	}
 	chunk.commit_all();
 	n
@@ -686,7 +802,12 @@ where
 		total: frames,
 		rising: false,
 	};
-	let n = read_ramped(consumer, data, channels, shared.level(), ramp, frames);
+	// A volume change still on its way stays where it is: this fades to silence anyway.
+	let level = Level {
+		volume: state.volume.now(),
+		..shared.level()
+	};
+	let n = read_ramped(consumer, data, channels, level, |i| ramp.gain(i), frames);
 	shared
 		.frames_played
 		.fetch_add((n / channels) as u64, Ordering::Relaxed);
@@ -740,6 +861,7 @@ pub(crate) fn fill_period<T>(
 		}
 		state.flush_seen = flush;
 		state.was_paused = paused;
+		state.volume.snap(shared.volume());
 		shared.scope.clear();
 		shared.flush_done.store(flush, Ordering::Release);
 		return;
@@ -754,6 +876,7 @@ pub(crate) fn fill_period<T>(
 			fade_out(consumer, shared, state, data, channels)
 		};
 		data[n..].fill(silence);
+		state.volume.snap(shared.volume());
 		state.was_paused = true;
 		return;
 	}
@@ -762,12 +885,14 @@ pub(crate) fn fill_period<T>(
 	// Waiting for the engine to queue a head start after a flush. The fade-in set up by the
 	// flush stays pending and runs once audio flows.
 	if shared.priming.load(Ordering::Acquire) {
+		state.volume.snap(shared.volume());
 		data.fill(silence);
 		return;
 	}
 
 	let want = data.len();
 	let level = shared.level();
+	state.volume.aim(level.volume);
 	show_to_scope(consumer, &shared.scope, want, channels);
 	let mut n = 0;
 	// Bit-perfect audio starts exactly as it is. Checked here rather than where the fade-in is
@@ -775,16 +900,33 @@ pub(crate) fn fill_period<T>(
 	if state.fade_in_left > 0 && shared.bit_perfect.load(Ordering::Relaxed) {
 		state.fade_in_left = 0;
 	}
-	if state.fade_in_left > 0 {
-		let ramp = Ramp {
+	// Frames that need a gain of their own: a fade-in, a volume change, or both at once.
+	let shaped = state.fade_in_left.max(state.volume.frames_left());
+	if shaped > 0 {
+		let fade_in = (state.fade_in_left > 0).then(|| Ramp {
 			start: state.fade_frames - state.fade_in_left,
 			total: state.fade_frames,
 			rising: true,
+		});
+		let volume = state.volume;
+		let gain = |i| fade_in.map_or(1.0, |ramp| ramp.gain(i)) * volume.gain(i);
+		// `gain` includes the volume.
+		let level = Level {
+			volume: 1.0,
+			..level
 		};
-		n = read_ramped(consumer, data, channels, level, ramp, state.fade_in_left);
-		state.fade_in_left -= n / channels;
+		n = read_ramped(consumer, data, channels, level, gain, shaped);
+		state.fade_in_left = state.fade_in_left.saturating_sub(n / channels);
+		state.volume.advance(n / channels);
 	}
-	n += read_into(consumer, &mut data[n..], channels, level);
+	// Everything after that plays at one steady level.
+	if n / channels == shaped {
+		n += read_into(consumer, &mut data[n..], channels, level);
+	}
+	if n == 0 {
+		// Nothing was heard, so there is nothing to keep smooth.
+		state.volume.snap(level.volume);
+	}
 	if n < want {
 		data[n..].fill(silence);
 		// A partially filled buffer means the decoder fell behind mid-stream (an empty one
@@ -995,7 +1137,78 @@ mod tests {
 		assert_eq!(to_device_range(top), top);
 	}
 
-	/// 16-bit value `v` as a pipeline sample.
+	#[test]
+	fn only_lasting_errors_end_a_stream() {
+		use cpal::ErrorKind;
+		assert!(ends_stream(ErrorKind::DeviceNotAvailable), "unplugged");
+		assert!(ends_stream(ErrorKind::StreamInvalidated));
+		assert!(ends_stream(ErrorKind::HostUnavailable));
+		assert!(!ends_stream(ErrorKind::Xrun), "a gap, then it plays on");
+		assert!(
+			!ends_stream(ErrorKind::DeviceChanged),
+			"the system moved it to another device"
+		);
+		assert!(!ends_stream(ErrorKind::RealtimeDenied));
+	}
+
+	/// State for the volume tests: changes glide over 4 frames.
+	fn gliding(shared: &Shared) -> PeriodState {
+		PeriodState {
+			volume: VolumeGlide::new(shared.volume(), 4),
+			..PeriodState::with_fade_frames(0, shared)
+		}
+	}
+
+	#[test]
+	fn a_volume_change_glides_and_lands_exactly() {
+		let (mut producer, mut consumer) = rtrb::RingBuffer::new(64);
+		for _ in 0..12 {
+			producer.push(0.5f32).expect("room");
+			producer.push(-0.5f32).expect("room");
+		}
+		let shared = Shared::new(0.0);
+		let mut state = gliding(&shared);
+		shared.volume.store(1.0f32.to_bits(), Ordering::Relaxed);
+
+		// The glide carries on from one buffer to the next, both channels alike.
+		let mut out = [0.0f32; 4];
+		fill_period(&mut consumer, &shared, &mut state, &mut out, 2);
+		assert_eq!(out, [0.125, -0.125, 0.25, -0.25]);
+		let mut out = [0.0f32; 8];
+		fill_period(&mut consumer, &shared, &mut state, &mut out, 2);
+		assert_eq!(
+			out,
+			[0.375, -0.375, 0.5, -0.5, 0.5, -0.5, 0.5, -0.5],
+			"untouched again once at 100%"
+		);
+	}
+
+	#[test]
+	fn a_new_volume_part_way_starts_from_where_the_glide_is() {
+		let mut glide = VolumeGlide::new(1.0, 4);
+		glide.aim(0.0);
+		glide.advance(2);
+		assert_eq!(glide.now(), 0.5);
+		glide.aim(1.0);
+		assert_eq!(glide.now(), 0.5, "no jump");
+		assert_eq!(glide.gain(0), 0.625);
+		assert_eq!(glide.gain(3), 1.0);
+	}
+
+	#[test]
+	fn a_volume_change_while_paused_applies_at_once() {
+		let (_producer, mut consumer) = level_queue(8);
+		let shared = Shared::new(1.0);
+		let mut state = gliding(&shared);
+		shared.paused.store(true, Ordering::Relaxed);
+		shared.volume.store(0.5f32.to_bits(), Ordering::Relaxed);
+		let mut out = [0.0f32; 2];
+		fill_period(&mut consumer, &shared, &mut state, &mut out, 1);
+		shared.paused.store(false, Ordering::Relaxed);
+		fill_period(&mut consumer, &shared, &mut state, &mut out, 1);
+		assert_eq!(out, [LEVEL * 0.5; 2]);
+	}
+
 	#[test]
 	fn raw_output_reads_the_card_and_output_number() {
 		assert_eq!(raw_output("alsa:hw:CARD=2,DEV=0"), Some((2, 0)));
@@ -1005,6 +1218,7 @@ mod tests {
 		assert_eq!(raw_output("coreaudio:BuiltInSpeakerDevice"), None);
 	}
 
+	/// 16-bit value `v` as a pipeline sample.
 	fn sample(v: i16) -> f32 {
 		v as f32 / 32_768.0
 	}

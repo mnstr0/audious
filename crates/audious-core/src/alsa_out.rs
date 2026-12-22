@@ -404,6 +404,12 @@ impl AlsaStream {
 		Ok(())
 	}
 
+	/// Whether the writer thread gave up because the card stopped working (unplugged, say).
+	/// It only ends by itself after an error.
+	pub fn has_failed(&self) -> bool {
+		self.thread.as_ref().is_some_and(JoinHandle::is_finished)
+	}
+
 	/// Wait until the card has played everything written to it so far.
 	///
 	/// The card always holds a few periods it hasn't played yet. Dropping this stream throws

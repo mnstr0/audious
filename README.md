@@ -18,6 +18,7 @@ A local hi-res music player for Linux, written in Rust, with an early, experimen
 - Bit-perfect output when the device and the source match; automatic resampling when they don't
 - Exclusive mode (Linux): bypasses PipeWire and plays straight to the DAC, which switches to each file's sample rate. Cards with several outputs (HDMI, digital) list each one. On macOS it keeps other apps off the device with Core Audio's hog mode (new, still being tested)
 - Shows what happens to the sound on its way out, including when PipeWire resamples it (Linux)
+- If the DAC is unplugged, playback pauses; plug it back in and press play to carry on from the same place
 - FLAC, MP3, Ogg Vorbis, Opus, M4A and more
 
 **Library and playlists**

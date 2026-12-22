@@ -68,6 +68,15 @@ impl Card {
 		format!("{CPAL_PREFIX}{}", self.uid)
 	}
 
+	/// This same device, after it was unplugged and plugged back in. Never settles for another
+	/// one, unlike [`resolve_card`].
+	pub fn find_again(&self) -> Result<Self> {
+		cards()?
+			.into_iter()
+			.find(|c| c.uid == self.uid)
+			.ok_or_else(|| Error::Device(format!("{} isn't connected", self.name)))
+	}
+
 	/// The name of the card's own volume control that the volume slider moves in exclusive
 	/// mode, or `None` if it has none and the volume is turned down in software.
 	pub fn volume_control(&self) -> Option<String> {

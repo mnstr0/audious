@@ -28,8 +28,17 @@ pub struct Card {
 impl Card {
 	/// The cpal id of the raw playback device. Must be matched exactly, since a substring would
 	/// also hit the converting `plughw:` device.
-	pub fn hw_device_id(&self) -> String {
+	pub fn device_id(&self) -> String {
 		format!("alsa:hw:CARD={},DEV={}", self.index, self.device)
+	}
+
+	/// This same output as it is now, after its card was unplugged and plugged back in: the card's
+	/// number may have changed. Never settles for another card, unlike [`resolve_card`], so the
+	/// music can't suddenly come out of other speakers.
+	pub fn find_again(&self) -> Result<Self> {
+		same_output(&cards()?, self)
+			.cloned()
+			.ok_or_else(|| Error::Device(format!("{} isn't connected", self.name)))
 	}
 
 	/// The short text that names this output in the settings and for [`resolve_card`]: `USB` for
@@ -177,6 +186,19 @@ pub fn resolve_card(selector: &str) -> Result<Card> {
 			list.join("\n")
 		))
 	})
+}
+
+/// The one in `cards` that is the output `wanted` was. Of two identical cards, the one with the
+/// same id is taken; ids can change too, so a lone card with the same name is accepted.
+fn same_output<'a>(cards: &'a [Card], wanted: &Card) -> Option<&'a Card> {
+	let alike = || {
+		cards
+			.iter()
+			.filter(|c| c.name == wanted.name && c.device == wanted.device)
+	};
+	alike()
+		.find(|c| c.id == wanted.id)
+		.or_else(|| only_one(alike()))
 }
 
 /// The output `selector` means (see [`resolve_card`]), out of `cards`.
@@ -571,7 +593,7 @@ mod tests {
 			],
 			"outputs that only record are left out"
 		);
-		assert_eq!(cards[1].hw_device_id(), "alsa:hw:CARD=0,DEV=7");
+		assert_eq!(cards[1].device_id(), "alsa:hw:CARD=0,DEV=7");
 		assert_eq!(
 			cards[2].to_string(),
 			"Schiit Bifrost 2 Unison USB (hw:CARD=2,DEV=0)"
@@ -600,6 +622,29 @@ mod tests {
 		for card in &cards {
 			assert_eq!(find_card(&cards, &card.selector()), Some(card));
 		}
+	}
+
+	#[test]
+	fn finds_a_replugged_card_but_never_another_one() {
+		let cards = parse_cards(CARDS, PCM);
+		let dac = Card {
+			index: 7,
+			..cards[2].clone()
+		};
+		let found = same_output(&cards, &dac).expect("same card, new number");
+		assert_eq!(found.index, 2);
+
+		let renamed = Card {
+			id: "USB_1".into(),
+			..dac.clone()
+		};
+		assert_eq!(same_output(&cards, &renamed), Some(found), "new id");
+
+		let without: Vec<Card> = cards.iter().filter(|c| c.id != "USB").cloned().collect();
+		assert_eq!(same_output(&without, &dac), None, "unplugged");
+		// The card is there, but this output of it isn't.
+		let other_output = Card { device: 5, ..dac };
+		assert_eq!(same_output(&cards, &other_output), None);
 	}
 
 	#[test]
