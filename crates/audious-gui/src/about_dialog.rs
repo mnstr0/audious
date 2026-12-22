@@ -1,7 +1,7 @@
 //! The About popup (About → About Audious…): what the app is, that it's vibecoded, the two
 //! projects it's built on (Audacious and Zed), the projects that inspired features (the
 //! Audacious lyrics plugin, its playlist plugins and Search Tool, its Blur Scope, Silence
-//! Removal and Extra Stereo plugins, its Desktop Notifications plugin, meltform, CAVA and the
+//! Removal and Extra Stereo plugins, its Desktop Notifications plugin, meltform, CAVA, Sonora and the
 //! PlayStation 3's music visualizers), the map
 //! data of the Earth
 //! visualizers (Natural Earth, NOAA's ETOPO 2022, NASA's Blue Marble, Black Marble and CGI Moon Kit, and ESA's Hipparcos stars), the built-in color themes with their licences,
@@ -129,6 +129,19 @@ const CAVA_TEXT: &str = "The Spectrum visualizer's smooth bar movement and its f
 	each reading and fall with gravity, autosens (the picture turns itself up for quiet music \
 	and down for loud), more bars in a wider band, and Monstercat smoothing that turns spikes \
 	into hills. Only the ideas are borrowed; no code was copied.";
+
+const SONORA_URL: &str = "https://github.com/sonorahq/sonora";
+const SONORA_TITLE: &str = "Sonora by the Sonora contributors (music player)";
+/// Sonora is under the GPL, but none of its own code is used, so it is credited here. The FLAC
+/// fix does include code: it comes from Sonora's copy of Symphonia (MPL-2.0), and is credited
+/// with Symphonia in [`NOTICES`].
+const SONORA_TEXT: &str = "Several improvements came out of studying Sonora, another music \
+	player made with Rust and GPUI: picking up again after the sound card is unplugged, volume \
+	changes that glide instead of jumping, a lower frame rate for the visualizers while the \
+	window is in the background, and a sharper filter for sample rate conversion. Only the \
+	ideas are borrowed from the player; no code was copied. The fix for 32-bit stereo FLAC \
+	files does come from Sonora's copy of the Symphonia library, and is listed with Symphonia \
+	in the licence texts.";
 
 const PS3_URL: &str = "https://en.wikipedia.org/wiki/PlayStation_3_system_software";
 const PS3_TITLE: &str = "PlayStation 3 system software by Sony (music visualizers)";
@@ -430,6 +443,15 @@ pub fn body(scroll: &ScrollHandle, window: &mut Window, cx: &mut App) -> impl In
 					CAVA_TITLE,
 					CAVA_TEXT,
 					CAVA_URL,
+					scroll,
+					window,
+					cx,
+				))
+				.child(project_section(
+					"sonora-link",
+					SONORA_TITLE,
+					SONORA_TEXT,
+					SONORA_URL,
 					scroll,
 					window,
 					cx,
@@ -937,6 +959,17 @@ mod tests {
 		}
 		assert!(PS3_TEXT.contains("no code, shaders, settings or images were copied"));
 		assert!(PS3_TEXT.contains("not affiliated with or endorsed by Sony"));
+	}
+
+	#[test]
+	fn credits_sonora_for_its_ideas() {
+		assert_eq!(SONORA_URL, "https://github.com/sonorahq/sonora");
+		assert!(SONORA_TITLE.contains("Sonora"));
+		for idea in ["unplugged", "volume", "visualizers", "sample rate"] {
+			assert!(SONORA_TEXT.contains(idea), "{idea} is not credited");
+		}
+		assert!(SONORA_TEXT.contains("no code was copied"));
+		assert!(SONORA_TEXT.contains("32-bit stereo FLAC"));
 	}
 
 	#[test]
