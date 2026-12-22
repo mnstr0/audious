@@ -269,6 +269,22 @@ written from scratch, so no licence terms apply. They are listed for credit:
   and René J.V. Bertin, BSD-style licence), which keeps that playlist as a copy of the folder.
   Audious only reads Audacious's files and never changes them; none of the plugin's code is
   used.
+- WavPack, Monkey's Audio, True Audio, Shorten, AU and ADX files (`audious-core/src/formats/`):
+  which formats to add follows the input plugins of audacious-plugins:
+  - `src/wavpack` (WavPack), by the Audacious developers.
+  - `src/ffaudio` (Monkey's Audio, True Audio, Shorten and ADX, through FFmpeg): Copyright 2009
+    William Pitcock and Matti Hämäläinen; 2011-2016 John Lindgren (BSD-style licence).
+  - `src/sndfile` (AU, through libsndfile): Copyright 2005-2011 Audacious development team;
+    based on the xmms_sndfile plugin, Copyright 2000, 2002 Erik de Castro Lopo (GPL, version 2 or
+    later).
+
+  Those plugins hand the decoding to libraries; Audious has decoders of its own instead. None of
+  the code of the plugins or of the libraries (libwavpack, FFmpeg, libsndfile) is used or
+  included. The calculations and constant tables are part of each format, so any decoder has the
+  same ones. The formats were made by David Bryant (WavPack), Matthew Ashland (Monkey's Audio),
+  Alexander Djourik and Pavel Zhilin (True Audio), Tony Robinson (Shorten), Sun Microsystems and
+  NeXT (AU) and CRI Middleware (ADX). The decoders are checked against FFmpeg and its public test
+  files, which `scripts/get-reference-audio.sh` downloads and which are not part of Audious.
 - Blur Scope, Theme Blur Scope and Dynamic Blur Scope visualizers (`blur_scope.rs`, chosen in
   `visualizer.rs`), after the Blur Scope plugin in audacious-plugins (`src/blur_scope`,
   Copyright 2010-2012 John Lindgren; based on BMP, Copyright 2003-2004 the BMP development

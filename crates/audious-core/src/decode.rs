@@ -21,6 +21,7 @@ use symphonia::core::units::{Time, TimeBase, Timestamp};
 use crate::codecs;
 use crate::error::{Error, Result};
 use crate::format::StreamSpec;
+use crate::formats;
 use crate::mpeg_header::hide_empty_header;
 use crate::ogg_chain::{self, SharedSource};
 use crate::preload::Preload;
@@ -34,7 +35,7 @@ pub struct TrackInfo {
 	pub container: String,
 	/// Codec, e.g. "Free Lossless Audio Codec".
 	pub codec: String,
-	/// True if the codec stores the audio exactly (PCM, FLAC, ALAC). False for lossy codecs
+	/// True if the codec stores the audio exactly (PCM, FLAC, ALAC, WavPack...). False for lossy codecs
 	/// (MP3, AAC, Vorbis, Opus) and for any codec we don't recognise.
 	pub lossless: bool,
 	pub spec: StreamSpec,
@@ -599,7 +600,7 @@ fn probe(
 	hint: &Hint,
 	source: MediaSourceStream<'static>,
 ) -> Result<Box<dyn FormatReader>> {
-	symphonia::default::get_probe()
+	formats::probe()
 		.probe(
 			hint,
 			source,
@@ -639,6 +640,7 @@ fn is_lossless(codec: AudioCodecId) -> bool {
 		CODEC_ID_MONKEYS_AUDIO,
 		CODEC_ID_TTA,
 		CODEC_ID_TRUEHD,
+		formats::samples::CODEC_ID_SHORTEN,
 	]
 	.contains(&codec);
 	linear_pcm || lossless_compressed

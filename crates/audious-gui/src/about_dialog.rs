@@ -1,6 +1,6 @@
 //! The About popup (About → About Audious…): what the app is, that it's vibecoded, the two
 //! projects it's built on (Audacious and Zed), the projects that inspired features (the
-//! Audacious lyrics plugin, its playlist plugins and Search Tool, its Blur Scope, Silence
+//! Audacious lyrics plugin, its playlist plugins and Search Tool, its file format plugins, its Blur Scope, Silence
 //! Removal and Extra Stereo plugins, its Desktop Notifications plugin, meltform, CAVA, Sonora and the
 //! PlayStation 3's music visualizers), the map
 //! data of the Earth
@@ -96,6 +96,20 @@ const EFFECT_PLUGINS_TEXT: &str = "The Blur Scope visualizers (Blur Scope, Theme
 	while the picture behind it blurs and darkens, so old waveforms spread out like smoke. The \
 	Silence Removal threshold and the Extra Stereo effect follow the plugins of the same names. \
 	Only the ideas are borrowed; no code was copied.";
+
+const FORMAT_PLUGINS_URL: &str =
+	"https://github.com/audacious-media-player/audacious-plugins/tree/master/src";
+const FORMAT_PLUGINS_TITLE: &str = "File format plugins from audacious-plugins by William \
+	Pitcock, Matti Hämäläinen, John Lindgren, Erik de Castro Lopo and others";
+/// The plugins are under a BSD-style licence or the GPL, but none of their code (or that of the
+/// libraries they use) is used, so they are credited here rather than in [`NOTICES`] (details in
+/// THIRD-PARTY-NOTICES.md).
+const FORMAT_PLUGINS_TEXT: &str = "Which less common files Audious plays follows Audacious's \
+	WavPack, FFaudio and Sndfile plugins: WavPack, Monkey's Audio, True Audio, Shorten, AU and \
+	ADX. Audious reads them with decoders of its own. Only the ideas are borrowed; no code was \
+	copied. The formats themselves are the work of David Bryant (WavPack), Matthew Ashland \
+	(Monkey's Audio), Alexander Djourik and Pavel Zhilin (True Audio), Tony Robinson (Shorten), \
+	Sun Microsystems and NeXT (AU) and CRI Middleware (ADX).";
 
 const NOTIFY_PLUGIN_URL: &str =
 	"https://github.com/audacious-media-player/audacious-plugins/tree/master/src/notify";
@@ -418,6 +432,15 @@ pub fn body(scroll: &ScrollHandle, window: &mut Window, cx: &mut App) -> impl In
 					EFFECT_PLUGINS_TITLE,
 					EFFECT_PLUGINS_TEXT,
 					EFFECT_PLUGINS_URL,
+					scroll,
+					window,
+					cx,
+				))
+				.child(project_section(
+					"format-plugins-link",
+					FORMAT_PLUGINS_TITLE,
+					FORMAT_PLUGINS_TEXT,
+					FORMAT_PLUGINS_URL,
 					scroll,
 					window,
 					cx,
@@ -911,6 +934,31 @@ mod tests {
 			);
 		}
 		assert!(EFFECT_PLUGINS_TEXT.contains("no code was copied"));
+	}
+
+	#[test]
+	fn credits_the_audacious_format_plugins() {
+		assert_eq!(
+			FORMAT_PLUGINS_URL,
+			"https://github.com/audacious-media-player/audacious-plugins/tree/master/src"
+		);
+		for name in ["audacious-plugins", "William Pitcock", "John Lindgren"] {
+			assert!(
+				FORMAT_PLUGINS_TITLE.contains(name),
+				"{name} is not credited"
+			);
+		}
+		for format in [
+			"WavPack",
+			"Monkey's Audio",
+			"True Audio",
+			"Shorten",
+			"AU",
+			"ADX",
+		] {
+			assert!(FORMAT_PLUGINS_TEXT.contains(format), "{format} is missing");
+		}
+		assert!(FORMAT_PLUGINS_TEXT.contains("no code was copied"));
 	}
 
 	#[test]

@@ -133,6 +133,14 @@ pub fn short_codec(long: &str) -> String {
 		"FLAC"
 	} else if l.contains("apple lossless") {
 		"ALAC"
+	} else if l.starts_with("wavpack") {
+		"WavPack"
+	} else if l.contains("monkey's audio") {
+		"APE"
+	} else if l.contains("true audio") {
+		"TTA"
+	} else if l.contains("adx") {
+		"ADX"
 	} else if l.contains("layer 3") {
 		"MP3"
 	} else if l.contains("advanced audio") {
@@ -639,6 +647,11 @@ mod tests {
 		assert_eq!(rate(44_100), "44.1 kHz");
 		assert_eq!(rate(192_000), "192 kHz");
 		assert_eq!(short_codec("MPEG Audio Layer 3"), "MP3");
+		assert_eq!(short_codec("WavPack (lossy)"), "WavPack");
+		assert_eq!(short_codec("Monkey's Audio"), "APE");
+		assert_eq!(short_codec("True Audio"), "TTA");
+		assert_eq!(short_codec("Shorten"), "Shorten");
+		assert_eq!(short_codec("CRI ADX"), "ADX");
 		assert_eq!(thousands(0), "0");
 		assert_eq!(thousands(999), "999");
 		assert_eq!(thousands(1_000), "1,000");

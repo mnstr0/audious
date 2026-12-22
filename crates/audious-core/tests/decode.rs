@@ -44,6 +44,15 @@ fn every_format_decodes_with_expected_spec_and_length() {
 		("alac_24_192k.m4a", 192_000, 2, None, false),
 		("mkv_24_96k.mka", 96_000, 2, Some(24), false),
 		("caf_16_48k.caf", 48_000, 2, Some(16), false),
+		("wavpack_16_44k.wv", 44_100, 2, Some(16), false),
+		("wavpack_24_96k.wv", 96_000, 2, Some(24), false),
+		("wavpack_f32_192k.wv", 192_000, 2, Some(32), false),
+		("tta_16_44k.tta", 44_100, 2, Some(16), false),
+		("tta_24_96k.tta", 96_000, 2, Some(24), false),
+		("au_16_44k.au", 44_100, 2, Some(16), false),
+		("au_24_96k.au", 96_000, 2, Some(24), false),
+		("au_mulaw_44k.au", 44_100, 2, Some(16), true),
+		("adx_44k.adx", 44_100, 2, Some(16), true),
 		("mp3_320_44k.mp3", 44_100, 2, None, true),
 		("vorbis_48k.ogg", 48_000, 2, None, true),
 		("opus_48k.opus", 48_000, 2, None, true),
@@ -516,6 +525,11 @@ fn lossless_flag_matches_codec() {
 		("alac_24_96k.m4a", true),
 		("mkv_24_96k.mka", true),
 		("caf_16_48k.caf", true),
+		("wavpack_24_96k.wv", true),
+		("tta_24_96k.tta", true),
+		("au_24_96k.au", true),
+		("au_mulaw_44k.au", false),
+		("adx_44k.adx", false),
 		("mp3_320_44k.mp3", false),
 		("vorbis_48k.ogg", false),
 		("opus_48k.opus", false),
@@ -529,6 +543,16 @@ fn lossless_flag_matches_codec() {
 		let dec = Decoder::open(&path).unwrap_or_else(|e| panic!("{name}: open failed: {e}"));
 		assert_eq!(dec.info().lossless, lossless, "{name}: lossless flag");
 	}
+}
+
+/// WavPack takes `f32` samples apart to store them, so check that they are put together again.
+#[test]
+fn wavpack_floats_are_bit_identical() {
+	let files = ["wavpack_f32_192k.wv", "wav_f32_192k.wav"].map(decode_all);
+	let [Some((.., wavpack)), Some((.., wav))] = files else {
+		return;
+	};
+	assert!(wavpack == wav, "differs from WAV");
 }
 
 /// The same 24-bit/192 kHz signal stored as WAV, FLAC and AIFF must decode to identical samples.
@@ -557,7 +581,15 @@ fn hires_lossless_formats_are_bit_identical() {
 /// Seeking must be sample-accurate: the audio after a seek equals the same span of a full decode.
 #[test]
 fn seek_is_sample_accurate() {
-	for name in ["flac_24_192k.flac", "wav_24_96k.wav", "alac_24_96k.m4a"] {
+	for name in [
+		"flac_24_192k.flac",
+		"wav_24_96k.wav",
+		"alac_24_96k.m4a",
+		"wavpack_24_96k.wv",
+		"tta_24_96k.tta",
+		"au_24_96k.au",
+		"adx_44k.adx",
+	] {
 		let Some((rate, ch, _, full)) = decode_all(name) else {
 			continue;
 		};

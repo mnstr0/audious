@@ -24,8 +24,17 @@ ff 96000  -c:a alac -sample_fmt s32p                              alac_24_96k.m4
 ff 192000 -c:a alac -sample_fmt s32p                              alac_24_192k.m4a
 ff 96000  -c:a pcm_s24le                                          mkv_24_96k.mka
 ff 48000  -c:a pcm_s16le                                          caf_16_48k.caf
+ff 44100  -c:a wavpack -sample_fmt s16p                           wavpack_16_44k.wv
+ff 96000  -c:a wavpack -sample_fmt s32p -bits_per_raw_sample 24   wavpack_24_96k.wv
+ff 192000 -c:a wavpack -sample_fmt fltp                           wavpack_f32_192k.wv
+ff 44100  -c:a tta -sample_fmt s16                                tta_16_44k.tta
+ff 96000  -c:a tta -sample_fmt s32 -bits_per_raw_sample 24        tta_24_96k.tta
+ff 44100  -c:a pcm_s16be                                          au_16_44k.au
+ff 96000  -c:a pcm_s24be                                          au_24_96k.au
 
 # Lossy
+ff 44100  -c:a adpcm_adx                                          adx_44k.adx
+ff 44100  -c:a pcm_mulaw                                          au_mulaw_44k.au
 ff 44100  -c:a libmp3lame -b:a 320k                               mp3_320_44k.mp3
 ff 48000  -c:a libvorbis  -q:a 6                                  vorbis_48k.ogg
 ff 48000  -c:a libopus    -b:a 160k                               opus_48k.opus

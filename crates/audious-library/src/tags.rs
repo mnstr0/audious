@@ -14,10 +14,11 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Result, io_err};
 
-/// File extensions the player can decode (see the README format table).
+/// File extensions the player can decode (listed in the README).
 pub const AUDIO_EXTENSIONS: &[&str] = &[
 	"flac", "wav", "wave", "aif", "aiff", "aifc", "caf", "m4a", "m4b", "mp4", "alac", "mka", "mkv",
-	"webm", "mp3", "mp2", "mp1", "ogg", "oga", "opus", "aac", "adts",
+	"webm", "wv", "ape", "tta", "shn", "au", "snd", "mp3", "mp2", "mp1", "ogg", "oga", "opus",
+	"aac", "adts", "adx",
 ];
 
 pub fn is_audio_file(path: &Path) -> bool {
@@ -200,7 +201,8 @@ pub fn read_track(path: &Path) -> Result<Track> {
 			}
 		}
 		Err(lofty_err) => {
-			// Fall back to symphonia, which reads some containers lofty doesn't (e.g. MKA, CAF).
+			// Fall back to symphonia, which reads some formats lofty doesn't (e.g. MKA, CAF, True
+			// Audio).
 			let dec = audious_core::Decoder::open(path).map_err(|e| Error::Tags {
 				path: path.to_owned(),
 				message: format!("{lofty_err}; {e}"),
@@ -210,10 +212,12 @@ pub fn read_track(path: &Path) -> Result<Track> {
 			track.sample_rate = Some(info.spec.sample_rate);
 			track.bit_depth = info.spec.bits_per_sample.map(|b| b as u8);
 			track.channels = Some(info.spec.channels as u8);
+			track.bitrate_kbps = info.bitrate_kbps;
 			track.title = info.title.clone();
 			track.artist = info.artist.clone();
 			track.album = info.album.clone();
 			track.replay_gain = info.replay_gain.into();
+			apply_raw_tags(&mut track, &info.tags);
 		}
 	}
 
@@ -236,6 +240,28 @@ fn apply_tag(track: &mut Track, tag: &Tag) {
 	track.track_no = tag.track();
 	track.disc_no = tag.disk();
 	track.year = tag.date().map(|d| d.year).filter(|y| *y > 0);
+}
+
+/// Fill in the less common tags from raw names and values, as the decoder's tag reader gives them.
+/// The names are those of ID3v2 and of APE tags.
+fn apply_raw_tags(track: &mut Track, tags: &[(String, String)]) {
+	let text = |names: &[&str]| {
+		let is_wanted = |key: &str| names.iter().any(|name| key.eq_ignore_ascii_case(name));
+		let (_, value) = tags.iter().find(|(key, _)| is_wanted(key))?;
+		let value = value.trim();
+		(!value.is_empty()).then(|| value.to_string())
+	};
+	// "3/12" is number 3 of 12, and "1994-05-31" is in 1994.
+	let number = |names: &[&str]| -> Option<u32> {
+		let value = text(names)?;
+		let digits = value.split(|c: char| !c.is_ascii_digit()).next()?;
+		digits.parse().ok().filter(|&number| number > 0)
+	};
+	track.genre = text(&["TCON", "Genre"]);
+	track.album_artist = text(&["TPE2", "Album Artist", "AlbumArtist"]);
+	track.track_no = number(&["TRCK", "Track", "TrackNumber"]);
+	track.disc_no = number(&["TPOS", "Disc", "DiscNumber"]);
+	track.year = number(&["TDRC", "TYER", "Year", "Date"]).and_then(|year| year.try_into().ok());
 }
 
 /// Read the ReplayGain tags, looking through every tag block in the file.
@@ -381,6 +407,48 @@ mod tests {
 				);
 			}
 		}
+	}
+
+	#[test]
+	fn reads_the_formats_our_own_decoders_play() {
+		let cases = [
+			("wavpack_24_96k.wv", 96_000, Some(24)),
+			("tta_16_44k.tta", 44_100, Some(16)),
+			("au_24_96k.au", 96_000, Some(24)),
+			("adx_44k.adx", 44_100, Some(16)),
+		];
+		for (name, rate, bits) in cases {
+			let Some(path) = test_file(name) else {
+				eprintln!("skipping: run scripts/gen-test-audio.sh");
+				return;
+			};
+			assert!(is_audio_file(&path), "{name}");
+			let t = read_track(&path).unwrap_or_else(|e| panic!("{name}: {e}"));
+			assert_eq!((t.sample_rate, t.bit_depth), (Some(rate), bits), "{name}");
+			assert!(
+				t.duration_ms.abs_diff(5000) < 10,
+				"{name}: {} ms",
+				t.duration_ms
+			);
+		}
+	}
+
+	#[test]
+	fn reads_raw_tags() {
+		let tags = [
+			("TRCK", "3/12"),
+			("Disc", "2"),
+			("TDRC", "1994-05-31"),
+			("genre", " Rock "),
+			("ALBUM ARTIST", ""),
+		];
+		let tags = tags.map(|(key, value)| (key.to_string(), value.to_string()));
+		let mut track = Track::default();
+		apply_raw_tags(&mut track, &tags);
+		assert_eq!((track.track_no, track.disc_no), (Some(3), Some(2)));
+		assert_eq!(track.year, Some(1994));
+		assert_eq!(track.genre.as_deref(), Some("Rock"));
+		assert_eq!(track.album_artist, None);
 	}
 
 	#[test]

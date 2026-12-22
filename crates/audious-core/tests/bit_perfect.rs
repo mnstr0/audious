@@ -190,7 +190,13 @@ fn lossless_files_reach_the_device_bit_for_bit() {
 	let cases = [
 		("wav_16_44k.wav", "wav_16_44k.wav"),
 		("flac_16_44k.flac", "wav_16_44k.wav"),
+		("wavpack_16_44k.wv", "wav_16_44k.wav"),
+		("tta_16_44k.tta", "wav_16_44k.wav"),
+		("au_16_44k.au", "wav_16_44k.wav"),
 		("wav_24_96k.wav", "wav_24_96k.wav"),
+		("wavpack_24_96k.wv", "wav_24_96k.wav"),
+		("tta_24_96k.tta", "wav_24_96k.wav"),
+		("au_24_96k.au", "wav_24_96k.wav"),
 		("flac_24_96k.flac", "wav_24_96k.wav"),
 		("alac_24_96k.m4a", "wav_24_96k.wav"),
 		("mkv_24_96k.mka", "wav_24_96k.wav"),

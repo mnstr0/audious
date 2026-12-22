@@ -16,6 +16,7 @@ pub mod error;
 pub mod exclusive;
 pub mod extra_stereo;
 pub mod format;
+mod formats;
 mod glide;
 #[cfg(target_os = "linux")]
 mod hw_volume;
