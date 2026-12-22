@@ -301,7 +301,7 @@ impl Player {
 				// reservation is declared before the engine, so it is dropped after the engine
 				// has closed its stream, and the server only gets the card back once we're done.
 				#[cfg(target_os = "linux")]
-				let _reservation = match card.as_ref().map(crate::exclusive::Reservation::acquire) {
+				let card_hold = match card.as_ref().map(crate::exclusive::Reservation::acquire) {
 					Some(Ok(reservation)) => Some(reservation),
 					Some(Err(e)) => {
 						let _ = evt_tx.send(Event::Error {
@@ -315,7 +315,7 @@ impl Player {
 				// The same on macOS: keep other apps off the device (hog mode) until the engine
 				// has closed its stream.
 				#[cfg(target_os = "macos")]
-				let _hog = match card.as_ref().map(crate::coreaudio_exclusive::Hog::acquire) {
+				let card_hold = match card.as_ref().map(crate::coreaudio_exclusive::Hog::acquire) {
 					Some(Ok(hog)) => Some(hog),
 					Some(Err(e)) => {
 						let _ = evt_tx.send(Event::Error {
@@ -326,6 +326,13 @@ impl Player {
 					}
 					None => None,
 				};
+				#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+				let card_hold: Option<()> = None;
+				let exclusive_access = has_exclusive_access(
+					config.exclusive.is_some(),
+					card_hold.is_some(),
+					cfg!(target_os = "macos"),
+				);
 				// cpal devices/streams aren't Send on every platform, so they live on this thread.
 				let device = match output::find_device(config.device.as_deref()) {
 					Ok(d) => d,
@@ -337,7 +344,7 @@ impl Player {
 						return;
 					}
 				};
-				Engine::new(device, config, evt_tx, engine_scope).run(cmd_rx);
+				Engine::new(device, config, exclusive_access, evt_tx, engine_scope).run(cmd_rx);
 			})
 			.map_err(|e| Error::Device(format!("failed to spawn engine thread: {e}")))?;
 		Ok(Self {
@@ -444,6 +451,9 @@ struct Audible {
 struct Engine {
 	device: cpal::Device,
 	config: PlayerConfig,
+	/// Whether we really have the sound card to ourselves, which `config.exclusive` only asks
+	/// for (see [`has_exclusive_access`]).
+	exclusive_access: bool,
 	shared: Arc<Shared>,
 	events: Sender<Event>,
 	/// In exclusive mode, the sound card's own volume control, if it has one. The volume
@@ -501,6 +511,7 @@ impl Engine {
 	fn new(
 		device: cpal::Device,
 		config: PlayerConfig,
+		exclusive_access: bool,
 		events: Sender<Event>,
 		scope: Arc<Scope>,
 	) -> Self {
@@ -532,6 +543,7 @@ impl Engine {
 			device,
 			shared: Arc::new(shared),
 			config,
+			exclusive_access,
 			events,
 			#[cfg(any(target_os = "linux", target_os = "macos"))]
 			hw_volume,
@@ -973,7 +985,7 @@ impl Engine {
 			info.lossless,
 			&sink.output.format,
 			self.shared.volume(),
-			self.config.exclusive.is_some(),
+			self.exclusive_access,
 		);
 		path.replay_gain = self.replay_gain_factor(info) != 1.0;
 		path.equalizer = self.config.equalizer.alters_audio();
@@ -2040,6 +2052,16 @@ fn log_slow_flush(waited: Duration, confirmed: bool) {
 	}
 }
 
+/// Whether nothing else can mix into what we play. `asked`: exclusive mode is on. `card_taken`:
+/// the card was handed to us (the D-Bus reservation on Linux, hog mode on macOS).
+///
+/// If macOS refuses hog mode, playback carries on through Core Audio's mixer, so it isn't
+/// exclusive. On Linux a refused reservation doesn't matter: we only ever open the raw card,
+/// which either fails or bypasses the sound server.
+fn has_exclusive_access(asked: bool, card_taken: bool, macos: bool) -> bool {
+	asked && (card_taken || !macos)
+}
+
 /// Multiply every sample by `gain`. A gain of exactly 1.0 leaves the samples untouched, so
 /// bit-perfect playback is kept when ReplayGain is off or a file has no ReplayGain tags.
 fn apply_gain(samples: &mut [f32], gain: f32) {
@@ -2211,6 +2233,19 @@ mod tests {
 				other => format!("{other:?}"),
 			})
 			.collect()
+	}
+
+	#[test]
+	fn exclusive_access_on_macos_needs_the_card_to_be_taken() {
+		let (linux, macos) = (false, true);
+		assert!(has_exclusive_access(true, true, macos));
+		assert!(!has_exclusive_access(true, false, macos));
+		// The raw ALSA card is exclusive by itself.
+		assert!(has_exclusive_access(true, true, linux));
+		assert!(has_exclusive_access(true, false, linux));
+		// Shared mode never is.
+		assert!(!has_exclusive_access(false, false, macos));
+		assert!(!has_exclusive_access(false, false, linux));
 	}
 
 	#[test]

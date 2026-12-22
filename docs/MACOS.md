@@ -194,7 +194,7 @@ Xcode, Homebrew, CMake and Rust stay installed for other uses; remove them separ
 
 - **Shortcuts:** `Ctrl` in the [keyboard shortcuts](SHORTCUTS.md) is `⌘ Cmd` on a Mac (`⌘ O` opens files, `⌘ Q` quits). In text fields, jumping a word at a time uses `⌥ Option`, as in other Mac apps.
 - **Sound** goes through Core Audio. **Exclusive (bit-perfect) output** is new on macOS and still being tested. It works differently from Linux:
-  - It uses Core Audio's *hog mode*: while it's on, Audious has the device to itself, and other apps and the system's alert sounds can't play through it (on Linux, PipeWire hands the sound card over instead).
+  - It uses Core Audio's *hog mode*: while it's on, Audious has the device to itself, and other apps and the system's alert sounds can't play through it (on Linux, PipeWire hands the sound card over instead). If macOS refuses, Audious shows an error and keeps playing without exclusive access; the status then reads "lossless to Core Audio", never "bit-perfect".
   - The DAC switches to each file's sample rate, and Audious picks the DAC's sample format with the most bits at that rate. When exclusive mode ends, the device goes back to the format it had before.
   - Audious hands macOS 32-bit float samples, which carry 24 bits exactly, so files up to 24 bits reach the DAC unchanged. A 32-bit file keeps its top 24 bits (as on Linux, where Audious works in the same 24 bits).
   - The **Device check** row in the audio details says "confirmed by Core Audio" once macOS reports the device running at the track's rate. The sample format shown is the DAC's own when it holds fewer bits than Audious sends.

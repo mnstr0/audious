@@ -842,16 +842,35 @@ where
 	T: SizedSample + FromSample<f32>,
 {
 	if level == Level::UNTOUCHED {
-		// Bit-perfect path: no arithmetic on the samples (the clamp never changes a sample
-		// that came from a 16- or 24-bit source).
+		// Bit-perfect path: a sample the device can hold exactly goes through as it is (the
+		// clamp never changes a sample that came from a 16- or 24-bit source). Anything else
+		// was altered earlier (ReplayGain, resampling, a lossy file, ...) or has more bits than
+		// the device, so it is rounded. Judging each sample by itself keeps this right where a
+		// bit-perfect track and an altered one meet in the queue.
 		for (o, &s) in out.iter_mut().zip(src) {
-			*o = T::from_sample(to_device_range(s));
+			let s = to_device_range(s);
+			let s = if is_whole_step::<T>(s) {
+				s
+			} else {
+				quantise::<T>(s)
+			};
+			*o = T::from_sample(s);
 		}
 	} else {
 		for (o, &s) in out.iter_mut().zip(src) {
 			*o = T::from_sample(quantise::<T>(level.apply(s)));
 		}
 	}
+}
+
+/// True if the device format `T` can hold `s` exactly, so there is nothing to round.
+fn is_whole_step<T: SizedSample>(s: f32) -> bool {
+	if matches!(T::FORMAT, SampleFormat::F32 | SampleFormat::F64) {
+		return true;
+	}
+	let bits = format_bits(T::FORMAT);
+	// Multiplying by a power of two is exact, so a fraction here is really in the sample.
+	bits == 0 || (s * (1u64 << (bits - 1)) as f32).fract() == 0.0
 }
 
 /// Round a processed sample to the nearest step of the device format `T`, with dither on
@@ -1525,6 +1544,49 @@ mod tests {
 		read_into(&mut consumer, &mut data, 2, half_volume);
 		// 500.5 and -500.5: cutting off the fraction would give 500 and -500.
 		assert_eq!(data.map(|v| v.inner()), [501, -501]);
+	}
+
+	/// ReplayGain, the equalizer, resampling and lossy decoding change the samples before they get
+	/// here, so they need rounding at 100% volume too.
+	#[test]
+	fn altered_samples_are_rounded_at_full_volume() {
+		let step = 1.0 / 8_388_608.0;
+		let mut out = [I24::EQUILIBRIUM; 4];
+		let altered = [0.6 * step, -0.6 * step, 700.7 * step, -700.7 * step];
+		convert(&altered, &mut out, Level::UNTOUCHED);
+		assert_eq!(out.map(|v| v.inner()), [1, -1, 701, -701]);
+	}
+
+	/// A sound quieter than one 16-bit step survives at 100% volume, thanks to dither.
+	#[test]
+	fn altered_samples_are_dithered_on_16_bit_devices_at_full_volume() {
+		let n = 200_000;
+		let quiet = vec![0.25 / 32_768.0; n];
+		let mut out = vec![0i16; n];
+		convert(&quiet, &mut out, Level::UNTOUCHED);
+		let mean = out.iter().map(|&v| f64::from(v)).sum::<f64>() / n as f64;
+		assert!(
+			(mean - 0.25).abs() < 0.02,
+			"average {mean} steps, wanted 0.25"
+		);
+	}
+
+	/// Every possible 16-bit sample reaches 16-, 24- and 32-bit devices exactly, with no dither.
+	#[test]
+	fn every_16_bit_sample_passes_untouched() {
+		let values: Vec<i16> = (i16::MIN..=i16::MAX).collect();
+		let samples: Vec<f32> = values.iter().map(|&v| f32::from(v) / 32_768.0).collect();
+		let mut as_16 = vec![0i16; values.len()];
+		let mut as_24 = vec![I24::EQUILIBRIUM; values.len()];
+		let mut as_32 = vec![0i32; values.len()];
+		convert(&samples, &mut as_16, Level::UNTOUCHED);
+		convert(&samples, &mut as_24, Level::UNTOUCHED);
+		convert(&samples, &mut as_32, Level::UNTOUCHED);
+		assert!(as_16 == values, "16-bit samples changed");
+		for ((&v, a), b) in values.iter().zip(as_24).zip(as_32) {
+			assert_eq!(a.inner(), i32::from(v) << 8);
+			assert_eq!(b, i32::from(v) << 16);
+		}
 	}
 
 	#[test]
