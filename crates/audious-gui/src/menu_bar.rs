@@ -12,15 +12,18 @@
 //!
 //! An entry runs an existing action (the same ones the keyboard and command palette use).
 
+use std::cell::Cell;
+use std::rc::Rc;
+
 use crate::ui::button::Button;
 use crate::ui::h_flex;
 use crate::ui::keys::bind;
 use crate::ui::menu::PopupMenu;
 use gpui::{
 	Anchor, AnyElement, App, Context, DismissEvent, Entity, FocusHandle, Focusable,
-	InteractiveElement, IntoElement, MouseButton, ParentElement, Render,
-	StatefulInteractiveElement, Styled, Subscription, Window, actions, anchored, deferred, div,
-	prelude::FluentBuilder, px,
+	InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, Render,
+	StatefulInteractiveElement, Styled, Subscription, Window, actions, anchored, canvas, deferred,
+	div, prelude::FluentBuilder, px,
 };
 
 use crate::actions::*;
@@ -103,6 +106,9 @@ pub struct MenuBar {
 	/// Receives the menus' actions (the playlist), so they reach the workspace's handlers.
 	action_target: FocusHandle,
 	open: Option<OpenMenu>,
+	/// How wide the menu titles are together, measured as they are drawn. `Rc<Cell<_>>` lets
+	/// the title bar read the same value.
+	width: Rc<Cell<Pixels>>,
 }
 
 impl MenuBar {
@@ -111,7 +117,13 @@ impl MenuBar {
 			state,
 			action_target,
 			open: None,
+			width: Rc::default(),
 		}
+	}
+
+	/// A shared handle to how wide the menu titles are together, for the title bar.
+	pub fn width(&self) -> Rc<Cell<Pixels>> {
+		self.width.clone()
 	}
 
 	fn open_kind(&self) -> Option<MenuKind> {
@@ -258,9 +270,32 @@ impl Render for MenuBar {
 			.on_action(
 				cx.listener(|this, _: &NextMenu, window, cx| this.step_menu(true, window, cx)),
 			)
-			.gap_0p5()
-			.children(MenuKind::ALL.map(|kind| self.render_menu(kind, cx)))
+			.child(
+				// Never squeezed, so that it measures what the titles need.
+				h_flex()
+					.relative()
+					.flex_none()
+					.gap_0p5()
+					.children(MenuKind::ALL.map(|kind| self.render_menu(kind, cx)))
+					.child(measure_width(self.width.clone())),
+			)
 	}
+}
+
+/// An invisible layer that keeps `width` at the width of the element it is in. When that has
+/// changed, the window is drawn again, for whoever arranges things by it.
+fn measure_width(width: Rc<Cell<Pixels>>) -> impl IntoElement {
+	canvas(
+		move |bounds, window, cx| {
+			if width.replace(bounds.size.width) != bounds.size.width {
+				// Not from inside the drawing itself, where it would be ignored.
+				window.defer(cx, |window, _| window.refresh());
+			}
+		},
+		|_, _, _, _| {},
+	)
+	.absolute()
+	.inset_0()
 }
 
 /// Fills `menu` with the entries of `kind`.

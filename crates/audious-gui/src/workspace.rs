@@ -1034,7 +1034,7 @@ impl Workspace {
 	/// The top row: File / Playlist / Output / View menus. It is also the window's title bar
 	/// (drag it to move the window; the window buttons sit on its right). Clicking the app's
 	/// name in the middle opens the About popup, like About > About Audious….
-	fn render_menu_bar(&self) -> impl IntoElement {
+	fn render_menu_bar(&self, cx: &App) -> impl IntoElement {
 		TitleBar::new()
 			// Opened directly rather than through the `OpenAbout` action: actions start from
 			// the focused element, so with nothing in the workspace focused (say, after a
@@ -1047,7 +1047,7 @@ impl Workspace {
 			// space the title bar leaves for it; without a size it would be 0 x 0 and the
 			// menu titles would hang below the bar's centre line.
 			.when(!native_menu_bar(), |bar| {
-				bar.child(
+				bar.contents_width(self.menu_bar.read(cx).width()).child(
 					AnyView::from(self.menu_bar.clone())
 						.cached(StyleRefinement::default().size_full()),
 				)
@@ -3194,7 +3194,7 @@ impl Render for Workspace {
 					v_flex()
 						.relative()
 						.flex_shrink_0()
-						.child(self.render_menu_bar())
+						.child(self.render_menu_bar(cx))
 						// At the top, the seek bar sits between the menus and the toolbar.
 						.when(at_top, |d| d.child(self.render_seek_bar(true, cx)))
 						.child(self.render_toolbar(cx))
