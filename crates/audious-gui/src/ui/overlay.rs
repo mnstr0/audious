@@ -35,6 +35,15 @@ const TITLE_LINE_HEIGHT: f32 = 1.618;
 /// A dialog never gets wider than this share of the window, however magnified the interface.
 const MAX_DIALOG_WIDTH_SHARE: f32 = 0.95;
 
+/// The room a dialog `width` pixels wide has for its contents, for contents that arrange
+/// themselves by it. Less than usual in a narrow window. Both are in pixels at normal size.
+pub fn dialog_content_width(width: f32, window: &Window) -> f32 {
+	let unit = rems_from_px(1.).to_pixels(window.rem_size());
+	let widest = window.viewport_size().width * MAX_DIALOG_WIDTH_SHARE / unit;
+	// 2 for the border.
+	width.min(widest) - 2. * DIALOG_PADDING - 2.
+}
+
 /// Set when a dialog is about to be opened by a mouse click on a menu entry. Opening a dialog
 /// reads and clears it: a dialog opened by mouse waits for Tab before the keyboard drives it.
 #[derive(Default)]
