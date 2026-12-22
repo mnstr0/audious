@@ -146,6 +146,74 @@ fn aac_in_mp4_with_a_short_last_packet_decodes_to_the_exact_length() {
 	);
 }
 
+/// An MP4 atom: its length, its four-letter name, then its contents.
+fn atom(name: &[u8; 4], body: &[u8]) -> Vec<u8> {
+	let mut atom = (body.len() as u32 + 8).to_be_bytes().to_vec();
+	atom.extend_from_slice(name);
+	atom.extend_from_slice(body);
+	atom
+}
+
+/// Turn `m4a` into the kind of file older iTunes versions made: no edit list, and the encoder
+/// delay and padding only in an `iTunSMPB` tag with the text `smpb`. The `moov` atom has to be
+/// the last one, so that nothing the file points to moves.
+fn with_itunes_gapless_tag(m4a: &[u8], smpb: &str) -> Vec<u8> {
+	let mut file = m4a.to_vec();
+	let find = |name: &[u8]| {
+		let at = m4a.windows(4).position(|w| w == name);
+		at.expect("atom not found")
+	};
+	// Readers skip a `free` atom, so renaming the edit list hides it.
+	let edts = find(b"edts");
+	file[edts..edts + 4].copy_from_slice(b"free");
+
+	let mean = atom(b"mean", b"\0\0\0\0com.apple.iTunes");
+	let name = atom(b"name", b"\0\0\0\0iTunSMPB");
+	// Data type 1 is UTF-8 text; the next four bytes are the language.
+	let data = atom(
+		b"data",
+		&[&[0, 0, 0, 1, 0, 0, 0, 0], smpb.as_bytes()].concat(),
+	);
+	let tags = atom(b"ilst", &atom(b"----", &[mean, name, data].concat()));
+	let udta = atom(b"udta", &atom(b"meta", &[&[0; 4], &tags[..]].concat()));
+	file.extend_from_slice(&udta);
+	let moov = find(b"moov") - 4;
+	let moov_len = (file.len() - moov) as u32;
+	file[moov..moov + 4].copy_from_slice(&moov_len.to_be_bytes());
+	file
+}
+
+/// Decode the MP4 file `bytes`.
+fn decode_m4a(bytes: &[u8]) -> Vec<f32> {
+	// Cargo's folder for files that tests make, inside `target/`.
+	let path = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("itunes_gapless.m4a");
+	std::fs::write(&path, bytes).expect("write");
+	let mut dec = Decoder::open(&path).expect("open");
+	decode_rest(&mut dec)
+}
+
+/// Older iTunes files give the encoder delay and padding only in an `iTunSMPB` tag. They must
+/// play exactly like the same file with an edit list; a tag that makes no sense is ignored.
+#[test]
+fn aac_in_mp4_is_trimmed_by_the_itunes_tag() {
+	let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+		.join("tests/fixtures/aac_short_last_packet.m4a");
+	let original = std::fs::read(path).expect("read");
+	let expected = decode_m4a(&original);
+
+	// Hexadecimal: always 0, delay (1024), padding, length (22050), then fields we don't need.
+	let good = " 00000000 00000400 000001DE 0000000000005622 00000000 00000000";
+	let trimmed = decode_m4a(&with_itunes_gapless_tag(&original, good));
+	assert_eq!(trimmed.len(), expected.len(), "decoded length");
+	assert!(trimmed == expected, "same length but other samples");
+
+	let too_long = " 00000000 00000400 000001DE 0000000000FFFFFF 00000000 00000000";
+	for bad in [too_long, "", " 00000000 00000400", "not a number at all"] {
+		let untrimmed = decode_m4a(&with_itunes_gapless_tag(&original, bad));
+		assert!(untrimmed.len() > expected.len(), "tag '{bad}' was used");
+	}
+}
+
 /// Open one of the small MP3s in `tests/fixtures`: 0.6 s of loud noise, then 2.4 s of a quiet
 /// tone, 3 s in all. Made with `lame -m m -V5`, so the noise takes far more room than the tone.
 fn open_mp3_fixture(name: &str) -> Decoder {

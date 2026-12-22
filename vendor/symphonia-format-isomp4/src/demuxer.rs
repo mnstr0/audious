@@ -17,7 +17,7 @@ use symphonia_core::formats::prelude::*;
 use symphonia_core::formats::probe::{ProbeFormatData, ProbeableFormat, Score, Scoreable};
 use symphonia_core::formats::well_known::FORMAT_ID_ISOMP4;
 use symphonia_core::io::*;
-use symphonia_core::meta::{Metadata, MetadataLog};
+use symphonia_core::meta::{Metadata, MetadataLog, RawValue};
 use symphonia_core::units::Time;
 
 use std::collections::HashMap;
@@ -48,8 +48,8 @@ pub struct TrackState {
     next_sample: u32,
     /// The current sample byte position relative to the start of the track.
     next_sample_pos: u64,
-    /// audios patch (gapless): encoder delay in frames taken from the edit list, or `None` if
-    /// the track has no usable edit list. When set, packet timestamps are shifted back by it
+    /// audios patch (gapless): encoder delay in frames taken from the edit list or the `iTunSMPB`
+    /// tag, or `None` if the track has neither. When set, packet timestamps are shifted back by it
     /// so the first real frame is at 0, and packets are marked with the frames to trim.
     delay: Option<u64>,
     /// audios patch (gapless): how many frames one packet always decodes to, if the codec has a
@@ -105,12 +105,37 @@ fn gapless_from_edit_list(
     Some((delay, valid))
 }
 
+/// audios patch (gapless): the text of the `iTunSMPB` tag, if the file has one.
+fn find_itunes_gapless_tag(moov: &MoovAtom) -> Option<String> {
+    let metadata = moov.udta.as_ref()?.meta.as_ref()?.metadata.as_ref()?;
+    let tag = metadata.media.tags.iter().find(|tag| tag.raw.key == "com.apple.iTunes:iTunSMPB")?;
+    match &tag.raw.value {
+        RawValue::String(text) => Some(text.to_string()),
+        _ => None,
+    }
+}
+
+/// audios patch (gapless): the encoder delay and the number of real frames, read from the text of
+/// an `iTunSMPB` tag. Older iTunes versions wrote only this tag and no edit list. It is a row of
+/// hexadecimal numbers: an unused one, the delay, the padding, the number of real frames, and more
+/// that don't matter here.
+///
+/// Returns `None` if that makes no sense for a track of `total_frames` frames.
+fn gapless_from_itunes_tag(text: &str, total_frames: u64) -> Option<(u64, u64)> {
+    let mut fields = text.split_whitespace().map(|field| u64::from_str_radix(field, 16).ok());
+    let delay = fields.nth(1)??;
+    let valid = fields.nth(1)??;
+    let fits = delay.checked_add(valid)? <= total_frames;
+    (fits && valid > 0).then_some((delay, valid))
+}
+
 impl TrackState {
     pub fn make(
         track_num: usize,
         trak: &TrakAtom,
         timespan: &TimeSpan,
         movie_timescale: u32,
+        itunes_gapless: Option<&str>,
     ) -> (Self, Track) {
         let mut track = Track::new(trak.tkhd.id);
 
@@ -142,6 +167,10 @@ impl TrackState {
                         movie_timescale,
                         timespan.timescale.get(),
                     )
+                    .or_else(|| {
+                        let text = itunes_gapless.filter(|_| audio.codec == CODEC_ID_AAC)?;
+                        gapless_from_itunes_tag(text, total)
+                    })
                     .and_then(|(d, valid)| {
                         let padding = total - d - valid;
                         Some((u32::try_from(d).ok()?, u32::try_from(padding).ok()?, valid))
@@ -382,6 +411,9 @@ impl<'s> IsoMp4Reader<'s> {
             }
         }
 
+        // audios patch (gapless): read before the tags are handed over below.
+        let itunes_gapless = find_itunes_gapless_tag(&moov);
+
         if let Some(rev) = moov.take_metadata() {
             metadata.push(rev);
         }
@@ -413,8 +445,13 @@ impl<'s> IsoMp4Reader<'s> {
                 TimeSpan::new(trak.mdia.mdhd.timescale, duration)
             };
 
-            let (track_state, track) =
-                TrackState::make(t, trak, &timespan, moov.mvhd.timescale.get());
+            let (track_state, track) = TrackState::make(
+                t,
+                trak,
+                &timespan,
+                moov.mvhd.timescale.get(),
+                itunes_gapless.as_deref(),
+            );
 
             tracks.push(track);
             track_states.push(track_state);

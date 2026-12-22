@@ -43,21 +43,24 @@ the upstream problem is fixed.
     (`TrackState::block_frames`); otherwise the end padding wasn't cut. Tested by
     `aac_in_mp4_with_a_short_last_packet_decodes_to_the_exact_length` in
     `crates/audious-core/tests/decode.rs`, with a small ffmpeg 6.1 file in `tests/fixtures/`.
+    AAC tracks without a usable edit list get the delay and length from the `iTunSMPB` tag that
+    older iTunes versions wrote instead (`gapless_from_itunes_tag`), unless its numbers don't fit
+    the track. Tested by `aac_in_mp4_is_trimmed_by_the_itunes_tag`.
   - `symphonia-codec-aac`: `src/aac/mod.rs` trims each decoded packet by its `trim_start` and
     `trim_end` when gapless decoding is on, the same two lines the MP3 decoder has.
-- **Not covered:** files with only an iTunes `iTunSMPB` tag and no edit list (older iTunes
-  rips) still play untrimmed. Raw ADTS `.aac` can't be fixed: the format has nowhere to store
-  the delay.
+- **Not covered:** raw ADTS `.aac` can't be fixed: the format has nowhere to store the delay.
 - **Licence:** MPL-2.0, see each folder's `LICENSE`. The licence applies file by file: the
   changed files stay under MPL-2.0 and their source is here.
-- **Remove when:** a symphonia release applies MP4 edit lists *and* trims in the AAC decoder.
+- **Remove when:** a symphonia release applies MP4 edit lists, the `iTunSMPB` tag *and* trims in
+  the AAC decoder.
   To check and revert:
   1. Bump `symphonia` in `[workspace.dependencies]` in the root `Cargo.toml`.
   2. Delete the `symphonia-format-isomp4` and `symphonia-codec-aac` lines under
      `[patch.crates-io]` and the two folders here.
   3. Run `cargo update -p symphonia`, then
      `cargo test -p audious-core --test decode aac_in_mp4`.
-  4. If `aac_in_mp4_decodes_to_the_exact_length` passes, upstream has it: done. If it fails
+  4. If all the `aac_in_mp4` tests pass, upstream has it: done. If
+     `aac_in_mp4_decodes_to_the_exact_length` fails
      (222208 frames instead of 220500), upstream doesn't yet: put the patches back, carried
      forward to the new version's source.
 

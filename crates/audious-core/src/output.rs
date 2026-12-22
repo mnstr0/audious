@@ -228,11 +228,15 @@ pub(crate) fn format_bits(fmt: SampleFormat) -> u32 {
 }
 
 /// Preference order among the sample formats we can drive.
+///
+/// Float comes first. It holds every sample of our own `f32` pipeline exactly, so the integer
+/// formats have nothing to add, and it alone can carry peaks above full scale (see
+/// [`to_device_range`]).
 fn format_rank(fmt: SampleFormat) -> u32 {
 	match fmt {
-		SampleFormat::I32 => 6,
-		SampleFormat::I24 => 5,
-		SampleFormat::F32 => 4,
+		SampleFormat::F32 => 6,
+		SampleFormat::I32 => 5,
+		SampleFormat::I24 => 4,
 		SampleFormat::I16 => 3,
 		_ => 0, // unsupported by our callback
 	}
@@ -244,6 +248,24 @@ pub(crate) const PIPELINE_BITS: u32 = 24;
 /// Bit depth assumed for a source that doesn't report one.
 pub(crate) const ASSUMED_SOURCE_BITS: u32 = 24;
 
+/// How well a device configuration suits `spec`; the highest score wins. Channel match counts
+/// first, then whether the format holds the precision that reaches it, then format preference.
+fn config_score(spec: &StreamSpec, channels: u16, fmt: SampleFormat) -> (u32, bool, u32) {
+	let channel_score = if channels == spec.channels {
+		2
+	} else if channels >= 2 && spec.channels <= 2 {
+		1
+	} else {
+		0
+	};
+	// A 32-bit file has only `PIPELINE_BITS` left by the time it gets here.
+	let bits = spec
+		.bits_per_sample
+		.unwrap_or(ASSUMED_SOURCE_BITS)
+		.min(PIPELINE_BITS);
+	(channel_score, format_bits(fmt) >= bits, format_rank(fmt))
+}
+
 /// Pick the best device configuration for `spec`: the native rate if any config supports it,
 /// otherwise the device's default rate (requires resampling). Whether the result is bit-perfect
 /// for a given track is decided by [`crate::SignalPath`].
@@ -253,27 +275,13 @@ pub fn choose_format(device: &cpal::Device, spec: &StreamSpec) -> Result<OutputF
 		.map_err(device_err)?
 		.filter(|c| format_rank(c.sample_format()) > 0)
 		.collect();
-	let source_bits = spec.bits_per_sample.unwrap_or(ASSUMED_SOURCE_BITS);
-
-	// Score: channel match first, then whether the format holds the source's precision, then
-	// format preference.
-	let score = |ch: u16, fmt: SampleFormat| {
-		let ch_score = if ch == spec.channels {
-			2
-		} else if ch >= 2 && spec.channels <= 2 {
-			1
-		} else {
-			0
-		};
-		(ch_score, format_bits(fmt) >= source_bits, format_rank(fmt))
-	};
 
 	// The best config that supports `rate`, if any.
 	let best_at = |rate: u32| {
 		configs
 			.iter()
 			.filter(|c| c.min_sample_rate() <= rate && rate <= c.max_sample_rate())
-			.max_by_key(|c| score(c.channels(), c.sample_format()))
+			.max_by_key(|c| config_score(spec, c.channels(), c.sample_format()))
 	};
 	let output_format =
 		|rate, channels, sample_format, buffer_range: &cpal::SupportedBufferSize| OutputFormat {
@@ -368,9 +376,9 @@ impl Level {
 	/// Full volume: samples pass through untouched.
 	pub const UNTOUCHED: Self = Self { volume: 1.0 };
 
-	/// One sample with the volume applied, ready for the device conversion.
-	fn apply(self, s: f32) -> f32 {
-		to_device_range(s * self.volume)
+	/// One sample with the volume applied, ready for conversion to the device format `T`.
+	fn apply<T: SizedSample>(self, s: f32) -> f32 {
+		to_device_range::<T>(s * self.volume)
 	}
 }
 
@@ -734,7 +742,7 @@ where
 		.zip(first.iter().chain(second))
 		.enumerate()
 	{
-		*out = T::from_sample(quantise::<T>(level.apply(s * gain(i / channels))));
+		*out = T::from_sample(quantise::<T>(level.apply::<T>(s * gain(i / channels))));
 	}
 	chunk.commit_all();
 	n
@@ -955,7 +963,7 @@ where
 		// the device, so it is rounded. Judging each sample by itself keeps this right where a
 		// bit-perfect track and an altered one meet in the queue.
 		for (o, &s) in out.iter_mut().zip(src) {
-			let s = to_device_range(s);
+			let s = to_device_range::<T>(s);
 			let s = if is_whole_step::<T>(s) {
 				s
 			} else {
@@ -965,14 +973,14 @@ where
 		}
 	} else {
 		for (o, &s) in out.iter_mut().zip(src) {
-			*o = T::from_sample(quantise::<T>(level.apply(s)));
+			*o = T::from_sample(quantise::<T>(level.apply::<T>(s)));
 		}
 	}
 }
 
 /// True if the device format `T` can hold `s` exactly, so there is nothing to round.
 fn is_whole_step<T: SizedSample>(s: f32) -> bool {
-	if matches!(T::FORMAT, SampleFormat::F32 | SampleFormat::F64) {
+	if is_float::<T>() {
 		return true;
 	}
 	let bits = format_bits(T::FORMAT);
@@ -992,7 +1000,7 @@ fn is_whole_step<T: SizedSample>(s: f32) -> bool {
 /// On devices of [`DITHER_MAX_BITS`] or fewer, a little noise is added before rounding (see
 /// [`tpdf_noise`]).
 fn quantise<T: SizedSample>(s: f32) -> f32 {
-	if matches!(T::FORMAT, SampleFormat::F32 | SampleFormat::F64) {
+	if is_float::<T>() {
 		return s;
 	}
 	let bits = format_bits(T::FORMAT);
@@ -1067,16 +1075,29 @@ pub(crate) fn is_unknown_device(error: &Error) -> bool {
 	matches!(error, Error::Device(message) if message.contains(&CORE_AUDIO_BAD_OBJECT.to_string()))
 }
 
+/// True if `T` is a floating-point format.
+fn is_float<T: SizedSample>() -> bool {
+	matches!(T::FORMAT, SampleFormat::F32 | SampleFormat::F64)
+}
+
 /// Largest sample value that still fits in every integer device format. It equals the biggest
 /// 24-bit value (`8_388_607 / 2^23`) and is exactly representable as an `f32`.
 const MAX_SAMPLE: f32 = 8_388_607.0 / 8_388_608.0;
 
-/// Clamp a sample into the range the device conversion can handle.
+/// Clamp a sample into the range the conversion to the device format `T` can handle.
 ///
 /// cpal's `f32 -> I24` conversion doesn't clamp, so a sample at or above `1.0` (from the
 /// resampler, a lossy decoder or a float WAV) would wrap around into a loud click. Samples
 /// from 16- and 24-bit sources are always inside the range, so they pass through unchanged.
-fn to_device_range(s: f32) -> f32 {
+///
+/// Float formats can hold louder samples, so those are left alone. Loud MP3s often decode to
+/// peaks a little above full scale, and the sound server may still turn them down to where they
+/// fit; cut off here, they would be lost for good. What doesn't fit in the end is cut off by the
+/// sound server.
+fn to_device_range<T: SizedSample>(s: f32) -> f32 {
+	if is_float::<T>() {
+		return s;
+	}
 	s.clamp(-1.0, MAX_SAMPLE)
 }
 
@@ -1098,12 +1119,50 @@ mod tests {
 	#[test]
 	fn overs_do_not_wrap_in_24_bit() {
 		for s in [1.0f32, 1.5, 100.0] {
-			let v = <I24 as Sample>::from_sample(to_device_range(s)).inner();
+			let v = <I24 as Sample>::from_sample(to_device_range::<I24>(s)).inner();
 			assert_eq!(v, (1 << 23) - 1, "sample {s}");
 		}
 		for s in [-1.0f32, -1.5, -100.0] {
-			let v = <I24 as Sample>::from_sample(to_device_range(s)).inner();
+			let v = <I24 as Sample>::from_sample(to_device_range::<I24>(s)).inner();
 			assert_eq!(v, -(1 << 23), "sample {s}");
+		}
+	}
+
+	/// Peaks above full scale reach a float device as they are, at full volume and below it, and
+	/// are still cut off for an integer device.
+	#[test]
+	fn overs_survive_on_float_devices_only() {
+		let peaks = [1.5f32, -1.25, 1.0, 0.5];
+		for (volume, expected) in [(1.0, peaks), (0.5, [0.75, -0.625, 0.5, 0.25])] {
+			let mut out = [0.0f32; 4];
+			convert(&peaks, &mut out, Level { volume });
+			assert_eq!(out, expected, "float at volume {volume}");
+		}
+		let mut out = [0i32; 4];
+		convert(&peaks, &mut out, Level::UNTOUCHED);
+		assert!(out[0] > i32::MAX - 256, "cut off at the top: {}", out[0]);
+		assert_eq!(out[1], i32::MIN, "cut off at the bottom");
+	}
+
+	/// A sound server that takes everything gets float, whatever the file; a sound card without
+	/// float gets the integer format with the most bits.
+	#[test]
+	fn float_is_preferred_where_there_is_a_choice() {
+		let best = |bits, formats: &[SampleFormat]| {
+			let spec = StreamSpec {
+				sample_rate: 44_100,
+				channels: 2,
+				bits_per_sample: bits,
+			};
+			formats
+				.iter()
+				.copied()
+				.max_by_key(|&fmt| config_score(&spec, 2, fmt))
+		};
+		use SampleFormat::{F32, I16, I24, I32};
+		for bits in [None, Some(16), Some(24), Some(32)] {
+			assert_eq!(best(bits, &[F32, I16, I24, I32]), Some(F32), "{bits:?}");
+			assert_eq!(best(bits, &[I16, I24, I32]), Some(I32), "{bits:?}");
 		}
 	}
 
@@ -1113,11 +1172,11 @@ mod tests {
 		let mut v = -(1i32 << 23);
 		while v < (1 << 23) {
 			let f = v as f32 / (1u32 << 23) as f32;
-			assert_eq!(to_device_range(f), f, "value {v}");
+			assert_eq!(to_device_range::<I24>(f), f, "value {v}");
 			v += 997;
 		}
 		let top = ((1i32 << 23) - 1) as f32 / (1u32 << 23) as f32;
-		assert_eq!(to_device_range(top), top);
+		assert_eq!(to_device_range::<I24>(top), top);
 	}
 
 	#[test]
@@ -1801,7 +1860,8 @@ mod tests {
 			let want_top = s > 0.0;
 			// The rounding without dither noise, so the 16-bit result is exact (dithered 16-bit
 			// output has its own test below).
-			let v16 = <i16 as Sample>::from_sample(round_to_step(to_device_range(s), 16, 0.0));
+			let v16 =
+				<i16 as Sample>::from_sample(round_to_step(to_device_range::<i16>(s), 16, 0.0));
 			let v24 = <I24 as Sample>::from_sample(quantise::<I24>(s)).inner();
 			let v32 = <i32 as Sample>::from_sample(quantise::<i32>(s));
 			if want_top {
@@ -1822,7 +1882,7 @@ mod tests {
 	fn dithered_16_bit_full_scale_never_wraps() {
 		for _ in 0..2000 {
 			for s in [MAX_SAMPLE, 1.0] {
-				let v = <i16 as Sample>::from_sample(quantise::<i16>(to_device_range(s)));
+				let v = <i16 as Sample>::from_sample(quantise::<i16>(to_device_range::<i16>(s)));
 				assert!(v >= i16::MAX - 1, "{s} gave {v}");
 			}
 			let v = <i16 as Sample>::from_sample(quantise::<i16>(-1.0));
