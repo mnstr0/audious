@@ -16,7 +16,8 @@ A local hi-res music player for Linux, written in Rust, with an early, experimen
 **Playback**
 
 - Bit-perfect output when the device and the source match; automatic resampling when they don't
-- Exclusive mode (Linux): bypasses PipeWire and plays straight to the DAC, which switches to each file's sample rate. On macOS it keeps other apps off the device with Core Audio's hog mode (new, still being tested)
+- Exclusive mode (Linux): bypasses PipeWire and plays straight to the DAC, which switches to each file's sample rate. Cards with several outputs (HDMI, digital) list each one. On macOS it keeps other apps off the device with Core Audio's hog mode (new, still being tested)
+- Shows what happens to the sound on its way out, including when PipeWire resamples it (Linux)
 - FLAC, MP3, Ogg Vorbis, Opus, M4A and more
 
 **Library and playlists**
@@ -93,11 +94,12 @@ cargo run --release --bin audious-gui                 # desktop player
 cargo run --release --bin audious -- play song.flac   # terminal player
 ```
 
-Exclusive output in the terminal player (Linux; in the GUI, use the status-bar button). Name the sound card by its index, short id or part of its name, as listed in `/proc/asound/cards`:
+Exclusive output in the terminal player (Linux; in the GUI, use the status-bar button). Name the sound card by its index, short id or part of its name, as listed in `/proc/asound/cards`. For a card with several outputs, add the output's number from `/proc/asound/pcm`:
 
 ```bash
-cat /proc/asound/cards                                                  # list sound cards
+cat /proc/asound/cards /proc/asound/pcm                                 # list sound cards and their outputs
 cargo run --release --bin audious -- play -x USB ~/Music/release.flac   # play exclusively to the card with "USB" in its id
+cargo run --release --bin audious -- play -x NVidia,3 ~/Music/release.flac   # output 3 (HDMI) of the card "NVidia"
 ```
 
 ### KDE Plasma integration

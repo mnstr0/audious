@@ -90,7 +90,7 @@ fn cards_with_own_volume() -> Vec<(String, String)> {
 					.into_iter()
 					.filter_map(|card| {
 						let control = card.volume_control()?;
-						Some((card.id, control))
+						Some((card.selector(), control))
 					})
 					.collect()
 			})

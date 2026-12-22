@@ -260,7 +260,7 @@ impl Player {
 				let info = ExclusiveInfo {
 					card: card.to_string(),
 					name: card.name.clone(),
-					hardware_volume: crate::hw_volume::control_name(card.index),
+					hardware_volume: card.volume_control(),
 				};
 				(Some(info), Some(card))
 			}
@@ -454,6 +454,10 @@ struct Engine {
 	/// Whether we really have the sound card to ourselves, which `config.exclusive` only asks
 	/// for (see [`has_exclusive_access`]).
 	exclusive_access: bool,
+	/// In shared mode, the rate the sound server runs the sound card at, if we can tell, and
+	/// when we last looked (see [`Engine::watch_server_rate`]).
+	server_rate: Option<u32>,
+	server_rate_checked: Instant,
 	shared: Arc<Shared>,
 	events: Sender<Event>,
 	/// In exclusive mode, the sound card's own volume control, if it has one. The volume
@@ -525,8 +529,9 @@ impl Engine {
 			config
 				.device
 				.as_deref()
-				.and_then(output::raw_card_index)
-				.and_then(crate::hw_volume::HardwareVolume::open)
+				.and_then(output::raw_output)
+				.filter(|&(_, device)| crate::exclusive::has_card_volume(device))
+				.and_then(|(card, _)| crate::hw_volume::HardwareVolume::open(card))
 		} else {
 			None
 		};
@@ -544,6 +549,8 @@ impl Engine {
 			shared: Arc::new(shared),
 			config,
 			exclusive_access,
+			server_rate: None,
+			server_rate_checked: Instant::now(),
 			events,
 			#[cfg(any(target_os = "linux", target_os = "macos"))]
 			hw_volume,
@@ -996,6 +1003,11 @@ impl Engine {
 			&& sink.output.format.channels == 2;
 		path.background_music = sink.background_music.is_enabled();
 		path.soft_clipping = self.config.soft_clipping;
+		let sent = sink.output.format.sample_rate;
+		path.server_resampling = self
+			.server_rate
+			.filter(|&rate| rate != sent)
+			.map(|rate| (sent, rate));
 		Some(path)
 	}
 
@@ -1391,7 +1403,7 @@ impl Engine {
 			.exclusive
 			.as_deref()
 			.and_then(|sel| crate::exclusive::resolve_card(sel).ok())
-			&& let Some(h) = crate::exclusive::holder(card.index)
+			&& let Some(h) = crate::exclusive::holder(card.index, card.device)
 			&& h.pid != std::process::id()
 		{
 			return Error::DeviceBusy {
@@ -1424,12 +1436,8 @@ impl Engine {
 	fn verify_device(&self, format: &mut OutputFormat) -> DeviceCheck {
 		#[cfg(target_os = "linux")]
 		if self.config.exclusive.is_some()
-			&& let Some(card) = self
-				.config
-				.device
-				.as_deref()
-				.and_then(output::raw_card_index)
-			&& let Some(actual) = crate::exclusive::hw_params(card)
+			&& let Some((card, device)) = self.config.device.as_deref().and_then(output::raw_output)
+			&& let Some(actual) = crate::exclusive::hw_params(card, device)
 		{
 			if actual.matches(format) {
 				log::info!("ALSA confirms the sound card is running at {actual}");
@@ -1478,6 +1486,36 @@ impl Engine {
 		DeviceCheck::Unverified
 	}
 
+	/// Look now and then at the rate the sound server runs the sound card at, and tell the UI if
+	/// that changes the signal path. It can change at any time: the server opens the card a
+	/// moment after we start, and the user can switch to another output.
+	fn watch_server_rate(&mut self) {
+		if self.server_rate_checked.elapsed() < SERVER_RATE_INTERVAL {
+			return;
+		}
+		self.server_rate_checked = Instant::now();
+		let rate = self.read_server_rate();
+		if rate != self.server_rate {
+			let before = self.audible_path();
+			self.server_rate = rate;
+			self.emit_if_path_changed(before);
+		}
+	}
+
+	/// The rate the sound server runs the sound card at. `None` if we can't tell or play past
+	/// it. Always `None` on macOS, where opening a stream sets the device to the track's rate.
+	fn read_server_rate(&self) -> Option<u32> {
+		#[cfg(target_os = "linux")]
+		{
+			let raw_card = self.config.device.as_deref().and_then(output::raw_output);
+			(!self.exclusive_access && raw_card.is_none())
+				.then(crate::exclusive::server_rate)
+				.flatten()
+		}
+		#[cfg(not(target_os = "linux"))]
+		None
+	}
+
 	fn try_open_sink(&mut self, spec: StreamSpec) -> Result<Sink> {
 		// Fresh counters for the new stream.
 		self.shared.frames_played.store(0, Ordering::Relaxed);
@@ -1486,6 +1524,8 @@ impl Engine {
 		self.shared.priming.store(false, Ordering::Release);
 		self.underruns_logged = 0;
 		self.frames_pushed = 0;
+		// The server may pick another rate for the new stream.
+		self.server_rate = None;
 		let (mut output, producer) = self.open_output(&spec)?;
 		let format = output.format;
 		output.format.check = self.verify_device(&mut output.format);
@@ -1565,7 +1605,7 @@ impl Engine {
 		rtrb::RingBuffer::new(capacity)
 	}
 
-	/// In exclusive mode, the ALSA name of the raw card (`hw:CARD=<n>,DEV=0`): the device id set
+	/// In exclusive mode, the ALSA name of the raw card (`hw:CARD=<n>,DEV=<n>`): the device id set
 	/// by `Player::new`, without its `alsa:` prefix.
 	#[cfg(target_os = "linux")]
 	fn exclusive_pcm_name(&self) -> Option<&str> {
@@ -1999,6 +2039,8 @@ impl Engine {
 			return;
 		}
 
+		self.watch_server_rate();
+
 		if self.last_position.elapsed() >= POSITION_INTERVAL
 			&& let Some(position) = self.position()
 			&& (!self.shared.paused.load(Ordering::Relaxed)
@@ -2016,6 +2058,9 @@ impl Engine {
 		}
 	}
 }
+
+/// How often the engine checks the sound server's rate (see [`Engine::watch_server_rate`]).
+const SERVER_RATE_INTERVAL: Duration = Duration::from_millis(500);
 
 /// How much audio the engine queues after a flush (skip, seek) before the output starts playing
 /// again. Without it the new track plays straight out of an empty buffer, and one slow read

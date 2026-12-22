@@ -199,6 +199,7 @@ Xcode, Homebrew, CMake and Rust stay installed for other uses; remove them separ
   - Audious hands macOS 32-bit float samples, which carry 24 bits exactly, so files up to 24 bits reach the DAC unchanged. A 32-bit file keeps its top 24 bits (as on Linux, where Audious works in the same 24 bits).
   - The **Device check** row in the audio details says "confirmed by Core Audio" once macOS reports the device running at the track's rate. The sample format shown is the DAC's own when it holds fewer bits than Audious sends.
   - The volume slider moves the device's own volume when it has one (the one the menu bar's volume control uses), so the samples stay untouched. Otherwise it turns the samples down, which isn't bit-perfect; **Fixed volume** in Settings → Audio keeps it at 100%.
+  - In shared mode, the status on Linux also says when PipeWire resamples the music. On macOS there is no such message: opening a track sets the device to the track's sample rate.
   - Devices are listed by name only, since Core Audio's ids are long internal strings. In the terminal player, `-x` takes part of the device's name.
 - **Audio thread priority:** on Linux, Audious asks RealtimeKit to run its audio threads before other work. On a Mac it asks for nothing, since Core Audio already runs its own sound thread at real-time priority.
 - **No media keys or Control Center** "Now Playing" controls yet (MPRIS, which provides them on Linux, doesn't exist on macOS).

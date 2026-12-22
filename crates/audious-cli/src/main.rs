@@ -25,7 +25,7 @@ enum Cmd {
 		#[arg(short, long)]
 		device: Option<String>,
 		/// Play exclusively to a sound card. Linux: bypasses PipeWire (card index, id like
-		/// `USB`, or part of its name like `bifrost`); the card's PipeWire sink is suspended
+		/// `USB`, part of its name like `bifrost`, or `NVidia,3` for one of a card's other outputs); the card's PipeWire sink is suspended
 		/// during playback and resumed afterwards. macOS: keeps other apps off the device
 		/// (part of its name, as listed by `audious devices`).
 		#[arg(short = 'x', long, value_name = "CARD", conflicts_with = "device")]

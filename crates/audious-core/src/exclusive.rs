@@ -11,34 +11,61 @@ use std::time::{Duration, Instant};
 use crate::error::{Error, Result};
 use crate::output::{OutputFormat, SampleFormat};
 
-/// An ALSA sound card, as listed in `/proc/asound/cards`.
+/// One playback output of an ALSA sound card. Most cards have a single output; a graphics card
+/// has one for each HDMI or DisplayPort connector, and a motherboard may have a digital one.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Card {
 	pub index: u32,
-	/// Short id, e.g. `USB`.
+	/// Short id of the card, e.g. `USB`.
 	pub id: String,
-	/// Long name, e.g. `Schiit Bifrost 2 Unison USB`.
+	/// Long name, e.g. `Schiit Bifrost 2 Unison USB`. Outputs other than the card's main one
+	/// (device 0) have the output's own name added: `HDA NVidia: HDMI 1`.
 	pub name: String,
+	/// ALSA's number for the output on its card. 0 is the main one, but not every card has it.
+	pub device: u32,
 }
 
 impl Card {
-	/// The cpal id of the card's first raw playback device. Must be matched exactly, since a
-	/// substring would also hit the converting `plughw:` device.
+	/// The cpal id of the raw playback device. Must be matched exactly, since a substring would
+	/// also hit the converting `plughw:` device.
 	pub fn hw_device_id(&self) -> String {
-		format!("alsa:hw:CARD={},DEV=0", self.index)
+		format!("alsa:hw:CARD={},DEV={}", self.index, self.device)
+	}
+
+	/// The short text that names this output in the settings and for [`resolve_card`]: `USB` for
+	/// a card's main output, `NVidia,3` (as ALSA writes it) for any other.
+	pub fn selector(&self) -> String {
+		if self.device == 0 {
+			self.id.clone()
+		} else {
+			format!("{},{}", self.id, self.device)
+		}
 	}
 
 	/// The name of the card's own volume control (e.g. `PCM`) that the volume slider moves in
 	/// exclusive mode, or `None` if it has none and the volume is turned down in software.
 	/// Opens the card's mixer, so call it off the UI thread.
 	pub fn volume_control(&self) -> Option<String> {
-		crate::hw_volume::control_name(self.index)
+		has_card_volume(self.device)
+			.then(|| crate::hw_volume::control_name(self.index))
+			.flatten()
 	}
+}
+
+/// Whether the card's own volume control can be trusted to act on output `device`. The controls
+/// belong to the card, not to one output, and normally act on the main one: moving them for a
+/// digital output could change nothing. So the other outputs use software volume.
+pub(crate) fn has_card_volume(device: u32) -> bool {
+	device == 0
 }
 
 impl fmt::Display for Card {
 	fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-		write!(f, "{} (hw:CARD={},DEV=0)", self.name, self.index)
+		write!(
+			f,
+			"{} (hw:CARD={},DEV={})",
+			self.name, self.index, self.device
+		)
 	}
 }
 
@@ -55,62 +82,136 @@ impl fmt::Display for Holder {
 	}
 }
 
-/// All sound cards in the system.
+/// Every playback output of every sound card in the system, by card and then output number.
 pub fn cards() -> Result<Vec<Card>> {
-	let text = std::fs::read_to_string("/proc/asound/cards")
-		.map_err(|e| Error::Device(format!("cannot read /proc/asound/cards: {e}")))?;
-	Ok(parse_cards(&text))
+	let read = |path: &str| {
+		std::fs::read_to_string(path).map_err(|e| Error::Device(format!("cannot read {path}: {e}")))
+	};
+	Ok(parse_cards(
+		&read("/proc/asound/cards")?,
+		&read("/proc/asound/pcm")?,
+	))
 }
 
-/// Parse `/proc/asound/cards`. Each card has a header line
+/// Combine `/proc/asound/cards` (the cards' names) and `/proc/asound/pcm` (their outputs).
+///
+/// Each card has a header line
 /// ` 2 [USB            ]: USB-Audio - Schiit Bifrost 2 Unison USB` followed by a detail line.
-fn parse_cards(text: &str) -> Vec<Card> {
-	text.lines()
+/// Cards that can only record (a webcam's microphone) are left out.
+fn parse_cards(cards: &str, pcm: &str) -> Vec<Card> {
+	let outputs = parse_outputs(pcm);
+	cards
+		.lines()
 		.filter_map(|line| {
 			let (index, rest) = line.trim_start().split_once(' ')?;
-			let index = index.parse().ok()?;
+			let index: u32 = index.parse().ok()?;
 			let rest = rest.trim_start().strip_prefix('[')?;
 			let (id, rest) = rest.split_once(']')?;
 			let name = rest.split_once(" - ").map_or(rest, |(_, n)| n).trim();
-			Some(Card {
-				index,
-				id: id.trim().to_string(),
-				name: name.to_string(),
-			})
+			Some((index, id.trim(), name))
+		})
+		.flat_map(|(index, id, name)| {
+			outputs
+				.iter()
+				.filter(move |output| output.card == index)
+				.map(move |output| Card {
+					index,
+					id: id.to_string(),
+					name: if output.device == 0 {
+						name.to_string()
+					} else {
+						format!("{name}: {}", output.name)
+					},
+					device: output.device,
+				})
 		})
 		.collect()
 }
 
-/// Find a card by index (`2`), id (`USB`), or a case-insensitive substring of its id or name
-/// (`bifrost`).
+/// One playback line of `/proc/asound/pcm`.
+#[derive(Debug, PartialEq, Eq)]
+struct PcmOutput<'a> {
+	card: u32,
+	device: u32,
+	name: &'a str,
+}
+
+/// The playback outputs in `/proc/asound/pcm`, whose lines read
+/// `00-03: HDMI 0 : HDMI 0 : playback 1` (card, device, id, name, what it can do). Sorted, so a
+/// card's main output comes first.
+fn parse_outputs(text: &str) -> Vec<PcmOutput<'_>> {
+	let mut outputs: Vec<PcmOutput> = text
+		.lines()
+		.filter_map(|line| {
+			let (numbers, rest) = line.split_once(": ")?;
+			let (card, device) = numbers.split_once('-')?;
+			let mut fields = rest.split(" : ").map(str::trim);
+			let id = fields.next()?;
+			let name = fields.next().filter(|name| !name.is_empty()).unwrap_or(id);
+			fields
+				.any(|field| field.starts_with("playback"))
+				.then_some(PcmOutput {
+					card: card.trim().parse().ok()?,
+					device: device.parse().ok()?,
+					name,
+				})
+		})
+		.collect();
+	outputs.sort_by_key(|output| (output.card, output.device));
+	outputs
+}
+
+/// Find an output by card index (`2`), card id (`USB`), either of those with an output number
+/// (`NVidia,3`), or a case-insensitive substring of its id or name (`bifrost`, `hdmi 1`). When
+/// only the card is named, its lowest-numbered output is used.
 pub fn resolve_card(selector: &str) -> Result<Card> {
 	let cards = cards()?;
-	let sel = selector.trim();
-	let lower = sel.to_lowercase();
-	let found = cards
-		.iter()
-		.find(|c| c.index.to_string() == sel || c.id == sel)
-		.or_else(|| {
-			cards.iter().find(|c| {
-				c.id.to_lowercase().contains(&lower) || c.name.to_lowercase().contains(&lower)
-			})
-		});
-	found.cloned().ok_or_else(|| {
+	find_card(&cards, selector).cloned().ok_or_else(|| {
 		let list: Vec<String> = cards
 			.iter()
-			.map(|c| format!("  {} [{}] {}", c.index, c.id, c.name))
+			.map(|c| format!("  {} [{}] {}", c.index, c.selector(), c.name))
 			.collect();
 		Error::Device(format!(
-			"no sound card matching '{sel}'. Available cards:\n{}",
+			"no sound card matching '{}'. Available cards:\n{}",
+			selector.trim(),
 			list.join("\n")
 		))
 	})
 }
 
-/// The process currently holding the card's playback device, if any.
-pub fn holder(card_index: u32) -> Option<Holder> {
-	let status =
-		std::fs::read_to_string(format!("/proc/asound/card{card_index}/pcm0p/sub0/status")).ok()?;
+/// The output `selector` means (see [`resolve_card`]), out of `cards`.
+fn find_card<'a>(cards: &'a [Card], selector: &str) -> Option<&'a Card> {
+	let sel = selector.trim();
+	let lower = sel.to_lowercase();
+	let is_card = |c: &Card, text: &str| c.index.to_string() == text || c.id == text;
+	cards
+		.iter()
+		.find(|c| is_card(c, sel))
+		.or_else(|| {
+			let (card, device) = sel.rsplit_once(',')?;
+			let device: u32 = device.trim().parse().ok()?;
+			cards
+				.iter()
+				.find(|c| c.device == device && is_card(c, card.trim()))
+		})
+		.or_else(|| {
+			cards.iter().find(|c| {
+				c.id.to_lowercase().contains(&lower) || c.name.to_lowercase().contains(&lower)
+			})
+		})
+}
+
+/// The kernel's report `file` (`status` or `hw_params`) on output `device` of a card.
+fn read_report(card_index: u32, device: u32, file: &str) -> Option<String> {
+	std::fs::read_to_string(format!(
+		"/proc/asound/card{card_index}/pcm{device}p/sub0/{file}"
+	))
+	.ok()
+}
+
+/// The process currently holding output `device` of the card, if any.
+pub fn holder(card_index: u32, device: u32) -> Option<Holder> {
+	let status = read_report(card_index, device, "status")?;
 	// ALSA records the opening *thread*; report the process it belongs to.
 	let tid = parse_owner_pid(&status)?;
 	let pid = std::fs::read_to_string(format!("/proc/{tid}/status"))
@@ -121,6 +222,31 @@ pub fn holder(card_index: u32) -> Option<Holder> {
 		.map(|s| s.trim().to_string())
 		.unwrap_or_else(|_| "unknown".into());
 	Some(Holder { pid, name })
+}
+
+/// Process names of the sound servers that shared output can play through.
+const SOUND_SERVERS: [&str; 2] = ["pipewire", "pulseaudio"];
+
+/// The sample rate the sound server runs its sound card at, in Hz. When that isn't the rate we
+/// send it, it resamples what we play.
+///
+/// The kernel tells which cards the server has open, but not which one it plays *us* on. So this
+/// only answers when it has exactly one open. `None` also when it plays somewhere that isn't an
+/// ALSA card, such as Bluetooth headphones.
+pub fn server_rate() -> Option<u32> {
+	let pcm = std::fs::read_to_string("/proc/asound/pcm").ok()?;
+	let open = parse_outputs(&pcm).into_iter().filter(|output| {
+		holder(output.card, output.device)
+			.is_some_and(|holder| SOUND_SERVERS.contains(&holder.name.as_str()))
+	});
+	let output = only_one(open)?;
+	hw_params(output.card, output.device).map(|params| params.rate)
+}
+
+/// The item in `items` if there is exactly one.
+fn only_one<T>(mut items: impl Iterator<Item = T>) -> Option<T> {
+	let first = items.next()?;
+	items.next().is_none().then_some(first)
 }
 
 /// Extract `owner_pid` from an ALSA substream status file (`closed` when nobody holds it).
@@ -191,14 +317,10 @@ fn alsa_layout(format: &OutputFormat) -> Option<&'static str> {
 	}
 }
 
-/// What the kernel says the card's playback device is set to. `None` if the device is closed,
-/// not configured yet, or the report can't be read.
-pub fn hw_params(card_index: u32) -> Option<HwParams> {
-	let text = std::fs::read_to_string(format!(
-		"/proc/asound/card{card_index}/pcm0p/sub0/hw_params"
-	))
-	.ok()?;
-	parse_hw_params(&text)
+/// What the kernel says output `device` of the card is set to. `None` if it is closed, not
+/// configured yet, or the report can't be read.
+pub fn hw_params(card_index: u32, device: u32) -> Option<HwParams> {
+	parse_hw_params(&read_report(card_index, device, "hw_params")?)
 }
 
 /// Parse an ALSA `hw_params` report: `key: value` lines, or just `closed` when nobody has the
@@ -309,7 +431,7 @@ impl Reservation {
 				reservation.name
 			);
 			// It agreed to let go, but closes the device a moment later.
-			if !wait_free(card.index, RELEASE_WAIT_MS) {
+			if !wait_free(card, RELEASE_WAIT_MS) {
 				log::warn!("{card} is still open elsewhere after its reservation was handed over");
 			}
 		} else {
@@ -394,11 +516,11 @@ fn reserve_err(name: &str, e: zbus::Error) -> Error {
 	Error::Device(format!("{name}: reserving the sound card failed: {e}"))
 }
 
-/// Poll until nobody holds the card's playback device. Returns whether it became free.
-fn wait_free(card_index: u32, timeout_ms: u64) -> bool {
+/// Poll until nobody holds the output. Returns whether it became free.
+fn wait_free(card: &Card, timeout_ms: u64) -> bool {
 	let deadline = Instant::now() + Duration::from_millis(timeout_ms);
 	loop {
-		if holder(card_index).is_none() {
+		if holder(card.index, card.device).is_none() {
 			return true;
 		}
 		if Instant::now() >= deadline {
@@ -412,27 +534,85 @@ fn wait_free(card_index: u32, timeout_ms: u64) -> bool {
 mod tests {
 	use super::*;
 
-	#[test]
-	fn parses_proc_asound_cards() {
-		let text = " 0 [NVidia         ]: HDA-Intel - HDA NVidia
+	const CARDS: &str = " 0 [NVidia         ]: HDA-Intel - HDA NVidia
                       HDA NVidia at 0xfc080000 irq 70
  2 [USB            ]: USB-Audio - Schiit Bifrost 2 Unison USB
                       Schiit Audio Schiit Bifrost 2 Unison USB at usb-0000:09:00.3-2, high speed
-10 [Kanto          ]: USB-Audio - ORA4 by Kanto
-                      Kanto Audio ORA4 by Kanto at usb-0000:09:00.3-4, full speed
+ 4 [Webcam         ]: USB-Audio - Webcam
+                      Webcam at usb-0000:09:00.3-1, high speed
+10 [Generic        ]: HDA-Intel - HD-Audio Generic
+                      HD-Audio Generic at 0xfc400000 irq 72
 ";
-		let cards = parse_cards(text);
-		assert_eq!(cards.len(), 3);
+
+	const PCM: &str = "00-07: HDMI 1 : HDMI 1 : playback 1
+00-03: HDMI 0 : HDMI 0 : playback 1
+02-00: USB Audio : USB Audio : playback 1
+04-00: USB Audio : USB Audio : capture 1
+10-00: ALC897 Analog : ALC897 Analog : playback 1 : capture 1
+10-01: ALC897 Digital : ALC897 Digital : playback 1
+10-02: ALC897 Alt Analog : ALC897 Alt Analog : capture 1
+";
+
+	#[test]
+	fn lists_every_playback_output() {
+		let cards = parse_cards(CARDS, PCM);
+		let listed: Vec<(String, &str)> = cards
+			.iter()
+			.map(|c| (c.selector(), c.name.as_str()))
+			.collect();
 		assert_eq!(
-			cards[1],
-			Card {
-				index: 2,
-				id: "USB".into(),
-				name: "Schiit Bifrost 2 Unison USB".into()
-			}
+			listed,
+			[
+				("NVidia,3".to_string(), "HDA NVidia: HDMI 0"),
+				("NVidia,7".to_string(), "HDA NVidia: HDMI 1"),
+				("USB".to_string(), "Schiit Bifrost 2 Unison USB"),
+				("Generic".to_string(), "HD-Audio Generic"),
+				("Generic,1".to_string(), "HD-Audio Generic: ALC897 Digital"),
+			],
+			"outputs that only record are left out"
 		);
-		assert_eq!(cards[2].index, 10);
-		assert_eq!(cards[1].hw_device_id(), "alsa:hw:CARD=2,DEV=0");
+		assert_eq!(cards[1].hw_device_id(), "alsa:hw:CARD=0,DEV=7");
+		assert_eq!(
+			cards[2].to_string(),
+			"Schiit Bifrost 2 Unison USB (hw:CARD=2,DEV=0)"
+		);
+	}
+
+	#[test]
+	fn finds_an_output_by_card_number_or_name() {
+		let cards = parse_cards(CARDS, PCM);
+		let find = |selector| find_card(&cards, selector).map(Card::selector);
+		// Settings saved before cards had several outputs hold just the card's id.
+		assert_eq!(find("USB").as_deref(), Some("USB"));
+		assert_eq!(find("Generic").as_deref(), Some("Generic"));
+		assert_eq!(find("2").as_deref(), Some("USB"));
+		assert_eq!(
+			find("NVidia").as_deref(),
+			Some("NVidia,3"),
+			"no device 0: the first output it has"
+		);
+		assert_eq!(find("NVidia,7").as_deref(), Some("NVidia,7"));
+		assert_eq!(find("0,7").as_deref(), Some("NVidia,7"));
+		assert_eq!(find("bifrost").as_deref(), Some("USB"));
+		assert_eq!(find("hdmi 1").as_deref(), Some("NVidia,7"));
+		assert_eq!(find("NVidia,5"), None);
+		// Every listed output is found again by the text saved for it.
+		for card in &cards {
+			assert_eq!(find_card(&cards, &card.selector()), Some(card));
+		}
+	}
+
+	#[test]
+	fn only_the_main_output_uses_the_cards_volume_control() {
+		assert!(has_card_volume(0));
+		assert!(!has_card_volume(1));
+	}
+
+	#[test]
+	fn only_one_refuses_to_guess() {
+		assert_eq!(only_one([48_000].into_iter()), Some(48_000));
+		assert_eq!(only_one([48_000, 44_100].into_iter()), None);
+		assert_eq!(only_one(std::iter::empty::<u32>()), None);
 	}
 
 	#[test]
@@ -461,6 +641,7 @@ mod tests {
 			index,
 			id: "Test".into(),
 			name: "audious test card".into(),
+			device: 0,
 		}
 	}
 

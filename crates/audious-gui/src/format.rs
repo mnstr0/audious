@@ -199,13 +199,7 @@ pub fn audio_details(
 			channels(out.channels)
 		),
 	));
-	rows.push((
-		"Resampling",
-		match now.path.resampling {
-			Some((from, to)) => format!("{} → {}", rate(from), rate(to)),
-			None => "none".into(),
-		},
-	));
+	rows.push(("Resampling", resampling_text(&now.path)));
 	match exclusive {
 		Some(x) => {
 			rows.push(("Device", format!("exclusive: {}", x.card)));
@@ -240,6 +234,21 @@ pub fn audio_details(
 	));
 	rows.push(("File", library_path(&info.path, music_roots)));
 	rows
+}
+
+/// Who resamples this track and to what rate: Audious, the sound server after it, both or nobody.
+fn resampling_text(path: &SignalPath) -> String {
+	let ours = path
+		.resampling
+		.map(|(from, to)| format!("{} → {}", rate(from), rate(to)));
+	let server = path
+		.server_resampling
+		.map(|(from, to)| format!("{} → {} by {SHARED_OUTPUT}", rate(from), rate(to)));
+	match (ours, server) {
+		(Some(ours), Some(server)) => format!("{ours}, then {server}"),
+		(Some(text), None) | (None, Some(text)) => text,
+		(None, None) => "none".into(),
+	}
 }
 
 /// One row per sound effect that is changing this track, with its settings, as `(label, value)`
@@ -686,6 +695,7 @@ mod tests {
 			background_music: false,
 			soft_clipping: false,
 			crossfade: false,
+			server_resampling: None,
 			exclusive,
 			device: if exclusive {
 				DeviceCheck::Confirmed
@@ -814,6 +824,23 @@ mod tests {
 		assert_eq!(
 			row(&rows, "Volume"),
 			Some("50% (scales samples, not bit-perfect)")
+		);
+	}
+
+	#[test]
+	fn audio_details_name_the_sound_server_when_it_resamples() {
+		let mut path = SignalPath {
+			server_resampling: Some((44_100, 48_000)),
+			..clean_path(false)
+		};
+		let rows = audio_details(&flac_now(path, None), None, 1.0, &[]);
+		let by_server = format!("44.1 kHz → 48 kHz by {SHARED_OUTPUT}");
+		assert_eq!(row(&rows, "Resampling"), Some(by_server.as_str()));
+
+		path.resampling = Some((96_000, 44_100));
+		assert_eq!(
+			resampling_text(&path),
+			format!("96 kHz → 44.1 kHz, then {by_server}")
 		);
 	}
 

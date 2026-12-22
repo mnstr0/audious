@@ -23,24 +23,27 @@ pub struct DeviceInfo {
 	pub busy: Option<String>,
 }
 
-/// Card index of a raw ALSA device id like `alsa:hw:CARD=2,DEV=0`.
-pub(crate) fn raw_card_index(id: &str) -> Option<u32> {
+/// Card index and output number of a raw ALSA device id: `(2, 0)` for `alsa:hw:CARD=2,DEV=0`.
+pub(crate) fn raw_output(id: &str) -> Option<(u32, u32)> {
 	let rest = id.strip_prefix("alsa:")?;
 	let rest = rest
 		.strip_prefix("hw:")
 		.or_else(|| rest.strip_prefix("plughw:"))?;
-	rest.strip_prefix("CARD=")?.split(',').next()?.parse().ok()
+	let rest = rest.strip_prefix("CARD=")?;
+	// ALSA means device 0 when none is named.
+	let (card, device) = rest.split_once(",DEV=").unwrap_or((rest, "0"));
+	Some((card.parse().ok()?, device.parse().ok()?))
 }
 
 fn busy_holder(id: &str) -> Option<String> {
 	#[cfg(target_os = "linux")]
 	{
-		let index = raw_card_index(id)?;
-		crate::exclusive::holder(index).map(|h| h.to_string())
+		let (card, device) = raw_output(id)?;
+		crate::exclusive::holder(card, device).map(|h| h.to_string())
 	}
 	#[cfg(not(target_os = "linux"))]
 	{
-		let _ = raw_card_index(id);
+		let _ = raw_output(id);
 		None
 	}
 }
@@ -993,6 +996,15 @@ mod tests {
 	}
 
 	/// 16-bit value `v` as a pipeline sample.
+	#[test]
+	fn raw_output_reads_the_card_and_output_number() {
+		assert_eq!(raw_output("alsa:hw:CARD=2,DEV=0"), Some((2, 0)));
+		assert_eq!(raw_output("alsa:plughw:CARD=0,DEV=7"), Some((0, 7)));
+		assert_eq!(raw_output("alsa:hw:CARD=1"), Some((1, 0)));
+		assert_eq!(raw_output("alsa:pipewire"), None);
+		assert_eq!(raw_output("coreaudio:BuiltInSpeakerDevice"), None);
+	}
+
 	fn sample(v: i16) -> f32 {
 		v as f32 / 32_768.0
 	}

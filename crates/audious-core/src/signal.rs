@@ -49,6 +49,11 @@ pub struct SignalPath {
 	/// The previous track is being mixed in during a crossfade. `new` sets it to `false`; the
 	/// engine sets it for as long as the fade is heard.
 	pub crossfade: bool,
+	/// `Some((from, to))` in Hz when the sound server resamples what we send it, because it runs
+	/// the sound card at another rate (shared mode). This isn't our doing, so
+	/// [`SignalPath::is_unaltered`] ignores it. `new` sets it to `None`; the engine fills it in
+	/// where the system tells (Linux).
+	pub server_resampling: Option<(u32, u32)>,
 	/// Playing straight to the sound card, with no sound server in between.
 	pub exclusive: bool,
 	/// Whether the kernel confirmed the sound card's settings (exclusive mode only).
@@ -89,6 +94,7 @@ impl SignalPath {
 			background_music: false,
 			soft_clipping: false,
 			crossfade: false,
+			server_resampling: None,
 			exclusive,
 			device: output.check,
 		}
@@ -232,7 +238,7 @@ impl fmt::Display for SignalPath {
 			};
 			write!(f, "ReplayGain · {}{}", rest.otherwise(), self.quality())
 		} else {
-			f.write_str(self.quality())
+			f.write_str(&self.quality())
 		}
 	}
 }
@@ -249,15 +255,18 @@ impl SignalPath {
 	}
 
 	/// What the path is like when the player changes nothing: `lossy source`, `bit-perfect`
-	/// (exclusive mode) or [`LOSSLESS_TO_SHARED`] (shared mode).
-	fn quality(&self) -> &'static str {
+	/// (exclusive mode) or, in shared mode, [`LOSSLESS_TO_SHARED`] or what the sound server is
+	/// known to do.
+	fn quality(&self) -> String {
 		if self.lossy_source {
-			"lossy source"
+			"lossy source".into()
 		} else if self.exclusive {
-			"bit-perfect"
+			"bit-perfect".into()
+		} else if let Some((from, to)) = self.server_resampling {
+			format!("{SHARED_OUTPUT} resampling {} → {}", rate(from), rate(to))
 		} else {
-			// Our samples are untouched, but the sound server may still resample or mix them.
-			LOSSLESS_TO_SHARED
+			// Our samples are untouched, but the sound server may still mix them.
+			LOSSLESS_TO_SHARED.into()
 		}
 	}
 }
@@ -363,6 +372,23 @@ mod tests {
 		assert!(path.is_unaltered());
 		assert!(!path.is_bit_perfect());
 		assert_eq!(path.to_string(), LOSSLESS_TO_SHARED);
+	}
+
+	#[test]
+	fn says_when_the_sound_server_resamples() {
+		let out = output(44_100, 2, SampleFormat::F32);
+		let mut path = SignalPath::new(&source(44_100, 2, Some(16)), true, &out, 1.0, false);
+		path.server_resampling = Some((44_100, 48_000));
+		let label = format!("{SHARED_OUTPUT} resampling 44.1 kHz → 48 kHz");
+		assert_eq!(path.to_string(), label);
+		assert!(path.is_unaltered(), "we changed nothing ourselves");
+
+		path.replay_gain = true;
+		assert_eq!(path.to_string(), format!("ReplayGain · {label}"));
+
+		path.replay_gain = false;
+		path.lossy_source = true;
+		assert_eq!(path.to_string(), "lossy source", "the bigger change");
 	}
 
 	#[test]

@@ -340,7 +340,7 @@ mod tests {
 	#[ignore = "needs real sound cards; prints what it finds"]
 	fn show_each_cards_volume_control() {
 		for card in crate::exclusive::cards().expect("read /proc/asound/cards") {
-			let control = control_name(card.index);
+			let control = card.volume_control();
 			eprintln!(
 				"{card}: {}",
 				control

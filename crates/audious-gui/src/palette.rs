@@ -563,13 +563,14 @@ fn release_detail(release: &Release) -> String {
 	}
 }
 
-/// Sound cards as `(id, name)`, e.g. `("USB", "Schiit Bifrost 2 Unison USB")` on Linux. On
+/// Sound cards as `(id, name)`, e.g. `("USB", "Schiit Bifrost 2 Unison USB")` on Linux, where a
+/// card with several outputs is listed once for each (`("NVidia,3", "HDA NVidia: HDMI 0")`). On
 /// macOS the id is Core Audio's long device UID, which [`card_label`] leaves out.
 pub(crate) fn sound_cards() -> Vec<(String, String)> {
 	#[cfg(target_os = "linux")]
 	{
 		audious_core::exclusive::cards()
-			.map(|cards| cards.into_iter().map(|c| (c.id, c.name)).collect())
+			.map(|cards| cards.into_iter().map(|c| (c.selector(), c.name)).collect())
 			.unwrap_or_default()
 	}
 	#[cfg(target_os = "macos")]
