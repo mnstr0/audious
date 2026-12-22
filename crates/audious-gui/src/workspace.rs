@@ -1385,6 +1385,14 @@ impl Workspace {
 			}
 			(t, crate::now_playing::path_color(&n.path, &theme))
 		});
+		// The output button repeats the signal path's dot, and takes its color when that is green
+		// or amber. The neutral grey would make the button look switched off, so then the text
+		// keeps its normal color.
+		let output_dot = output.as_ref().map(|(_, color)| *color);
+		let output_label_color = s.now.as_ref().and_then(|n| {
+			(format::path_tone(&n.path) != format::PathTone::Untouched)
+				.then(|| crate::now_playing::path_color(&n.path, &theme))
+		});
 		let playlist_info = s.session.playlists.get(s.session.active).map(|p| {
 			let total = s.playlist_duration(s.session.active);
 			format!("{} tracks · {}", p.tracks.len(), format::time(total))
@@ -1486,8 +1494,16 @@ impl Workspace {
 			.when(exclusive_output_supported(), |d| {
 				// Wrapped so Settings' "Show me" can find it and draw a ring around it.
 				d.child(
-					div()
+					h_flex()
 						.relative()
+						.when_some(output_dot, |d, color| {
+							d.child(
+								div()
+									.font_family(theme.mono_font_family.clone())
+									.text_color(color)
+									.child("●"),
+							)
+						})
 						.child(
 							Button::new("toggle-exclusive")
 								.label(match &s.exclusive {
@@ -1504,6 +1520,7 @@ impl Workspace {
 								})
 								.ghost()
 								.xsmall()
+								.label_color(output_label_color)
 								.tooltip("Toggle exclusive (bit-perfect) output")
 								.on_click(cx.listener(|this, _, window, cx| {
 									this.toggle_exclusive(&ToggleExclusive, window, cx)

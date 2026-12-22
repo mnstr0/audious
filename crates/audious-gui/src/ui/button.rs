@@ -273,6 +273,8 @@ pub struct Button {
 	/// bound in (see [`Button::tooltip_for_action`]).
 	tooltip_action: Option<(Box<dyn Action>, &'static str)>,
 	variant: Variant,
+	/// Text and icon color in place of the look's own (see [`Button::label_color`]).
+	label_color: Option<Hsla>,
 	size: Size,
 	radius: Pixels,
 	/// Drawn pressed-in (see [`Button::selected`]); drop-downs add "my menu is open" to it.
@@ -299,6 +301,7 @@ impl Button {
 			tooltip: None,
 			tooltip_action: None,
 			variant: Variant::Ghost,
+			label_color: None,
 			size: Size::Medium,
 			radius: px(6.),
 			selected: false,
@@ -362,6 +365,13 @@ impl Button {
 	/// Use the caller's colors.
 	pub fn custom(mut self, colors: ButtonCustomVariant) -> Self {
 		self.variant = Variant::Custom(colors);
+		self
+	}
+
+	/// Draw the text and icon in `color`, hovered or not, keeping the rest of the look.
+	/// `None` leaves the look's own color.
+	pub fn label_color(mut self, color: Option<Hsla>) -> Self {
+		self.label_color = color;
 		self
 	}
 
@@ -431,7 +441,11 @@ impl InteractiveElement for Button {
 
 impl RenderOnce for Button {
 	fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-		let colors = self.variant.colors(cx.theme());
+		let mut colors = self.variant.colors(cx.theme());
+		if let Some(color) = self.label_color {
+			colors.fg = color;
+			colors.hover_fg = color;
+		}
 		let ring = cx.theme().primary;
 		let size = self.size;
 		let icon_only = self.label.is_none();
