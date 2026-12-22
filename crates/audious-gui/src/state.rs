@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
-use audious_core::equalizer::BAND_COUNT;
+use audious_core::equalizer::{BAND_COUNT, auto_preamp_db};
 use audious_core::{
 	Command, EqualizerSettings, Event, ExclusiveInfo, ExtraStereoSettings, OutputFormat, Player,
 	PlayingIndex, RepeatMode, ReplayGainMode, ReplayGainSettings, ReplayGainTags, Scope,
@@ -1016,12 +1016,25 @@ impl AppState {
 		}
 	}
 
-	/// Set the equalizer preamp (dB) and tell the engine. Moving a slider turns the equalizer
-	/// on, so the change is heard.
+	/// Set the equalizer preamp (dB) by hand, so it is no longer automatic, and tell the engine.
+	/// Moving a slider turns the equalizer on, so the change is heard.
 	pub fn set_equalizer_preamp(&mut self, db: f32) {
 		self.update_settings(|settings| {
 			settings.equalizer_preamp_db = db;
+			settings.equalizer_preamp_auto = Some(false);
 			settings.equalizer = true;
+		});
+	}
+
+	/// Make the equalizer preamp follow the bands by itself (`on`), or leave it to the user. It
+	/// then starts from where it was, so the sound doesn't change.
+	pub fn set_equalizer_auto_preamp(&mut self, on: bool) {
+		let preamp_db = engine_equalizer(&self.settings).preamp_db;
+		self.update_settings(|settings| {
+			if !on {
+				settings.equalizer_preamp_db = preamp_db;
+			}
+			settings.equalizer_preamp_auto = Some(on);
 		});
 	}
 
@@ -1050,11 +1063,12 @@ impl AppState {
 		});
 	}
 
-	/// Put the equalizer preamp and every band back to 0 dB and tell the engine. Leaves it on
-	/// or off as it was.
+	/// Put every equalizer band back to 0 dB, make the preamp automatic again (which is 0 dB
+	/// too, with nothing boosted) and tell the engine. Leaves it on or off as it was.
 	pub fn reset_equalizer(&mut self) {
 		self.update_settings(|settings| {
 			settings.equalizer_preamp_db = 0.0;
+			settings.equalizer_preamp_auto = Some(true);
 			settings.equalizer_gains_db = vec![0.0; BAND_COUNT];
 		});
 	}
@@ -2144,7 +2158,8 @@ pub fn engine_crossfade(settings: &Settings) -> Option<Duration> {
 }
 
 /// The engine's form of the saved equalizer settings. Bands missing from the saved list are
-/// 0 dB; extra ones are ignored.
+/// 0 dB; extra ones are ignored. An automatic preamp is worked out from the bands here, so
+/// everything that shows or plays the settings agrees on it.
 pub fn engine_equalizer(settings: &Settings) -> EqualizerSettings {
 	let mut gains_db = [0.0; BAND_COUNT];
 	for (gain, &saved) in gains_db.iter_mut().zip(&settings.equalizer_gains_db) {
@@ -2152,7 +2167,11 @@ pub fn engine_equalizer(settings: &Settings) -> EqualizerSettings {
 	}
 	EqualizerSettings {
 		enabled: settings.equalizer,
-		preamp_db: settings.equalizer_preamp_db,
+		preamp_db: if settings.equalizer_auto_preamp() {
+			auto_preamp_db(&gains_db)
+		} else {
+			settings.equalizer_preamp_db
+		},
 		gains_db,
 	}
 }
@@ -2456,6 +2475,36 @@ mod tests {
 		let eq = engine_equalizer(&state.settings);
 		assert!(eq.enabled, "reset leaves the switch alone");
 		assert!(!eq.alters_audio(), "but the sound is flat again");
+	}
+
+	#[test]
+	fn the_automatic_preamp_follows_the_bands_until_set_by_hand() {
+		let mut state = AppState::new(Settings::default(), Session::default(), "x".into());
+		let preamp = |state: &AppState| engine_equalizer(&state.settings).preamp_db;
+		state.set_equalizer_band(5, 6.0);
+		assert_eq!(preamp(&state), -6.0);
+		state.set_equalizer_band(5, -6.0);
+		assert_eq!(preamp(&state), 0.0, "a cut needs no room");
+
+		// Moving the preamp takes over from the automatic one.
+		state.set_equalizer_band(5, 6.0);
+		state.set_equalizer_preamp(-2.0);
+		assert_eq!(preamp(&state), -2.0);
+		state.set_equalizer_band(5, 9.0);
+		assert_eq!(preamp(&state), -2.0);
+
+		state.set_equalizer_auto_preamp(true);
+		assert_eq!(preamp(&state), -9.0);
+		state.set_equalizer_auto_preamp(false);
+		assert_eq!(
+			preamp(&state),
+			-9.0,
+			"switching it off changes nothing by itself"
+		);
+
+		state.reset_equalizer();
+		assert!(state.settings.equalizer_auto_preamp());
+		assert_eq!(preamp(&state), 0.0);
 	}
 
 	#[test]

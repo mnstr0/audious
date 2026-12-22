@@ -59,8 +59,11 @@ pub struct Settings {
 	pub crossfade_seconds: u32,
 	/// Whether the equalizer is on.
 	pub equalizer: bool,
-	/// Equalizer preamp in dB.
+	/// Equalizer preamp in dB, used when it isn't automatic.
 	pub equalizer_preamp_db: f32,
+	/// Whether the equalizer preamp follows the bands by itself. `None` until the user chooses:
+	/// see [`Settings::equalizer_auto_preamp`].
+	pub equalizer_preamp_auto: Option<bool>,
 	/// Equalizer band gains in dB, lowest band first. Kept as a list rather than a fixed-size
 	/// array so a file with the wrong number of values still loads: missing bands are 0 dB and
 	/// extra ones are ignored.
@@ -599,6 +602,7 @@ impl Default for Settings {
 			crossfade_seconds: 5,
 			equalizer: false,
 			equalizer_preamp_db: 0.0,
+			equalizer_preamp_auto: None,
 			equalizer_gains_db: Vec::new(),
 			extra_stereo: false,
 			extra_stereo_intensity: DEFAULT_EXTRA_STEREO_INTENSITY,
@@ -789,6 +793,14 @@ impl Settings {
 		if on {
 			self.fixed_volume_cards.push(card.to_string());
 		}
+	}
+
+	/// Whether the equalizer preamp makes room for boosted bands by itself. Until the user
+	/// chooses, it does, unless they had already set a preamp by hand before Audious could do
+	/// this.
+	pub fn equalizer_auto_preamp(&self) -> bool {
+		self.equalizer_preamp_auto
+			.unwrap_or(self.equalizer_preamp_db == 0.0)
 	}
 
 	/// True while bit-perfect mode is on (see [`Settings::enter_bit_perfect`]).
@@ -989,6 +1001,7 @@ mod tests {
 			crossfade_seconds: 8,
 			equalizer: true,
 			equalizer_preamp_db: -3.0,
+			equalizer_preamp_auto: Some(true),
 			equalizer_gains_db: vec![6.0, 5.0, 4.0, 2.0, 0.0, 0.0, 0.0, 0.0, 0.0, -1.5],
 			extra_stereo: true,
 			extra_stereo_intensity: 3.5,
@@ -1458,6 +1471,19 @@ mod tests {
 		let loaded: VisualizerPreset = serde_json::from_str(&saved).unwrap();
 		assert_eq!(loaded, VisualizerPreset::DynamicSpectrum);
 		assert!(VisualizerPreset::ALL.contains(&VisualizerPreset::DynamicSpectrum));
+	}
+
+	#[test]
+	fn the_equalizer_preamp_is_automatic_unless_it_was_set_by_hand() {
+		let load = |text| serde_json::from_str::<Settings>(text).expect("settings");
+		assert!(Settings::default().equalizer_auto_preamp());
+		// Files from before the choice existed.
+		assert!(load(r#"{"equalizer_preamp_db": 0.0}"#).equalizer_auto_preamp());
+		assert!(!load(r#"{"equalizer_preamp_db": -4.0}"#).equalizer_auto_preamp());
+		// Once chosen, the choice counts.
+		let chosen = r#"{"equalizer_preamp_db": -4.0, "equalizer_preamp_auto": true}"#;
+		assert!(load(chosen).equalizer_auto_preamp());
+		assert!(!load(r#"{"equalizer_preamp_auto": false}"#).equalizer_auto_preamp());
 	}
 
 	/// Settings with ReplayGain and a few effects on, and some effect details changed.

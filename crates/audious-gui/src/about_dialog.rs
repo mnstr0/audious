@@ -137,7 +137,7 @@ const SONORA_TITLE: &str = "Sonora by the Sonora contributors (music player)";
 /// with Symphonia in [`NOTICES`].
 const SONORA_TEXT: &str = "Several improvements came out of studying Sonora, another music \
 	player made with Rust and GPUI: picking up again after the sound card is unplugged, volume \
-	changes that glide instead of jumping, a lower frame rate for the visualizers while the \
+	and equalizer changes that glide instead of jumping, an automatic equalizer preamp, a lower frame rate for the visualizers while the \
 	window is in the background, and a sharper filter for sample rate conversion. Only the \
 	ideas are borrowed from the player; no code was copied. The fix for 32-bit stereo FLAC \
 	files does come from Sonora's copy of the Symphonia library, and is listed with Symphonia \

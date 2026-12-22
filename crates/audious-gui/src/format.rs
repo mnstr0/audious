@@ -329,10 +329,11 @@ fn applied_gain_text(applied: &AppliedGain) -> String {
 }
 
 /// The equalizer's preset name (or "custom"), preamp and every band, e.g.
-/// `Rock · preamp -3.0 dB · 31 Hz +6.0 · 62 Hz +5.0 · ...`.
+/// `Rock · automatic preamp -5.1 dB · 31 Hz +6.0 · 62 Hz +5.0 · ...`.
 fn equalizer_text(settings: &Settings) -> String {
 	// The gains as the engine gets them (a settings file may list too few bands).
-	let gains = crate::state::engine_equalizer(settings).gains_db;
+	let eq = crate::state::engine_equalizer(settings);
+	let gains = eq.gains_db;
 	let preset = equalizer::matching_preset(&gains).map_or("custom", |p| p.name);
 	let bands: Vec<String> = BAND_FREQUENCIES
 		.iter()
@@ -340,8 +341,13 @@ fn equalizer_text(settings: &Settings) -> String {
 		.map(|(hz, db)| format!("{} {db:+.1}", band_name(*hz)))
 		.collect();
 	format!(
-		"{preset} · preamp {:+.1} dB · {}",
-		settings.equalizer_preamp_db,
+		"{preset} · {}preamp {:+.1} dB · {}",
+		if settings.equalizer_auto_preamp() {
+			"automatic "
+		} else {
+			""
+		},
+		eq.preamp_db,
 		bands.join(" · ")
 	)
 }
@@ -1019,6 +1025,14 @@ mod tests {
 		let eq = row(&rows, "Equalizer").expect("equalizer row");
 		assert!(eq.starts_with("custom · preamp -3.0 dB · 31 Hz +6.0 · 62 Hz +0.0"));
 		assert!(eq.contains("16 kHz +0.0"));
+		let automatic = Settings {
+			equalizer_preamp_auto: Some(true),
+			..settings.clone()
+		};
+		let rows = effect_rows(&path, &automatic, &ReplayGainTags::default());
+		let eq = row(&rows, "Equalizer").expect("equalizer row");
+		assert!(eq.starts_with("custom · automatic preamp -6.0 dB · 31 Hz +6.0"));
+		let rows = effect_rows(&path, &settings, &ReplayGainTags::default());
 		assert_eq!(row(&rows, "Extra stereo"), Some("intensity 3.5"));
 		assert_eq!(row(&rows, "Crossfade"), Some("8 s"));
 		assert_eq!(

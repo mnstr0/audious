@@ -129,8 +129,8 @@ pub enum Command {
 	/// converted to the new format and mixed in, with a short silence while the device reopens.
 	SetCrossfade(Option<Duration>),
 	/// Change the equalizer. Like ReplayGain, the change is heard once the half second or so
-	/// already buffered has played. While it is off or completely flat the samples are left
-	/// untouched, so bit-perfect output is kept.
+	/// already buffered has played; it then glides in, so it doesn't click. While it is off or
+	/// completely flat the samples are left untouched, so bit-perfect output is kept.
 	SetEqualizer(EqualizerSettings),
 	/// Change the extra stereo effect (a wider or narrower stereo image). Heard once the half
 	/// second or so already buffered has played. While it is off, at intensity 1, or the music

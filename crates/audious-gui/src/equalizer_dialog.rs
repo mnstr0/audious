@@ -1,5 +1,6 @@
-//! The Equalizer popup (Output → Equalizer…): an on/off switch, a preset menu, a preamp and
-//! one upright slider per band, like the front of a hardware graphic equalizer.
+//! The Equalizer popup (Output → Equalizer…): an on/off switch, a switch that makes the preamp
+//! follow the bands by itself, a preset menu, a preamp and one upright slider per band, like the
+//! front of a hardware graphic equalizer.
 //!
 //! Changes apply straight away and are saved with the rest of the settings on exit. The sound
 //! itself is changed by the engine (see `audious_core::equalizer`); this file only shows and
@@ -43,6 +44,7 @@ const CUSTOM_PRESET: &str = "Custom";
 /// visit them in this order.
 struct Focus {
 	enabled: FocusHandle,
+	auto_preamp: FocusHandle,
 	preset: FocusHandle,
 	reset: FocusHandle,
 	preamp: FocusHandle,
@@ -54,6 +56,7 @@ impl Focus {
 		let stop = || cx.focus_handle().tab_stop(true);
 		Self {
 			enabled: stop(),
+			auto_preamp: stop(),
 			preset: stop(),
 			reset: stop(),
 			preamp: stop(),
@@ -104,9 +107,11 @@ fn new_controls(state: Entity<AppState>, cx: &mut App) -> Controls {
 	for (band, &gain) in saved.gains_db.iter().enumerate() {
 		let slider = new_slider(gain, cx);
 		let band_state = state.clone();
+		let band_preamp = preamp.clone();
 		subscriptions.push(cx.subscribe(&slider, move |_, event: &SliderEvent, cx| {
 			let db = slider_value(event);
 			update_state(&band_state, cx, |s| s.set_equalizer_band(band, db));
+			show_preamp(&band_state, &band_preamp, cx);
 		}));
 		bands.push(slider);
 	}
@@ -134,6 +139,19 @@ fn new_slider(db: f32, cx: &mut App) -> Entity<SliderState> {
 	})
 }
 
+/// Move the preamp's slider to the preamp in use, after something else changed it: an automatic
+/// preamp follows the bands. The slider stops at its lowest mark; the number above it doesn't.
+fn show_preamp(state: &Entity<AppState>, slider: &Entity<SliderState>, cx: &mut App) {
+	let db = engine_equalizer(&state.read(cx).settings).preamp_db;
+	slider.update(cx, |s, cx| s.set_value(db, cx));
+}
+
+/// Make the preamp follow the bands by itself, or stop doing so.
+fn set_auto_preamp(controls: &Controls, on: bool, cx: &mut App) {
+	update_state(&controls.state, cx, |s| s.set_equalizer_auto_preamp(on));
+	show_preamp(&controls.state, &controls.preamp, cx);
+}
+
 /// The value a slider reports, whether it is still being dragged or was just released.
 fn slider_value(event: &SliderEvent) -> f32 {
 	match event {
@@ -149,36 +167,63 @@ fn body(controls: &Rc<Controls>, window: &Window, cx: &App) -> impl IntoElement 
 		.child(slider_row(controls, window, cx))
 }
 
-/// The on/off switch on the left; the preset menu and Reset button on the right.
+/// The on/off and automatic preamp switches on the left; the preset menu and Reset button on the
+/// right.
 fn top_row(controls: &Rc<Controls>, window: &Window, cx: &App) -> impl IntoElement + use<> {
 	let eq = engine_equalizer(&controls.state.read(cx).settings);
 	let focus = &controls.focus;
 	let (switch_state, toggle_state) = (controls.state.clone(), controls.state.clone());
 	let enabled = eq.enabled;
+	let auto = controls.state.read(cx).settings.equalizer_auto_preamp();
+	let (auto_switch, auto_toggle) = (controls.clone(), controls.clone());
 	let reset = controls.clone();
 	let reset_by_key = controls.clone();
 	let open_presets = controls.open_presets.clone();
 	h_flex()
 		.justify_between()
 		.child(
-			focus_frame("equalizer-enabled-focus", &focus.enabled, false, window, cx)
-				.on_action(move |_: &Activate, _, cx| {
-					update_state(&toggle_state, cx, |s| {
-						s.update_settings(|settings| settings.equalizer = !enabled)
-					})
-				})
-				.flex()
-				.items_center()
-				.gap_2()
-				.p_1()
-				.child(Switch::new("equalizer-enabled").checked(enabled).on_click(
-					move |on, _, cx| {
-						update_state(&switch_state, cx, |s| {
-							s.update_settings(|settings| settings.equalizer = on)
+			h_flex()
+				.gap_4()
+				.child(
+					focus_frame("equalizer-enabled-focus", &focus.enabled, false, window, cx)
+						.on_action(move |_: &Activate, _, cx| {
+							update_state(&toggle_state, cx, |s| {
+								s.update_settings(|settings| settings.equalizer = !enabled)
+							})
 						})
-					},
-				))
-				.child(div().text_sm().child("Enabled")),
+						.flex()
+						.items_center()
+						.gap_2()
+						.p_1()
+						.child(Switch::new("equalizer-enabled").checked(enabled).on_click(
+							move |on, _, cx| {
+								update_state(&switch_state, cx, |s| {
+									s.update_settings(|settings| settings.equalizer = on)
+								})
+							},
+						))
+						.child(div().text_sm().child("Enabled")),
+				)
+				.child(
+					focus_frame(
+						"equalizer-auto-preamp-focus",
+						&focus.auto_preamp,
+						false,
+						window,
+						cx,
+					)
+					.on_action(move |_: &Activate, _, cx| set_auto_preamp(&auto_toggle, !auto, cx))
+					.flex()
+					.items_center()
+					.gap_2()
+					.p_1()
+					.child(
+						Switch::new("equalizer-auto-preamp")
+							.checked(auto)
+							.on_click(move |on, _, cx| set_auto_preamp(&auto_switch, on, cx)),
+					)
+					.child(div().text_sm().child("Automatic preamp")),
+				),
 		)
 		.child(
 			h_flex()
@@ -205,7 +250,7 @@ fn top_row(controls: &Rc<Controls>, window: &Window, cx: &App) -> impl IntoEleme
 								.label("Reset")
 								.outline()
 								.small()
-								.tooltip("Set the preamp and every band back to 0 dB")
+								.tooltip("Set every band back to 0 dB, with an automatic preamp")
 								.on_click(move |_, _, cx| reset_all(&reset, cx)),
 						),
 				),
@@ -246,12 +291,13 @@ fn apply_gains(controls: &Controls, gains_db: [f32; BAND_COUNT], cx: &mut App) {
 	for (slider, &db) in controls.bands.iter().zip(gains_db.iter()) {
 		slider.update(cx, |s, cx| s.set_value(db, cx));
 	}
+	show_preamp(&controls.state, &controls.preamp, cx);
 }
 
-/// Put the preamp and every band back to 0 dB. Leaves the on/off switch as it is.
+/// Put every band back to 0 dB, with an automatic preamp. Leaves the on/off switch as it is.
 fn reset_all(controls: &Controls, cx: &mut App) {
 	update_state(&controls.state, cx, |s| s.reset_equalizer());
-	controls.preamp.update(cx, |s, cx| s.set_value(0.0, cx));
+	show_preamp(&controls.state, &controls.preamp, cx);
 	for slider in &controls.bands {
 		slider.update(cx, |s, cx| s.set_value(0.0, cx));
 	}
