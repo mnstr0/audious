@@ -2,7 +2,6 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
 
 use crate::actions::{CONTEXT, ScrollToPlaying, ToggleLyrics, ToggleMiniPlayer};
 use crate::ui::IconName;
@@ -396,11 +395,11 @@ impl NowPlayingPanel {
 				theme::set_cover_colors(colors, cx);
 				let old = this.art.replace((path, cover.clone())).and_then(|(_, c)| c);
 				// Free the old cover's texture on the graphics card, unless it is the same image
-				// (same album). Not straight away: see COVER_RELEASE_DELAY.
+				// (same album).
 				if let Some(old) = old
 					&& !cover.as_ref().is_some_and(|new| new.same_as(&old))
 				{
-					release_cover_later(old.into_images(), cx);
+					release_cover(old.into_images(), cx);
 				}
 				cx.notify();
 			});
@@ -415,27 +414,13 @@ fn likely_same_album(a: &Path, b: &Path) -> bool {
 	a.parent() == b.parent()
 }
 
-/// How long a replaced cover stays on the graphics card before it is freed.
-///
-/// GPUI's Vulkan renderer (Blade) destroys an image's texture the moment it is dropped, even if
-/// a frame the GPU is still drawing uses it. Freeing covers straight away crashed the GPU
-/// ("device lost") when tracks changed quickly. Frames finish within milliseconds, so waiting
-/// a second is a wide safety margin, and covers are still freed, so memory doesn't pile up.
-const COVER_RELEASE_DELAY: Duration = Duration::from_secs(1);
-
-/// Free `images` (a cover and its smaller copies) on the graphics card after
-/// [`COVER_RELEASE_DELAY`]. The playlist's hover popup uses this for its cover too.
-pub fn release_cover_later(images: Vec<Arc<RenderImage>>, cx: &mut App) {
-	cx.spawn(async move |cx| {
-		cx.background_executor().timer(COVER_RELEASE_DELAY).await;
-		// Fails only if the app closed meanwhile, and then everything is freed anyway.
-		cx.update(|cx| {
-			for image in images {
-				cx.drop_image(image, None);
-			}
-		});
-	})
-	.detach();
+/// Free `images` (a cover and its smaller copies) on the graphics card. GPUI keeps an image that
+/// is still on screen until it no longer is. The playlist's hover popup uses this for its cover
+/// too.
+pub fn release_cover(images: Vec<Arc<RenderImage>>, cx: &mut App) {
+	for image in images {
+		cx.drop_image(image, None);
+	}
 }
 
 /// Read and decode the cover of the track at `path` (from `cache` when it was seen before), and
