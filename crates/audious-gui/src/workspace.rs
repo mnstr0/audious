@@ -38,8 +38,7 @@ use gpui::{
 	IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, NavigationDirection, ObjectFit,
 	ParentElement, PathPromptOptions, Pixels, Point, Render, SharedString, Size,
 	StatefulInteractiveElement, StyleRefinement, Styled, StyledImage, StyledText, Task, Window,
-	WindowDecorations, black, canvas, div, ease_in_out, img, prelude::FluentBuilder, px,
-	transparent_black,
+	black, canvas, div, ease_in_out, img, prelude::FluentBuilder, px, transparent_black,
 };
 
 use crate::about_dialog;
@@ -139,35 +138,6 @@ fn window_shadow_width(window: &Window) -> Pixels {
 		}
 		Decorations::Server => px(0.),
 	}
-}
-
-/// Resizes a free window to `size` (shadow included).
-///
-/// On Wayland, GPUI 0.2.2 tells the desktop the wrong size: in screen pixels instead of
-/// logical ones, and with the shadow counted in. The desktop remembers it and sends it back
-/// the next time the window gains or loses focus, so the window would grow by itself. So this
-/// asks for the size that GPUI's mistake turns into the right one. The desktop then has to be
-/// made to send that size back, which GPUI does handle correctly, and the window ends up at
-/// `size`. It answers a change of window decorations that way, so they are switched to the
-/// desktop's and straight back to ours, too quickly for the other frame to be drawn.
-fn resize_window(size: Size<Pixels>, window: &mut Window) {
-	if !cfg!(target_os = "linux") {
-		window.resize(size);
-		return;
-	}
-	let shadow = window_shadow_width(window);
-	let scale = window.scale_factor();
-	window.resize(gpui::size(
-		(size.width - shadow) / scale,
-		(size.height - shadow) / scale,
-	));
-	// The desktop only learns the size with the next drawn frame, so ask in the one after.
-	window.on_next_frame(|window, _| {
-		window.on_next_frame(|window, _| {
-			window.request_decorations(WindowDecorations::Server);
-			window.request_decorations(WindowDecorations::Client);
-		});
-	});
 }
 
 /// How long the elapsed time (and the now-playing title) takes to fade between colors on play
@@ -3030,7 +3000,7 @@ impl Workspace {
 		}
 		self.wanted_size = Some(WantedSize { size, asked: free });
 		if free {
-			resize_window(size, window);
+			window.resize(size);
 		}
 	}
 
@@ -3055,7 +3025,7 @@ impl Workspace {
 			&& wanted.size != now
 		{
 			if wanted.asked {
-				// The desktop didn't confirm the size (see `resize_window`): just take it.
+				// The window ended up another size than it was asked to take: ask once more.
 				window.resize(wanted.size);
 			} else {
 				self.ask_for_size(wanted.size, window);
