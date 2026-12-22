@@ -96,6 +96,9 @@ pub struct Settings {
 	/// Limit the visualizer to 60 frames per second instead of the monitor's refresh rate.
 	/// On by default.
 	pub visualizer_60fps: bool,
+	/// Slow the visualizer to 30 frames per second while another window has the focus, to save
+	/// power. Doesn't apply in full screen. On by default.
+	pub visualizer_slow_unfocused: bool,
 	/// The waveform color of the Blur Scope visualizer (not Theme or Dynamic Blur Scope).
 	/// Also reads `blur_scope_colour`, its name in settings saved before the spelling changed.
 	#[serde(alias = "blur_scope_colour")]
@@ -616,6 +619,7 @@ impl Default for Settings {
 			visualizer_height: None,
 			visualizer_preset: VisualizerPreset::ThemeBlurScope,
 			visualizer_60fps: true,
+			visualizer_slow_unfocused: true,
 			blur_scope_color: VisualizerColor::default(),
 			blur_scope_custom_rgb: None,
 			cover_colors: BTreeMap::new(),
@@ -992,6 +996,7 @@ mod tests {
 			background_music: true,
 			soft_clipping: true,
 			visualizer_preset: VisualizerPreset::LavaLamp,
+			visualizer_slow_unfocused: false,
 			left_panel: LeftPanel::Playlists,
 			resume: Some(Resume {
 				playlist: 1,
@@ -1016,6 +1021,10 @@ mod tests {
 		assert!(s.visualizer, "visualizer is open unless closed");
 		assert_eq!(s.visualizer_height, None, "never resized: default height");
 		assert!(s.visualizer_60fps, "limited to 60 FPS unless turned off");
+		assert!(
+			s.visualizer_slow_unfocused,
+			"slows down in the background unless turned off"
+		);
 		assert_eq!(
 			s.visualizer_preset,
 			VisualizerPreset::ThemeBlurScope,

@@ -1857,6 +1857,11 @@ fn advanced_page(ctx: &Ctx) -> SettingPage {
 		)
 		.group(
 			SettingGroup::new()
+				.title("Visualizer")
+				.item(slow_unfocused_item(ctx)),
+		)
+		.group(
+			SettingGroup::new()
 				.title("Cover art cache")
 				.description(
 					"Audious keeps a copy of each release's cover on this computer, so a cover it has \
@@ -1973,6 +1978,21 @@ fn true_shuffle_item(ctx: &Ctx) -> SettingItem {
 		"With shuffle on, each next track is picked at random from the whole playlist, even \
 		 one that has just played; only the track playing now is left out. When this is off, \
 		 shuffle plays every track once before any of them comes round again.",
+	)
+}
+
+fn slow_unfocused_item(ctx: &Ctx) -> SettingItem {
+	let (read, write) = (ctx.state.clone(), ctx.state.clone());
+	SettingItem::new(
+		"Slow down when unfocused",
+		SettingField::switch(
+			move |cx| read.read(cx).settings.visualizer_slow_unfocused,
+			move |on, cx| update_state(&write, cx, |s| s.settings.visualizer_slow_unfocused = on),
+		),
+	)
+	.description(
+		"Draws the visualizer at 30 frames per second while you are using another window, to \
+		 save power. The full-screen visualizer always keeps its normal speed.",
 	)
 }
 
