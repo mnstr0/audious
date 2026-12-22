@@ -295,8 +295,8 @@ pub fn effect_rows(
 	if path.background_music {
 		rows.push(("Background", "even volume (background music)".into()));
 	}
-	if path.soft_clipping {
-		rows.push(("Soft clipping", "on".into()));
+	if path.limiter {
+		rows.push(("Limiter", "on".into()));
 	}
 	if path.crossfade {
 		rows.push(("Crossfade", format!("{} s", settings.crossfade_seconds)));
@@ -699,7 +699,7 @@ mod tests {
 			extra_stereo: false,
 			mono: false,
 			background_music: false,
-			soft_clipping: false,
+			limiter: false,
 			crossfade: false,
 			server_resampling: None,
 			exclusive,
@@ -1035,11 +1035,7 @@ mod tests {
 		let rows = effect_rows(&path, &settings, &ReplayGainTags::default());
 		assert_eq!(row(&rows, "Extra stereo"), Some("intensity 3.5"));
 		assert_eq!(row(&rows, "Crossfade"), Some("8 s"));
-		assert_eq!(
-			row(&rows, "Soft clipping"),
-			None,
-			"inactive effects stay out"
-		);
+		assert_eq!(row(&rows, "Limiter"), None, "inactive effects stay out");
 	}
 
 	/// Release gain picked, no clipping: the sum is shown.
@@ -1114,9 +1110,9 @@ mod tests {
 	#[test]
 	fn effect_rows_go_before_the_output_row() {
 		let mut rows = audio_details(&flac_now(clean_path(true), None), None, 1.0, &[]);
-		add_effect_rows(&mut rows, vec![("Soft clipping", "on".into())]);
+		add_effect_rows(&mut rows, vec![("Limiter", "on".into())]);
 		let at = |label: &str| rows.iter().position(|(l, _)| *l == label);
-		assert!(at("Soft clipping") < at("Output"));
-		assert_eq!(at("Soft clipping").map(|i| i + 1), at("Output"));
+		assert!(at("Limiter") < at("Output"));
+		assert_eq!(at("Limiter").map(|i| i + 1), at("Output"));
 	}
 }

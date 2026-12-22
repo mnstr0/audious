@@ -319,9 +319,6 @@ pub struct Shared {
 	pub paused: AtomicBool,
 	/// `f32` bits of the linear volume.
 	pub volume: AtomicU32,
-	/// Round off samples near and above full scale instead of cutting them off flat (see
-	/// [`soft_clip`]).
-	pub soft_clip: AtomicBool,
 	/// Frames handed to the device since the output was opened.
 	pub frames_played: AtomicU64,
 	/// Incremented by the engine to ask the callback to discard everything in the ring buffer.
@@ -356,56 +353,25 @@ impl Shared {
 	pub fn level(&self) -> Level {
 		Level {
 			volume: self.volume(),
-			soft_clip: self.soft_clip.load(Ordering::Relaxed),
 		}
 	}
 }
 
-/// What the output does to every sample on its way to the device: the volume, and whether
-/// samples near full scale are rounded off.
+/// What the output does to every sample on its way to the device: the volume.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Level {
 	/// Linear volume, `1.0` = 100%.
 	pub volume: f32,
-	/// Round off samples near and above full scale (see [`soft_clip`]) rather than cutting
-	/// them off flat.
-	pub soft_clip: bool,
 }
 
 impl Level {
-	/// Full volume and no soft clipping: samples pass through untouched.
-	pub const UNTOUCHED: Self = Self {
-		volume: 1.0,
-		soft_clip: false,
-	};
+	/// Full volume: samples pass through untouched.
+	pub const UNTOUCHED: Self = Self { volume: 1.0 };
 
-	/// One sample with the volume and soft clipping applied, ready for the device conversion.
+	/// One sample with the volume applied, ready for the device conversion.
 	fn apply(self, s: f32) -> f32 {
-		let s = s * self.volume;
-		let s = if self.soft_clip { soft_clip(s) } else { s };
-		to_device_range(s)
+		to_device_range(s * self.volume)
 	}
-}
-
-/// Soft clipping never changes a sample quieter than this: 0.8 of full scale, about -1.9 dBFS.
-const SOFT_CLIP_KNEE: f32 = 0.8;
-
-/// Round off a sample that is near or over full scale. Without this, a sample pushed past full
-/// scale (by the equalizer, a ReplayGain pre-amp or a loud lossy file) is cut off flat by the
-/// device conversion, which is heard as harsh distortion.
-///
-/// Below [`SOFT_CLIP_KNEE`] the sample is returned unchanged. Above it the curve bends smoothly
-/// towards full scale, so however far a sample goes over, it lands just inside. Audacious's soft
-/// clipping reshapes everything above 0.4 (about -8 dBFS); this leaves all but the loudest
-/// peaks alone.
-pub fn soft_clip(s: f32) -> f32 {
-	let level = s.abs();
-	if level <= SOFT_CLIP_KNEE {
-		return s;
-	}
-	let room = 1.0 - SOFT_CLIP_KNEE;
-	let rounded = SOFT_CLIP_KNEE + room * ((level - SOFT_CLIP_KNEE) / room).tanh();
-	rounded.copysign(s)
 }
 
 /// The two ways of reaching a sound card.
@@ -805,7 +771,6 @@ where
 	// A volume change still on its way stays where it is: this fades to silence anyway.
 	let level = Level {
 		volume: state.volume.now(),
-		..shared.level()
 	};
 	let n = read_ramped(consumer, data, channels, level, |i| ramp.gain(i), frames);
 	shared
@@ -911,10 +876,7 @@ pub(crate) fn fill_period<T>(
 		let volume = state.volume;
 		let gain = |i| fade_in.map_or(1.0, |ramp| ramp.gain(i)) * volume.gain(i);
 		// `gain` includes the volume.
-		let level = Level {
-			volume: 1.0,
-			..level
-		};
+		let level = Level { volume: 1.0 };
 		n = read_ramped(consumer, data, channels, level, gain, shaped);
 		state.fade_in_left = state.fade_in_left.saturating_sub(n / channels);
 		state.volume.advance(n / channels);
@@ -1698,68 +1660,6 @@ mod tests {
 	}
 
 	#[test]
-	fn soft_clipping_leaves_samples_below_the_knee_alone() {
-		for s in [0.0f32, 0.1, -0.4, 0.79, -SOFT_CLIP_KNEE, SOFT_CLIP_KNEE] {
-			assert_eq!(soft_clip(s), s, "sample {s}");
-		}
-	}
-
-	#[test]
-	fn soft_clipping_rounds_overs_off_just_inside_full_scale() {
-		let mut last = SOFT_CLIP_KNEE;
-		for i in 1..=400 {
-			let s = SOFT_CLIP_KNEE + i as f32 * 0.01;
-			let y = soft_clip(s);
-			assert!(y >= last, "keeps rising: {s} gave {y}, below {last}");
-			assert!(y <= 1.0, "never past full scale: {s} gave {y}");
-			assert_eq!(soft_clip(-s), -y, "the same for negative samples");
-			last = y;
-		}
-		// A sample just over full scale is turned down a little, not cut off.
-		let y = soft_clip(1.0);
-		assert!(y > 0.9 && y < 0.99, "1.0 became {y}");
-	}
-
-	#[test]
-	fn soft_clipping_has_no_corner_at_the_knee() {
-		// Just above the knee, the output follows the input almost exactly (slope 1).
-		let s = SOFT_CLIP_KNEE + 0.001;
-		assert!((soft_clip(s) - s).abs() < 1e-5);
-	}
-
-	#[test]
-	fn soft_clipping_applies_after_the_volume() {
-		let (mut producer, mut consumer) = rtrb::RingBuffer::<f32>::new(4);
-		producer.push(1.5).expect("room");
-		producer.push(1.5).expect("room");
-		let mut data = [0.0f32; 2];
-		let level = Level {
-			volume: 0.5,
-			soft_clip: true,
-		};
-		read_into(&mut consumer, &mut data, 1, level);
-		// Turned down to 0.75 first, which is below the knee: nothing to round off.
-		assert_eq!(data, [0.75, 0.75]);
-	}
-
-	#[test]
-	fn the_output_soft_clips_when_asked() {
-		let (mut producer, mut consumer) = rtrb::RingBuffer::<f32>::new(8);
-		let shared = Shared::new(1.0);
-		let mut state = PeriodState::with_fade_frames(0, &shared);
-		let mut data = [0.0f32; 2];
-		for on in [false, true] {
-			shared.soft_clip.store(on, Ordering::Relaxed);
-			producer.push(1.2).expect("room");
-			producer.push(-1.2).expect("room");
-			fill_period(&mut consumer, &shared, &mut state, &mut data, 2);
-			let expected = if on { soft_clip(1.2) } else { MAX_SAMPLE };
-			assert!(expected < MAX_SAMPLE || !on);
-			assert_eq!(data[0], expected, "soft clipping {on}");
-		}
-	}
-
-	#[test]
 	fn volume_scales_samples() {
 		let (mut producer, mut consumer) = rtrb::RingBuffer::<f32>::new(4);
 		for v in [1000, -2000] {
@@ -1767,10 +1667,7 @@ mod tests {
 		}
 		// A 32-bit device: 16-bit devices add dither, which would blur the exact values.
 		let mut data = [0i32; 2];
-		let half_volume = Level {
-			volume: 0.5,
-			soft_clip: false,
-		};
+		let half_volume = Level { volume: 0.5 };
 		assert_eq!(read_into(&mut consumer, &mut data, 2, half_volume), 2);
 		assert_eq!(data, [500 << 16, -1000 << 16]);
 	}
@@ -1784,10 +1681,7 @@ mod tests {
 			producer.push(v as f32 / 8_388_608.0).expect("room");
 		}
 		let mut data = [I24::EQUILIBRIUM; 2];
-		let half_volume = Level {
-			volume: 0.5,
-			soft_clip: false,
-		};
+		let half_volume = Level { volume: 0.5 };
 		read_into(&mut consumer, &mut data, 2, half_volume);
 		// 500.5 and -500.5: cutting off the fraction would give 500 and -500.
 		assert_eq!(data.map(|v| v.inner()), [501, -501]);

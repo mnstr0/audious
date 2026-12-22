@@ -22,6 +22,7 @@ use crate::error::{Error, Result};
 use crate::extra_stereo::{ExtraStereo, ExtraStereoSettings};
 use crate::format::{StreamSpec, remap_channels};
 use crate::glide::Glide;
+use crate::limiter::Limiter;
 use crate::output::{self, DeviceCheck, Output, OutputFormat, Shared};
 use crate::pass_timer::SlowestPass;
 use crate::preload::Preload;
@@ -145,10 +146,10 @@ pub enum Command {
 	/// one track to the next. Heard once the half second or so already buffered has played.
 	/// Switching it off hands over the audio it was holding back, so nothing is skipped.
 	SetBackgroundMusic(bool),
-	/// Turn soft clipping on or off: samples near and above full scale are rounded off instead
-	/// of being cut off flat. Applied as the audio reaches the device, after the volume, so it
-	/// is heard at once.
-	SetSoftClipping(bool),
+	/// Turn the limiter on or off: the volume is turned down for a moment when a peak is too
+	/// loud to fit, instead of the peak being cut off flat. Heard once the half second or so
+	/// already buffered has played. Switching it off hands over the audio it was holding back.
+	SetLimiter(bool),
 }
 
 /// Repeat behavior (see [`Command::SetRepeat`]).
@@ -240,8 +241,8 @@ pub struct PlayerConfig {
 	pub mono: bool,
 	/// Whether background music starts on (see [`Command::SetBackgroundMusic`]).
 	pub background_music: bool,
-	/// Whether soft clipping starts on (see [`Command::SetSoftClipping`]).
-	pub soft_clipping: bool,
+	/// Whether the limiter starts on (see [`Command::SetLimiter`]).
+	pub limiter: bool,
 }
 
 impl Default for PlayerConfig {
@@ -258,7 +259,7 @@ impl Default for PlayerConfig {
 			extra_stereo: ExtraStereoSettings::default(),
 			mono: false,
 			background_music: false,
-			soft_clipping: false,
+			limiter: false,
 		}
 	}
 }
@@ -408,8 +409,20 @@ struct Sink {
 	/// background music.
 	extra_stereo: ExtraStereo,
 	/// Runs on the output stream, after extra stereo. Holds back a little audio while it
-	/// measures ahead (see [`Engine::background_music_backlog`]).
+	/// measures ahead (see [`Engine::effects_backlog`]).
 	background_music: BackgroundMusic,
+	/// Runs last, so it catches what every other effect turned up. Holds back a little audio
+	/// too.
+	limiter: Limiter,
+}
+
+impl Sink {
+	/// Run the limiter on the samples of `pending` from index `start` on. It may hold some of
+	/// them back, so `pending` can end up shorter.
+	fn limit(&mut self, pending: &mut Vec<f32>, start: usize) {
+		let ready = self.limiter.process(&mut pending[start..]);
+		pending.truncate(start + ready);
+	}
 }
 
 /// A track instance being decoded. `id` distinguishes instances even when the same file is
@@ -539,9 +552,6 @@ impl Engine {
 	) -> Self {
 		let mut shared = Shared::new(config.volume);
 		shared.scope = scope;
-		shared
-			.soft_clip
-			.store(config.soft_clipping, Ordering::Relaxed);
 		let volume = config.volume;
 		let mut engine = Self {
 			device,
@@ -984,12 +994,16 @@ impl Engine {
 				e.config.background_music = on;
 				if let Some(sink) = e.sink.as_mut() {
 					// Turning it off hands back the audio it held, queued after what is pending.
+					let start = e.pending.len();
 					sink.background_music.set_enabled(on, &mut e.pending);
+					sink.limit(&mut e.pending, start);
 				}
 			}),
-			Command::SetSoftClipping(on) => self.changing_path(|e| {
-				e.config.soft_clipping = on;
-				e.shared.soft_clip.store(on, Ordering::Relaxed);
+			Command::SetLimiter(on) => self.changing_path(|e| {
+				e.config.limiter = on;
+				if let Some(sink) = e.sink.as_mut() {
+					sink.limiter.set_enabled(on, &mut e.pending);
+				}
 			}),
 			Command::SetRepeat(mode) => {
 				if mode == self.repeat {
@@ -1144,7 +1158,7 @@ impl Engine {
 			&& self.config.extra_stereo.alters_audio()
 			&& sink.output.format.channels == 2;
 		path.background_music = sink.background_music.is_enabled();
-		path.soft_clipping = self.config.soft_clipping;
+		path.limiter = self.config.limiter;
 		let sent = sink.output.format.sample_rate;
 		path.server_resampling = self
 			.server_rate
@@ -1221,6 +1235,7 @@ impl Engine {
 		sink.equalizer.reset();
 		sink.extra_stereo.reset();
 		sink.background_music.reset();
+		sink.limiter.reset();
 		// Set before the request, so the output never sees a flushed, un-primed queue. `fill`
 		// clears it once the new audio has a head start.
 		self.shared.priming.store(true, Ordering::Release);
@@ -1296,7 +1311,7 @@ impl Engine {
 			frame: self.frames_pushed
 				+ self.pending_frames()
 				+ self.resampler_backlog()
-				+ self.background_music_backlog(),
+				+ self.effects_backlog(),
 			index,
 			info: dec.info().clone(),
 			base_pos,
@@ -1491,16 +1506,18 @@ impl Engine {
 		}
 	}
 
-	/// Run the output effects (the equalizer, extra stereo or mono, then background music) on
-	/// the samples added to `pending` from index `start` on. Called wherever audio enters
-	/// `pending`, so every sample goes through them exactly once, at the output's sample rate.
-	/// Background music may hold some of the new samples back, so `pending` can end up shorter.
+	/// Run the output effects (the equalizer, extra stereo or mono, background music, then the
+	/// limiter) on the samples added to `pending` from index `start` on. Called wherever audio
+	/// enters `pending`, so every sample goes through them exactly once, at the output's sample
+	/// rate. Background music and the limiter may hold some of the new samples back, so
+	/// `pending` can end up shorter.
 	fn apply_output_effects(&mut self, start: usize) {
 		if let Some(sink) = self.sink.as_mut() {
 			sink.equalizer.process(&mut self.pending[start..]);
 			sink.extra_stereo.process(&mut self.pending[start..]);
 			let ready = sink.background_music.process(&mut self.pending[start..]);
 			self.pending.truncate(start + ready);
+			sink.limit(&mut self.pending, start);
 		}
 	}
 
@@ -1751,6 +1768,11 @@ impl Engine {
 			format.sample_rate,
 			format.channels as usize,
 		);
+		let limiter = Limiter::new(
+			self.config.limiter,
+			format.sample_rate,
+			format.channels as usize,
+		);
 		Ok(Sink {
 			output,
 			producer,
@@ -1759,6 +1781,7 @@ impl Engine {
 			equalizer,
 			extra_stereo,
 			background_music,
+			limiter,
 		})
 	}
 
@@ -2002,11 +2025,11 @@ impl Engine {
 			.map_or(0, |r| r.pending_output_frames())
 	}
 
-	/// Output frames background music is holding back while it measures ahead.
-	fn background_music_backlog(&self) -> u64 {
-		self.sink
-			.as_ref()
-			.map_or(0, |s| s.background_music.held_frames())
+	/// Output frames background music and the limiter are holding back while they look ahead.
+	fn effects_backlog(&self) -> u64 {
+		self.sink.as_ref().map_or(0, |s| {
+			s.background_music.held_frames() + s.limiter.held_frames()
+		})
 	}
 
 	fn pending_frames(&self) -> u64 {
@@ -2178,10 +2201,14 @@ impl Engine {
 				self.emit_error(None, e);
 			}
 		}
-		// Background music holds back its last few milliseconds the same way; hand them over
-		// after everything else (including what the resampler just flushed through it).
+		// Background music and the limiter hold back their last few milliseconds the same way;
+		// hand them over after everything else (including what the resampler just flushed
+		// through them).
 		if !continued && let Some(sink) = self.sink.as_mut() {
+			let start = self.pending.len();
 			sink.background_music.drain(&mut self.pending);
+			sink.limit(&mut self.pending, start);
+			sink.limiter.drain(&mut self.pending);
 		}
 	}
 
@@ -2508,8 +2535,8 @@ mod tests {
 			.collect()
 	}
 
-	// The helpers below serve only the lost-output tests, which need an ALSA card and so run on
-	// Linux only. Anywhere else they would be unused code.
+	// The helpers below serve only tests that play on a real output or need an ALSA card, and so
+	// run on Linux only. Anywhere else they would be unused code.
 
 	/// Run the engine's loop by hand until `done` says so.
 	#[cfg(target_os = "linux")]
@@ -2556,6 +2583,51 @@ mod tests {
 				_ => None,
 			})
 			.collect()
+	}
+
+	/// Background music and the limiter hold audio back. Switching them at any time must not
+	/// lose or add a sample, nor move the point where the next track starts.
+	#[test]
+	#[cfg(target_os = "linux")] // uses the helpers above
+	#[ignore = "needs an audio output device"]
+	fn effects_that_hold_audio_back_keep_every_sample() {
+		// Play the end of one track into another; returns where the second started and ended.
+		let play = |switches: Vec<Command>| {
+			let (mut engine, _events) = silent_engine();
+			engine.handle(Command::SetQueue {
+				paths: vec![test_file("wav_16_44k.wav"), test_file("flac_16_44k.flac")],
+				start: 0,
+				position: Some(Duration::from_secs(4)),
+			});
+			for command in switches {
+				let until = engine.frames_pushed + 20_000;
+				run_until(&mut engine, "a switch", |e| e.frames_pushed >= until);
+				engine.handle(command);
+			}
+			run_until(&mut engine, "the second track", |e| {
+				e.audible.as_ref().is_some_and(|a| a.index == Some(1))
+			});
+			let start = engine.audible.as_ref().expect("checked").start_frame;
+			for _ in 0..3 {
+				// The track is longer than `run_until` waits, so go in steps.
+				let until = engine.frames_pushed + 80_000;
+				run_until(&mut engine, "the end", |e| {
+					e.frames_pushed >= until || (e.decoding.is_none() && e.pending_frames() == 0)
+				});
+			}
+			assert!(engine.decoding.is_none(), "played to the end");
+			(start, engine.frames_pushed)
+		};
+		let plain = play(Vec::new());
+		let switched = play(vec![
+			Command::SetLimiter(true),
+			Command::SetBackgroundMusic(true),
+			Command::SetBackgroundMusic(false),
+			Command::SetLimiter(false),
+			Command::SetBackgroundMusic(true),
+			Command::SetLimiter(true),
+		]);
+		assert_eq!(switched, plain);
 	}
 
 	/// A card that isn't there, for a lost output that can't be found again.

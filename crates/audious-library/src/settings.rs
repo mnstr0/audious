@@ -77,8 +77,11 @@ pub struct Settings {
 	pub mono: bool,
 	/// Keep the volume even within and between tracks (the background music effect).
 	pub background_music: bool,
-	/// Round off samples near full scale instead of cutting them off flat (soft clipping).
-	pub soft_clipping: bool,
+	/// Turn the volume down for a moment when a peak is too loud, instead of cutting the peak off
+	/// flat. Takes over from the "soft clipping" of older versions, so a file that has that on
+	/// starts with this on.
+	#[serde(alias = "soft_clipping")]
+	pub limiter: bool,
 	/// While bit-perfect mode is on: the effects it turned off, to turn back on when it is
 	/// switched off again. `None` when bit-perfect mode is off.
 	pub bit_perfect_restore: Option<BitPerfectRestore>,
@@ -253,7 +256,8 @@ pub struct BitPerfectRestore {
 	pub extra_stereo: bool,
 	pub mono: bool,
 	pub background_music: bool,
-	pub soft_clipping: bool,
+	#[serde(alias = "soft_clipping")]
+	pub limiter: bool,
 	pub crossfade: bool,
 }
 
@@ -608,7 +612,7 @@ impl Default for Settings {
 			extra_stereo_intensity: DEFAULT_EXTRA_STEREO_INTENSITY,
 			mono: false,
 			background_music: false,
-			soft_clipping: false,
+			limiter: false,
 			bit_perfect_restore: None,
 			left_dock: Dock {
 				visible: true,
@@ -817,7 +821,7 @@ impl Settings {
 			|| self.extra_stereo
 			|| self.mono
 			|| self.background_music
-			|| self.soft_clipping
+			|| self.limiter
 			|| self.crossfade
 	}
 
@@ -833,7 +837,7 @@ impl Settings {
 			extra_stereo: self.extra_stereo,
 			mono: self.mono,
 			background_music: self.background_music,
-			soft_clipping: self.soft_clipping,
+			limiter: self.limiter,
 			crossfade: self.crossfade,
 		});
 		self.replay_gain = ReplayGain::Off;
@@ -841,7 +845,7 @@ impl Settings {
 		self.extra_stereo = false;
 		self.mono = false;
 		self.background_music = false;
-		self.soft_clipping = false;
+		self.limiter = false;
 		self.crossfade = false;
 	}
 
@@ -858,7 +862,7 @@ impl Settings {
 		self.extra_stereo = restore.extra_stereo;
 		self.mono = restore.mono;
 		self.background_music = restore.background_music;
-		self.soft_clipping = restore.soft_clipping;
+		self.limiter = restore.limiter;
 		self.crossfade = restore.crossfade;
 	}
 
@@ -1007,7 +1011,7 @@ mod tests {
 			extra_stereo_intensity: 3.5,
 			mono: true,
 			background_music: true,
-			soft_clipping: true,
+			limiter: true,
 			visualizer_preset: VisualizerPreset::LavaLamp,
 			visualizer_slow_unfocused: false,
 			left_panel: LeftPanel::Playlists,
@@ -1070,7 +1074,7 @@ mod tests {
 			!s.background_music,
 			"background music is off until turned on"
 		);
-		assert!(!s.soft_clipping, "soft clipping is off until turned on");
+		assert!(!s.limiter, "the limiter is off until turned on");
 		assert!(!s.extra_stereo, "extra stereo is off until turned on");
 		assert!(!s.mono, "mono is off until turned on");
 		assert_eq!(
@@ -1471,6 +1475,18 @@ mod tests {
 		let loaded: VisualizerPreset = serde_json::from_str(&saved).unwrap();
 		assert_eq!(loaded, VisualizerPreset::DynamicSpectrum);
 		assert!(VisualizerPreset::ALL.contains(&VisualizerPreset::DynamicSpectrum));
+	}
+
+	#[test]
+	fn soft_clipping_from_older_versions_becomes_the_limiter() {
+		let load = |text| serde_json::from_str::<Settings>(text).expect("settings");
+		assert!(load(r#"{"soft_clipping": true}"#).limiter);
+		assert!(!load(r#"{"soft_clipping": false}"#).limiter);
+		// Also when bit-perfect mode had switched it off for the time being.
+		let mut settings = load(r#"{"bit_perfect_restore": {"soft_clipping": true}}"#);
+		assert!(!settings.limiter);
+		settings.leave_bit_perfect();
+		assert!(settings.limiter);
 	}
 
 	#[test]

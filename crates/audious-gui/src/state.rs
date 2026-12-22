@@ -999,8 +999,8 @@ impl AppState {
 		if before.background_music != now.background_music {
 			commands.push(Command::SetBackgroundMusic(now.background_music));
 		}
-		if before.soft_clipping != now.soft_clipping {
-			commands.push(Command::SetSoftClipping(now.soft_clipping));
+		if before.limiter != now.limiter {
+			commands.push(Command::SetLimiter(now.limiter));
 		}
 		if engine_extra_stereo(before) != engine_extra_stereo(now) {
 			commands.push(Command::SetExtraStereo(engine_extra_stereo(now)));
@@ -2525,12 +2525,12 @@ mod tests {
 		assert_eq!(sent(&state), 1);
 
 		state.update_settings(|settings| {
-			settings.soft_clipping = true;
+			settings.limiter = true;
 			settings.extra_stereo = true;
 		});
 		assert_eq!(sent(&state), 3, "one command per changed effect");
 
-		state.update_settings(|settings| settings.soft_clipping = true);
+		state.update_settings(|settings| settings.limiter = true);
 		assert_eq!(
 			sent(&state),
 			3,

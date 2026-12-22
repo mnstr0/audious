@@ -59,7 +59,7 @@ pub fn start_player(state: &Entity<AppState>, cx: &mut App) {
 		extra_stereo: engine_extra_stereo(&settings),
 		mono: settings.mono,
 		background_music: settings.background_music,
-		soft_clipping: settings.soft_clipping,
+		limiter: settings.limiter,
 		..Default::default()
 	};
 	let player = match Player::new(config) {

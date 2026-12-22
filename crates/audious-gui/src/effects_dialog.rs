@@ -1,5 +1,5 @@
 //! The Effects popup (Output → Effects…): playback effects such as skipping silence,
-//! crossfade, background music and soft clipping. It is its own popup, separate from Settings.
+//! crossfade, background music and the limiter. It is its own popup, separate from Settings.
 //!
 //! Changes apply straight away and are saved with the rest of the settings on exit.
 
@@ -131,12 +131,13 @@ fn body(
 				))
 				.item(switch_item(
 					state,
-					"Soft clipping",
-					"Rounds off the loudest peaks instead of cutting them off flat, so equalizer \
-					 boosts and loud recordings don't crackle. Quieter sound is left alone. \
+					"Limiter",
+					"Turns the volume down for a moment when a peak is too loud, instead of cutting \
+					 it off flat, so equalizer boosts and loud recordings don't crackle. Music \
+					 that fits is left alone. \
 					 Playback isn't bit-perfect while it is on.",
-					|settings| settings.soft_clipping,
-					|settings, on| settings.soft_clipping = on,
+					|settings| settings.limiter,
+					|settings, on| settings.limiter = on,
 				))
 				.item(
 					switch_item(

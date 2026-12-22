@@ -19,6 +19,7 @@ pub mod format;
 mod glide;
 #[cfg(target_os = "linux")]
 mod hw_volume;
+mod limiter;
 mod mpeg_header;
 pub mod netfs;
 pub mod output;

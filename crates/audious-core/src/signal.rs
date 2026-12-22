@@ -43,9 +43,9 @@ pub struct SignalPath {
 	/// Background music is evening out the volume, so every sample is multiplied. `new` sets it
 	/// to `false`; the engine fills it in.
 	pub background_music: bool,
-	/// Soft clipping is on, so samples near full scale are rounded off. `new` sets it to
+	/// The limiter is on, so the volume dips for peaks that are too loud. `new` sets it to
 	/// `false`; the engine fills it in.
-	pub soft_clipping: bool,
+	pub limiter: bool,
 	/// The previous track is being mixed in during a crossfade. `new` sets it to `false`; the
 	/// engine sets it for as long as the fade is heard.
 	pub crossfade: bool,
@@ -92,7 +92,7 @@ impl SignalPath {
 			extra_stereo: false,
 			mono: false,
 			background_music: false,
-			soft_clipping: false,
+			limiter: false,
 			crossfade: false,
 			server_resampling: None,
 			exclusive,
@@ -113,7 +113,7 @@ impl SignalPath {
 			&& !self.extra_stereo
 			&& !self.mono
 			&& !self.background_music
-			&& !self.soft_clipping
+			&& !self.limiter
 			&& !self.crossfade
 			&& self.device != DeviceCheck::Mismatch
 	}
@@ -131,17 +131,17 @@ impl SignalPath {
 impl fmt::Display for SignalPath {
 	/// The most important thing to know about the path, biggest change first.
 	///
-	/// Soft clipping only touches the loudest peaks, so it is named only when the path would
+	/// The limiter only touches the loudest peaks, so it is named only when the path would
 	/// otherwise be bit-perfect or a plain lossy source: then it goes last, like the other
 	/// effects that are often left on. Anywhere else another reason (resampling, ...) is
-	/// already what the label names, and soft clipping is left out of it.
+	/// already what the label names, and the limiter is left out of it.
 	///
 	/// When "otherwise bit-perfect" is shown it is always the last item, after the effects
 	/// that stop it being bit-perfect.
 	fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-		if self.soft_clipping {
+		if self.limiter {
 			let without = Self {
-				soft_clipping: false,
+				limiter: false,
 				..*self
 			};
 			// The path with every effect that is named in an "otherwise" label switched off.
@@ -153,7 +153,7 @@ impl fmt::Display for SignalPath {
 				..without
 			};
 			if base.is_unaltered() && base.lossy_source {
-				return write!(f, "{without} · soft clipping");
+				return write!(f, "{without} · limiter");
 			}
 			if !base.is_bit_perfect() {
 				return without.fmt(f);
@@ -171,7 +171,7 @@ impl fmt::Display for SignalPath {
 			if self.background_music {
 				parts.push("background music");
 			}
-			parts.push("soft clipping");
+			parts.push("limiter");
 			parts.push("otherwise bit-perfect");
 			return f.write_str(&parts.join(" · "));
 		}
@@ -495,11 +495,11 @@ mod tests {
 			path.to_string(),
 			"ReplayGain · background music · otherwise bit-perfect"
 		);
-		// Soft clipping goes last.
-		path.soft_clipping = true;
+		// The limiter goes last.
+		path.limiter = true;
 		assert_eq!(
 			path.to_string(),
-			"ReplayGain · background music · soft clipping · otherwise bit-perfect"
+			"ReplayGain · background music · limiter · otherwise bit-perfect"
 		);
 
 		// Shared mode and lossy files say so in the same place.
@@ -514,19 +514,19 @@ mod tests {
 			);
 		}
 
-		// Soft clipping goes last on a lossy file too; shared mode leaves it out.
+		// The limiter goes last on a lossy file too; shared mode leaves it out.
 		let mut lossy = lossy;
 		lossy.replay_gain = true;
 		lossy.background_music = true;
-		lossy.soft_clipping = true;
+		lossy.limiter = true;
 		assert_eq!(
 			lossy.to_string(),
-			"ReplayGain · lossy source · background music · soft clipping"
+			"ReplayGain · lossy source · background music · limiter"
 		);
 		let mut shared = shared;
 		shared.replay_gain = true;
 		shared.background_music = true;
-		shared.soft_clipping = true;
+		shared.limiter = true;
 		assert_eq!(
 			shared.to_string(),
 			format!("ReplayGain · {LOSSLESS_TO_SHARED} · background music")
@@ -534,59 +534,56 @@ mod tests {
 	}
 
 	#[test]
-	fn soft_clipping_is_not_bit_perfect() {
+	fn limiter_is_not_bit_perfect() {
 		let out = output(44_100, 2, SampleFormat::I32);
 		let mut path = SignalPath::new(&source(44_100, 2, Some(16)), true, &out, 1.0, true);
-		assert!(!path.soft_clipping, "off unless the engine says otherwise");
+		assert!(!path.limiter, "off unless the engine says otherwise");
 		assert!(path.is_bit_perfect());
-		path.soft_clipping = true;
+		path.limiter = true;
 		assert!(!path.is_unaltered());
 		assert!(!path.is_bit_perfect());
 		// Alone, it is named, so the label says why it isn't plain "bit-perfect".
-		assert_eq!(path.to_string(), "soft clipping · otherwise bit-perfect");
+		assert_eq!(path.to_string(), "limiter · otherwise bit-perfect");
 
 		// With ReplayGain on too, both reasons are named.
 		path.replay_gain = true;
 		assert_eq!(
 			path.to_string(),
-			"ReplayGain · soft clipping · otherwise bit-perfect"
+			"ReplayGain · limiter · otherwise bit-perfect"
 		);
 
 		// Shared mode was never bit-perfect, so nothing changes there.
 		let mut shared = SignalPath::new(&source(44_100, 2, Some(16)), true, &out, 1.0, false);
-		shared.soft_clipping = true;
+		shared.limiter = true;
 		assert_eq!(shared.to_string(), LOSSLESS_TO_SHARED);
 	}
 
-	/// A lossy file names soft clipping last, as a bit-perfect path does.
+	/// A lossy file names the limiter last, as a bit-perfect path does.
 	#[test]
-	fn soft_clipping_is_named_on_a_lossy_source() {
+	fn limiter_is_named_on_a_lossy_source() {
 		let out = output(44_100, 2, SampleFormat::I32);
 		let mut path = SignalPath::new(&source(44_100, 2, None), false, &out, 1.0, true);
-		path.soft_clipping = true;
-		assert_eq!(path.to_string(), "lossy source · soft clipping");
+		path.limiter = true;
+		assert_eq!(path.to_string(), "lossy source · limiter");
 
 		path.replay_gain = true;
-		assert_eq!(
-			path.to_string(),
-			"ReplayGain · lossy source · soft clipping"
-		);
+		assert_eq!(path.to_string(), "ReplayGain · lossy source · limiter");
 
 		path.extra_stereo = true;
 		assert_eq!(
 			path.to_string(),
-			"ReplayGain · lossy source · extra stereo · soft clipping"
+			"ReplayGain · lossy source · extra stereo · limiter"
 		);
 
 		// A bigger change is still what the label names on its own.
 		let mut resampled = SignalPath::new(&source(48_000, 2, None), false, &out, 1.0, true);
-		resampled.soft_clipping = true;
+		resampled.limiter = true;
 		assert_eq!(resampled.to_string(), "resampling 48 kHz → 44.1 kHz");
 
 		// The same in shared mode: the source is what is lossy.
 		let mut shared = SignalPath::new(&source(44_100, 2, None), false, &out, 1.0, false);
-		shared.soft_clipping = true;
-		assert_eq!(shared.to_string(), "lossy source · soft clipping");
+		shared.limiter = true;
+		assert_eq!(shared.to_string(), "lossy source · limiter");
 	}
 
 	#[test]
