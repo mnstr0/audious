@@ -63,7 +63,7 @@ Ready-made Linux downloads (x86_64) are on the [Releases](https://github.com/mns
 On Arch Linux:
 
 ```bash
-sudo pacman -S --needed rustup pkgconf alsa-lib opus libxkbcommon-x11
+sudo pacman -S --needed rustup pkgconf alsa-lib opus libxkbcommon-x11 fontconfig
 rustup default stable
 ```
 
