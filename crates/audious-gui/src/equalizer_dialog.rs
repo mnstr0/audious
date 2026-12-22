@@ -14,7 +14,7 @@ use audious_core::equalizer::{
 };
 use gpui::{
 	Anchor, App, AppContext, ElementId, Entity, FocusHandle, InteractiveElement, IntoElement,
-	ParentElement, SharedString, Styled, Subscription, Window, div, px,
+	ParentElement, SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div, px,
 };
 
 use crate::state::{AppState, engine_equalizer};
@@ -23,6 +23,7 @@ use crate::ui::button::Button;
 use crate::ui::menu::PopupMenuItem;
 use crate::ui::setting::{Activate, Decrease, Increase, focus_frame};
 use crate::ui::slider::{Slider, SliderEvent, SliderState};
+use crate::ui::tooltip::Tooltip;
 use crate::ui::{
 	ActiveTheme, IconName, Switch, WindowExt, h_flex, rems_from_px, scaled_px, v_flex,
 };
@@ -39,6 +40,11 @@ const COLUMN_WIDTH: f32 = 40.0;
 const STEP_DB: f32 = 1.0;
 /// Name shown in the preset menu when the bands don't match any preset.
 const CUSTOM_PRESET: &str = "Custom";
+/// The lines of the tooltip on the automatic preamp switch.
+const AUTO_PREAMP_HELP: [&str; 2] = [
+	"Lowers the volume just enough that boosted bands don't distort.",
+	"Moving the Preamp slider yourself turns this off.",
+];
 
 /// The keyboard focus of each control, in Tab order. Each is a tab stop, so Tab and Shift+Tab
 /// visit them in this order.
@@ -213,6 +219,10 @@ fn top_row(controls: &Rc<Controls>, window: &Window, cx: &App) -> impl IntoEleme
 						cx,
 					)
 					.on_action(move |_: &Activate, _, cx| set_auto_preamp(&auto_toggle, !auto, cx))
+					.tooltip(|window, cx| {
+						Tooltip::element(|_, _| v_flex().children(AUTO_PREAMP_HELP))
+							.build(window, cx)
+					})
 					.flex()
 					.items_center()
 					.gap_2()
