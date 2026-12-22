@@ -520,7 +520,15 @@ impl RenderOnce for Button {
 			.when_some(self.icon, |b, icon| {
 				b.child(Icon::new(icon).size(size.icon()))
 			})
-			.when_some(self.label, |b, label| b.child(label))
+			.when_some(self.label, |b, label| {
+				if self.trailing_icon.is_some() {
+					// A drop-down shows whatever was picked, which can be long: cut it off
+					// at the arrow rather than let it spill out of a narrow button.
+					b.child(div().min_w_0().truncate().child(label))
+				} else {
+					b.child(label)
+				}
+			})
 			.when_some(self.trailing_icon, |b, icon| {
 				b.child(Icon::new(icon).size(size.icon()))
 			})

@@ -329,6 +329,7 @@ fn ui_scale_item(ctx: &Ctx) -> SettingItem {
 		SettingField::render(move |_, cx| {
 			let current = read.read(cx).settings.ui_scale();
 			h_flex()
+				.flex_wrap()
 				.gap_1p5()
 				.children(UI_SCALES.into_iter().enumerate().map(|(index, scale)| {
 					let state = read.clone();
@@ -1944,6 +1945,7 @@ fn dim_intensity_item(ctx: &Ctx) -> SettingItem {
 				.items_center()
 				.child(
 					div()
+						.flex_shrink_0()
 						.w(rems_from_px(DIM_READOUT_WIDTH))
 						.text_sm()
 						.text_color(readout)

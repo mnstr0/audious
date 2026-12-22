@@ -875,7 +875,11 @@ fn render_group(
 		.into_any_element()
 }
 
-/// One row: title and description on the left, the field on the right.
+/// The narrowest a row's text gets, in pixels, before its field moves to a line below it.
+const ROW_TEXT_MIN_WIDTH: f32 = 96.0;
+
+/// One row: title and description on the left, the field on the right, or below them when the
+/// window is too narrow for both.
 fn render_item(
 	item: SettingItem,
 	key: usize,
@@ -939,17 +943,24 @@ fn render_item(
 			.p_3()
 			.child(render(scroll, window, cx))
 			.into_any_element(),
-		ItemKind::Row { title, field } => row
-			.child(
+		ItemKind::Row { title, field } => {
+			// In a narrow window the field wraps onto its own line under the text, instead of
+			// squeezing the text until it reads one letter per line. A switch is small enough
+			// to always stay beside it.
+			let wraps = !matches!(field, SettingField::Switch { .. });
+			row.child(
 				h_flex()
+					.when(wraps, |r| r.flex_wrap())
 					.px_3()
 					.py_2()
-					.gap_4()
+					.gap_x_4()
+					.gap_y_2()
 					.justify_between()
 					.child(
 						v_flex()
 							.flex_1()
 							.min_w_0()
+							.when(wraps, |d| d.min_w(rems_from_px(ROW_TEXT_MIN_WIDTH)))
 							.gap_0p5()
 							.child(div().text_sm().child(title))
 							.when_some(item.description, |d, text| {
@@ -961,7 +972,8 @@ fn render_item(
 								)
 							}),
 					)
-					.child(render_field(
+					// On its own line the field may still be too wide; this lets it shrink.
+					.child(v_flex().max_w_full().child(render_field(
 						field,
 						key,
 						item.disabled,
@@ -969,9 +981,10 @@ fn render_item(
 						theme,
 						window,
 						cx,
-					)),
+					))),
 			)
-			.into_any_element(),
+			.into_any_element()
+		}
 	}
 }
 
