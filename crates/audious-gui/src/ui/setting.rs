@@ -21,13 +21,14 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui::{
-	AbsoluteLength, AnyElement, App, Corner, Div, ElementId, Entity, FocusHandle, FontWeight,
-	InteractiveElement, IntoElement, KeyBinding, ParentElement, RenderOnce, ScrollHandle,
-	SharedString, Stateful, StatefulInteractiveElement, Styled, Window, actions, div,
-	prelude::FluentBuilder, px, rems,
+	AbsoluteLength, Anchor, AnyElement, App, Div, ElementId, Entity, FocusHandle, FontWeight,
+	InteractiveElement, IntoElement, ParentElement, RenderOnce, ScrollHandle, SharedString,
+	Stateful, StatefulInteractiveElement, Styled, Window, actions, div, prelude::FluentBuilder, px,
+	rems,
 };
 
 use super::button::Button;
+use super::keys::bind;
 use super::menu::PopupMenuItem;
 use super::overlay::{FocusNext, FocusPrevious};
 use super::rems_from_px;
@@ -85,33 +86,33 @@ const PAGE_KEYS_CONTEXT: &str = "AudiousDialog && !AudiousInput";
 /// form with a sidebar. Call once at startup.
 pub fn init(cx: &mut App) {
 	cx.bind_keys([
-		KeyBinding::new("q", PreviousPage, Some(PAGE_KEYS_CONTEXT)),
-		KeyBinding::new("e", NextPage, Some(PAGE_KEYS_CONTEXT)),
+		bind("q", PreviousPage, Some(PAGE_KEYS_CONTEXT)),
+		bind("e", NextPage, Some(PAGE_KEYS_CONTEXT)),
 	]);
 	let context = Some(FIELD_CONTEXT);
 	cx.bind_keys([
-		KeyBinding::new("w", FocusPrevious, context),
-		KeyBinding::new("up", FocusPrevious, context),
-		KeyBinding::new("s", FocusNext, context),
-		KeyBinding::new("down", FocusNext, context),
-		KeyBinding::new("space", Activate, context),
-		KeyBinding::new("enter", Activate, context),
-		KeyBinding::new("f", Activate, context),
-		KeyBinding::new("a", Decrease, context),
-		KeyBinding::new("left", Decrease, context),
-		KeyBinding::new("d", Increase, context),
-		KeyBinding::new("right", Increase, context),
+		bind("w", FocusPrevious, context),
+		bind("up", FocusPrevious, context),
+		bind("s", FocusNext, context),
+		bind("down", FocusNext, context),
+		bind("space", Activate, context),
+		bind("enter", Activate, context),
+		bind("f", Activate, context),
+		bind("a", Decrease, context),
+		bind("left", Decrease, context),
+		bind("d", Increase, context),
+		bind("right", Increase, context),
 	]);
 	let upright = Some(VERTICAL_FIELD_CONTEXT);
 	cx.bind_keys([
-		KeyBinding::new("w", Increase, upright),
-		KeyBinding::new("up", Increase, upright),
-		KeyBinding::new("s", Decrease, upright),
-		KeyBinding::new("down", Decrease, upright),
-		KeyBinding::new("a", FocusPrevious, upright),
-		KeyBinding::new("left", FocusPrevious, upright),
-		KeyBinding::new("d", FocusNext, upright),
-		KeyBinding::new("right", FocusNext, upright),
+		bind("w", Increase, upright),
+		bind("up", Increase, upright),
+		bind("s", Decrease, upright),
+		bind("down", Decrease, upright),
+		bind("a", FocusPrevious, upright),
+		bind("left", FocusPrevious, upright),
+		bind("d", FocusNext, upright),
+		bind("right", FocusNext, upright),
 	]);
 }
 
@@ -798,7 +799,7 @@ fn show_page(
 	cx: &mut App,
 ) {
 	open.update(cx, |open, _| open.0 = index);
-	window.focus(tab);
+	window.focus(tab, cx);
 	focus_first_row.set(true);
 	window.refresh();
 }
@@ -909,13 +910,13 @@ fn render_item(
 	if let Some(handle) = &focus
 		&& focus_first_row_flag(window, cx).replace(false)
 	{
-		window.focus(handle);
+		window.focus(handle, cx);
 	}
 	// The row asked for the keyboard (see `SettingItem::take_focus`).
 	if let Some(handle) = &focus
 		&& item.take_focus
 	{
-		window.focus(handle);
+		window.focus(handle, cx);
 	}
 	let focused = focus.as_ref().is_some_and(|f| f.is_focused(window));
 	// A flex column, not a plain (block) `div`: inside a block, the row's content was laid
@@ -1060,7 +1061,7 @@ fn render_field(
 				return button.into_any_element();
 			}
 			button
-				.dropdown_menu_with_anchor(Corner::TopRight, move |menu, _, _| {
+				.dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
 					let menu = menu.when(scrollable, |m| m.max_height(px(DROPDOWN_MAX_HEIGHT)));
 					options.iter().fold(menu, |menu, (id, label)| {
 						let (id, set) = (id.clone(), set.clone());

@@ -113,7 +113,9 @@ SOFTWARE.
 ## GPUI (from Zed)
 
 Audious is built with [GPUI](https://github.com/zed-industries/zed/tree/main/crates/gpui), used
-unmodified as the `gpui` crate (and its `gpui_*` helper crates), version 0.2.2.
+as the `gpui` crate (and its `gpui_*` helper crates), version 0.3.0. Two of the helpers,
+`gpui_renderer_wgpu` and `gpui_platform_apple`, are copies in `vendor/` with one small change
+each: gradients are drawn without a dot pattern (see `vendor/README.md`).
 
 Two of Audious's files are adapted from examples that ship with GPUI, and say so at the top:
 
@@ -139,16 +141,6 @@ limitations under the License.
 ```
 
 The full Apache Licence 2.0 text is in [`LICENSE-APACHE`](LICENSE-APACHE).
-
-## xattr (patched copy in `vendor/xattr`)
-
-Audious builds a copy of [xattr](https://github.com/Stebalien/xattr) 0.2.3 with a one-line fix
-(see `vendor/README.md`). It is under MIT or Apache-2.0; both licence files are in
-`vendor/xattr/`, and the MIT one is also in `crates/audious-gui/assets/licences/LICENSE-xattr`.
-
-```
-Copyright (c) 2015 Steven Allen
-```
 
 ## libopus (built into the macOS app)
 

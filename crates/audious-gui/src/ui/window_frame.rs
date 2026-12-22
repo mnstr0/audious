@@ -181,6 +181,7 @@ fn window_shadow() -> gpui::BoxShadow {
 		},
 		blur_radius: px(SHADOW / 2.),
 		spread_radius: px(0.),
+		inset: false,
 		offset: point(px(0.), px(0.)),
 	}
 }

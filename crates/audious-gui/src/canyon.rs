@@ -88,8 +88,9 @@ use crate::lines::{eased, followed, unit};
 use crate::state::Transport;
 
 use gpui::{
-	Bounds, BoxShadow, ContentMask, Corners, FillOptions, Hsla, Path, PathBuilder, PathStyle,
-	Pixels, Point, Window, fill, hsla, linear_color_stop, linear_gradient, point, px, size,
+	Bounds, BoxShadow, ContentMask, Corners, FillOptions, FillRule, Hsla, Path, PathBuilder,
+	PathStyle, Pixels, Point, Window, fill, hsla, linear_color_stop, linear_gradient, point, px,
+	size,
 };
 
 /// How far apart the rows of ground are, front to back (world units).
@@ -1293,7 +1294,7 @@ fn paint_sun_glow(camera: Camera, height: f32, colors: CanyonColors, window: &mu
 		point(px(x - diameter / 2.0), px(y - diameter / 2.0)),
 		size(px(diameter), px(diameter)),
 	);
-	window.paint_shadows(
+	window.paint_drop_shadows(
 		disc,
 		Corners::all(px(diameter / 2.0)),
 		&[BoxShadow {
@@ -1301,6 +1302,7 @@ fn paint_sun_glow(camera: Camera, height: f32, colors: CanyonColors, window: &mu
 			offset: point(px(0.0), px(0.0)),
 			blur_radius: px(diameter / 2.0),
 			spread_radius: px(0.0),
+			inset: false,
 		}],
 	);
 }
@@ -1653,7 +1655,7 @@ fn runs(points: &[Option<Point<Pixels>>]) -> Vec<Vec<Point<Pixels>>> {
 }
 
 /// A line `width` pixels wide through `points`, or `None` if there is nothing to draw.
-fn stroke_path(points: &[Point<Pixels>], width: f32) -> Option<Path<Pixels>> {
+fn stroke_path(points: &[Point<Pixels>], width: f32) -> Option<Path> {
 	let (first, rest) = points.split_first()?;
 	if rest.is_empty() {
 		return None;
@@ -1672,12 +1674,14 @@ fn stroke_path(points: &[Point<Pixels>], width: f32) -> Option<Path<Pixels>> {
 /// It uses the "non-zero" rule: where the outline goes round a spot more than once (where
 /// ground facing the camera overlaps itself), the spot is filled. GPUI's usual "even-odd" rule
 /// would leave it empty.
-fn fill_path(outline: &[Point<Pixels>]) -> Option<Path<Pixels>> {
+fn fill_path(outline: &[Point<Pixels>]) -> Option<Path> {
 	let (first, rest) = outline.split_first()?;
 	if rest.len() < 2 {
 		return None;
 	}
-	let mut path = PathBuilder::fill().with_style(PathStyle::Fill(FillOptions::non_zero()));
+	let mut path = PathBuilder::fill().with_style(PathStyle::Fill(FillOptions {
+		fill_rule: FillRule::NonZero,
+	}));
 	path.move_to(*first);
 	for p in rest {
 		path.line_to(*p);

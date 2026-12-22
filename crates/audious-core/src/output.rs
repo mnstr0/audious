@@ -508,8 +508,8 @@ impl Output {
 			}
 	}
 
-	/// Pretend the sound card was unplugged.
-	#[cfg(test)]
+	/// Pretend the sound card was unplugged. Only the Linux tests use it.
+	#[cfg(all(test, target_os = "linux"))]
 	pub(crate) fn simulate_failure(&self) {
 		self.failed.store(true, Ordering::Release);
 	}
@@ -1094,6 +1094,17 @@ fn device_err(e: impl fmt::Display) -> Error {
 	Error::Device(e.to_string())
 }
 
+/// Core Audio's "there is no such object" error (`kAudioHardwareBadObjectError`): the letters
+/// `!obj` read as one number.
+const CORE_AUDIO_BAD_OBJECT: u32 = u32::from_be_bytes(*b"!obj");
+
+/// Whether `error` means that the system doesn't know the device we tried to use (any more).
+/// Only macOS reports this. cpal passes Core Audio's number on only inside its message, so that
+/// is where we look for it.
+pub(crate) fn is_unknown_device(error: &Error) -> bool {
+	matches!(error, Error::Device(message) if message.contains(&CORE_AUDIO_BAD_OBJECT.to_string()))
+}
+
 /// Largest sample value that still fits in every integer device format. It equals the biggest
 /// 24-bit value (`8_388_607 / 2^23`) and is exactly representable as an `f32`.
 const MAX_SAMPLE: f32 = 8_388_607.0 / 8_388_608.0;
@@ -1111,6 +1122,16 @@ fn to_device_range(s: f32) -> f32 {
 mod tests {
 	use super::*;
 	use cpal::Sample;
+
+	#[test]
+	fn a_device_macos_no_longer_knows_is_recognised() {
+		// What cpal says when a device disappeared between finding and opening it.
+		let gone =
+			device_err("An error unknown to the coreaudio-rs API occurred, OSStatus: 560947818");
+		assert!(is_unknown_device(&gone));
+		assert!(!is_unknown_device(&device_err("no default output device")));
+		assert!(!is_unknown_device(&Error::NoAudioTrack));
+	}
 
 	#[test]
 	fn overs_do_not_wrap_in_24_bit() {

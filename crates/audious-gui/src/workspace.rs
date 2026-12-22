@@ -961,13 +961,13 @@ impl Workspace {
 		// its shortcuts stop working until something is clicked. Hand the keyboard to the
 		// playlist instead.
 		cx.on_focus_lost(window, |this, window, cx| {
-			window.focus(&this.main_focus(cx));
+			window.focus(&this.main_focus(cx), cx);
 			cx.notify();
 		})
 		.detach();
 
 		let focus = cx.focus_handle();
-		window.focus(&playlist.focus_handle(cx));
+		window.focus(&playlist.focus_handle(cx), cx);
 		Self {
 			state,
 			focus,
@@ -1045,7 +1045,7 @@ impl Workspace {
 		if let Some(palette) = self.palette.take() {
 			palette.update(cx, |p, cx| p.cancel(cx));
 		}
-		window.focus(&self.main_focus(cx));
+		window.focus(&self.main_focus(cx), cx);
 		cx.notify();
 	}
 
@@ -1134,7 +1134,7 @@ impl Workspace {
 							.ml_2()
 							// Only as wide as its text, so the time can sit right after it.
 							// It still shrinks (and truncates with "…") when space runs out.
-							.flex_shrink()
+							.flex_shrink_1()
 							.min_w_0()
 							.flex()
 							.overflow_hidden()
@@ -1607,6 +1607,10 @@ impl Workspace {
 			settings.visualizer_height,
 			f32::from(window.bounds().size.height),
 		);
+		// The pointer hides after sitting still here, and comes back when it moves.
+		if self.cursor_hidden {
+			crate::pointer::hide_until_moved(cx);
+		}
 		let theme = cx.theme();
 		Some(
 			div()
@@ -1624,8 +1628,6 @@ impl Workspace {
 				// Clicking here must not move keyboard focus off the playlist or library (which
 				// would hide their accent line and replay its flash when focus returns).
 				.on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-				// The pointer hides after sitting still here, and comes back when it moves.
-				.when(self.cursor_hidden, |d| d.cursor(CursorStyle::None))
 				.on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
 					this.pointer_moved_over_visualizer(event.position, cx);
 				}))
@@ -1664,6 +1666,9 @@ impl Workspace {
 	/// The full-screen visualizer: the visualizer alone, filling the window, and the
 	/// now-playing card over it. A double-click goes back to the normal window.
 	fn render_full_visualizer(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+		if self.cursor_hidden {
+			crate::pointer::hide_until_moved(cx);
+		}
 		div()
 			.id("full-visualizer")
 			.track_focus(&self.full_visualizer_focus)
@@ -1671,7 +1676,6 @@ impl Workspace {
 			.relative()
 			.size_full()
 			.overflow_hidden()
-			.when(self.cursor_hidden, |d| d.cursor(CursorStyle::None))
 			.on_click(cx.listener(|this, event: &ClickEvent, window, cx| {
 				if event.click_count() == 2 {
 					this.leave_full_visualizer(window, cx);
@@ -1798,6 +1802,9 @@ impl Workspace {
 			seeking: self.seek_preview.is_some(),
 		};
 		let shown = attention.shows_overlays();
+		if !shown {
+			crate::pointer::hide_until_moved(cx);
+		}
 		self.mini_fade.set(shown, now);
 		if self.mini_fade.is_running(now) {
 			window.request_animation_frame();
@@ -1823,7 +1830,6 @@ impl Workspace {
 			.items_center()
 			.justify_center()
 			.bg(background)
-			.when(!shown, |d| d.cursor(CursorStyle::None))
 			.on_mouse_down(
 				MouseButton::Left,
 				cx.listener(|this, event: &MouseDownEvent, window, cx| {
@@ -2786,7 +2792,7 @@ impl Workspace {
 			// panel, or with no side panel shown) the playlist gets the keyboard.
 			let went_to_side = playlist_focused && self.focus_side_panel(window, cx);
 			if !went_to_side {
-				window.focus(&playlist_focus);
+				window.focus(&playlist_focus, cx);
 			}
 		}
 		cx.notify();
@@ -2828,7 +2834,7 @@ impl Workspace {
 	/// keyboard.
 	fn focus_playlist(&mut self, _: &FocusPlaylist, window: &mut Window, cx: &mut Context<Self>) {
 		if self.panels_have_keyboard(window, cx) {
-			window.focus(&self.playlist.focus_handle(cx));
+			window.focus(&self.playlist.focus_handle(cx), cx);
 			cx.notify();
 		}
 	}
@@ -2926,7 +2932,7 @@ impl Workspace {
 		// Show the now-playing card again from the start.
 		self.card.show(Instant::now());
 		self.start_pointer_countdown(cx);
-		window.focus(&self.full_visualizer_focus);
+		window.focus(&self.full_visualizer_focus, cx);
 		cx.notify();
 	}
 
@@ -2939,7 +2945,7 @@ impl Workspace {
 			window.toggle_fullscreen();
 		}
 		self.show_pointer(cx);
-		window.focus(&self.main_focus(cx));
+		window.focus(&self.main_focus(cx), cx);
 		cx.notify();
 	}
 
@@ -2983,7 +2989,7 @@ impl Workspace {
 		self.ask_for_size(gpui::size(side, side), window);
 		self.start_pointer_countdown(cx);
 		if take_keyboard {
-			window.focus(&self.mini_focus);
+			window.focus(&self.mini_focus, cx);
 		}
 		cx.notify();
 	}
@@ -3010,7 +3016,7 @@ impl Workspace {
 		}
 		self.show_pointer(cx);
 		if self.mini_focus.is_focused(window) {
-			window.focus(&self.playlist.focus_handle(cx));
+			window.focus(&self.playlist.focus_handle(cx), cx);
 		}
 		cx.notify();
 	}

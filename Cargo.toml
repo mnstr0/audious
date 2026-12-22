@@ -30,7 +30,10 @@ dirs = "6"
 tempfile = "3"
 # Zed's official GPUI. Pinned exactly: it is pre-1.0 and its API changes between releases.
 # The widgets (buttons, menus, inputs, ...) are our own, in crates/audious-gui/src/ui/.
-gpui = "=0.2.2"
+gpui = "=0.3.0"
+# The other half of GPUI since 0.3.0: its windows, input and drawing for each system (Wayland and
+# X11 through Vulkan on Linux, Metal on macOS). Keep it at the same version as `gpui`.
+gpui_platform = { version = "=0.3.0", features = ["font-kit", "wayland", "x11"] }
 # Same image crate GPUI uses; lets us make smaller, smoothly filtered copies of album covers.
 # No codecs needed here (GPUI decodes the files).
 image = { version = "0.25", default-features = false }
@@ -55,10 +58,10 @@ opt-level = 2
 
 # Third-party crates fixed locally until upstream catches up; see vendor/README.md.
 [patch.crates-io]
-xattr = { path = "vendor/xattr" }
-# GPU memory on Linux: GPUI's renderer made a new upload chunk nearly every frame while a
-# visualizer warmed up (about 500 MB). Details and when to remove it in vendor/README.md.
-blade-util = { path = "vendor/blade-util" }
+# GPUI's renderers (Linux, macOS) without the dot pattern they add to gradients, which showed all
+# over the Earth visualizer. Keep both at the same version as `gpui`.
+gpui_renderer_wgpu = { path = "vendor/gpui_renderer_wgpu" }
+gpui_platform_apple = { path = "vendor/gpui_platform_apple" }
 # Gapless AAC in MP4/M4A: the reader applies the edit list and the AAC decoder trims what it
 # marks. TO REVERT once a symphonia release does both (check with the test
 # `aac_in_mp4_decodes_to_the_exact_length` in crates/audious-core/tests/decode.rs): bump

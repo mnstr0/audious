@@ -245,8 +245,7 @@ const LICENCES_TITLE: &str = "Licences";
 const LICENCES_TEXT: &str = "Audious is licensed under Apache-2.0. It includes the \
 	Background Music effect from audacious-plugins (Copyright 2023 Michel Fleur, BSD-style \
 	licence), the built-in themes listed above (MIT), GPUI (Copyright 2022 - 2025 Zed \
-	Industries, Inc., Apache-2.0), Lucide icons (ISC), a patched copy of xattr (Copyright \
-	(c) 2015 Steven Allen, MIT), libopus in the macOS app (Copyright 2001-2023 Xiph.Org and \
+	Industries, Inc., Apache-2.0), Lucide icons (ISC), libopus in the macOS app (Copyright 2001-2023 Xiph.Org and \
 	others, BSD-3-Clause) and Symphonia, mpris-server, nucleo-matcher and option-ext \
 	(MPL-2.0; their source, with Audious's changes to two Symphonia crates, is linked in the \
 	licence texts). Full notices:";
@@ -279,7 +278,8 @@ const NOTICES: &[Notice] = &[
 	},
 	Notice {
 		name: "GPUI (from Zed)",
-		credit: "Copyright 2022 - 2025 Zed Industries, Inc. Used as the gpui crate 0.2.2; the \
+		credit: "Copyright 2022 - 2025 Zed Industries, Inc. Used as the gpui crate 0.3.0, with \
+			a small change to its two renderers (Audious's vendor folder); the \
 			text field (ui/text_input.rs) and window frame (ui/window_frame.rs) are adapted \
 			from its input.rs and window_shadow.rs examples. \
 			https://github.com/zed-industries/zed",
@@ -290,13 +290,6 @@ const NOTICES: &[Notice] = &[
 		credit: "Copyright (c) 2026 Lucide Icons and Contributors; icons from Feather \
 			Copyright (c) 2013-present Cole Bemis. https://lucide.dev",
 		licence: include_str!("../assets/icons/LICENSE-LUCIDE"),
-	},
-	Notice {
-		name: "xattr",
-		credit: "Copyright (c) 2015 Steven Allen. A copy with a small fix is in Audious's \
-			vendor/xattr folder; also available under Apache-2.0. \
-			https://github.com/Stebalien/xattr",
-		licence: include_str!("../assets/licences/LICENSE-xattr"),
 	},
 	Notice {
 		name: "libopus",
@@ -693,7 +686,7 @@ const LICENCE_SCROLL_STEP: f32 = 80.0;
 /// Scroll the licence texts `distance` pixels further down (negative: up), within its range.
 fn scroll_text(scroll: &ScrollHandle, distance: f32, window: &mut Window) {
 	let offset = scroll.offset();
-	let max = f32::from(scroll.max_offset().height);
+	let max = f32::from(scroll.max_offset().y);
 	let y = scrolled_by(offset.y.into(), distance, max);
 	scroll.set_offset(point(offset.x, px(y)));
 	window.refresh();
@@ -1039,7 +1032,7 @@ mod tests {
 			);
 		}
 		let names: Vec<&str> = NOTICES.iter().map(|n| n.name).collect();
-		for name in ["audacious-plugins", "GPUI", "Lucide", "xattr", "Symphonia"] {
+		for name in ["audacious-plugins", "GPUI", "Lucide", "Symphonia"] {
 			assert!(
 				names.iter().any(|n| n.contains(name)),
 				"{name} is not credited"
@@ -1057,7 +1050,6 @@ mod tests {
 			"Background Music",
 			"GPUI",
 			"Lucide",
-			"xattr",
 			"libopus",
 			"Symphonia",
 			"mpris-server",

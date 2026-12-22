@@ -63,7 +63,7 @@ Ready-made Linux downloads (x86_64) are on the [Releases](https://github.com/mns
 On Arch Linux:
 
 ```bash
-sudo pacman -S --needed rustup pkgconf alsa-lib opus libxkbcommon-x11
+sudo pacman -S --needed rustup pkgconf alsa-lib opus libxkbcommon-x11 fontconfig
 rustup default stable
 ```
 
@@ -112,11 +112,11 @@ cargo run --release --bin audious -- play -x NVidia,3 ~/Music/release.flac   # o
 
 ### GPU troubleshooting
 
-There is no OpenGL fallback. With only a software Vulkan driver (`vulkan-swrast`) the app runs but warns that it may be slow.
+Without Vulkan, the app falls back to OpenGL. With only a software Vulkan driver (`vulkan-swrast`) the app runs but warns that it may be slow.
 
 ```bash
 RUST_LOG=info cargo run --release --bin audious-gui   # logs the GPU in use
-ZED_DEVICE_ID=0x1234 cargo run --bin audious-gui      # force a specific GPU (PCI id)
+GPUI_DEVICE_ID=0x1234 cargo run --bin audious-gui     # force a specific GPU (PCI id)
 ```
 
 ### Building on macOS
@@ -215,7 +215,7 @@ Work from other projects stays under its own licence:
 
 | What | Licence | Where to find it |
 |---|---|---|
-| Background Music effect (from audacious-plugins), the built-in themes, GPUI, Lucide icons, libopus (built into the macOS app), and the patched crates in `vendor/` (xattr, blade-util, Symphonia) | BSD-style, MIT, Apache-2.0, ISC, MPL-2.0 | [`THIRD-PARTY-NOTICES.md`](THIRD-PARTY-NOTICES.md), with the licence files next to each part ([themes](crates/audious-gui/assets/themes/README.md), [icons](crates/audious-gui/assets/icons/LICENSE-LUCIDE), [`vendor/`](vendor/README.md), [`crates/audious-gui/assets/licences/`](crates/audious-gui/assets/licences/)) |
+| Background Music effect (from audacious-plugins), the built-in themes, GPUI, Lucide icons, libopus (built into the macOS app), and the patched crates in `vendor/` (GPUI's renderers, Symphonia) | BSD-style, MIT, Apache-2.0, ISC, MPL-2.0 | [`THIRD-PARTY-NOTICES.md`](THIRD-PARTY-NOTICES.md), with the licence files next to each part ([themes](crates/audious-gui/assets/themes/README.md), [icons](crates/audious-gui/assets/icons/LICENSE-LUCIDE), [`vendor/`](vendor/README.md), [`crates/audious-gui/assets/licences/`](crates/audious-gui/assets/licences/)) |
 | Map data for the Earth visualizers, from [Natural Earth](https://www.naturalearthdata.com) | Public domain (no licence terms; credited as a courtesy) | [`THIRD-PARTY-NOTICES.md`](THIRD-PARTY-NOTICES.md), with the files it comes from |
 | Heights and depths for the Earth visualizers, from NOAA's [ETOPO 2022](https://doi.org/10.25921/fd45-gt74) | Free to use and redistribute, no warranty (NOAA's terms; citation requested) | [`THIRD-PARTY-NOTICES.md`](THIRD-PARTY-NOTICES.md), with the citation and terms in full |
 | Dry land for the Earth visualizers (in `earth_land.rs`), from NASA's [Blue Marble: Next Generation](https://science.nasa.gov/earth/earth-observatory/blue-marble-next-generation/) | Not subject to copyright in the US and free to use, including commercially, without implying NASA's endorsement (NASA's media guidelines; credit asked) | [`THIRD-PARTY-NOTICES.md`](THIRD-PARTY-NOTICES.md), with the credit line and the changes made |

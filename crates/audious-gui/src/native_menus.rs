@@ -97,6 +97,7 @@ fn menu(name: &'static str, items: Vec<MenuItem>) -> Menu {
 	Menu {
 		name: name.into(),
 		items,
+		disabled: false,
 	}
 }
 

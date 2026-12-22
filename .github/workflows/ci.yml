@@ -29,14 +29,14 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      # The system libraries the app links against (opus, ALSA, xcb, xkbcommon), and
-      # ffmpeg for scripts/gen-test-audio.sh.
+      # The system libraries the app links against (opus, ALSA, xcb, xkbcommon), fontconfig,
+      # which GPUI's font code needs to build, and ffmpeg for scripts/gen-test-audio.sh.
       - name: Install system packages
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             pkg-config libasound2-dev libopus-dev \
-            libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev \
+            libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev libfontconfig1-dev \
             ffmpeg
 
       - name: Install Rust stable

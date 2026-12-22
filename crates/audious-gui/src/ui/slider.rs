@@ -404,7 +404,7 @@ impl RenderOnce for Slider {
 						cx.stop_propagation();
 						window.refresh();
 					})
-					.on_scroll_wheel(move |event, window, cx| {
+					.on_scroll(move |event, window, cx| {
 						let notches = wheel_notches(&event.delta);
 						wheel.update(cx, |s, cx| s.scroll(notches, cx));
 						// The wheel was meant for the slider, not for a panel scrolling behind it.

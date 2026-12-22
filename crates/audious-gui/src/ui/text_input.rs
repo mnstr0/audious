@@ -16,13 +16,14 @@ use std::ops::Range;
 use gpui::{
 	App, Bounds, ClipboardItem, ContentMask, Context, CursorStyle, ElementId, ElementInputHandler,
 	Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable, GlobalElementId,
-	InteractiveElement, IntoElement, KeyBinding, LayoutId, MouseButton, MouseDownEvent,
-	MouseMoveEvent, PaintQuad, ParentElement, Pixels, Point, Render, RenderOnce, ShapedLine,
-	SharedString, Style, Styled, TextRun, UTF16Selection, UnderlineStyle, Window, actions, div,
-	fill, point, prelude::FluentBuilder, px, relative, size,
+	InteractiveElement, IntoElement, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent,
+	PaintQuad, ParentElement, Pixels, Point, Render, RenderOnce, ShapedLine, SharedString, Style,
+	Styled, TextRun, UTF16Selection, UnderlineStyle, Window, actions, div, fill, point,
+	prelude::FluentBuilder, px, relative, size,
 };
 
 use super::button::Button;
+use super::keys::bind;
 use super::text_edit::TextEdit;
 use super::{ActiveTheme, IconName, h_flex, rems_from_px};
 
@@ -71,45 +72,45 @@ pub const INPUT_CONTEXT: &str = "AudiousInput";
 pub fn init(cx: &mut App) {
 	let c = Some(INPUT_CONTEXT);
 	cx.bind_keys([
-		KeyBinding::new("backspace", Backspace, c),
-		KeyBinding::new("delete", Delete, c),
-		KeyBinding::new("left", Left, c),
-		KeyBinding::new("right", Right, c),
-		KeyBinding::new("shift-left", SelectLeft, c),
-		KeyBinding::new("shift-right", SelectRight, c),
+		bind("backspace", Backspace, c),
+		bind("delete", Delete, c),
+		bind("left", Left, c),
+		bind("right", Right, c),
+		bind("shift-left", SelectLeft, c),
+		bind("shift-right", SelectRight, c),
 		#[cfg(not(target_os = "macos"))]
-		KeyBinding::new("ctrl-backspace", DeleteWordLeft, c),
+		bind("ctrl-backspace", DeleteWordLeft, c),
 		#[cfg(not(target_os = "macos"))]
-		KeyBinding::new("ctrl-left", WordLeft, c),
+		bind("ctrl-left", WordLeft, c),
 		#[cfg(not(target_os = "macos"))]
-		KeyBinding::new("ctrl-right", WordRight, c),
+		bind("ctrl-right", WordRight, c),
 		#[cfg(not(target_os = "macos"))]
-		KeyBinding::new("ctrl-shift-left", SelectWordLeft, c),
+		bind("ctrl-shift-left", SelectWordLeft, c),
 		#[cfg(not(target_os = "macos"))]
-		KeyBinding::new("ctrl-shift-right", SelectWordRight, c),
+		bind("ctrl-shift-right", SelectWordRight, c),
 		#[cfg(target_os = "macos")]
-		KeyBinding::new("alt-backspace", DeleteWordLeft, c),
+		bind("alt-backspace", DeleteWordLeft, c),
 		#[cfg(target_os = "macos")]
-		KeyBinding::new("alt-left", WordLeft, c),
+		bind("alt-left", WordLeft, c),
 		#[cfg(target_os = "macos")]
-		KeyBinding::new("alt-right", WordRight, c),
+		bind("alt-right", WordRight, c),
 		#[cfg(target_os = "macos")]
-		KeyBinding::new("alt-shift-left", SelectWordLeft, c),
+		bind("alt-shift-left", SelectWordLeft, c),
 		#[cfg(target_os = "macos")]
-		KeyBinding::new("alt-shift-right", SelectWordRight, c),
-		KeyBinding::new("secondary-a", SelectAll, c),
-		KeyBinding::new("home", Home, c),
-		KeyBinding::new("end", End, c),
-		KeyBinding::new("shift-home", SelectHome, c),
-		KeyBinding::new("shift-end", SelectEnd, c),
-		KeyBinding::new("secondary-v", Paste, c),
-		KeyBinding::new("secondary-x", Cut, c),
-		KeyBinding::new("secondary-c", Copy, c),
-		KeyBinding::new("enter", Enter, c),
-		KeyBinding::new("secondary-enter", SecondaryEnter, c),
-		KeyBinding::new("up", MoveUp, c),
-		KeyBinding::new("down", MoveDown, c),
-		KeyBinding::new("escape", Escape, c),
+		bind("alt-shift-right", SelectWordRight, c),
+		bind("secondary-a", SelectAll, c),
+		bind("home", Home, c),
+		bind("end", End, c),
+		bind("shift-home", SelectHome, c),
+		bind("shift-end", SelectEnd, c),
+		bind("secondary-v", Paste, c),
+		bind("secondary-x", Cut, c),
+		bind("secondary-c", Copy, c),
+		bind("enter", Enter, c),
+		bind("secondary-enter", SecondaryEnter, c),
+		bind("up", MoveUp, c),
+		bind("down", MoveDown, c),
+		bind("escape", Escape, c),
 	]);
 }
 
@@ -187,8 +188,8 @@ impl InputState {
 	}
 
 	/// Give the field keyboard focus.
-	pub fn focus(&self, window: &mut Window) {
-		window.focus(&self.focus);
+	pub fn focus(&self, window: &mut Window, cx: &mut App) {
+		window.focus(&self.focus, cx);
 	}
 
 	/// Apply `change`, then redraw and report a text change if there was one.
@@ -218,7 +219,7 @@ impl InputState {
 		window: &mut Window,
 		cx: &mut Context<Self>,
 	) {
-		window.focus(&self.focus);
+		window.focus(&self.focus, cx);
 		self.selecting = true;
 		let index = self.index_for_mouse(event.position);
 		if event.click_count >= 2 {
@@ -382,7 +383,7 @@ fn paint_line(
 	window: &mut Window,
 	cx: &mut App,
 ) {
-	if let Err(err) = line.paint(origin, line_height, window, cx) {
+	if let Err(err) = line.paint(origin, line_height, gpui::TextAlign::Left, None, window, cx) {
 		log::warn!("could not draw text field: {err}");
 	}
 }
@@ -399,15 +400,6 @@ struct PrepaintState {
 	cursor: Option<PaintQuad>,
 	selection: Option<PaintQuad>,
 	scroll_x: Pixels,
-}
-
-/// Lets the text element be used as a child like any other element.
-impl IntoElement for TextElement {
-	type Element = Self;
-
-	fn into_element(self) -> Self::Element {
-		self
-	}
 }
 
 impl gpui::Element for TextElement {
@@ -750,7 +742,7 @@ impl Render for InputState {
 						.xsmall()
 						.on_click(cx.listener(|this, _, window, cx| {
 							this.edit_and_report(cx, |e| e.set_text(""));
-							window.focus(&this.focus);
+							window.focus(&this.focus, cx);
 						})),
 				)
 			})

@@ -14,10 +14,11 @@
 
 use crate::ui::button::Button;
 use crate::ui::h_flex;
+use crate::ui::keys::bind;
 use crate::ui::menu::PopupMenu;
 use gpui::{
-	AnyElement, App, Context, Corner, DismissEvent, Entity, FocusHandle, Focusable,
-	InteractiveElement, IntoElement, KeyBinding, MouseButton, ParentElement, Render,
+	Anchor, AnyElement, App, Context, DismissEvent, Entity, FocusHandle, Focusable,
+	InteractiveElement, IntoElement, MouseButton, ParentElement, Render,
 	StatefulInteractiveElement, Styled, Subscription, Window, actions, anchored, deferred, div,
 	prelude::FluentBuilder, px,
 };
@@ -38,10 +39,10 @@ const MENU_BAR_CONTEXT: &str = "AudiousMenuBar";
 pub fn init(cx: &mut App) {
 	let context = Some(MENU_BAR_CONTEXT);
 	cx.bind_keys([
-		KeyBinding::new("a", PreviousMenu, context),
-		KeyBinding::new("left", PreviousMenu, context),
-		KeyBinding::new("d", NextMenu, context),
-		KeyBinding::new("right", NextMenu, context),
+		bind("a", PreviousMenu, context),
+		bind("left", PreviousMenu, context),
+		bind("d", NextMenu, context),
+		bind("right", NextMenu, context),
 	]);
 }
 
@@ -185,7 +186,7 @@ impl MenuBar {
 		if from_keyboard {
 			popup.update(cx, |menu, _| menu.select_first());
 		}
-		popup.focus_handle(cx).focus(window);
+		popup.focus_handle(cx).focus(window, cx);
 		self.open = Some(OpenMenu {
 			kind,
 			popup,
@@ -200,7 +201,7 @@ impl MenuBar {
 		// playlist so keyboard shortcuts keep working. (If an entry opened something that took
 		// focus, such as the command palette, leave it there.)
 		if window.focused(cx).is_none() {
-			window.focus(&self.action_target);
+			window.focus(&self.action_target, cx);
 		}
 		cx.notify();
 	}
@@ -235,7 +236,7 @@ impl MenuBar {
 				// Drawn on top of everything, just below the title.
 				d.child(deferred(
 					anchored()
-						.anchor(Corner::TopLeft)
+						.anchor(Anchor::TopLeft)
 						.snap_to_window_with_margin(px(8.))
 						.child(div().occlude().top_1().child(open.popup.clone())),
 				))

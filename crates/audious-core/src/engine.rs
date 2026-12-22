@@ -1367,11 +1367,23 @@ impl Engine {
 				true
 			}
 			Err(e) => {
+				let device_gone = output::is_unknown_device(&e);
+				if device_gone {
+					// The same as losing it while playing: the caller remembers the track, and
+					// pressing play looks for the device again.
+					self.output_lost = true;
+				}
 				if self.output_lost {
 					// Don't keep a card we can't play on from other programs.
 					self.release_card();
 				}
-				self.emit_error(Some(info.path.clone()), e);
+				if device_gone {
+					log::warn!("opening the output failed: {e}");
+					self.emit_error(None, lost_output_message(self.card_name()));
+					self.set_paused(true);
+				} else {
+					self.emit_error(Some(info.path.clone()), e);
+				}
 				false
 			}
 		}
@@ -1546,8 +1558,27 @@ impl Engine {
 		}
 	}
 
+	/// Open the output for `spec`. If the system no longer knows the device we looked up
+	/// earlier, look it up again and retry for up to [`DEVICE_SETTLE_WAIT`].
+	///
+	/// macOS rearranges its devices for a moment when exclusive access to one ends, so a device
+	/// looked up right after that may be gone by the time it is opened.
 	fn open_sink(&mut self, spec: StreamSpec) -> Result<Sink> {
-		self.try_open_sink(spec).map_err(|e| self.explain_busy(e))
+		let mut opened = self.try_open_sink(spec);
+		let deadline = Instant::now() + DEVICE_SETTLE_WAIT;
+		// The first retry comes straight away: often only our device was out of date.
+		let mut pause = Duration::ZERO;
+		while matches!(&opened, Err(e) if output::is_unknown_device(e)) && Instant::now() < deadline
+		{
+			std::thread::sleep(pause);
+			pause = DEVICE_RETRY_PAUSE;
+			if let Ok(device) = output::find_device(self.config.device.as_deref()) {
+				log::info!("the output device changed; opening it again");
+				self.device = device;
+				opened = self.try_open_sink(spec);
+			}
+		}
+		opened.map_err(|e| self.explain_busy(e))
 	}
 
 	/// If the exclusive card is held by another process, say who instead of a generic error.
@@ -2231,6 +2262,11 @@ impl Engine {
 	}
 }
 
+/// How long to keep looking for an output device the system no longer knows (see
+/// [`Engine::open_sink`]), and how long to wait between two tries.
+const DEVICE_SETTLE_WAIT: Duration = Duration::from_secs(2);
+const DEVICE_RETRY_PAUSE: Duration = Duration::from_millis(50);
+
 /// How often the engine checks the sound server's rate (see [`Engine::watch_server_rate`]).
 const SERVER_RATE_INTERVAL: Duration = Duration::from_millis(500);
 
@@ -2460,7 +2496,11 @@ mod tests {
 			.collect()
 	}
 
+	// The helpers below serve only the lost-output tests, which need an ALSA card and so run on
+	// Linux only. Anywhere else they would be unused code.
+
 	/// Run the engine's loop by hand until `done` says so.
+	#[cfg(target_os = "linux")]
 	fn run_until(engine: &mut Engine, what: &str, done: impl Fn(&Engine) -> bool) {
 		let deadline = Instant::now() + Duration::from_secs(5);
 		while !done(engine) {
@@ -2474,6 +2514,7 @@ mod tests {
 	}
 
 	/// An engine on the default output, silent, playing test files, and its events.
+	#[cfg(target_os = "linux")]
 	fn silent_engine() -> (Engine, Receiver<Event>) {
 		let (events, received) = crossbeam_channel::unbounded();
 		let config = PlayerConfig {
@@ -2485,6 +2526,7 @@ mod tests {
 		(engine, received)
 	}
 
+	#[cfg(target_os = "linux")]
 	fn test_file(name: &str) -> PathBuf {
 		let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
 			.join("../../test-audio")
@@ -2493,6 +2535,7 @@ mod tests {
 		path
 	}
 
+	#[cfg(target_os = "linux")]
 	fn errors(events: &Receiver<Event>) -> Vec<String> {
 		events
 			.try_iter()

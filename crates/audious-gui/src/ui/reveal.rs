@@ -76,7 +76,7 @@ fn reveal_when_painted(scroll: ScrollHandle) -> impl IntoElement {
 						bottom: view.bottom().into(),
 					},
 					offset.y.into(),
-					scroll.max_offset().height.into(),
+					scroll.max_offset().y.into(),
 				);
 				if new_y != f32::from(offset.y) {
 					scroll.set_offset(point(offset.x, px(new_y)));

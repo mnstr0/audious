@@ -19,7 +19,7 @@ use crate::ui::{
 	scrolled_by, v_flex,
 };
 use gpui::{
-	App, AppContext, Bounds, ClickEvent, Context, Corner, DismissEvent, DispatchPhase, Entity,
+	Anchor, App, AppContext, Bounds, ClickEvent, Context, DismissEvent, DispatchPhase, Entity,
 	FocusHandle, Focusable, FontWeight, Hsla, InteractiveElement, IntoElement, MouseButton,
 	MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, Render,
 	ScrollStrategy, SharedString, StatefulInteractiveElement, Styled, Subscription, Task,
@@ -764,7 +764,7 @@ impl PlaylistView {
 		let blur = cx.on_blur(&focus, window, |this, window, cx| {
 			this.finish_rename(true, window, cx)
 		});
-		input.update(cx, |input, _| input.focus(window));
+		input.update(cx, |input, cx| input.focus(window, cx));
 		self.renaming = Some(TabRename {
 			playlist,
 			input,
@@ -788,7 +788,7 @@ impl PlaylistView {
 		// After Enter or Esc the keyboard goes back to the track list. After a click elsewhere
 		// the field has already lost focus to whatever was clicked; leave it there.
 		if rename.input.focus_handle(cx).is_focused(window) {
-			window.focus(&self.focus);
+			window.focus(&self.focus, cx);
 		}
 		cx.notify();
 	}
@@ -872,7 +872,7 @@ impl PlaylistView {
 		if self.block_click {
 			return;
 		}
-		window.focus(&self.focus);
+		window.focus(&self.focus, cx);
 		let clicks = match event {
 			ClickEvent::Mouse(m) => m.down.click_count,
 			_ => 1,
@@ -1270,7 +1270,7 @@ impl PlaylistView {
 		press.last_edge_scroll = Some(now);
 		let offset = handle.offset();
 		let before = f32::from(offset.y);
-		let max_scroll = f32::from(handle.max_offset().height);
+		let max_scroll = f32::from(handle.max_offset().y);
 		let y = scrolled_by(before, speed * seconds, max_scroll);
 		handle.set_offset(point(offset.x, px(y)));
 		y != before || seconds == 0.0
@@ -1868,7 +1868,7 @@ impl PlaylistView {
 				// is too narrow, the three shrink alike, so the title never vanishes.
 				header("h-title", "TITLE", Column::Title, cx)
 					.flex_basis(relative(0.24))
-					.flex_grow()
+					.flex_grow_1()
 					.min_w_0(),
 			)
 			.child(
@@ -1892,7 +1892,7 @@ impl PlaylistView {
 				row.relative().child(
 					div().absolute().top(relative(1.)).left_0().child(deferred(
 						anchored()
-							.anchor(Corner::TopLeft)
+							.anchor(Anchor::TopLeft)
 							.snap_to_window_with_margin(px(8.))
 							.child(div().occlude().mt_1().ml_3().child(menu.clone())),
 					)),
@@ -2273,7 +2273,7 @@ fn track_row(
 			// Sized like the header's title column (see `render_header`).
 			div()
 				.flex_basis(relative(0.24))
-				.flex_grow()
+				.flex_grow_1()
 				.min_w_0()
 				.truncate(),
 			text.title,
@@ -2371,7 +2371,7 @@ impl Render for PlaylistView {
 						count,
 						cx.processor(|this, range, _window, cx| this.render_rows(range, cx)),
 					)
-					.track_scroll(self.scroll.clone())
+					.track_scroll(&self.scroll)
 					.size_full(),
 				)
 				.child(Scrollbar::new(
