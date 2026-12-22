@@ -492,9 +492,7 @@ impl VisualizerPanel {
 				// Inside a layer, every quad and glow shares one draw order, so GPUI skips
 				// working out which of them lies on top of which. They are still drawn in the
 				// order painted (oldest first), so the picture is the same.
-				window.paint_layer(bounds, |window| {
-					paint_blur_scope(bounds, &waves, colors, window)
-				})
+				window.paint_layer(|window| paint_blur_scope(bounds, &waves, colors, window))
 			},
 		)
 		.size_full()

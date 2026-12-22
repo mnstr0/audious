@@ -99,7 +99,7 @@ This puts the code in a folder called `audious` in your home folder. (If the Mac
 
 The first `cargo build` takes a while, because it compiles GPUI and everything else from scratch. Later builds only redo what changed and are much faster.
 
-**Warnings you can ignore:** five `use of deprecated type alias 'libc::uint32_t'` warnings from `vendor/xattr` (a third-party crate this project keeps with a small fix), and a note that `block` and `proc-macro-error2` "contain code that will be rejected by a future version of Rust" (both come with GPUI). None of them stop the build. It finished successfully if the last line starts with `Finished`.
+The build finished successfully if the last line starts with `Finished`.
 
 Now try it:
 
@@ -228,6 +228,5 @@ Xcode, Homebrew, CMake and Rust stay installed for other uses; remove them separ
 | `scan: ... Operation not permitted` | See [Music folder permission](#music-folder-permission). |
 | "Apple could not verify…" when opening the app | See [Using the app on another Mac](#using-the-app-on-another-mac). |
 | No notification when a track changes | Use `Audious.app` rather than `cargo run`, switch to another app (none appear while Audious is in front), and check **System Settings → Notifications → Audious** and that Focus (Do Not Disturb) is off. To see the reason macOS gives, run `/Applications/Audious.app/Contents/MacOS/Audious` in Terminal. |
-| Build fails in `proc-macro-error2` (``extern crate `proc_macro` is private``) or in `block` ("static of uninhabited type") after updating Rust | Known problems in crates GPUI pulls in; the fixes are in the watch list in [`vendor/README.md`](../vendor/README.md). |
 
 Still stuck? Open an issue with the full error message and the output of `sw_vers` and `rustc --version`.

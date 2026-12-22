@@ -265,7 +265,7 @@ async fn build_player(tx: UnboundedSender<Remote>) -> mpris_server::zbus::Result
 
 fn apply(state: &WeakEntity<AppState>, cmd: Remote, cx: &mut AsyncApp) -> anyhow::Result<()> {
 	if let Remote::Quit = cmd {
-		cx.update(|cx| cx.quit())?;
+		cx.update(|cx| cx.quit());
 		return Ok(());
 	}
 	if let Remote::Raise = cmd {
@@ -274,7 +274,7 @@ fn apply(state: &WeakEntity<AppState>, cmd: Remote, cx: &mut AsyncApp) -> anyhow
 			if let Some(window) = cx.windows().first() {
 				let _ = window.update(cx, |_, window, _| window.activate_window());
 			}
-		})?;
+		});
 		return Ok(());
 	}
 	state.update(cx, |s, cx| {

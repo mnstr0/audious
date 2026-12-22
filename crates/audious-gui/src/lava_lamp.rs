@@ -745,14 +745,14 @@ pub fn paint_lamp(bounds: Bounds<Pixels>, lamp: LavaLamp, style: LampStyle, wind
 		// Inside a layer GPUI draws shadows before text, and the layer itself goes before the
 		// text painted after it, so the glows end up behind the characters.
 		let glow = style.colors.glow();
-		window.paint_layer(grid, |window| paint_glows(grid, &lamp, glow, window));
+		window.paint_layer(|window| paint_glows(grid, &lamp, glow, window));
 		let shading = style.colors.shading();
 		let rows = lamp.rows(columns, rows, cell_width, LINE_HEIGHT, shading);
 		let glyphs = ShapedGlyphs::shape(&text_system, &font, font_size);
 		// The color of each brightness level, worked out once per frame rather than per cell.
 		let colors: [Hsla; SHADES as usize] =
 			std::array::from_fn(|shade| style.colors.shade(style.dark, shade as u8));
-		window.paint_layer(grid, |window| {
+		window.paint_layer(|window| {
 			for (index, row) in rows.iter().enumerate() {
 				let baseline = grid.origin.y + px(index as f32 * LINE_HEIGHT) + glyphs.baseline;
 				for (column, (ch, &shade)) in row.text.chars().zip(&row.shades).enumerate() {
@@ -779,7 +779,7 @@ pub fn paint_lamp(bounds: Bounds<Pixels>, lamp: LavaLamp, style: LampStyle, wind
 		let warmth = lamp.heat_glow();
 		let hottest = colors[usize::from(SHADES - 1)];
 		let shadow = style.colors.shadow();
-		window.paint_layer(grid, |window| {
+		window.paint_layer(|window| {
 			let glow = EdgeLight {
 				color: hottest,
 				opacity: HEAT_GLOW_OPACITY * warmth,
@@ -888,8 +888,9 @@ fn paint_edge_light(grid: Bounds<Pixels>, edge: Edge, light: EdgeLight, window: 
 		offset: point(px(0.0), px(0.0)),
 		blur_radius: px(softness),
 		spread_radius: px(0.0),
+		inset: false,
 	};
-	window.paint_shadows(source, Corners::all(px(0.0)), &[shadow]);
+	window.paint_drop_shadows(source, Corners::all(px(0.0)), &[shadow]);
 }
 
 /// The light source for an [`EdgeLight`] on `edge` of `grid`: a strip `reach` tall just outside
@@ -921,13 +922,14 @@ fn paint_glows(grid: Bounds<Pixels>, lamp: &LavaLamp, wax: Hsla, window: &mut Wi
 		offset: point(px(0.0), px(0.0)),
 		blur_radius: px(blur),
 		spread_radius: px(0.0),
+		inset: false,
 	};
 	let pool = Bounds::from_corners(
 		point(grid.origin.x, grid.bottom() - px(band * POOL_GLOW_HEIGHT)),
 		point(grid.right(), grid.bottom()),
 	);
 	let pool_blur = band * POOL_GLOW_HEIGHT;
-	window.paint_shadows(
+	window.paint_drop_shadows(
 		pool,
 		Corners::all(px(0.0)),
 		&[glow(POOL_GLOW_OPACITY, pool_blur)],
@@ -943,7 +945,7 @@ fn paint_glows(grid: Bounds<Pixels>, lamp: &LavaLamp, wax: Hsla, window: &mut Wi
 		let oval = Bounds::centered_at(centre, size(px(wide), px(tall)));
 		let corners = Corners::all(px(wide.min(tall) / 2.0));
 		let blur = blob.radius_x.min(blob.radius_y) * band * GLOW_BLUR;
-		window.paint_shadows(oval, corners, &[glow(GLOW_OPACITY, blur)]);
+		window.paint_drop_shadows(oval, corners, &[glow(GLOW_OPACITY, blur)]);
 	}
 }
 

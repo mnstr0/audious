@@ -23,7 +23,7 @@ use std::time::{Duration, Instant};
 use gpui::{
 	Animation, AnimationExt, App, Bounds, DispatchPhase, Div, ElementId, Entity, HitboxBehavior,
 	Hsla, InteractiveElement, IntoElement, MouseButton, MouseExitEvent, MouseMoveEvent,
-	MouseUpEvent, ParentElement, Pixels, RenderOnce, ScrollHandle, ScrollWheelEvent, Styled,
+	MouseUpEvent, ParentElement, Pixels, RenderOnce, ScrollEvent, ScrollHandle, Styled,
 	UniformListScrollHandle, Window, canvas, div, point, px,
 };
 
@@ -254,8 +254,8 @@ fn wake(state: &Entity<DragState>, cx: &mut App) {
 				}
 				!still
 			});
-			// Stop when the bar was hidden, or the window is gone and the update failed.
-			if finished.unwrap_or(true) {
+			// Stop when the bar was hidden.
+			if finished {
 				break;
 			}
 		}
@@ -276,7 +276,7 @@ fn update_hover(state: &Entity<DragState>, hovered: bool, cx: &mut App) {
 /// Scroll `base` so the thumb's top edge is at `thumb_top` pixels.
 fn scroll_to_thumb_top(base: &ScrollHandle, thumb_top: f32) {
 	let viewport = f32::from(base.bounds().size.height);
-	let max_scroll = f32::from(base.max_offset().height);
+	let max_scroll = f32::from(base.max_offset().y);
 	if let Some(thumb) = thumb_for(viewport, max_scroll, 0.0) {
 		let scrolled = scroll_for_thumb_top(thumb_top, viewport, max_scroll, thumb.len);
 		base.set_offset(point(base.offset().x, px(-scrolled)));
@@ -333,7 +333,7 @@ impl RenderOnce for Scrollbar {
 		let base = self.scroll.clone();
 		let viewport_bounds: Bounds<Pixels> = base.bounds();
 		let viewport = f32::from(viewport_bounds.size.height);
-		let max_scroll = f32::from(base.max_offset().height);
+		let max_scroll = f32::from(base.max_offset().y);
 		let scrolled = -f32::from(base.offset().y);
 
 		let Some(thumb) = thumb_for(viewport, max_scroll, scrolled) else {
@@ -461,7 +461,7 @@ impl RenderOnce for Scrollbar {
 						// and the bar stays up for as long as the scrolling goes on.
 						let wheel_state = move_state.clone();
 						let wheel_bounds = move_list.clone();
-						window.on_mouse_event(move |event: &ScrollWheelEvent, phase, _, cx| {
+						window.on_mouse_event(move |event: &ScrollEvent, phase, _, cx| {
 							if phase == DispatchPhase::Capture
 								&& wheel_bounds.bounds().contains(&event.position)
 							{

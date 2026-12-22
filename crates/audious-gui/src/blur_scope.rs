@@ -359,9 +359,10 @@ pub fn paint_blur_scope(
 					offset: point(px(0.0), px(0.0)),
 					blur_radius: blur,
 					spread_radius: px(0.0),
+					inset: false,
 				};
 				let area = rect(segment.left, segment.top, segment.right, segment.bottom);
-				window.paint_shadows(area, Corners::all(px(0.0)), &[glow]);
+				window.paint_drop_shadows(area, Corners::all(px(0.0)), &[glow]);
 			}
 		}
 	});

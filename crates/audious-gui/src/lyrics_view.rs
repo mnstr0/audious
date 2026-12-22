@@ -184,7 +184,7 @@ impl LyricsView {
 			f32::from(viewport.size.height),
 			f32::from(item.top()),
 			f32::from(item.size.height),
-			f32::from(self.scroll.max_offset().height),
+			f32::from(self.scroll.max_offset().y),
 		);
 		self.scroll.set_offset(point(px(0.), px(y)));
 		self.centred = Some(line);
@@ -282,7 +282,7 @@ impl Render for LyricsView {
 			.size_full()
 			.overflow_y_scroll()
 			.track_scroll(&self.scroll)
-			.on_scroll_wheel(cx.listener(|this, _, _, _| this.user_scrolled()));
+			.on_scroll(cx.listener(|this, _, _, _| this.user_scrolled()));
 		// Synced lyrics are the scrolling box's own children, so the box can tell where each
 		// line is (to centre it); line `n` is child `n`. Plain lyrics sit in one column that
 		// centres them when they are shorter than the box.

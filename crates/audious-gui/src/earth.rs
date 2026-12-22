@@ -112,8 +112,9 @@ use crate::lines::{eased, unit};
 use crate::state::Transport;
 
 use gpui::{
-	Background, Bounds, BoxShadow, ContentMask, Corners, Hsla, Path, PathBuilder, Pixels, Point,
-	Window, fill, hsla, linear_color_stop, linear_gradient, point, px, size,
+	Background, Bounds, BoxShadow, ContentMask, Corners, FillOptions, FillRule, Hsla, Path,
+	PathBuilder, PathStyle, Pixels, Point, Window, fill, hsla, linear_color_stop, linear_gradient,
+	point, px, size,
 };
 
 /// How far the camera is from the Earth's middle, in Earth radii.
@@ -234,6 +235,8 @@ const GLOW_REACH: (f32, f32) = (0.04, -0.08);
 const GLOW_ALPHA: f32 = 0.06;
 /// Day and night are drawn as this many layers of darkness (see [`shade_layers`]).
 const SHADE_LAYERS: usize = 64;
+/// This many of those layers are painted together (see [`paint_shade`]).
+const SHADE_GROUP: usize = 8;
 /// How far from the point under the sun the last layer begins (radians, about 101 degrees):
 /// past it, it is full night.
 const SHADE_REACH: f32 = 1.77;
@@ -412,6 +415,8 @@ const SLICK_SIZE: f32 = 0.08;
 /// [`HAZE_LAYERS`] rings from the middle out (see [`haze_layers`]), as see-through as
 /// [`HAZE_ALPHA`] at the very edge, building up as fast as [`HAZE_THICKNESS`] says.
 const HAZE_LAYERS: usize = 40;
+/// This many of those rings are painted together (see [`paint_haze`]).
+const HAZE_GROUP: usize = 8;
 const HAZE_ALPHA: f32 = 0.38;
 const HAZE_THICKNESS: f32 = 0.6;
 /// The ground's texture: places scattered over the globe (those on land are kept), each
@@ -1613,10 +1618,8 @@ fn disc_outline(camera: Camera) -> Vec<Point<Pixels>> {
 	ring(camera, 1.0)
 }
 
-/// The outlines that fill `shade` on the globe whose outline is `disc`. GPUI fills shapes
-/// "even-odd": where outlines overlap, the part inside both is left empty. So the globe with
-/// an outline inside it is the globe with a hole, and two shades' outlines together fill
-/// just the band between them.
+/// The outlines that fill `shade` on the globe whose outline is `disc`: its outer outline, then
+/// the hole in it, if it has one.
 fn shade_outlines(shade: Shade, disc: &[Point<Pixels>]) -> Vec<Vec<Point<Pixels>>> {
 	match shade {
 		Shade::Nothing => Vec::new(),
@@ -1626,18 +1629,77 @@ fn shade_outlines(shade: Shade, disc: &[Point<Pixels>]) -> Vec<Vec<Point<Pixels>
 	}
 }
 
-/// Paint day and night over the globe: each of [`shade_layers`] in the night color, the
-/// night as bright as `night` (see [`night_light`]).
+/// The part of the globe in `wide` but not in `narrow`, a shade lying inside it, or `None` if
+/// that is nothing.
+///
+/// Both often run along the globe's edge, where they must cancel out exactly: many bands are
+/// painted on top of each other, so even a faint leftover adds up to a bright line. So `wide`'s
+/// outlines go round one way and `narrow`'s the other, and the "non-zero" rule subtracts one
+/// from the other. ("Even-odd" leaves the half-covered pixels along a shared edge filled.)
+fn band_path(wide: Shade, narrow: Shade, disc: &[Point<Pixels>]) -> Option<Path> {
+	let mut outlines = Vec::new();
+	for (shade, adds) in [(wide, true), (narrow, false)] {
+		let has_hole = matches!(shade, Shade::Outside(_));
+		for (k, mut outline) in shade_outlines(shade, disc).into_iter().enumerate() {
+			// A shade's second outline is a hole in it, so it counts the other way.
+			let clockwise = adds != (has_hole && k == 1);
+			if (turning(&outline) > 0.0) != clockwise {
+				outline.reverse();
+			}
+			outlines.push(outline);
+		}
+	}
+	let outlines: Vec<&[Point<Pixels>]> = outlines.iter().map(Vec::as_slice).collect();
+	fill_path_by(&outlines, FillRule::NonZero)
+}
+
+/// Which way `outline` goes round: above 0 for clockwise on screen, below 0 for the other way.
+/// (It is twice the area inside.)
+fn turning(outline: &[Point<Pixels>]) -> f32 {
+	let next = outline.iter().cycle().skip(1);
+	outline
+		.iter()
+		.zip(next)
+		.map(|(a, b)| f32::from(a.x) * f32::from(b.y) - f32::from(b.x) * f32::from(a.y))
+		.sum()
+}
+
+/// Paint day and night over the globe: [`shade_layers`] in the night color, the night as
+/// bright as `night` (see [`night_light`]).
+///
+/// The layers are too faint to paint one by one: the screen only has 256 steps of brightness,
+/// and on dark ground each layer would change less than one, so it would be rounded away and
+/// the night would stay too bright. So every [`SHADE_GROUP`] of them are painted together, as
+/// bands side by side that are each as dark as the group's layers covering them add up to.
 fn paint_shade(camera: Camera, sun: Vector, night: f32, colors: EarthColors, window: &mut Window) {
 	let color = colors.night();
 	let disc = disc_outline(camera);
-	for (threshold, alpha) in shade_layers(night) {
-		let outlines = shade_outlines(shade_shape(camera, sun, threshold), &disc);
-		let outlines: Vec<&[Point<Pixels>]> = outlines.iter().map(Vec::as_slice).collect();
-		if let Some(path) = fill_path(&outlines) {
-			window.paint_path(path, color.opacity(alpha));
+	for group in shade_layers(night).chunks(SHADE_GROUP) {
+		for (k, alpha) in group_opacity(group).into_iter().enumerate() {
+			let wide = shade_shape(camera, sun, group[k].0);
+			let narrow = match group.get(k + 1) {
+				Some(&(threshold, _)) => shade_shape(camera, sun, threshold),
+				None => Shade::Nothing,
+			};
+			if let Some(path) = band_path(wide, narrow, &disc) {
+				window.paint_path(path, color.opacity(alpha));
+			}
 		}
 	}
+}
+
+/// How solid (0 clear, 1 solid) the first layer of `group` is, then the first two on top of each
+/// other, and so on, up to all of them. Each layer has where it starts and its own opacity (see
+/// [`shade_layers`] and [`haze_layers`]).
+fn group_opacity(group: &[(f32, f32)]) -> Vec<f32> {
+	let mut left = 1.0; // how much light gets through the layers so far
+	group
+		.iter()
+		.map(|&(_, alpha)| {
+			left *= 1.0 - alpha;
+			1.0 - left
+		})
+		.collect()
 }
 
 /// Paint the warm glow along the twilight, where the ground sees the sun low and red: in
@@ -1648,15 +1710,11 @@ fn paint_twilight_glow(camera: Camera, sun: Vector, colors: EarthColors, window:
 	let (from, to) = GLOW_REACH;
 	let edge = |band: usize| SUNSET + from + (to - from) * band as f32 / GLOW_BANDS as f32;
 	for band in 0..GLOW_BANDS {
-		let mut outlines = shade_outlines(shade_shape(camera, sun, edge(band)), &disc);
-		outlines.extend(shade_outlines(
-			shade_shape(camera, sun, edge(band + 1)),
-			&disc,
-		));
-		let outlines: Vec<&[Point<Pixels>]> = outlines.iter().map(Vec::as_slice).collect();
+		let wide = shade_shape(camera, sun, edge(band + 1));
+		let narrow = shade_shape(camera, sun, edge(band));
 		let middle = (band as f32 + 0.5) / GLOW_BANDS as f32;
 		let alpha = GLOW_ALPHA * (std::f32::consts::PI * middle).sin();
-		if let Some(path) = fill_path(&outlines) {
+		if let Some(path) = band_path(wide, narrow, &disc) {
 			window.paint_path(path, color.opacity(alpha));
 		}
 	}
@@ -1724,7 +1782,14 @@ fn paint_threads(
 	// On a small globe the threads are drawn wider than they are, so they are drawn fainter to
 	// match, or they would outshine the cities.
 	let thinned = true_width / width;
-	let mut shades: [Option<Path<Pixels>>; THREAD_SHADES] = Default::default();
+	// "Non-zero" fills a spot that several threads cross; the usual "even-odd" rule would leave
+	// it empty.
+	let filled = || {
+		PathBuilder::fill().with_style(PathStyle::Fill(FillOptions {
+			fill_rule: FillRule::NonZero,
+		}))
+	};
+	let mut shades: [Option<PathBuilder>; THREAD_SHADES] = Default::default();
 	for &[a, b, lit] in THREADS.as_chunks::<3>().0 {
 		let (Some(a), Some(b)) = (towns[usize::from(a)], towns[usize::from(b)]) else {
 			continue;
@@ -1733,11 +1798,12 @@ fn paint_threads(
 		let Some(shade) = thread_shade(alpha) else {
 			continue;
 		};
-		let path = shades[shade].get_or_insert_with(|| Path::new(point(px(a.x), px(a.y))));
+		let path = shades[shade].get_or_insert_with(filled);
 		add_line(path, (a.x, a.y), (b.x, b.y), width);
 	}
 	for (shade, path) in shades.into_iter().enumerate() {
-		if let Some(path) = path {
+		// Building only fails for a broken shape; then there's nothing to draw.
+		if let Some(path) = path.and_then(|path| path.build().ok()) {
 			let alpha = (shade_opacity(shade) * thinned * exposure).min(1.0);
 			window.paint_path(path, colors.lights().opacity(alpha));
 		}
@@ -1762,8 +1828,8 @@ fn shade_opacity(shade: usize) -> f32 {
 	THREAD_ALPHA.1 * (shade + 1) as f32 / THREAD_SHADES as f32
 }
 
-/// Add a straight line `width` pixels wide to `path`, as two triangles.
-fn add_line(path: &mut Path<Pixels>, from: (f32, f32), to: (f32, f32), width: f32) {
+/// Add a straight line `width` pixels wide to `path`, as a thin rectangle.
+fn add_line(path: &mut PathBuilder, from: (f32, f32), to: (f32, f32), width: f32) {
 	let (dx, dy) = (to.0 - from.0, to.1 - from.1);
 	let long = (dx * dx + dy * dy).sqrt();
 	if long < 1e-3 {
@@ -1772,17 +1838,11 @@ fn add_line(path: &mut Path<Pixels>, from: (f32, f32), to: (f32, f32), width: f3
 	// Half the width, at right angles to the line.
 	let (ox, oy) = (-dy / long * width / 2.0, dx / long * width / 2.0);
 	let corner = |(x, y): (f32, f32), side: f32| point(px(x + ox * side), px(y + oy * side));
-	let corners = [
-		corner(from, 1.0),
-		corner(from, -1.0),
-		corner(to, 1.0),
-		corner(to, -1.0),
-	];
-	// Tells GPUI the triangles are filled whole, with no curved side.
-	let solid = point(0.0, 1.0);
-	let solid = (solid, solid, solid);
-	path.push_triangle((corners[0], corners[1], corners[2]), solid);
-	path.push_triangle((corners[1], corners[2], corners[3]), solid);
+	path.move_to(corner(from, 1.0));
+	path.line_to(corner(from, -1.0));
+	path.line_to(corner(to, -1.0));
+	path.line_to(corner(to, 1.0));
+	path.close();
 }
 
 /// Paint the `towns` on the night side: a dot each, bigger and brighter the brighter the town,
@@ -1809,7 +1869,7 @@ fn paint_towns(
 		);
 		if brightness >= CITY_GLOW {
 			let glow = CITY_GLOW_SIZE * degree * brightness;
-			window.paint_shadows(
+			window.paint_drop_shadows(
 				circle(x, y, glow),
 				Corners::all(px(glow / 2.0)),
 				&[BoxShadow {
@@ -1817,6 +1877,7 @@ fn paint_towns(
 					offset: point(px(0.0), px(0.0)),
 					blur_radius: px(glow),
 					spread_radius: px(0.0),
+					inset: false,
 				}],
 			);
 		}
@@ -2114,7 +2175,7 @@ fn paint_sun_spill(camera: Camera, sky: Sky, colors: EarthColors, window: &mut W
 
 /// Paint a soft round glow `diameter` pixels across centred on `(x, y)`.
 fn glow(window: &mut Window, x: f32, y: f32, diameter: f32, color: Hsla) {
-	window.paint_shadows(
+	window.paint_drop_shadows(
 		circle(x, y, diameter),
 		Corners::all(px(diameter / 2.0)),
 		&[BoxShadow {
@@ -2122,6 +2183,7 @@ fn glow(window: &mut Window, x: f32, y: f32, diameter: f32, color: Hsla) {
 			offset: point(px(0.0), px(0.0)),
 			blur_radius: px(diameter / 2.0),
 			spread_radius: px(0.0),
+			inset: false,
 		}],
 	);
 }
@@ -2172,7 +2234,7 @@ fn paint_atmosphere(camera: Camera, sun: Vector, colors: EarthColors, window: &m
 		let Some(path) = fill_path(&[&ring(camera, 1.0 + height)]) else {
 			continue;
 		};
-		window.paint_path(path, light.shell(day, sunset, alpha));
+		window.paint_path(path, light.shell(day, sunset, alpha, 1.0));
 	}
 }
 
@@ -2207,7 +2269,11 @@ impl EdgeLight {
 
 	/// The color for a shell of air `alpha` visible: from clear on the night side, through
 	/// `sunset` near the twilight, to `day` on the sunlit side.
-	fn shell(self, day: Hsla, sunset: Hsla, alpha: f32) -> Background {
+	///
+	/// GPUI stretches a gradient over the shape it fills. For a ring inside the globe, `reach`
+	/// is its size as a share of the globe's (1 for the globe's edge and the air above it), so
+	/// that its colors still line up with those at the edge.
+	fn shell(self, day: Hsla, sunset: Hsla, alpha: f32, reach: f32) -> Background {
 		let lit = |facing: f32| alpha * smoothstep(AIR_DARK, AIR_LIT, facing);
 		if self.swing < 1e-3 {
 			return day.opacity(lit(self.middle)).into();
@@ -2222,12 +2288,13 @@ impl EdgeLight {
 			// The whole edge is on one side of the twilight.
 			return day.opacity(lit(self.middle)).into();
 		}
+		let stretched = |place: f32| 0.5 + (place - 0.5) / reach;
 		// GPUI measures a gradient's angle in degrees from "up", turning clockwise.
 		let angle = self.towards.cos().atan2(self.towards.sin()).to_degrees();
 		linear_gradient(
 			angle,
-			linear_color_stop(sunset.opacity(lit(facing_at(dark))), dark),
-			linear_color_stop(day.opacity(lit(facing_at(bright))), bright),
+			linear_color_stop(sunset.opacity(lit(facing_at(dark))), stretched(dark)),
+			linear_color_stop(day.opacity(lit(facing_at(bright))), stretched(bright)),
 		)
 	}
 }
@@ -2306,28 +2373,8 @@ fn paint_rim(camera: Camera, sun: Vector, colors: EarthColors, window: &mut Wind
 			outer_middle,
 			outer_start,
 		];
-		if let Some(mut path) = fill_path(&[&band]) {
-			widen_bounds(&mut path, &band);
+		if let Some(path) = fill_path(&[&band]) {
 			window.paint_path(path, color.opacity(RIM_ALPHA * lit));
-		}
-	}
-}
-
-/// Make the box GPUI cuts `path` off at (its *bounds*) a pixel bigger on every side than its
-/// `outline`, without changing what is drawn.
-///
-/// GPUI leaves out any pixel whose middle is outside that box, even if the shape covers part of
-/// it. Where two pieces of the rim meet along a level or upright line, that lost one piece's
-/// share of a whole row of pixels, which showed as a dark notch across the rim.
-fn widen_bounds(path: &mut Path<Pixels>, outline: &[Point<Pixels>]) {
-	let margin = px(1.0);
-	for corner in outline {
-		for shift in [point(-margin, -margin), point(margin, margin)] {
-			// A triangle with all its corners in one spot draws nothing, but the box still
-			// grows to take it in.
-			let spot = *corner + shift;
-			let flat = point(0.0, 1.0);
-			path.push_triangle((spot, spot, spot), (flat, flat, flat));
 		}
 	}
 }
@@ -2409,15 +2456,8 @@ fn reflection_glare(camera: Camera, p: Vector, x: f32, y: f32) -> Glare {
 /// Paint the sun's reflection on the sea: a soft highlight where the sea's surface would
 /// bounce sunlight straight to the camera. Drawn before the land, so the land hides it and
 /// the coast cuts it off sharply; [`paint_land_glint`] adds the sheen on land on top. Its soft
-/// parts go in layers over the band's `bounds` (see [`paint_earth`]).
-fn paint_sea_glint(
-	camera: Camera,
-	sky: Sky,
-	time: f32,
-	bounds: Bounds<Pixels>,
-	colors: EarthColors,
-	window: &mut Window,
-) {
+/// parts go in layers of their own (see [`paint_earth`]).
+fn paint_sea_glint(camera: Camera, sky: Sky, time: f32, colors: EarthColors, window: &mut Window) {
 	let Some((spot, shown)) = reflection_spot(camera, sky.sun) else {
 		return;
 	};
@@ -2425,7 +2465,7 @@ fn paint_sea_glint(
 	let glare = reflection_glare(camera, spot, x, y);
 	let radius = camera.screen_radius();
 	let color = colors.sun();
-	window.paint_layer(bounds, |window| {
+	window.paint_layer(|window| {
 		paint_glare(
 			window,
 			glare,
@@ -2447,7 +2487,7 @@ fn paint_sea_glint(
 		window.paint_path(path, white.opacity(HOT_CORE_ALPHA * shown));
 	}
 	let side = (SPARKLE_SIZE * radius).max(1.0);
-	window.paint_layer(bounds, |window| {
+	window.paint_layer(|window| {
 		for (p, strength) in sea_sparkles(camera, sky.sun, spot, time) {
 			let alpha = SPARKLE_ALPHA * strength * shown;
 			if alpha < FAINTEST_SPARKLE {
@@ -2957,7 +2997,7 @@ fn paint_puff(window: &mut Window, x: f32, y: f32, diameter: f32, blur: f32, col
 	if diameter < 0.5 {
 		return;
 	}
-	window.paint_shadows(
+	window.paint_drop_shadows(
 		circle(x, y, diameter),
 		Corners::all(px(diameter / 2.0)),
 		&[BoxShadow {
@@ -2965,6 +3005,7 @@ fn paint_puff(window: &mut Window, x: f32, y: f32, diameter: f32, blur: f32, col
 			offset: point(px(0.0), px(0.0)),
 			blur_radius: px(blur * diameter),
 			spread_radius: px(0.0),
+			inset: false,
 		}],
 	);
 }
@@ -3021,21 +3062,44 @@ fn haze_layers() -> Vec<(f32, f32)> {
 /// Paint the haze over the globe near its edge (see [`haze_layers`]), lit like the air round
 /// it: pale blue by day, warm at the twilight, clear at night.
 ///
-/// Each ring's inner edge wobbles a little (see [`wobbly_ring`]), by up to the gap to the
-/// next ring, so the faint steps between rings don't line up into visible circles.
+/// Each ring's inner edge wobbles a little (see [`haze_wobble`]), so the faint steps between rings don't line up into visible circles.
+///
+/// Like the night's layers (see [`paint_shade`]), the rings are too faint to paint one by one
+/// without the screen rounding their color off, so every [`HAZE_GROUP`] are painted together.
 fn paint_haze(camera: Camera, sun: Vector, colors: EarthColors, window: &mut Window) {
 	let light = EdgeLight::new(camera, sun);
 	let day = mix(colors.air(), hsla(0.0, 0.0, 1.0, 1.0), 0.25);
 	let edge = ring(camera, 1.0);
 	let layers = haze_layers();
-	for (k, &(start, alpha)) in layers.iter().enumerate() {
-		let next = layers.get(k + 1).map_or(1.0, |&(next, _)| next);
-		let inner = wobbly_ring(camera, start, next - start, k as u32);
-		let Some(path) = fill_path(&[&edge, &inner]) else {
-			continue;
-		};
-		window.paint_path(path, light.shell(day, colors.sunset(), alpha));
+	let inner = |k: usize| wobbly_ring(camera, layers[k].0, haze_wobble(&layers, k), k as u32);
+	for (g, group) in layers.chunks(HAZE_GROUP).enumerate() {
+		for (i, alpha) in group_opacity(group).into_iter().enumerate() {
+			let k = g * HAZE_GROUP + i;
+			// Up to where the group's next ring starts; its last one reaches the globe's edge.
+			let last = i + 1 == group.len();
+			let (outer, reach) = if last {
+				(edge.clone(), 1.0)
+			} else {
+				(inner(k + 1), layers[k + 1].0)
+			};
+			if let Some(path) = fill_path(&[&outer, &inner(k)]) {
+				window.paint_path(path, light.shell(day, colors.sunset(), alpha, reach));
+			}
+		}
 	}
+}
+
+/// How far ring `k` of `layers` may wobble (see [`paint_haze`]): the smaller of the gaps to the
+/// rings on either side of it. Each ring moves by half its wobble at most, so two rings never
+/// cross, which would show as a bright sliver.
+fn haze_wobble(layers: &[(f32, f32)], k: usize) -> f32 {
+	let start = layers[k].0;
+	let next = layers.get(k + 1).map_or(1.0, |&(next, _)| next);
+	let before = match k {
+		0 => 0.0,
+		_ => layers[k - 1].0,
+	};
+	(next - start).min(start - before)
 }
 
 /// Like [`ring`], but each point is moved in or out by up to half of `wobble` (a share of
@@ -3355,16 +3419,14 @@ pub fn paint_earth(
 	let exposure = exposure(camera, sky);
 	let map = globe_map();
 	window.with_content_mask(Some(ContentMask { bounds }), |window| {
-		window.paint_layer(bounds, |window| {
-			paint_stars(camera, sky.stars, exposure, colors, window)
-		});
-		window.paint_layer(bounds, |window| paint_moon(camera, sky, colors, window));
-		window.paint_layer(bounds, |window| paint_sun(camera, sky, colors, window));
+		window.paint_layer(|window| paint_stars(camera, sky.stars, exposure, colors, window));
+		window.paint_layer(|window| paint_moon(camera, sky, colors, window));
+		window.paint_layer(|window| paint_sun(camera, sky, colors, window));
 		paint_atmosphere(camera, sunlight, colors, window);
 		paint_disc(camera, colors.sea(), window);
 		paint_sea_depths(camera, colors, window);
 		paint_shelf(camera, colors, window);
-		paint_sea_glint(camera, sky, scene.time, bounds, colors, window);
+		paint_sea_glint(camera, sky, scene.time, colors, window);
 		paint_ground(camera, &map.land, colors.land(), window);
 		paint_relief(camera, sun, colors, window);
 		paint_dry_land(camera, colors, window);
@@ -3376,36 +3438,24 @@ pub fn paint_earth(
 		);
 		paint_ground(camera, &map.ice, colors.ice(), window);
 		paint_ground(camera, &map.water, colors.sea(), window);
-		window.paint_layer(bounds, |window| paint_ground_dots(camera, colors, window));
+		window.paint_layer(|window| paint_ground_dots(camera, colors, window));
 		let puffs = cloud_puffs(scene.time);
-		window.paint_layer(bounds, |window| {
-			paint_cloud_shadows(camera, sunlight, &puffs, window)
-		});
+		window.paint_layer(|window| paint_cloud_shadows(camera, sunlight, &puffs, window));
 		paint_shade(camera, sunlight, night_light(sky), colors, window);
 		paint_twilight_glow(camera, sunlight, colors, window);
 		let towns = seen_towns(camera, sunlight, bounds);
 		// The threads are paths, so they stay out of the layer (see above).
 		paint_threads(camera, &towns, exposure, colors, window);
-		window.paint_layer(bounds, |window| {
-			paint_towns(camera, &towns, exposure, colors, window)
-		});
-		window.paint_layer(bounds, |window| {
-			paint_moon_glint(camera, sky, exposure, colors, window)
-		});
+		window.paint_layer(|window| paint_towns(camera, &towns, exposure, colors, window));
+		window.paint_layer(|window| paint_moon_glint(camera, sky, exposure, colors, window));
 		// The haze is drawn under the clouds: they stand above most of the air.
 		paint_haze(camera, sunlight, colors, window);
-		window.paint_layer(bounds, |window| {
-			paint_clouds(camera, sunlight, &puffs, colors, window)
-		});
+		window.paint_layer(|window| paint_clouds(camera, sunlight, &puffs, colors, window));
 		paint_exposure(camera, exposure, colors, window);
-		window.paint_layer(bounds, |window| {
-			paint_land_glint(camera, sky, colors, window)
-		});
+		window.paint_layer(|window| paint_land_glint(camera, sky, colors, window));
 		paint_rim(camera, sunlight, colors, window);
-		window.paint_layer(bounds, |window| {
-			paint_sun_spill(camera, sky, colors, window)
-		});
-		window.paint_layer(bounds, |window| paint_sunrise(camera, sky, colors, window));
+		window.paint_layer(|window| paint_sun_spill(camera, sky, colors, window));
+		window.paint_layer(|window| paint_sunrise(camera, sky, colors, window));
 		if dark > 0.0 {
 			window.paint_quad(fill(bounds, colors.space().opacity(dark)));
 		}
@@ -3414,8 +3464,13 @@ pub fn paint_earth(
 
 /// The filled shape inside `outlines` (several outlines make one shape, where an outline
 /// inside another cuts a hole), or `None` if there is nothing to draw.
-fn fill_path(outlines: &[&[Point<Pixels>]]) -> Option<Path<Pixels>> {
-	let mut path = PathBuilder::fill();
+fn fill_path(outlines: &[&[Point<Pixels>]]) -> Option<Path> {
+	fill_path_by(outlines, FillRule::EvenOdd)
+}
+
+/// Like [`fill_path`], with `fill_rule` saying which parts of overlapping outlines are filled.
+fn fill_path_by(outlines: &[&[Point<Pixels>]], fill_rule: FillRule) -> Option<Path> {
+	let mut path = PathBuilder::fill().with_style(PathStyle::Fill(FillOptions { fill_rule }));
 	let mut any = false;
 	for outline in outlines {
 		let Some((first, rest)) = outline.split_first() else {
@@ -3874,6 +3929,44 @@ mod tests {
 				);
 			}
 		}
+	}
+
+	#[test]
+	fn grouped_layers_are_as_dark_as_the_layers_one_by_one() {
+		let layers = shade_layers(NIGHT);
+		let one_by_one: f32 = layers.iter().map(|(_, alpha)| 1.0 - alpha).product();
+		let grouped: f32 = layers
+			.chunks(SHADE_GROUP)
+			.map(|group| 1.0 - group_opacity(group)[group.len() - 1])
+			.product();
+		assert!(
+			(one_by_one - grouped).abs() < 1e-5,
+			"{one_by_one} vs {grouped}"
+		);
+	}
+
+	#[test]
+	fn haze_rings_never_cross() {
+		let layers = haze_layers();
+		for k in 1..layers.len() {
+			let (a, b) = (layers[k - 1].0, layers[k].0);
+			let reach = (haze_wobble(&layers, k - 1) + haze_wobble(&layers, k)) / 2.0;
+			assert!(a + reach <= b + 1e-6, "rings {} and {k}", k - 1);
+		}
+	}
+
+	#[test]
+	fn turning_tells_clockwise_from_anticlockwise() {
+		let mut square = vec![
+			point(px(0.0), px(0.0)),
+			point(px(2.0), px(0.0)),
+			point(px(2.0), px(2.0)),
+			point(px(0.0), px(2.0)),
+		];
+		// On screen, y grows downwards: right, down, left is clockwise.
+		assert_eq!(turning(&square), 8.0);
+		square.reverse();
+		assert_eq!(turning(&square), -8.0);
 	}
 
 	#[test]

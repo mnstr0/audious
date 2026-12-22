@@ -11,13 +11,14 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui::{
-	Action, App, AppContext, Context, Corner, DismissEvent, ElementId, Entity, EventEmitter,
+	Action, Anchor, App, AppContext, Context, DismissEvent, ElementId, Entity, EventEmitter,
 	FocusHandle, Focusable, InteractiveElement, IntoElement, KeyBinding, Keystroke, ParentElement,
 	Render, RenderOnce, ScrollHandle, SharedString, StatefulInteractiveElement, Styled,
 	Subscription, Window, actions, anchored, deferred, div, prelude::FluentBuilder, px, relative,
 };
 
 use super::button::Button;
+use super::keys::bind;
 use super::overlay;
 use super::{ActiveTheme, Icon, IconName, h_flex, rems_from_px, v_flex};
 
@@ -37,16 +38,16 @@ const MENU_PADDING: f32 = 4.0;
 pub fn init(cx: &mut App) {
 	let context = Some(MENU_CONTEXT);
 	cx.bind_keys([
-		KeyBinding::new("w", SelectPrevious, context),
-		KeyBinding::new("up", SelectPrevious, context),
-		KeyBinding::new("s", SelectNext, context),
-		KeyBinding::new("down", SelectNext, context),
-		KeyBinding::new("tab", SelectNext, context),
-		KeyBinding::new("shift-tab", SelectPrevious, context),
-		KeyBinding::new("enter", Confirm, context),
-		KeyBinding::new("space", Confirm, context),
-		KeyBinding::new("f", Confirm, context),
-		KeyBinding::new("escape", Dismiss, context),
+		bind("w", SelectPrevious, context),
+		bind("up", SelectPrevious, context),
+		bind("s", SelectNext, context),
+		bind("down", SelectNext, context),
+		bind("tab", SelectNext, context),
+		bind("shift-tab", SelectPrevious, context),
+		bind("enter", Confirm, context),
+		bind("space", Confirm, context),
+		bind("f", Confirm, context),
+		bind("escape", Dismiss, context),
 	]);
 }
 
@@ -285,7 +286,7 @@ impl PopupMenu {
 		cx.emit(DismissEvent);
 		// Focus the target first, so the action travels from there up to its handler.
 		if let Some(target) = self.action_context.as_ref().or(self.return_focus.as_ref()) {
-			window.focus(target);
+			window.focus(target, cx);
 		}
 		if by_mouse {
 			overlay::mark_opened_by_mouse(cx);
@@ -527,7 +528,7 @@ impl Render for PopupMenu {
 			.on_action(cx.listener(|this, _: &Dismiss, window, cx| {
 				cx.emit(DismissEvent);
 				if let Some(previous) = &this.return_focus {
-					window.focus(previous);
+					window.focus(previous, cx);
 				}
 			}))
 			// A click elsewhere closes the menu. It is deferred so that a click on the menu's
@@ -574,7 +575,7 @@ type BuildMenu = Rc<dyn Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> P
 #[derive(IntoElement)]
 pub struct DropdownMenu {
 	trigger: Button,
-	anchor: Corner,
+	anchor: Anchor,
 	build: BuildMenu,
 	/// Set from outside (e.g. by a key press on the row holding the button) to open the menu.
 	open_request: Option<Rc<Cell<bool>>>,
@@ -591,10 +592,10 @@ impl DropdownMenu {
 
 impl Button {
 	/// Make this button open a menu when clicked. `anchor` says which corner of the menu lines
-	/// up with the button: `Corner::TopRight` keeps the menu's right edge under the button's.
+	/// up with the button: `Anchor::TopRight` keeps the menu's right edge under the button's.
 	pub fn dropdown_menu_with_anchor(
 		self,
-		anchor: Corner,
+		anchor: Anchor,
 		build: impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static,
 	) -> DropdownMenu {
 		DropdownMenu {
@@ -624,7 +625,7 @@ pub fn open_menu(
 			menu.select_first();
 		}
 	});
-	window.focus(&menu.focus_handle(cx));
+	window.focus(&menu.focus_handle(cx), cx);
 	menu
 }
 
@@ -680,7 +681,7 @@ impl RenderOnce for DropdownMenu {
 
 		// The menu hangs from a zero-size point at the button's bottom edge: its left corner
 		// for a TopLeft anchor, its right corner for TopRight.
-		let right_aligned = matches!(self.anchor, Corner::TopRight | Corner::BottomRight);
+		let right_aligned = matches!(self.anchor, Anchor::TopRight | Anchor::BottomRight);
 		div()
 			.relative()
 			.child(trigger)
@@ -740,7 +741,7 @@ mod tests {
 	}
 
 	fn parse(s: &'static str) -> Keystroke {
-		Keystroke::parse(s).expect("valid keystroke in test")
+		crate::ui::keys::parse_key(s).expect("valid keystroke in test")
 	}
 
 	/// Label in the Linux/Windows style, whatever platform the test runs on.

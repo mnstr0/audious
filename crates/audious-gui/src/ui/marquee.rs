@@ -74,14 +74,6 @@ impl Marquee {
 	}
 }
 
-impl IntoElement for Marquee {
-	type Element = Self;
-
-	fn into_element(self) -> Self {
-		self
-	}
-}
-
 impl Element for Marquee {
 	/// The layout of the text inside the cell.
 	type RequestLayoutState = LayoutId;

@@ -1,6 +1,7 @@
 //! The command palette (F1), track finder (Ctrl+F), release finder (Ctrl+Shift+F) and rename
 //! prompt: one Zed-style overlay with a text box and a filtered list.
 
+use crate::ui::keys::bind;
 use std::sync::Arc;
 
 use crate::state_update::update_state;
@@ -10,9 +11,9 @@ use audious_library::settings::VisualizerPreset;
 use audious_library::{Index, Release, Searcher};
 use gpui::{
 	Action, App, AppContext, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable,
-	FontWeight, HighlightStyle, InteractiveElement, IntoElement, KeyBinding, KeyContext,
-	ParentElement, Render, ScrollHandle, SharedString, StatefulInteractiveElement, Styled,
-	StyledText, Window, actions, div, prelude::FluentBuilder, px,
+	FontWeight, HighlightStyle, InteractiveElement, IntoElement, KeyContext, ParentElement, Render,
+	ScrollHandle, SharedString, StatefulInteractiveElement, Styled, StyledText, Window, actions,
+	div, prelude::FluentBuilder, px,
 };
 
 use crate::actions::{ApplyOutputSettings, palette_commands};
@@ -83,8 +84,8 @@ const RELEASE_LIST_CONTEXT: &str = "ReleaseList";
 pub fn init(cx: &mut App) {
 	let c = Some(RELEASE_LIST_CONTEXT);
 	cx.bind_keys([
-		KeyBinding::new("f", PickHighlighted, c),
-		KeyBinding::new("space", PickHighlighted, c),
+		bind("f", PickHighlighted, c),
+		bind("space", PickHighlighted, c),
 	]);
 }
 
@@ -155,7 +156,7 @@ impl Palette {
 			InputEvent::Escape => {}
 		})
 		.detach();
-		input.update(cx, |i, _| i.focus(window));
+		input.update(cx, |i, cx| i.focus(window, cx));
 
 		let mut this = Self {
 			state,

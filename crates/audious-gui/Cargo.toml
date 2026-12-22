@@ -39,6 +39,7 @@ assets = [
 audious-core.workspace = true
 audious-library.workspace = true
 gpui.workspace = true
+gpui_platform.workspace = true
 image.workspace = true
 futures.workspace = true
 ctrlc.workspace = true

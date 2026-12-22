@@ -211,7 +211,7 @@ impl PlaylistsPanel {
 	/// shown playlist (or the first one listed, if the filter hides it), so it is obvious
 	/// where the keys will act.
 	pub fn take_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-		window.focus(&self.focus);
+		window.focus(&self.focus, cx);
 		if self.highlight(cx).is_none() {
 			let visible = self.visible_rows(cx);
 			let active = self.state.read(cx).session.active;
@@ -311,7 +311,7 @@ impl PlaylistsPanel {
 		window: &mut Window,
 		cx: &mut Context<Self>,
 	) {
-		window.focus(&self.focus);
+		window.focus(&self.focus, cx);
 		if matches!(event, ClickEvent::Mouse(m) if m.down.click_count >= 2) {
 			self.show_and_play(row, cx);
 		} else {
@@ -536,7 +536,7 @@ impl Render for PlaylistsPanel {
 							count,
 							cx.processor(|this, range, _window, cx| this.render_rows(range, cx)),
 						)
-						.track_scroll(self.scroll.clone())
+						.track_scroll(&self.scroll)
 						.size_full(),
 					)
 					.child(Scrollbar::new(

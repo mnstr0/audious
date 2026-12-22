@@ -27,9 +27,9 @@ use crate::ui::{ActiveTheme, Scrollbar, focus_line, h_flex, rems_from_px, v_flex
 use crate::workspace::dock_heading;
 use audious_library::{AlbumNode, ArtistNode, Index};
 use gpui::{
-	App, AppContext, ClickEvent, Context, Corner, Entity, EventEmitter, FocusHandle, Focusable,
+	Anchor, App, AppContext, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable,
 	FontWeight, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent,
-	MouseMoveEvent, ParentElement, Pixels, Point, Render, ScrollStrategy, ScrollWheelEvent,
+	MouseMoveEvent, ParentElement, Pixels, Point, Render, ScrollEvent, ScrollStrategy,
 	SharedString, StatefulInteractiveElement, Styled, UniformListScrollHandle, Window, div,
 	prelude::FluentBuilder, px, relative, uniform_list,
 };
@@ -596,7 +596,7 @@ impl LibraryPanel {
 			.custom(level_button_style(current != SortOrder::Library, cx))
 			.selected(self.pill_focus == Some(Pill::Sort))
 			.tooltip("Sort")
-			.dropdown_menu_with_anchor(Corner::TopRight, move |menu: PopupMenu, _, _| {
+			.dropdown_menu_with_anchor(Anchor::TopRight, move |menu: PopupMenu, _, _| {
 				SortOrder::ALL.into_iter().fold(menu, |menu, choice| {
 					let panel = panel.clone();
 					menu.item(
@@ -863,16 +863,14 @@ impl LibraryPanel {
 			.relative()
 			.flex_1()
 			.min_h_0()
-			.on_scroll_wheel(
-				cx.listener(|this, _: &ScrollWheelEvent, _, cx| this.clear_hover_on_scroll(cx)),
-			)
+			.on_scroll(cx.listener(|this, _: &ScrollEvent, _, cx| this.clear_hover_on_scroll(cx)))
 			.child(
 				uniform_list(
 					"history-rows",
 					count,
 					cx.processor(|this, range, _window, cx| this.render_history_rows(range, cx)),
 				)
-				.track_scroll(self.scroll_history.clone())
+				.track_scroll(&self.scroll_history)
 				.size_full(),
 			)
 			.child(Scrollbar::new(
@@ -1008,7 +1006,7 @@ impl LibraryPanel {
 						}),
 					)
 					.on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
-						window.focus(&this.focus);
+						window.focus(&this.focus, cx);
 						this.click_history(i, ev, cx)
 					}))
 					.into_any_element()
@@ -1029,7 +1027,7 @@ impl LibraryPanel {
 				.ghost()
 				.xsmall()
 				.tooltip("Library options")
-				.dropdown_menu_with_anchor(Corner::TopRight, move |menu: PopupMenu, _, _| {
+				.dropdown_menu_with_anchor(Anchor::TopRight, move |menu: PopupMenu, _, _| {
 					let expand = panel.clone();
 					let collapse = panel.clone();
 					menu.item(PopupMenuItem::new("Expand All").on_click(move |_, cx| {
@@ -1079,8 +1077,8 @@ impl LibraryPanel {
 		// Shift and Ctrl (⌘ on macOS) clicks only change which rows are picked; they don't
 		// open, close or play anything.
 		let modifiers = event.modifiers();
-		if modifiers.shift || modifiers.secondary() {
-			self.pick(index, modifiers.shift, modifiers.secondary());
+		if modifiers.shift || modifiers.secondary(cx) {
+			self.pick(index, modifiers.shift, modifiers.secondary(cx));
 			cx.notify();
 			return;
 		}
@@ -1459,7 +1457,7 @@ impl LibraryPanel {
 			return;
 		};
 		// Shift and Ctrl clicks change the selection; they never pick rows up.
-		if event.modifiers.shift || event.modifiers.secondary() {
+		if event.modifiers.shift || event.modifiers.secondary(cx) {
 			return;
 		}
 		let paths = if self.has_multiple() && self.selection.contains(&row) {
@@ -1717,7 +1715,7 @@ impl LibraryPanel {
 						cx.listener(move |this, ev: &MouseDownEvent, _, cx| this.press(i, ev, cx)),
 					)
 					.on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
-						window.focus(&this.focus);
+						window.focus(&this.focus, cx);
 						this.click(i, ev, cx)
 					}))
 					.into_any_element()
@@ -1898,7 +1896,7 @@ impl LibraryPanel {
 	/// Give the panel the keyboard. If no row is highlighted yet, highlight the first one so it
 	/// is obvious where ↑/↓ and Enter will act.
 	pub fn take_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-		window.focus(&self.focus);
+		window.focus(&self.focus, cx);
 		self.pill_focus = None;
 		if self.show_history {
 			let empty = self.state.read(cx).history.entries().is_empty();
@@ -1947,7 +1945,8 @@ impl LibraryPanel {
 			self.leave_selection_bar(cx);
 		}
 		self.pill_focus = None;
-		self.filter.update(cx, |filter, _| filter.focus(window));
+		self.filter
+			.update(cx, |filter, cx| filter.focus(window, cx));
 		cx.notify();
 	}
 }
@@ -2155,7 +2154,7 @@ impl Render for LibraryPanel {
 						.relative()
 						.flex_1()
 						.min_h_0()
-						.on_scroll_wheel(cx.listener(|this, _: &ScrollWheelEvent, _, cx| {
+						.on_scroll(cx.listener(|this, _: &ScrollEvent, _, cx| {
 							this.clear_hover_on_scroll(cx)
 						}))
 						.child(
@@ -2166,7 +2165,7 @@ impl Render for LibraryPanel {
 									this.render_rows(range, cx)
 								}),
 							)
-							.track_scroll(self.scroll.clone())
+							.track_scroll(&self.scroll)
 							.size_full(),
 						)
 						.child(Scrollbar::new(

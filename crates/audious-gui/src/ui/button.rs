@@ -17,11 +17,12 @@ use std::rc::Rc;
 
 use gpui::{
 	Action, App, ClickEvent, Div, ElementId, FocusHandle, Hsla, InteractiveElement, Interactivity,
-	IntoElement, KeyBinding, NoAction, ParentElement, Pixels, Rems, RenderOnce, SharedString,
-	Stateful, StatefulInteractiveElement, Styled, Window, actions, div, prelude::FluentBuilder, px,
-	relative, transparent_black,
+	IntoElement, NoAction, ParentElement, Pixels, Rems, RenderOnce, SharedString, Stateful,
+	StatefulInteractiveElement, Styled, Window, actions, div, prelude::FluentBuilder, px, relative,
+	transparent_black,
 };
 
+use super::keys::bind;
 use super::overlay::{FocusNext, FocusPrevious};
 use super::{ActiveTheme, Icon, IconName, Theme, Tooltip, h_flex, rems_from_px};
 
@@ -43,20 +44,20 @@ const BUTTON_ROW_CONTEXT: &str = "AudiousButtonRow";
 pub fn init(cx: &mut App) {
 	let context = Some(BUTTON_CONTEXT);
 	cx.bind_keys([
-		KeyBinding::new("space", NoAction, context),
-		KeyBinding::new("enter", NoAction, context),
-		KeyBinding::new("f", Press, context),
+		bind("space", NoAction, context),
+		bind("enter", NoAction, context),
+		bind("f", Press, context),
 	]);
 	let row = Some(BUTTON_ROW_CONTEXT);
 	cx.bind_keys([
-		KeyBinding::new("a", FocusPrevious, row),
-		KeyBinding::new("left", FocusPrevious, row),
-		KeyBinding::new("d", FocusNext, row),
-		KeyBinding::new("right", FocusNext, row),
-		KeyBinding::new("w", NoAction, row),
-		KeyBinding::new("up", NoAction, row),
-		KeyBinding::new("s", NoAction, row),
-		KeyBinding::new("down", NoAction, row),
+		bind("a", FocusPrevious, row),
+		bind("left", FocusPrevious, row),
+		bind("d", FocusNext, row),
+		bind("right", FocusNext, row),
+		bind("w", NoAction, row),
+		bind("up", NoAction, row),
+		bind("s", NoAction, row),
+		bind("down", NoAction, row),
 	]);
 }
 
@@ -447,7 +448,7 @@ impl RenderOnce for Button {
 		if self.take_focus
 			&& let Some(handle) = &focus
 		{
-			window.focus(handle);
+			window.focus(handle, cx);
 		}
 		let focused = focus.as_ref().is_some_and(|f| f.is_focused(window));
 		let press = self.on_click.clone().filter(|_| interactive);

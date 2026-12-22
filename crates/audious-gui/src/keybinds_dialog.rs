@@ -9,6 +9,7 @@
 
 use crate::native_menus::native_menu_bar;
 use crate::sound_server::exclusive_output_supported;
+use crate::ui::keys::parse_key;
 use crate::ui::menu::shortcut_text;
 use crate::ui::{ActiveTheme, BASE_REM_PX, WindowExt, h_flex, scaled_px, v_flex};
 use gpui::{App, FontWeight, IntoElement, Keystroke, ParentElement, Styled, Window, div};
@@ -409,7 +410,7 @@ fn key_box(keys: &str, cx: &App) -> impl IntoElement {
 /// "Ctrl+K Ctrl+T". If the notation can't be read (a typo in the table), the raw text is
 /// shown instead of crashing.
 fn key_label(keys: &str) -> String {
-	let parsed: Result<Vec<Keystroke>, _> = keys.split_whitespace().map(Keystroke::parse).collect();
+	let parsed: Result<Vec<Keystroke>, _> = keys.split_whitespace().map(parse_key).collect();
 	match parsed {
 		Ok(keystrokes) => shortcut_text(&keystrokes),
 		Err(_) => keys.to_string(),
@@ -454,7 +455,7 @@ mod tests {
 						.find("\n}")
 						.unwrap_or_else(|| panic!("{function} has a closing brace"));
 				source[start..end]
-					.split("KeyBinding::new(\"")
+					.split("bind(\"")
 					.skip(1)
 					.filter_map(|rest| rest.split('"').next())
 			})
@@ -491,10 +492,10 @@ mod tests {
 		"alt-shift-t",
 	];
 
-	/// The key strings of every `KeyBinding::new("...")` in `source`.
+	/// The key strings of every `bind("...")` in `source`.
 	fn keys_in(source: &'static str) -> impl Iterator<Item = &'static str> {
 		source
-			.split("KeyBinding::new(\"")
+			.split("bind(\"")
 			.skip(1)
 			.filter_map(|rest| rest.split('"').next())
 	}
@@ -514,7 +515,7 @@ mod tests {
 			.into_iter()
 			.flat_map(keys_in)
 			.flat_map(str::split_whitespace)
-			.map(|key| Keystroke::parse(key).expect("valid key in a binding"))
+			.map(|key| parse_key(key).expect("valid key in a binding"))
 			.collect()
 	}
 
@@ -533,7 +534,7 @@ mod tests {
 	fn no_binding_clashes_with_kde() {
 		let kde: Vec<Keystroke> = KDE_DEFAULTS
 			.iter()
-			.map(|key| Keystroke::parse(key).expect("valid KDE key"))
+			.map(|key| parse_key(key).expect("valid KDE key"))
 			.collect();
 		let bound = every_bound_keystroke();
 		assert!(bound.len() > 50, "found too few bindings: {}", bound.len());
@@ -600,7 +601,7 @@ mod tests {
 			.flat_map(|keybind| keybind.keys.iter());
 		for keys in every_key {
 			for key in keys.split_whitespace() {
-				assert!(Keystroke::parse(key).is_ok(), "can't read key {key:?}");
+				assert!(parse_key(key).is_ok(), "can't read key {key:?}");
 			}
 		}
 	}

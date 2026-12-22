@@ -12,7 +12,7 @@ use audious_core::equalizer::{
 	BAND_COUNT, BAND_FREQUENCIES, MAX_GAIN_DB, PRESETS, matching_preset,
 };
 use gpui::{
-	App, AppContext, Corner, ElementId, Entity, FocusHandle, InteractiveElement, IntoElement,
+	Anchor, App, AppContext, ElementId, Entity, FocusHandle, InteractiveElement, IntoElement,
 	ParentElement, SharedString, Styled, Subscription, Window, div, px,
 };
 
@@ -222,7 +222,7 @@ fn preset_menu(controls: &Rc<Controls>, gains_db: &[f32; BAND_COUNT]) -> impl In
 		.trailing_icon(IconName::ChevronDown)
 		.outline()
 		.small()
-		.dropdown_menu_with_anchor(Corner::TopRight, move |menu, _, _| {
+		.dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
 			PRESETS.iter().fold(menu, |menu, preset| {
 				let controls = controls.clone();
 				menu.item(

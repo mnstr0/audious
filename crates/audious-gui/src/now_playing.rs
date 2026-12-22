@@ -429,7 +429,7 @@ pub fn release_cover_later(images: Vec<Arc<RenderImage>>, cx: &mut App) {
 	cx.spawn(async move |cx| {
 		cx.background_executor().timer(COVER_RELEASE_DELAY).await;
 		// Fails only if the app closed meanwhile, and then everything is freed anyway.
-		let _ = cx.update(|cx| {
+		cx.update(|cx| {
 			for image in images {
 				cx.drop_image(image, None);
 			}
