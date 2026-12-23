@@ -49,9 +49,9 @@
 //!   Lines'. Tracks without a cover use the Theme Canyon colors.
 //! - **Classic Canyon**: the app's first Canyon, one winding canyon of sunlit rock at dusk (see
 //!   [`crate::classic_canyon`]).
-//! - **Earth**: the planet seen from orbit, turning slowly as the camera circles it (see
-//!   [`crate::earth`]). It ignores the music, like the PS3's Earth visualizer that inspired
-//!   it; the drawing is our own and the continents come from Natural Earth's public-domain maps.
+//! - **Earth**: the planet filmed from orbit in slow camera moves, with real sunlight, air and
+//!   city lights (see [`crate::earth`]). It ignores the music, like the PS3's Earth visualizer
+//!   that inspired it; the drawing is our own and the maps come from public data.
 //! - **Theme Earth**: Earth in the theme's band color (space) and accent color (land).
 //! - **Dynamic Earth**: Earth in colors from the playing track's cover, picked like Dynamic
 //!   Lines'. Tracks without a cover use the Theme Earth colors.
@@ -78,7 +78,9 @@ use crate::canyon::{
 use crate::classic_canyon::{ClassicCanyonScene, ClassicGroundCache, paint_classic_canyon};
 use crate::clock::local_time;
 use crate::cover::ColorGrid;
-use crate::earth::{EarthColors, EarthScene, paint_earth, sky_now};
+use crate::earth::{EarthColors, EarthScene, EarthSheets, paint_earth};
+use crate::earth_maps;
+use crate::earth_sky::sky_now;
 use crate::lava_lamp::{LampStyle, LavaLamp, WaxColors, dimmed, fresh_seed, paint_lamp};
 use crate::lines::{
 	LOUDNESS_SAMPLES, LinesColors, LinesScene, LinesShape, current_month, daylight, level,
@@ -292,14 +294,19 @@ pub struct VisualizerPanel {
 	classic_canyon: ClassicCanyonScene,
 	last_classic_canyon: Option<Instant>,
 	classic_canyon_ground: Rc<RefCell<ClassicGroundCache>>,
-	/// For Earth: where the camera is in its orbit.
+	/// For Earth: how far its film has got.
 	earth: EarthScene,
-	/// For Earth: when the orbit was last moved on; `None` while paused or still, so it
+	/// For Earth: when the film was last moved on; `None` while paused or still, so it
 	/// doesn't jump when playback resumes.
 	last_earth: Option<Instant>,
 	/// For Earth: how many times Earth has been arrived at since the app started, which is
-	/// also the view the next visit opens on (see [`EarthScene::starting_on`]).
+	/// also the shot the next visit opens on (see [`EarthScene::starting_on`]).
 	earth_visits: usize,
+	/// For Earth: its land and light as last painted, shared with its canvas like
+	/// `canyon_ground`.
+	earth_sheets: Rc<RefCell<EarthSheets>>,
+	/// For Earth: whether its maps have been asked for (see [`Self::prepare_earth`]).
+	earth_maps_asked: bool,
 	/// The visualizer drawn last time, to notice arriving at Earth from another one.
 	last_preset: Option<VisualizerPreset>,
 	/// When the last frame was drawn, to space the next one out when the speed is limited.
@@ -347,6 +354,8 @@ impl VisualizerPanel {
 			earth: EarthScene::default(),
 			last_earth: None,
 			earth_visits: 0,
+			earth_sheets: Rc::default(),
+			earth_maps_asked: false,
 			last_preset: None,
 			last_frame: Instant::now(),
 			next_frame: None,
@@ -763,14 +772,14 @@ impl VisualizerPanel {
 		moving
 	}
 
-	/// For Earth: start a fresh scene on the next view, so each visit opens differently.
+	/// For Earth: start a fresh scene on the next shot, so each visit opens differently.
 	fn arrive_at_earth(&mut self) {
 		self.earth = EarthScene::starting_on(self.earth_visits);
 		self.last_earth = None;
 		self.earth_visits += 1;
 	}
 
-	/// For Earth: move the camera round its orbit by the time since the last frame (see
+	/// For Earth: move the film on by the time since the last frame (see
 	/// [`EarthScene::advance`]). Returns whether to keep animating.
 	fn update_earth(&mut self, cx: &Context<Self>) -> bool {
 		let now = Instant::now();
@@ -781,23 +790,55 @@ impl VisualizerPanel {
 		moving
 	}
 
+	/// For Earth: have its maps worked out, once, on a background thread (it takes about a
+	/// second), and draw again when they are ready.
+	fn prepare_earth(&mut self, cx: &mut Context<Self>) {
+		if self.earth_maps_asked {
+			return;
+		}
+		self.earth_maps_asked = true;
+		let maps = cx
+			.background_executor()
+			.spawn(async { earth_maps::prepare() });
+		cx.spawn(async move |this, cx| {
+			maps.await;
+			// This only fails if the window has closed meanwhile.
+			this.update(cx, |_, cx| cx.notify()).ok();
+		})
+		.detach();
+	}
+
 	fn render_earth(
 		&mut self,
 		colors: EarthColors,
 		window: &mut Window,
 		cx: &mut Context<Self>,
 	) -> AnyElement {
+		self.prepare_earth(cx);
 		if self.update_earth(cx) {
 			self.request_next_frame(window, cx);
 		}
 		// `EarthScene` is `Copy`, so the canvas (which paints after `render` returns) gets its
 		// own copy of the scene.
 		let scene = self.earth;
-		// Where the sun and Moon really are right now, by the clock (see `earth::sky_now`).
+		// Where the sun and Moon really are right now, by the clock (see [`sky_now`]).
 		let sky = sky_now();
+		// Another pointer to the same sheets, not a copy of them (`Rc` counts its pointers).
+		let sheets = Rc::clone(&self.earth_sheets);
 		canvas(
 			|_, _, _| {},
-			move |bounds, _, window, _| paint_earth(bounds, scene, sky, colors, window),
+			move |bounds, _, window, _| {
+				let sheets = &mut sheets.borrow_mut();
+				paint_earth(
+					bounds,
+					scene,
+					sky,
+					colors,
+					earth_maps::ready(),
+					sheets,
+					window,
+				);
+			},
 		)
 		.size_full()
 		.into_any_element()

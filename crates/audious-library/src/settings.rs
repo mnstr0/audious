@@ -369,7 +369,7 @@ pub enum VisualizerPreset {
 	/// The app's first Canyon: one winding canyon of sunlit rock at dusk, whose floor is shaped by
 	/// the music as it appears at the far end. Only in its own colors.
 	ClassicCanyon,
-	/// The Earth seen from orbit, turning slowly as the camera circles it, in natural colors.
+	/// The Earth filmed from orbit in slow camera moves, in natural colors.
 	/// It ignores the music, like the PS3's Earth visualizer that inspired it (drawn from
 	/// scratch; the continents come from Natural Earth's public-domain maps).
 	Earth,
@@ -456,7 +456,7 @@ impl VisualizerPreset {
 			VisualizerPreset::ThemeCanyon => "Canyon in the theme's colors.",
 			VisualizerPreset::DynamicCanyon => "Canyon in colors from the release art.",
 			VisualizerPreset::ClassicCanyon => "The original canyon, sunlit at dusk.",
-			VisualizerPreset::Earth => "The planet seen from orbit, turning slowly.",
+			VisualizerPreset::Earth => "The planet filmed from orbit, in real sunlight.",
 			VisualizerPreset::ThemeEarth => "Earth in the theme's colors.",
 			VisualizerPreset::DynamicEarth => "Earth in colors from the release art.",
 		}
