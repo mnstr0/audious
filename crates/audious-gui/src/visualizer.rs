@@ -68,7 +68,7 @@ use gpui::{
 	Window, black, canvas, div, fill, rgb,
 };
 
-use crate::blur_scope::{self, BlurScope, ScopeColors, paint_blur_scope};
+use crate::blur_scope::{self, BlurScope, ScopeColors, Smoke, paint_blur_scope};
 use crate::canyon::{CANYON_BANDS, CanyonColors, CanyonScene, GroundCache, paint_canyon};
 use crate::clock::local_time;
 use crate::cover::ColorGrid;
@@ -236,6 +236,9 @@ pub struct VisualizerPanel {
 	shown: Option<Arc<ColorGrid>>,
 	/// For the Blur Scopes: the waveforms of the last few ticks.
 	blur_scope: BlurScope,
+	/// For the Blur Scopes: the smoke the old waveforms make, kept from frame to frame. Shared
+	/// with the canvas that paints it, like `canyon_ground` below.
+	blur_smoke: Rc<RefCell<Smoke>>,
 	/// For Lava Lamp: where the wax is and how hot the lamp is.
 	lava: LavaLamp,
 	/// For Lava Lamp: when the wax was last moved on; `None` while paused or stopped, so it
@@ -307,6 +310,7 @@ impl VisualizerPanel {
 			now_playing,
 			shown: None,
 			blur_scope: BlurScope::default(),
+			blur_smoke: Rc::default(),
 			lava: LavaLamp::resting(),
 			last_lava: None,
 			lava_album: None,
@@ -482,6 +486,8 @@ impl VisualizerPanel {
 		}
 		// The canvas paints after `render` returns, so it gets its own list of the waveforms.
 		let waves = self.blur_scope.waves();
+		let ticks = self.blur_scope.ticks();
+		let smoke = self.blur_smoke.clone();
 		let fade = self.blur_scope.fade();
 		canvas(
 			|_, _, _| {},
@@ -492,7 +498,10 @@ impl VisualizerPanel {
 				// Inside a layer, every quad and glow shares one draw order, so GPUI skips
 				// working out which of them lies on top of which. They are still drawn in the
 				// order painted (oldest first), so the picture is the same.
-				window.paint_layer(|window| paint_blur_scope(bounds, &waves, colors, window))
+				let mut smoke = smoke.borrow_mut();
+				window.paint_layer(|window| {
+					paint_blur_scope(bounds, &waves, ticks, &mut smoke, colors, window)
+				})
 			},
 		)
 		.size_full()
