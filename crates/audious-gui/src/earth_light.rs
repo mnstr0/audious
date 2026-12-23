@@ -85,6 +85,9 @@ const GROUND: f32 = 1.12;
 /// How much light the ground gets from the blue sky, next to full sunlight.
 const SKY: f32 = 0.07;
 
+/// How far past the globe's edge its shading reaches (pixels).
+const OVERHANG: f32 = 0.75;
+
 /// How white a cloud in full sunlight is, how solid the thickest is, how dark a shadow it
 /// casts, and how much its sunny side stands out.
 const CLOUD_WHITE: f32 = 0.95;
@@ -95,6 +98,10 @@ const CLOUD_ROUND: f32 = 0.6;
 /// most.
 const CLOUD_HEIGHT: f32 = 0.004;
 const SHADOW_REACH: f32 = 0.02;
+/// How wide a patch of cloud is averaged, next to how far apart the places looked at are, and
+/// how many spots in a row it takes at most by the globe's edge.
+const CLOUD_SOFT: f32 = 1.2;
+const MOST_SPOTS: f32 = 6.0;
 
 /// The sun's reflection on the sea: how tight its wide shine and its bright middle are, and
 /// how strong each is.
@@ -195,6 +202,8 @@ pub struct Light<'a> {
 	drift: (f32, f32),
 	sunlight: &'static [Rgb],
 	exposure: f32,
+	/// How far apart the places are that it is looked at (pixels, see [`Light::look_every`]).
+	apart: f32,
 	/// The colors to draw in.
 	colors: EarthColors,
 }
@@ -230,6 +239,7 @@ impl<'a> Light<'a> {
 			drift: drift.sin_cos(),
 			sunlight: sunlight_table(),
 			exposure: 1.0,
+			apart: 1.0,
 			colors,
 		}
 	}
@@ -255,6 +265,12 @@ impl<'a> Light<'a> {
 		self.exposure = (EXPOSURE_AIM / average.max(1e-3))
 			.powf(EXPOSURE_PULL)
 			.clamp(EXPOSURE_LIMITS.0, EXPOSURE_LIMITS.1);
+	}
+
+	/// Get ready to be looked at every `apart` pixels. Clouds are then averaged over that
+	/// distance, so none slip through in between.
+	pub fn look_every(&mut self, apart: f32) {
+		self.apart = apart;
 	}
 
 	/// The camera it is for.
@@ -327,16 +343,38 @@ impl<'a> Light<'a> {
 
 	/// How much of a small light on the ground at `p` (a town) gets through the clouds.
 	pub fn through_clouds(&self, p: Vector) -> f32 {
-		1.0 - 0.85 * self.cloud(p)
+		1.0 - 0.85 * self.cloud(p, 0.0)
 	}
 
-	/// How thick the clouds are over `p`, after their drift.
-	fn cloud(&self, p: Vector) -> f32 {
+	/// How thick the clouds are over `p`, after their drift, on average over a patch `across` wide
+	/// (an angle, radians).
+	fn cloud(&self, p: Vector, across: f32) -> f32 {
 		let Some(maps) = self.maps else {
 			return 0.0;
 		};
 		let (sin, cos) = self.drift;
-		maps.clouds((p.0 * cos - p.2 * sin, p.1, p.2 * cos + p.0 * sin))
+		let still = (p.0 * cos - p.2 * sin, p.1, p.2 * cos + p.0 * sin);
+		maps.clouds(still, across)
+	}
+
+	/// The same for the clouds seen at `p` along `direction`, on average over what lies between
+	/// there and the next place looked at. Towards the globe's edge the ground is seen at a slant,
+	/// so that patch is long and thin: it is looked at in several spots in a row.
+	fn cloud_seen(&self, p: Vector, direction: Vector, slant: f32) -> f32 {
+		let across = CLOUD_SOFT * self.apart / self.camera.ground_scale(p);
+		let spots = (1.0 / slant).round().clamp(1.0, MOST_SPOTS);
+		if spots < 2.0 {
+			return self.cloud(p, across);
+		}
+		// Along the ground, away from the camera.
+		let away = normalised(plus(direction, scaled(p, -dot(p, direction))));
+		let sum: f32 = (0..spots as usize)
+			.map(|k| {
+				let along = (k as f32 + 0.5 - spots / 2.0) * across;
+				self.cloud(normalised(plus(p, scaled(away, along))), across)
+			})
+			.sum();
+		sum / spots
 	}
 
 	/// The light along the line of sight at `(x, y)` on screen.
@@ -362,7 +400,10 @@ impl<'a> Light<'a> {
 			dot(closest, self.sun),
 			self.sunrise(normalised(closest)),
 		);
-		if clearance >= 1.0 {
+		// The globe's own edge is smoothed over a pixel, so its shading reaches a little past it.
+		// Otherwise its bright ground would show there as a dotted line on the night side.
+		let pixel = length(self.camera.round_at) / self.camera.focal;
+		if clearance >= 1.0 + OVERHANG * pixel {
 			return Raw {
 				through: 1.0,
 				added: [0.0; 3],
@@ -451,12 +492,20 @@ impl<'a> Light<'a> {
 		let moon = self.full_moon * dot(place, self.moon).max(0.0);
 		let night = NIGHT + MOONLIGHT * moon;
 		// The clouds are a little above the ground, so a slanting look meets them earlier.
-		let slant = (-dot(place, direction)).max(0.15);
-		let cloud = self.cloud(plus(place, scaled(direction, -CLOUD_HEIGHT / slant)));
+		let steep = -dot(place, direction);
+		let slant = steep.max(0.15);
+		let above = plus(place, scaled(direction, -CLOUD_HEIGHT / slant));
+		let cloud = self.cloud_seen(above, direction, steep.max(1e-3));
 		// A little way towards the sun: what is there shades this place.
 		let across = plus(self.sun, scaled(place, -up));
 		let towards = plus(place, scaled(across, SHADOW_REACH));
-		let shading = if up > -0.1 { self.cloud(towards) } else { 0.0 };
+		// Shadows are soft, so one look at a wider patch will do.
+		let shading = if up > -0.1 {
+			let across = CLOUD_SOFT * self.apart / self.camera.ground_scale(towards);
+			self.cloud(towards, across / steep.max(0.25))
+		} else {
+			0.0
+		};
 
 		// Low sun lights slanted ground a little more than a flat floor would get.
 		let facing = facing * (1.35 - 0.35 * facing);
@@ -732,6 +781,50 @@ mod tests {
 		for past in [-0.1, 0.5] {
 			assert_eq!(light(c, sun_past(past)).rise.1, 0.0, "{past}");
 		}
+	}
+
+	#[test]
+	fn clouds_by_the_edge_change_gently_from_place_to_place() {
+		let maps = Maps::new(0);
+		let c = camera_at(0.0);
+		let sun = c.forward;
+		let mut light = Light::new(
+			c,
+			scaled(sun, -1.0),
+			sun,
+			0.0,
+			Some(&maps),
+			EarthColors::Natural,
+		);
+		let apart = 2.5;
+		light.look_every(apart);
+		// Along lines of sight just inside the globe's edge, all the way round.
+		let edge = c.focal / length(c.round_at);
+		let clouds = |angle: f32, averaged: bool| {
+			let reach = 0.985 * edge;
+			let (x, y) = (
+				c.centre_x + reach * angle.cos(),
+				c.centre_y + reach * angle.sin(),
+			);
+			let sight = Sight::new(c, c.ray(x, y));
+			let place = normalised(plus(c.round_at, scaled(sight.direction, sight.hits())));
+			let steep = -dot(place, sight.direction);
+			if averaged {
+				light.cloud_seen(place, sight.direction, steep.max(1e-3))
+			} else {
+				light.cloud(place, 0.0)
+			}
+		};
+		// How much the clouds change in all from one place looked at to the next.
+		let steps = (std::f32::consts::TAU * edge / apart) as usize;
+		let angle = |k: usize| k as f32 / steps as f32 * std::f32::consts::TAU;
+		let change = |averaged: bool| -> f32 {
+			(0..steps)
+				.map(|k| (clouds(angle(k + 1), averaged) - clouds(angle(k), averaged)).abs())
+				.sum()
+		};
+		let (averaged, spotted) = (change(true), change(false));
+		assert!(averaged < 0.7 * spotted, "{averaged} against {spotted}");
 	}
 
 	#[test]

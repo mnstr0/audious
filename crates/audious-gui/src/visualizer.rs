@@ -73,13 +73,13 @@ use audious_core::Scope;
 
 use crate::blur_scope::{self, BlurScope, ScopeColors, Smoke, paint_blur_scope};
 use crate::canyon::{
-	CANYON_BANDS, CanyonColors, CanyonScene, GroundCache, PICTURE_LEAD, paint_canyon,
+	CANYON_BANDS, CanyonColors, CanyonScene, GroundCache, PICTURE_LEAD, paint_canyon, smoothstep,
 };
 use crate::classic_canyon::{ClassicCanyonScene, ClassicGroundCache, paint_classic_canyon};
 use crate::clock::local_time;
 use crate::cover::ColorGrid;
 use crate::earth::{EarthColors, EarthScene, EarthSheets, paint_earth};
-use crate::earth_maps;
+use crate::earth_maps::Maps;
 use crate::earth_sky::sky_now;
 use crate::lava_lamp::{LampStyle, LavaLamp, WaxColors, dimmed, fresh_seed, paint_lamp};
 use crate::lines::{
@@ -89,7 +89,7 @@ use crate::lines::{
 use crate::now_playing::NowPlayingPanel;
 use crate::silk::SILK_BANDS;
 use crate::spectrum::{Spectrum, SpectrumColors, bar_count, measure, paint_spectrum, window_len};
-use crate::state::{AppState, Transport};
+use crate::state::{AppState, Transport, seed};
 
 /// The length of one frame when the visualizer is limited to 60 frames per second.
 const FRAME_60: Duration = Duration::from_nanos(16_666_667);
@@ -294,19 +294,22 @@ pub struct VisualizerPanel {
 	classic_canyon: ClassicCanyonScene,
 	last_classic_canyon: Option<Instant>,
 	classic_canyon_ground: Rc<RefCell<ClassicGroundCache>>,
-	/// For Earth: how far its film has got.
-	earth: EarthScene,
+	/// For Earth: how far its film has got; `None` before the first visit.
+	earth: Option<EarthScene>,
 	/// For Earth: when the film was last moved on; `None` while paused or still, so it
 	/// doesn't jump when playback resumes.
 	last_earth: Option<Instant>,
-	/// For Earth: how many times Earth has been arrived at since the app started, which is
-	/// also the shot the next visit opens on (see [`EarthScene::starting_on`]).
-	earth_visits: usize,
 	/// For Earth: its land and light as last painted, shared with its canvas like
 	/// `canyon_ground`.
 	earth_sheets: Rc<RefCell<EarthSheets>>,
-	/// For Earth: whether its maps have been asked for (see [`Self::prepare_earth`]).
+	/// For Earth: the maps that are ready, with the clouds showing now and those coming next (see
+	/// [`Self::current_earth_maps`]). Shared with its canvas.
+	earth_maps: Vec<Rc<Maps>>,
+	/// For Earth: whether maps are being worked out (see [`Self::current_earth_maps`]).
 	earth_maps_asked: bool,
+	/// For Earth: when this visit was first drawn with its maps ready, for fading it in (see
+	/// [`earth_hidden`]).
+	earth_opened: Option<Instant>,
 	/// The visualizer drawn last time, to notice arriving at Earth from another one.
 	last_preset: Option<VisualizerPreset>,
 	/// When the last frame was drawn, to space the next one out when the speed is limited.
@@ -351,11 +354,12 @@ impl VisualizerPanel {
 			classic_canyon: ClassicCanyonScene::default(),
 			last_classic_canyon: None,
 			classic_canyon_ground: Rc::default(),
-			earth: EarthScene::default(),
+			earth: None,
 			last_earth: None,
-			earth_visits: 0,
 			earth_sheets: Rc::default(),
+			earth_maps: Vec::new(),
 			earth_maps_asked: false,
+			earth_opened: None,
 			last_preset: None,
 			last_frame: Instant::now(),
 			next_frame: None,
@@ -772,11 +776,13 @@ impl VisualizerPanel {
 		moving
 	}
 
-	/// For Earth: start a fresh scene on the next shot, so each visit opens differently.
+	/// For Earth: start a fresh scene: another film, opening on another shot than the last one
+	/// (see [`EarthScene::after`]), under new clouds.
 	fn arrive_at_earth(&mut self) {
-		self.earth = EarthScene::starting_on(self.earth_visits);
+		// Only the seed's last digits are wanted: they change the fastest.
+		self.earth = Some(EarthScene::after(self.earth, seed() as u32));
 		self.last_earth = None;
-		self.earth_visits += 1;
+		self.earth_opened = None;
 	}
 
 	/// For Earth: move the film on by the time since the last frame (see
@@ -785,27 +791,47 @@ impl VisualizerPanel {
 		let now = Instant::now();
 		let elapsed = self.last_earth.map_or(Duration::ZERO, |last| now - last);
 		let transport = self.state.read(cx).transport;
-		let moving = self.earth.advance(elapsed, transport);
+		let moving = self
+			.earth
+			.as_mut()
+			.is_some_and(|earth| earth.advance(elapsed, transport));
 		self.last_earth = moving.then_some(now);
 		moving
 	}
 
-	/// For Earth: have its maps worked out, once, on a background thread (it takes about a
-	/// second), and draw again when they are ready.
-	fn prepare_earth(&mut self, cx: &mut Context<Self>) {
-		if self.earth_maps_asked {
-			return;
+	/// For Earth: the maps to draw now, or `None` until they are ready. Any that are missing, for
+	/// now or for soon (see [`EarthScene::weathers`]), are worked out on a background thread, one
+	/// at a time, as each takes a noticeable moment; then Earth is drawn again.
+	fn current_earth_maps(
+		&mut self,
+		scene: EarthScene,
+		cx: &mut Context<Self>,
+	) -> Option<Rc<Maps>> {
+		let weathers = scene.weathers();
+		let maps = &mut self.earth_maps;
+		maps.retain(|maps| weathers.contains(&maps.weather()));
+		let ready = |weather: u32| maps.iter().find(|maps| maps.weather() == weather);
+		// Another pointer to the same maps, not a copy of them (`Rc` counts its pointers).
+		let now = ready(weathers[0]).cloned();
+		let missing = weathers.into_iter().find(|&w| ready(w).is_none());
+		if let Some(weather) = missing.filter(|_| !self.earth_maps_asked) {
+			self.earth_maps_asked = true;
+			let maps = cx
+				.background_executor()
+				.spawn(async move { Maps::new(weather) });
+			cx.spawn(async move |this, cx| {
+				let maps = maps.await;
+				// This only fails if the window has closed meanwhile.
+				this.update(cx, |this, cx| {
+					this.earth_maps.push(Rc::new(maps));
+					this.earth_maps_asked = false;
+					cx.notify();
+				})
+				.ok();
+			})
+			.detach();
 		}
-		self.earth_maps_asked = true;
-		let maps = cx
-			.background_executor()
-			.spawn(async { earth_maps::prepare() });
-		cx.spawn(async move |this, cx| {
-			maps.await;
-			// This only fails if the window has closed meanwhile.
-			this.update(cx, |_, cx| cx.notify()).ok();
-		})
-		.detach();
+		now
 	}
 
 	fn render_earth(
@@ -814,30 +840,33 @@ impl VisualizerPanel {
 		window: &mut Window,
 		cx: &mut Context<Self>,
 	) -> AnyElement {
-		self.prepare_earth(cx);
-		if self.update_earth(cx) {
+		let maps = self.current_earth_maps(self.earth.unwrap_or_default(), cx);
+		self.earth_opened = maps
+			.as_ref()
+			.map(|_| self.earth_opened.unwrap_or_else(Instant::now));
+		let hidden = earth_hidden(self.earth_opened.map(|opened| opened.elapsed()));
+		// Even while paused, the fade has to run to its end.
+		let fading = maps.is_some() && hidden > 0.0;
+		if self.update_earth(cx) || fading {
 			self.request_next_frame(window, cx);
 		}
 		// `EarthScene` is `Copy`, so the canvas (which paints after `render` returns) gets its
 		// own copy of the scene.
-		let scene = self.earth;
+		let scene = self.earth.unwrap_or_default();
 		// Where the sun and Moon really are right now, by the clock (see [`sky_now`]).
 		let sky = sky_now();
-		// Another pointer to the same sheets, not a copy of them (`Rc` counts its pointers).
+		// Another pointer to the same sheets, like the maps.
 		let sheets = Rc::clone(&self.earth_sheets);
 		canvas(
 			|_, _, _| {},
 			move |bounds, _, window, _| {
-				let sheets = &mut sheets.borrow_mut();
-				paint_earth(
-					bounds,
-					scene,
-					sky,
-					colors,
-					earth_maps::ready(),
-					sheets,
-					window,
-				);
+				if let Some(maps) = &maps {
+					let sheets = &mut sheets.borrow_mut();
+					paint_earth(bounds, scene, sky, colors, Some(maps), sheets, window);
+				}
+				if hidden > 0.0 {
+					window.paint_quad(fill(bounds, colors.space().opacity(hidden)));
+				}
 			},
 		)
 		.size_full()
@@ -1057,7 +1086,7 @@ fn album_key(album: Option<&str>, path: &Path) -> String {
 
 /// Whether one of Earth's presets is drawn in place of `last` (`None` before anything was
 /// drawn), so Earth has just been arrived at. Switching between Earth's own color versions
-/// isn't arriving: they keep the same shot.
+/// isn't arriving: they carry on with the same film and clouds.
 fn arrives_at_earth(last: Option<VisualizerPreset>, now: VisualizerPreset) -> bool {
 	is_earth(now) && !last.is_some_and(is_earth)
 }
@@ -1070,9 +1099,31 @@ fn is_earth(preset: VisualizerPreset) -> bool {
 	)
 }
 
+/// How long Earth takes to fade in on each visit.
+const EARTH_FADE_IN: Duration = Duration::from_millis(900);
+
+/// How much of Earth is still hidden (1 all of it, 0 none) `since_ready`, the time since its maps
+/// were ready, or `None` if they aren't. Without them there are no clouds, which would pop up
+/// a moment after the rest, so nothing shows until then and it all fades in together.
+fn earth_hidden(since_ready: Option<Duration>) -> f32 {
+	since_ready.map_or(1.0, |since| {
+		1.0 - smoothstep(0.0, EARTH_FADE_IN.as_secs_f32(), since.as_secs_f32())
+	})
+}
+
 #[cfg(test)]
 mod tests {
 	use super::*;
+
+	#[test]
+	fn earth_stays_hidden_until_its_clouds_are_ready_then_fades_in() {
+		assert_eq!(earth_hidden(None), 1.0);
+		assert_eq!(earth_hidden(Some(Duration::ZERO)), 1.0);
+		let half_way = earth_hidden(Some(EARTH_FADE_IN / 2));
+		assert!((half_way - 0.5).abs() < 0.01, "{half_way}");
+		assert_eq!(earth_hidden(Some(EARTH_FADE_IN)), 0.0);
+		assert_eq!(earth_hidden(Some(EARTH_FADE_IN * 100)), 0.0);
+	}
 
 	#[test]
 	fn coming_from_another_visualizer_arrives_at_earth() {

@@ -4,12 +4,14 @@
 //! skim along the horizon, zoom in with a long lens or drift far away, hardly ever with the
 //! Earth plainly in the middle. These shots borrow that idea; every path and number here is
 //! our own (see [`SHOTS`]). Each shot moves steadily from one [`Pose`] to another, then the
-//! picture fades to black and back on the next (see [`shot_at`]).
+//! picture fades to black and back on the next (see [`shot_at`]). The shots come in a random order,
+//! different for every film (see [`order`]).
 
 use crate::canyon::smoothstep;
 use crate::earth_globe::{
 	Aim, Vector, cross, dot, latitude_of, longitude_of, normalised, plus, scaled, surface,
 };
+use crate::lines::unit;
 
 /// How long the picture takes to fade to black, and back again, on either side of a change of
 /// shot (seconds).
@@ -221,13 +223,12 @@ const SHOTS: [Shot; 14] = [
 	},
 ];
 
-/// The camera's aim at scene time `time` (seconds), for a scene that opened on shot number
-/// `first`, with the sun in direction `sun`; and how dark the picture is (0 to 1). The picture
-/// fades to black and back over [`FADE`] on either side of a change, so the camera never jumps
-/// in plain sight.
-pub fn shot_at(time: f32, first: usize, sun: Vector) -> (Aim, f32) {
-	let (played, into) = playing(time, first);
-	let shot = SHOTS[(first + played) % SHOTS.len()];
+/// The camera's aim at scene time `time` (seconds) of film number `film`, with the sun in
+/// direction `sun`; and how dark the picture is (0 to 1). The picture fades to black and back
+/// over [`FADE`] on either side of a change, so the camera never jumps in plain sight.
+pub fn shot_at(time: f32, film: u32, sun: Vector) -> (Aim, f32) {
+	let (played, into) = playing(time, film);
+	let shot = SHOTS[shot_number(film, played)];
 	let ending = smoothstep(FADE, 0.0, shot.seconds - into);
 	// The very first shot starts in full light; the others fade in.
 	let starting = if played > 0 {
@@ -238,17 +239,56 @@ pub fn shot_at(time: f32, first: usize, sun: Vector) -> (Aim, f32) {
 	(shot.aim(into / shot.seconds, sun), ending.max(starting))
 }
 
-/// How many shots have ended by scene time `time`, for a scene that opened on shot number
-/// `first`, and how far it is into the one playing (seconds).
-fn playing(time: f32, first: usize) -> (usize, f32) {
+/// Which of the [`SHOTS`] is showing at scene time `time` of film number `film`.
+pub fn showing(time: f32, film: u32) -> usize {
+	shot_number(film, playing(time, film).0)
+}
+
+/// How many times film number `film` has shown every one of the [`SHOTS`] by scene time `time`.
+pub fn rounds(time: f32, film: u32) -> usize {
+	playing(time, film).0 / SHOTS.len()
+}
+
+/// Which of the [`SHOTS`] film number `film` shows once `played` others have ended.
+fn shot_number(film: u32, played: usize) -> usize {
+	order(film, played / SHOTS.len())[played % SHOTS.len()]
+}
+
+/// The order film number `film` shows the [`SHOTS`] in, the `round`th time through them. Each
+/// round shows every shot once, in an order of its own, and never opens on the shot the last
+/// round ended on. The same film always gives the same orders, so nothing has to be remembered.
+fn order(film: u32, round: usize) -> [usize; SHOTS.len()] {
+	let mut order = shuffled(film, round);
+	// Swapping the first two leaves the last alone, so `shuffled` knows how a round ends.
+	if round > 0 && order[0] == shuffled(film, round - 1)[SHOTS.len() - 1] {
+		order.swap(0, 1);
+	}
+	order
+}
+
+/// The numbers of the [`SHOTS`], shuffled (Fisher-Yates: each place in turn, from the last,
+/// swaps with a random one up to it).
+fn shuffled(film: u32, round: usize) -> [usize; SHOTS.len()] {
+	let mut order = std::array::from_fn(|k| k);
+	for k in (1..order.len()).rev() {
+		let dice = unit(film.wrapping_mul(977) ^ (round * order.len() + k) as u32);
+		order.swap(k, (dice * (k + 1) as f32) as usize);
+	}
+	order
+}
+
+/// How many shots of film number `film` have ended by scene time `time`, and how far it is into
+/// the one playing (seconds).
+fn playing(time: f32, film: u32) -> (usize, f32) {
+	// Every round shows every shot, so they all last equally long.
 	let round: f32 = SHOTS.iter().map(|shot| shot.seconds).sum();
 	let rounds = (time / round).floor();
 	let mut into = time - rounds * round;
 	let before = rounds as usize * SHOTS.len();
-	for played in 0..SHOTS.len() {
-		let seconds = SHOTS[(first + played) % SHOTS.len()].seconds;
+	for played in before..before + SHOTS.len() {
+		let seconds = SHOTS[shot_number(film, played)].seconds;
 		if into < seconds {
-			return (before + played, into);
+			return (played, into);
 		}
 		into -= seconds;
 	}
@@ -415,7 +455,7 @@ mod tests {
 	fn each_shot_lasts_its_time_behind_a_fade() {
 		let sun = surface(0.0, 0.0);
 		assert_eq!(shot_at(0.0, 0, sun).1, 0.0);
-		let end = SHOTS[0].seconds;
+		let end = SHOTS[showing(0.0, 0)].seconds;
 		assert!(shot_at(end - 0.01, 0, sun).1 > 0.99);
 		assert!(shot_at(end + 0.01, 0, sun).1 > 0.99);
 		assert_eq!(shot_at(end + 5.0, 0, sun).1, 0.0);
@@ -423,16 +463,47 @@ mod tests {
 	}
 
 	#[test]
-	fn a_scene_can_open_on_any_shot_and_carries_on_round() {
-		let sun = surface(0.0, 0.0);
-		let round: f32 = SHOTS.iter().map(|shot| shot.seconds).sum();
-		for (first, shot) in SHOTS.iter().enumerate() {
-			assert_eq!(shot_at(0.0, first, sun).0, shot.aim(0.0, sun));
-			// A whole round later, it is back on the same shot.
-			let (played, into) = playing(round + 10.0, first);
-			assert_eq!(played, SHOTS.len());
-			assert!((into - 10.0).abs() < 0.01);
+	fn every_round_shows_every_shot_once_and_never_one_twice_running() {
+		for film in 0..500 {
+			let mut last = None;
+			for round in 0..5 {
+				let order = order(film, round);
+				let mut sorted = order;
+				sorted.sort_unstable();
+				assert_eq!(sorted, std::array::from_fn(|k| k));
+				assert_ne!(last, Some(order[0]), "film {film}, round {round}");
+				last = order.last().copied();
+			}
 		}
+	}
+
+	#[test]
+	fn films_open_on_any_shot_and_run_in_different_orders() {
+		let sun = surface(0.0, 0.0);
+		let mut opened = [0; SHOTS.len()];
+		for film in 0..1400 {
+			let first = showing(0.0, film);
+			opened[first] += 1;
+			assert_eq!(shot_at(0.0, film, sun).0, SHOTS[first].aim(0.0, sun));
+			assert_ne!(order(film, 0), order(film + 1, 0));
+			assert_ne!(order(film, 0), order(film, 1));
+		}
+		// About 100 each.
+		assert!(opened.iter().all(|&n| (60..150).contains(&n)), "{opened:?}");
+	}
+
+	#[test]
+	fn the_film_carries_on_into_the_next_round() {
+		let round: f32 = SHOTS.iter().map(|shot| shot.seconds).sum();
+		let (played, into) = playing(round + 10.0, 3);
+		assert_eq!(played, SHOTS.len());
+		assert!((into - 10.0).abs() < 0.01);
+		assert_eq!(rounds(round - 1.0, 3), 0);
+		assert_eq!(rounds(round + 1.0, 3), 1);
+		// The change of round is hidden in the dark, like any other change of shot.
+		let sun = surface(0.0, 0.0);
+		assert!(shot_at(round - 0.01, 3, sun).1 > 0.99);
+		assert!(shot_at(round + 0.01, 3, sun).1 > 0.99);
 	}
 
 	#[test]

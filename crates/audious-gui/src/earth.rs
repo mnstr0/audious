@@ -44,7 +44,7 @@ use crate::earth_light::{Light, SUNSET, sunrise_color};
 use crate::earth_lights::{THREADS, TOWNS};
 use crate::earth_maps::{Maps, Rgb};
 use crate::earth_sheet::{Ink, Sheet, Tolerance};
-use crate::earth_shots::shot_at;
+use crate::earth_shots::{rounds, shot_at, showing};
 use crate::earth_sky::{
 	DOT_POINTS, Sky, circle, dot_outline, paint_moon, paint_spark, paint_stars, paint_sun,
 };
@@ -100,6 +100,9 @@ const STAR_TINT: f32 = 0.45;
 
 /// How much darker the deep ocean floor and the deepest basins are than the sea.
 const DEEP_SEA_SHADES: [f32; 2] = [0.18, 0.36];
+/// How long before they are shown new clouds are asked for (seconds of scene time), so they are
+/// ready in good time.
+const CLOUDS_AHEAD: f32 = 10.0;
 /// How fast the clouds drift eastwards over the ground (radians a second of scene time): slow
 /// enough to notice only over a whole shot.
 const CLOUD_DRIFT: f32 = 0.0004;
@@ -111,12 +114,13 @@ const FINEST: f32 = 2.0;
 /// time. In that time the picture moves by about half a pixel, so it can't be seen, and it
 /// saves most of the work on fast screens.
 const REFRESH: f32 = 1.0 / 20.0;
-/// The land's smallest squares are this much bigger than the light's, and its sheet less exact:
-/// its map is coarser than the clouds look, and the light softens it.
+/// The land's smallest squares are this much bigger than the light's, as its map is coarser than
+/// the clouds look. Its sheet has to be exact, though: its soft mottling looks like shadows, and
+/// any jump in it like shadows flickering.
 const LAND_ROUGHER: f32 = 2.0;
 const LAND_TOLERANCE: Tolerance = Tolerance {
-	dark: 0.02,
-	bright: 0.03,
+	dark: 0.005,
+	bright: 0.012,
 };
 const LIGHT_TOLERANCE: Tolerance = Tolerance {
 	dark: 0.006,
@@ -186,7 +190,7 @@ const WHITE: Hsla = Hsla {
 
 impl EarthColors {
 	/// Space, behind the globe.
-	fn space(self) -> Hsla {
+	pub fn space(self) -> Hsla {
 		match self {
 			EarthColors::Natural => hsla(230.0 / 360.0, 0.5, 0.012, 1.0),
 			EarthColors::Theme { band, .. } => band,
@@ -332,18 +336,36 @@ pub struct EarthScene {
 	time: f32,
 	/// How fast scene time runs, from 0 (still) to 1 (full speed).
 	speed: f32,
-	/// Which shot it opened on (see [`crate::earth_shots`]); later ones carry on from there.
-	first_shot: usize,
+	/// Which film it is: a random number that decides the order of its shots (see
+	/// [`crate::earth_shots`]).
+	film: u32,
 }
 
 impl EarthScene {
-	/// A fresh scene that opens on shot number `first_shot` (counting round again past the
-	/// last), so each visit to Earth can open differently.
-	pub fn starting_on(first_shot: usize) -> Self {
+	/// A fresh scene, its film picked by the random number `seed`. It opens on another shot than
+	/// `last`, the scene before it, opened on or was showing when it was left.
+	pub fn after(last: Option<EarthScene>, seed: u32) -> Self {
+		let mut film = seed;
+		if let Some(last) = last {
+			let seen = [showing(0.0, last.film), showing(last.time, last.film)];
+			while seen.contains(&showing(0.0, film)) {
+				film = film.wrapping_add(1);
+			}
+		}
 		Self {
-			first_shot,
+			film,
 			..Self::default()
 		}
+	}
+
+	/// The weather whose clouds it shows (see [`Maps::new`]) now, and [`CLOUDS_AHEAD`] from now.
+	/// It keeps the same clouds until its film has shown every shot once, then gets others for
+	/// the next time through.
+	pub fn weathers(self) -> [u32; 2] {
+		[self.time, self.time + CLOUDS_AHEAD].map(|time| {
+			let round = rounds(time, self.film) as u32;
+			self.film ^ round.wrapping_mul(0x9E37_79B9)
+		})
 	}
 
 	/// Move the scene on by `elapsed` real time. Playing eases up to full speed; stopping eases
@@ -382,8 +404,8 @@ struct Seen {
 	bounds: Bounds<Pixels>,
 	scale: f32,
 	colors: EarthColors,
-	/// Whether the maps were ready.
-	mapped: bool,
+	/// Whose clouds the maps had, or `None` if they weren't ready.
+	weather: Option<u32>,
 }
 
 impl Kept {
@@ -396,7 +418,7 @@ impl Kept {
 		// Speed only matters to the fade, which isn't in the sheets.
 		let same = Seen {
 			scene: EarthScene {
-				first_shot: seen.scene.first_shot,
+				film: seen.scene.film,
 				..now.scene
 			},
 			..seen
@@ -471,7 +493,7 @@ pub fn paint_earth(
 	if width <= 0.0 || height <= 0.0 {
 		return;
 	}
-	let (aim, dark) = shot_at(scene.time, scene.first_shot, sky.sun);
+	let (aim, dark) = shot_at(scene.time, scene.film, sky.sun);
 	// A scene that came to rest in the middle of a fade isn't left dark.
 	let dark = dark * scene.speed;
 	let camera = Camera::new(aim, left, top, width, height);
@@ -484,6 +506,7 @@ pub fn paint_earth(
 		colors,
 	);
 	light.expose(left, top, left + width, top + height);
+	light.look_every(finest_square(bounds));
 	refresh(bounds, scene, &light, colors, maps, sheets, window);
 	let exposure = light.exposure();
 	window.with_content_mask(Some(ContentMask { bounds }), |window| {
@@ -507,6 +530,12 @@ pub fn paint_earth(
 	});
 }
 
+/// How wide the light's smallest squares are (pixels) for a picture filling `bounds`.
+fn finest_square(bounds: Bounds<Pixels>) -> f32 {
+	let area = f32::from(bounds.size.width) * f32::from(bounds.size.height);
+	(area / FINEST_SQUARES).sqrt().max(FINEST)
+}
+
 /// Work out whichever of the `sheets` is more than [`REFRESH`] old: only the older one, unless
 /// neither is any use for this picture.
 fn refresh(
@@ -524,10 +553,9 @@ fn refresh(
 		bounds,
 		scale,
 		colors,
-		mapped: maps.is_some(),
+		weather: maps.map(Maps::weather),
 	};
-	let area = f32::from(bounds.size.width) * f32::from(bounds.size.height);
-	let finest = (area / FINEST_SQUARES).sqrt().max(FINEST);
+	let finest = finest_square(bounds);
 	let (land_age, light_age) = (sheets.land.age(now), sheets.light.age(now));
 	if light_age.is_infinite() || (light_age > REFRESH && light_age >= land_age) {
 		let ink = |x: f32, y: f32| -> Ink {
@@ -1022,6 +1050,45 @@ mod tests {
 	}
 
 	#[test]
+	fn each_visit_opens_on_a_different_shot_than_the_last() {
+		let mut last = EarthScene::after(None, 0);
+		for visit in 1..2000 {
+			// Left after a while, a few shots in.
+			last.time = (visit % 700) as f32;
+			// The same random number again must do too, however unlikely.
+			for seed in [visit, last.film] {
+				let next = EarthScene::after(Some(last), seed);
+				let opening = showing(0.0, next.film);
+				assert_ne!(opening, showing(0.0, last.film));
+				assert_ne!(opening, showing(last.time, last.film));
+			}
+			last = EarthScene::after(Some(last), visit);
+		}
+	}
+
+	#[test]
+	fn clouds_stay_until_every_shot_has_been_shown_once() {
+		let mut scene = EarthScene::after(None, 7);
+		let first = scene.weathers()[0];
+		let mut changes = Vec::new();
+		let mut last = first;
+		// Two times through all the shots and a little more, second by second.
+		for second in 0..3700 {
+			scene.time = second as f32;
+			let [now, soon] = scene.weathers();
+			if now != last {
+				changes.push(second);
+				last = now;
+			}
+			// What is asked for ahead is what is needed then.
+			scene.time += CLOUDS_AHEAD;
+			assert_eq!(scene.weathers()[0], soon);
+		}
+		assert_eq!(changes, [1815, 3630]);
+		assert_ne!(last, first);
+	}
+
+	#[test]
 	fn stopping_drifts_to_a_halt_then_stops_animating() {
 		let mut scene = EarthScene::default();
 		for _ in 0..40 {
@@ -1059,7 +1126,7 @@ mod tests {
 			bounds: picture(800.0, 400.0),
 			scale: 1.0,
 			colors: EarthColors::Natural,
-			mapped: true,
+			weather: Some(1),
 		};
 		assert_eq!(Kept::default().age(seen), f32::INFINITY, "nothing kept yet");
 		let kept = Kept {
@@ -1072,7 +1139,7 @@ mod tests {
 		later.scene.speed = 1.0;
 		assert_eq!(kept.age(later), 0.5);
 		let next_visit = Seen {
-			scene: EarthScene::starting_on(1),
+			scene: EarthScene::after(None, 1),
 			..seen
 		};
 		let resized = Seen {
@@ -1080,10 +1147,14 @@ mod tests {
 			..seen
 		};
 		let without_maps = Seen {
-			mapped: false,
+			weather: None,
 			..seen
 		};
-		for other in [next_visit, resized, without_maps] {
+		let new_clouds = Seen {
+			weather: Some(2),
+			..seen
+		};
+		for other in [next_visit, resized, without_maps, new_clouds] {
 			assert_eq!(kept.age(other), f32::INFINITY);
 		}
 	}
