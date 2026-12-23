@@ -540,10 +540,18 @@ where
 	// time the callback runs on it.
 	let mut raised = false;
 
-	let callback = move |data: &mut [T], _: &cpal::OutputCallbackInfo| {
+	let sample_rate = config.sample_rate;
+	let callback = move |data: &mut [T], info: &cpal::OutputCallbackInfo| {
 		if !raised {
 			raised = true;
 			crate::priority::raise_current_thread("audio output");
+		}
+		// How long until the first frame of `data` is heard, for the visualizers.
+		let times = info.timestamp();
+		let delay = times.playback.duration_since(times.callback);
+		// Zero means the sound system didn't say.
+		if !delay.is_zero() {
+			shared.scope.set_delay(delay, sample_rate);
 		}
 		fill_period(&mut consumer, &shared, &mut state, data, channels);
 	};

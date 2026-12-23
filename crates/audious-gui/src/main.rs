@@ -7,6 +7,8 @@ mod actions;
 mod blur_scope;
 mod bridge;
 mod canyon;
+mod canyon_scenes;
+mod classic_canyon;
 mod clock;
 mod color_picker;
 mod cover;

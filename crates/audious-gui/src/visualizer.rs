@@ -39,15 +39,16 @@
 //!   the ribbons' sheen and glow). Tracks without a cover use the Theme Lines colors.
 //! - **Ribbons**, **Theme Ribbons** and **Dynamic Ribbons**: the same, in the same colors, but
 //!   with three narrower ribbons waving at different depths instead of one.
-//! - **Canyon**: a flight down a winding canyon drawn as rows of glowing ridge lines, in dusk
-//!   colors. The music's spectrum is written into the land at the far end (bass in the middle,
-//!   treble by the walls) and rolls towards the camera, and now and then the canyon opens into
-//!   a wide valley and closes again (see [`crate::canyon`]). The idea comes from the PS3's Canyon
-//!   visualizer; the drawing is our own.
-//! - **Theme Canyon**: Canyon in the theme's band color (sky and shadows) and accent color
-//!   (lines and light).
+//! - **Canyon**: a flight over a dreamlike land built from the music, past a glowing line that
+//!   follows it (bass in the middle, treble to the sides) and sends a pulse of light down the
+//!   land with each beat. Canyons and valleys roll by as scenes, each with its own colors (see
+//!   [`crate::canyon`]). The idea comes from the PS3's Canyon visualizer; the drawing is our own.
+//! - **Theme Canyon**: Canyon in the theme's band color (sky and low ground) and accent color
+//!   (peaks and light) in every scene.
 //! - **Dynamic Canyon**: Canyon in colors from the playing track's cover, picked like Dynamic
 //!   Lines'. Tracks without a cover use the Theme Canyon colors.
+//! - **Classic Canyon**: the app's first Canyon, one winding canyon of sunlit rock at dusk (see
+//!   [`crate::classic_canyon`]).
 //! - **Earth**: the planet seen from orbit, turning slowly as the camera circles it (see
 //!   [`crate::earth`]). It ignores the music, like the PS3's Earth visualizer that inspired
 //!   it; the drawing is our own and the continents come from Natural Earth's public-domain maps.
@@ -59,7 +60,7 @@ use std::cell::{Cell, RefCell};
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::ui::ActiveTheme;
 use audious_library::settings::{LinesOptions, Settings, VisualizerColor, VisualizerPreset};
@@ -68,8 +69,13 @@ use gpui::{
 	Window, black, canvas, div, fill, rgb,
 };
 
+use audious_core::Scope;
+
 use crate::blur_scope::{self, BlurScope, ScopeColors, Smoke, paint_blur_scope};
-use crate::canyon::{CANYON_BANDS, CanyonColors, CanyonScene, GroundCache, paint_canyon};
+use crate::canyon::{
+	CANYON_BANDS, CanyonColors, CanyonScene, GroundCache, PICTURE_LEAD, paint_canyon,
+};
+use crate::classic_canyon::{ClassicCanyonScene, ClassicGroundCache, paint_classic_canyon};
 use crate::clock::local_time;
 use crate::cover::ColorGrid;
 use crate::earth::{EarthColors, EarthScene, paint_earth, sky_now};
@@ -178,8 +184,17 @@ fn theme_spectrum_colors(cx: &App) -> SpectrumColors {
 	}
 }
 
-/// The Theme Canyon colors: the theme's band color for the sky and shadows, its accent color
-/// for the lines and the light.
+/// A number for Canyon's tour of its scenes, from the clock, so each start of the app takes a
+/// different route.
+fn tour_number() -> u32 {
+	SystemTime::now()
+		.duration_since(UNIX_EPOCH)
+		// Only the last digits change from one start to the next, so losing the first ones is fine.
+		.map_or(0, |since| since.as_secs() as u32)
+}
+
+/// The Theme Canyon colors: the theme's band color for the sky and the low ground, its accent
+/// color for the peaks and the light.
 fn theme_canyon_colors(cx: &App) -> CanyonColors {
 	let theme = cx.theme();
 	CanyonColors::Theme {
@@ -268,11 +283,14 @@ pub struct VisualizerPanel {
 	/// For Canyon: when the flight was last moved on; `None` while paused or still, so it
 	/// doesn't jump when playback resumes.
 	last_canyon: Option<Instant>,
-	/// For Canyon: each ground point's height, slope and shadow, kept from frame to frame. It is
-	/// shared with the
+	/// For Canyon: each ground point's height, kept from frame to frame. It is shared with the
 	/// canvas that paints Canyon (which runs after `render` returns) through an `Rc`, a pointer
 	/// both can hold; `RefCell` lets the painting change it through that shared pointer.
 	canyon_ground: Rc<RefCell<GroundCache>>,
+	/// For Classic Canyon: the same three as for Canyon.
+	classic_canyon: ClassicCanyonScene,
+	last_classic_canyon: Option<Instant>,
+	classic_canyon_ground: Rc<RefCell<ClassicGroundCache>>,
 	/// For Earth: where the camera is in its orbit.
 	earth: EarthScene,
 	/// For Earth: when the orbit was last moved on; `None` while paused or still, so it
@@ -319,9 +337,12 @@ impl VisualizerPanel {
 			band_width: Rc::new(Cell::new(0.0)),
 			lines: LinesScene::default(),
 			last_lines: None,
-			canyon: CanyonScene::default(),
+			canyon: CanyonScene::on_tour(tour_number()),
 			last_canyon: None,
 			canyon_ground: Rc::default(),
+			classic_canyon: ClassicCanyonScene::default(),
+			last_classic_canyon: None,
+			classic_canyon_ground: Rc::default(),
 			earth: EarthScene::default(),
 			last_earth: None,
 			earth_visits: 0,
@@ -676,9 +697,9 @@ impl VisualizerPanel {
 		(state.transport, music)
 	}
 
-	/// For Canyon: how loud each of its frequency bands is in the newest audio (decibels, bass
-	/// first, see [`measure`]), or nothing when no music is playing.
-	fn canyon_bands(&self, cx: &Context<Self>) -> Vec<f32> {
+	/// For both Canyons: how loud each of their frequency bands is (decibels, bass first, see
+	/// [`measure`]), or nothing when no music is playing. `snapshot` picks which audio is measured.
+	fn canyon_bands(&self, snapshot: fn(&Scope, &mut [f32]), cx: &Context<Self>) -> Vec<f32> {
 		let state = self.state.read(cx);
 		match (state.transport, state.scope()) {
 			(Transport::Playing, Some(scope)) => {
@@ -688,23 +709,40 @@ impl VisualizerPanel {
 					.as_ref()
 					.map_or(48_000, |now| now.output.sample_rate);
 				let mut samples = vec![0.0; window_len(rate)];
-				scope.snapshot_smoothed(&mut samples);
+				snapshot(&scope, &mut samples);
 				measure(&samples, rate, CANYON_BANDS)
 			}
 			_ => Vec::new(),
 		}
 	}
 
-	/// For Canyon: fly on by the time since the last frame, faster and with a higher curtain of
-	/// light the louder the newest audio is, building the land from its frequency bands (see
-	/// [`CanyonScene::advance`]). Returns whether to keep animating.
+	/// For Canyon: fly on by the time since the last frame, faster and with a taller line of
+	/// light the louder the newest audio is, shaping both the line and the new land from its
+	/// frequency bands (see [`CanyonScene::advance`]). Returns whether to keep animating.
 	fn update_canyon(&mut self, cx: &Context<Self>) -> bool {
 		let now = Instant::now();
 		let elapsed = self.last_canyon.map_or(Duration::ZERO, |last| now - last);
 		let (transport, music) = self.music_level(cx);
-		let bands = self.canyon_bands(cx);
+		// What is coming out of the speakers now, so the line jumps with the beat.
+		let heard = |scope: &Scope, out: &mut [f32]| scope.snapshot_heard(out, PICTURE_LEAD);
+		let bands = self.canyon_bands(heard, cx);
 		let moving = self.canyon.advance(elapsed, transport, music, &bands);
 		self.last_canyon = moving.then_some(now);
+		moving
+	}
+
+	/// For Classic Canyon: fly on, as [`Self::update_canyon`] does for Canyon.
+	fn update_classic_canyon(&mut self, cx: &Context<Self>) -> bool {
+		let now = Instant::now();
+		let elapsed = self
+			.last_classic_canyon
+			.map_or(Duration::ZERO, |last| now - last);
+		let (transport, music) = self.music_level(cx);
+		let bands = self.canyon_bands(Scope::snapshot_smoothed, cx);
+		let moving = self
+			.classic_canyon
+			.advance(elapsed, transport, music, &bands);
+		self.last_classic_canyon = moving.then_some(now);
 		moving
 	}
 
@@ -766,6 +804,23 @@ impl VisualizerPanel {
 			|_, _, _| {},
 			move |bounds, _, window, _| {
 				paint_canyon(bounds, scene, colors, &mut ground.borrow_mut(), window);
+			},
+		)
+		.size_full()
+		.into_any_element()
+	}
+
+	fn render_classic_canyon(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+		if self.update_classic_canyon(cx) {
+			self.request_next_frame(window, cx);
+		}
+		// Copied for the canvas, as in `render_canyon`.
+		let scene = self.classic_canyon;
+		let ground = Rc::clone(&self.classic_canyon_ground);
+		canvas(
+			|_, _, _| {},
+			move |bounds, _, window, _| {
+				paint_classic_canyon(bounds, scene, &mut ground.borrow_mut(), window);
 			},
 		)
 		.size_full()
@@ -872,6 +927,10 @@ impl Render for VisualizerPanel {
 				let colors = self.dynamic_canyon_colors(cx);
 				self.render_canyon(colors, window, cx)
 			}
+			VisualizerPreset::ClassicCanyon => {
+				self.shown = None;
+				self.render_classic_canyon(window, cx)
+			}
 			VisualizerPreset::Earth => {
 				self.shown = None;
 				self.render_earth(EarthColors::Natural, window, cx)
@@ -909,6 +968,7 @@ impl Render for VisualizerPanel {
 			| VisualizerPreset::Lines
 			| VisualizerPreset::Ribbons
 			| VisualizerPreset::Canyon
+			| VisualizerPreset::ClassicCanyon
 			| VisualizerPreset::Earth => black(),
 		};
 		div().size_full().bg(background).child(content)
