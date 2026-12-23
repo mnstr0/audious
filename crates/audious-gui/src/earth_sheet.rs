@@ -87,6 +87,20 @@ impl Moving {
 		}
 	}
 
+	/// The most the gradients differ from the colors at the square's corners, which are `ends` at
+	/// the start and at the end.
+	fn off_corners(self, [start, end]: [[Ink; 4]; 2]) -> f32 {
+		self.start.off_corners(start).max(self.end.off_corners(end))
+	}
+
+	/// The most they differ from the colors in the square's middle, which are `start` and `end`.
+	fn off_middle(self, [start, end]: [Ink; 2]) -> f32 {
+		let middle = (0.0, 0.0);
+		self.start
+			.off_by(middle, start)
+			.max(self.end.off_by(middle, end))
+	}
+
 	/// The gradient `share` (0 to 1) of the way from the start to the end.
 	fn at(self, share: f32) -> Blend {
 		Blend {
@@ -228,7 +242,7 @@ impl Band {
 		cuts.clear();
 		for row in (0..rows - 1).step_by(LARGEST) {
 			for column in (0..columns - 1).step_by(LARGEST) {
-				cut(column, row, LARGEST, tolerance, &at, &mut cuts);
+				cut(column, row, LARGEST, tolerance, &at, &ends_at, &mut cuts);
 			}
 		}
 		self.squares.clear();
@@ -240,22 +254,23 @@ impl Band {
 				high: square.size as f32 * step,
 			};
 			let (corners, blend) = (square.corners, square.blend);
-			if square.size == 1 && area.crossed(corners, blend, EDGE, ink) {
+			let [start, end] = square_ends(square.column, square.row, square.size, &ends_at);
+			let slipped = jumped(corners, start) || jumped(corners, end);
+			let edge = || {
+				area.crossed(corners, blend, EDGE, ink)
+					|| (slipped && area.crossed_at_ends([start, end], EDGE, &ends))
+			};
+			if square.size == 1 && edge() {
 				self.cut_finely(area, EDGE_CUTS, scale, EDGE, ink, &ends);
 				continue;
 			}
-			let (column, row, size) = (square.column, square.row, square.size);
-			let [start, end] = by_time([
-				ends_at(column, row),
-				ends_at(column + size, row),
-				ends_at(column, row + size),
-				ends_at(column + size, row + size),
-			]);
 			let between = |x: f32, y: f32| area.between(corners, x, y);
 			let light = corners.iter().flat_map(|ink| &ink[..3]).sum::<f32>() / 12.0;
 			let allowed = tolerance.at(light).max(BENT);
-			if area.crossed(corners, blend, allowed, &between) {
-				let ends = |x: f32, y: f32| [area.between(start, x, y), area.between(end, x, y)];
+			let ends = |x: f32, y: f32| [area.between(start, x, y), area.between(end, x, y)];
+			if area.crossed(corners, blend, allowed, &between)
+				|| (slipped && area.crossed_at_ends([start, end], allowed, &ends))
+			{
 				self.cut_finely(area, BENT_CUTS, scale, allowed, &between, &ends);
 			} else {
 				self.add(area, [start, end]);
@@ -310,10 +325,15 @@ impl Band {
 					high,
 				};
 				let blend = Blend::new(corners);
-				if cuts > 1 && piece.crossed(corners, blend, allowed, ink) {
+				let piece_ends = by_time(places.map(|(x, y)| ends(x, y)));
+				let off = || {
+					piece.crossed(corners, blend, allowed, ink)
+						|| piece.crossed_at_ends(piece_ends, allowed, ends)
+				};
+				if cuts > 1 && off() {
 					self.cut_finely(piece, cuts - 1, scale, allowed, ink, ends);
 				} else {
-					self.add(piece, by_time(places.map(|(x, y)| ends(x, y))));
+					self.add(piece, piece_ends);
 				}
 			}
 		}
@@ -345,6 +365,9 @@ const EDGE_CUTS: u32 = 2;
 /// always meet their neighbors smoothly, and nothing jumps as the picture drifts across them.
 const BENT: f32 = 0.012;
 const BENT_CUTS: u32 = 1;
+/// A corner whose color changes by more than this in half a sheet's time has had a sharp edge
+/// slip past it. Clouds and shadows drift far too slowly for that.
+const JUMP: f32 = 0.1;
 
 /// One square of the sheet, counted in the smallest squares.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -388,13 +411,7 @@ impl Area {
 		allowed: f32,
 		ink: &impl Fn(f32, f32) -> Ink,
 	) -> bool {
-		let steepest = (0..4)
-			.map(|k| {
-				let channel = corners.map(|corner| corner[k]);
-				channel.into_iter().fold(0.0, f32::max) - channel.into_iter().fold(1.0, f32::min)
-			})
-			.fold(0.0, f32::max);
-		if steepest <= allowed {
+		if steepest(corners) <= allowed {
 			return false;
 		}
 		blend.off_corners(corners) > allowed || {
@@ -402,6 +419,44 @@ impl Area {
 			blend.off_by((0.0, 0.0), middle) > allowed
 		}
 	}
+
+	/// The same for its gradients at the start and at the end, when its corners have the colors
+	/// `corners` and any place in it has those `ends` gives.
+	fn crossed_at_ends(
+		self,
+		corners: [[Ink; 4]; 2],
+		allowed: f32,
+		ends: &impl Fn(f32, f32) -> [Ink; 2],
+	) -> bool {
+		if corners
+			.into_iter()
+			.all(|corners| steepest(corners) <= allowed)
+		{
+			return false;
+		}
+		let moving = Moving::new(corners);
+		moving.off_corners(corners) > allowed || {
+			let middle = ends(self.left + self.wide / 2.0, self.top + self.high / 2.0);
+			moving.off_middle(middle) > allowed
+		}
+	}
+}
+
+/// Whether the color at any corner of a square jumps between `middle` and `end`, two moments of its
+/// sheet's time: a sharp edge has slipped past it.
+fn jumped(middle: [Ink; 4], end: [Ink; 4]) -> bool {
+	let pairs = middle.as_flattened().iter().zip(end.as_flattened());
+	pairs.into_iter().any(|(a, b)| (a - b).abs() > JUMP)
+}
+
+/// The most any channel changes between `corners`.
+fn steepest(corners: [Ink; 4]) -> f32 {
+	(0..4)
+		.map(|k| {
+			let channel = corners.map(|corner| corner[k]);
+			channel.into_iter().fold(0.0, f32::max) - channel.into_iter().fold(1.0, f32::min)
+		})
+		.fold(0.0, f32::max)
 }
 
 /// Whether a square with these `corners` can be seen at all.
@@ -409,14 +464,32 @@ fn shows(corners: [Ink; 4]) -> bool {
 	corners.iter().any(|ink| ink[3] > 0.002)
 }
 
+/// The colors at the corners of the square at `(column, row)`, `size` across, at the start and at
+/// the end.
+fn square_ends(
+	column: usize,
+	row: usize,
+	size: usize,
+	ends_at: &impl Fn(usize, usize) -> [Ink; 2],
+) -> [[Ink; 4]; 2] {
+	by_time([
+		ends_at(column, row),
+		ends_at(column + size, row),
+		ends_at(column, row + size),
+		ends_at(column + size, row + size),
+	])
+}
+
 /// Add the square at `(column, row)`, `size` across, to `squares`: whole if one gradient will
-/// do, otherwise cut in four.
+/// do, otherwise cut in four. `at` gives the colors half way through the sheet's time, and
+/// `ends_at` those at the start and at the end.
 fn cut(
 	column: usize,
 	row: usize,
 	size: usize,
 	tolerance: Tolerance,
 	at: &impl Fn(usize, usize) -> Ink,
+	ends_at: &impl Fn(usize, usize) -> [Ink; 2],
 	squares: &mut Vec<Square>,
 ) {
 	let corners = [
@@ -437,15 +510,28 @@ fn cut(
 	// A step between two big squares shows as a stripe, even where it is bright.
 	let bright = if size > BUSY { 0.0 } else { bright };
 	let allowed = tolerance.at(bright);
+	let shown = blend.shown();
 	let whole = half == 0 || {
 		let off = |x: usize, y: usize| {
 			let place = (x as f32 / size as f32 - 0.5, y as f32 / size as f32 - 0.5);
-			blend.off_by(place, at(column + x, row + y)) > allowed
+			shown.off_by(place, at(column + x, row + y)) > allowed
 		};
 		// Look closely all over it: a wisp of cloud in a big square could hide between places
 		// further apart, and would pop up once it drifted onto one of them.
 		let places = || (0..=size).step_by(half.min(CLOSE));
-		!places().any(|y| places().any(|x| off(x, y)))
+		// The globe's edge may slip past a corner between half way and the start or the end. Were
+		// the square kept whole, all of it would turn see-through there, and flash.
+		let ends_fit = || {
+			let ends = square_ends(column, row, size, ends_at);
+			if !ends.into_iter().any(|end| jumped(corners, end)) {
+				return true;
+			}
+			let (moving, allowed) = (Moving::new(ends), allowed.max(BENT));
+			// The corners alone won't do: past two of them, the edge looks like a smooth change.
+			moving.off_corners(ends) <= allowed
+				&& moving.off_middle(ends_at(column + half, row + half)) <= allowed
+		};
+		!places().any(|y| places().any(|x| off(x, y))) && ends_fit()
 	};
 	if whole {
 		squares.push(Square {
@@ -458,7 +544,15 @@ fn cut(
 		return;
 	}
 	for (across, down) in [(0, 0), (half, 0), (0, half), (half, half)] {
-		cut(column + across, row + down, half, tolerance, at, squares);
+		cut(
+			column + across,
+			row + down,
+			half,
+			tolerance,
+			at,
+			ends_at,
+			squares,
+		);
 	}
 }
 
@@ -502,36 +596,29 @@ impl Blend {
 		}
 	}
 
-	/// The most this gradient differs from the color `wanted` at `place` (counted from the
-	/// square's middle, its sides at a half), in any channel. The graphics card mixes the plain
-	/// colors and their opacity apart, which isn't the same as mixing them multiplied, so this
-	/// does as it does. It matters most where a bright cloud meets a dark shadow.
-	fn off_by(self, place: (f32, f32), wanted: Ink) -> f32 {
-		let (sin, cos) = self.angle.sin_cos();
-		let along = (place.0 * cos + place.1 * sin + 0.5).clamp(0.0, 1.0);
+	/// The gradient as the graphics card shows it.
+	fn shown(self) -> Shown {
 		let (from, to) = self.colors();
-		let mixed = |from: f32, to: f32| from + (to - from) * along;
-		let opacity = mixed(from.a, to.a);
-		let shown = [
-			mixed(from.r, to.r) * opacity,
-			mixed(from.g, to.g) * opacity,
-			mixed(from.b, to.b) * opacity,
-			opacity,
-		];
-		shown
-			.iter()
-			.zip(wanted)
-			.map(|(shown, wanted)| (shown - wanted).abs())
-			.fold(0.0, f32::max)
+		Shown {
+			direction: self.angle.sin_cos(),
+			from,
+			to,
+		}
+	}
+
+	/// The most this gradient differs from the color `wanted` at `place` (see [`Shown::off_by`]).
+	fn off_by(self, place: (f32, f32), wanted: Ink) -> f32 {
+		self.shown().off_by(place, wanted)
 	}
 
 	/// The most it differs from the colors at the `corners`.
 	fn off_corners(self, corners: [Ink; 4]) -> f32 {
+		let shown = self.shown();
 		let places = [(-0.5, -0.5), (0.5, -0.5), (-0.5, 0.5), (0.5, 0.5)];
 		places
 			.into_iter()
 			.zip(corners)
-			.map(|(place, wanted)| self.off_by(place, wanted))
+			.map(|(place, wanted)| shown.off_by(place, wanted))
 			.fold(0.0, f32::max)
 	}
 
@@ -550,7 +637,8 @@ impl Blend {
 	}
 
 	/// Both ends as GPUI wants them. An end that is almost clear has hardly any color of its
-	/// own to go by, so it takes the other's.
+	/// own to go by, so it takes the other's. Any other end is darkened where its color would
+	/// flare up in the middle (see [`without_flare`]).
 	fn colors(self) -> (Rgba, Rgba) {
 		const CLEAR: f32 = 0.02;
 		let (mut from, mut to) = (color(self.from), color(self.to));
@@ -558,6 +646,10 @@ impl Blend {
 			from = Rgba { a: from.a, ..to };
 		} else if to.a < CLEAR && from.a > to.a {
 			to = Rgba { a: to.a, ..from };
+		} else if from.a < to.a {
+			from = without_flare(from, to);
+		} else {
+			to = without_flare(to, from);
 		}
 		(from, to)
 	}
@@ -580,6 +672,61 @@ fn color(ink: Ink) -> Rgba {
 		g: (g / whole).min(1.0),
 		b: (b / whole).min(1.0),
 		a,
+	}
+}
+
+/// A gradient as the graphics card shows it, worked out once to be compared with many places.
+#[derive(Debug, Clone, Copy)]
+struct Shown {
+	/// Which way it runs (the sine and cosine of its angle).
+	direction: (f32, f32),
+	from: Rgba,
+	to: Rgba,
+}
+
+impl Shown {
+	/// The most it differs from the color `wanted` at `place` (counted from the square's middle,
+	/// its sides at a half), in any channel. The graphics card mixes the plain colors and their
+	/// opacity apart, which isn't the same as mixing them multiplied, so this does as it does. It
+	/// matters most where a bright cloud meets a dark shadow.
+	fn off_by(self, place: (f32, f32), wanted: Ink) -> f32 {
+		let ((sin, cos), from, to) = (self.direction, self.from, self.to);
+		let along = (place.0 * cos + place.1 * sin + 0.5).clamp(0.0, 1.0);
+		let mixed = |from: f32, to: f32| from + (to - from) * along;
+		let opacity = mixed(from.a, to.a);
+		let shown = [
+			mixed(from.r, to.r) * opacity,
+			mixed(from.g, to.g) * opacity,
+			mixed(from.b, to.b) * opacity,
+			opacity,
+		];
+		shown
+			.iter()
+			.zip(wanted)
+			.map(|(shown, wanted)| (shown - wanted).abs())
+			.fold(0.0, f32::max)
+	}
+}
+
+/// The end `clear` of a gradient, darkened if it needs it, where `solid` is its more solid end.
+///
+/// The graphics card mixes the ends' plain colors and their opacity apart. A faint glow on
+/// something almost clear has a bright plain color, which would show at full strength where the
+/// gradient gets more solid. This splits the error evenly between the middle and the clear end,
+/// where it can hardly be seen.
+fn without_flare(clear: Rgba, solid: Rgba) -> Rgba {
+	let opacity = (clear.a + solid.a) / 2.0;
+	let darkened = |clear_color: f32, solid_color: f32| {
+		let wanted = (clear_color * clear.a + solid_color * solid.a) / 2.0;
+		let even = (wanted + clear_color * clear.a - opacity * solid_color / 2.0)
+			/ (opacity / 2.0 + clear.a).max(1e-4);
+		even.clamp(0.0, clear_color)
+	};
+	Rgba {
+		r: darkened(clear.r, solid.r),
+		g: darkened(clear.g, solid.g),
+		b: darkened(clear.b, solid.b),
+		a: clear.a,
 	}
 }
 
@@ -722,6 +869,48 @@ mod tests {
 				let off = moving.at(share).off_by((0.0, 0.0), wanted);
 				assert!(off < 0.02, "{off} off at {share}");
 			}
+		}
+	}
+
+	#[test]
+	fn a_shrinking_globe_stays_covered_up_to_its_edge() {
+		// A dark globe in clear space that shrinks by two pixels, as when the camera pulls away.
+		let globe = |radius: f32| {
+			move |x: f32, y: f32| {
+				let inside = (x - 100.0).hypot(y - 60.0) < radius;
+				[0.0, 0.0, 0.0, if inside { 0.95 } else { 0.0 }]
+			}
+		};
+		for step in 0..20 {
+			let radius = 50.0 + 0.3 * step as f32;
+			let inks = Inks::over_time([radius, radius - 1.0, radius - 2.0].map(globe));
+			let mut sheet = Sheet::default();
+			sheet.work_out(picture(), 4.0, 1.0, FINE, inks);
+			for (square, moving) in squares(sheet) {
+				let middle = square.center();
+				let (x, y) = (f32::from(middle.x), f32::from(middle.y));
+				// Well inside the globe at the end, so covered all the time.
+				if (x - 100.0).hypot(y - 60.0) > radius - 5.0 {
+					continue;
+				}
+				for share in [0.0, 0.5, 1.0] {
+					let off = moving.at(share).off_by((0.0, 0.0), [0.0, 0.0, 0.0, 0.95]);
+					assert!(off < 0.05, "{off} off at ({x}, {y}), {share}");
+				}
+			}
+		}
+	}
+
+	#[test]
+	fn a_faint_glow_beside_a_dark_edge_does_not_flare_up() {
+		// The night side of the globe's edge next to space, both in the same faint glare.
+		let (night, space) = ([0.022, 0.017, 0.011, 0.78], [0.022, 0.017, 0.011, 0.022]);
+		let blend = Blend::new([night, space, night, space]);
+		for step in 0..=10 {
+			let across = step as f32 / 10.0;
+			let wanted = mixed_ink(night, space, across);
+			let off = blend.off_by((across - 0.5, 0.0), wanted);
+			assert!(off < 0.03, "{off} off at {across}");
 		}
 	}
 
