@@ -1,10 +1,10 @@
 //! The light in the Earth visualizer: sunshine, air, clouds and night, worked out together
 //! for any line of sight and drawn as one sheet over the globe.
 //!
-//! **Air.** A glow hugs the globe from outside, and a haze thickens towards its edge from
-//! inside, where we look through the air at a slant. Both are blue by day, turn orange where
-//! day meets night and go out on the night side (see [`Light::air`]). The bright line between
-//! them is drawn apart, as it is too fine for a sheet (see [`crate::earth`]). As the sun comes
+//! **Air.** A haze thickens towards the globe's edge, where we look through the air at a slant.
+//! It is blue by day, turns orange where day meets night and goes out on the night side (see
+//! [`Light::air`]). The thickest air, right by the edge and a little way out into space, is
+//! drawn apart, as it is too fine for a sheet (see [`crate::earth`]). As the sun comes
 //! up over the edge or sinks behind it, the air there fills with its light: white-hot next to
 //! the sun and orange further along (see [`Light::sunrise`]).
 //!
@@ -36,16 +36,16 @@ use crate::earth_maps::{Maps, Rgb};
 use crate::earth_sky::{sun_flash, sun_shows};
 use crate::lava_lamp::mix;
 
-/// How high the glow round the globe reaches (Earth radii), how solid it is right at the ground
-/// and how quickly it fades with height.
-const GLOW_TOP: f32 = 0.11;
-const GLOW_THICK: f32 = 0.6;
-const GLOW_FADE: f32 = 3.8;
 /// The haze over the globe: how solid it gets at the very edge, and how thick the air is.
-const HAZE: f32 = 0.38;
-const HAZE_THICK: f32 = 0.6;
-/// How much of the haze the thickest clouds stand above.
+const HAZE: f32 = 0.45;
+const HAZE_THICK: f32 = 0.22;
+/// How much of the haze the thickest clouds stand above, seen from straight above. Towards the
+/// globe's edge they sink into it, as we look through more and more air to see them.
 const HAZE_UNDER_CLOUDS: f32 = 0.6;
+/// How squarely we have to look down on clouds (the sine of the angle to the ground) for them to
+/// show fully. Nearer the globe's edge they fade into the air, so no bright cloud stops short
+/// there.
+const CLOUDS_CLEAR: f32 = 0.34;
 /// The sine of the sun's angle as its top edge sets (a little below the horizon, as the air
 /// bends its light), and the angles between which the air goes from dark to fully lit.
 pub const SUNSET: f32 = -0.01454;
@@ -56,11 +56,10 @@ const AIR_LIT: f32 = SUNSET + 0.15;
 const TWILIGHT: f32 = 0.0013;
 const TWILIGHT_REACH: (f32, f32) = (SUNSET - 0.08, SUNSET + 0.04);
 /// The sunrise and sunset in the air at the globe's edge: how solid the light is at the ground
-/// under the sun, how far along the edge it has halved (an angle, radians), and how much higher
-/// (and how much further in over the globe) makes it about a third as strong (Earth radii).
+/// under the sun, how far along the edge it has halved (an angle, radians), and how much further
+/// in over the globe makes it about a third as strong (Earth radii).
 const RISE: f32 = 0.85;
 const RISE_ALONG: f32 = 0.28;
-const RISE_UP: f32 = 0.042;
 const RISE_IN: f32 = 0.016;
 /// How far the sun is past the edge (Earth radii) as that light starts, is strongest and has
 /// gone.
@@ -85,8 +84,16 @@ const GROUND: f32 = 1.12;
 /// How much light the ground gets from the blue sky, next to full sunlight.
 const SKY: f32 = 0.07;
 
-/// How far past the globe's edge its shading reaches (pixels).
-const OVERHANG: f32 = 0.75;
+/// How far past the globe's edge its shading reaches (pixels). The light's squares are a few
+/// pixels wide, so with less than this some of the bright ground at the edge would peep out from
+/// under the night's shading, as dots that come and go as the globe turns.
+const OVERHANG: f32 = 2.5;
+/// Haze, clouds and shine fade out of the sheet over this last stretch before the globe's edge
+/// (Earth radii), or over `LAST_SQUARES` of the sheet's squares if that is wider. The rim's
+/// smooth bands take over there: ending in the sheet, they would show the squares' corners as a
+/// zigzag.
+const LAST_HAZE: f32 = 0.028;
+const LAST_SQUARES: f32 = 3.0;
 
 /// How white a cloud in full sunlight is, how solid the thickest is, how dark a shadow it
 /// casts, and how much its sunny side stands out.
@@ -162,6 +169,8 @@ struct Raw {
 	added: Rgb,
 	/// The air over it, as a screen shows it: its color and how solid it looks (0 to 1).
 	air: (Rgb, f32),
+	/// How far inside the globe's edge this is: 1 well inside, 0 on the edge and outside.
+	inside: f32,
 }
 
 /// A line of sight from the camera, seen from the round globe.
@@ -283,6 +292,12 @@ impl<'a> Light<'a> {
 			.clamp(EXPOSURE_LIMITS.0, EXPOSURE_LIMITS.1);
 	}
 
+	/// How far past the globe's edge the sheet's shading may show, corners of its squares
+	/// included (pixels).
+	pub fn overhang(&self) -> f32 {
+		OVERHANG.max(self.apart) + 1.5 * self.apart
+	}
+
 	/// Get ready to be looked at every `apart` pixels. Clouds are then averaged over that
 	/// distance, so none slip through in between.
 	pub fn look_every(&mut self, apart: f32) {
@@ -324,9 +339,9 @@ impl<'a> Light<'a> {
 		} else {
 			(0.35 * contrast(0) + 0.45 * contrast(1) + 0.2 * contrast(2)).clamp(0.0, 1.0)
 		};
-		let lit = self
-			.colors
-			.lit(dark.map(|dark| (dark - through * dark_plain).clamp(0.0, 1.0 - through)));
+		let lit = self.colors.lit(
+			dark.map(|dark| (dark - through * dark_plain).clamp(0.0, 1.0 - through) * raw.inside),
+		);
 		let glare = self
 			.colors
 			.lit(GLARE_COLOR.map(|color| glare * color.powf(1.0 - glare)));
@@ -426,33 +441,31 @@ impl<'a> Light<'a> {
 			nearest,
 			clearance,
 		} = sight;
-		if nearest <= 0.0 || clearance >= 1.0 + GLOW_TOP {
+		// The globe's own edge is smoothed over a pixel, so its shading reaches a little past it.
+		// Otherwise its bright ground would show there as a dotted line on the night side.
+		let pixel = length(self.camera.round_at) / self.camera.focal;
+		let overhang = OVERHANG.max(self.apart);
+		if nearest <= 0.0 || clearance >= 1.0 + overhang * pixel {
 			return Raw {
 				through: 1.0,
 				added: [0.0; 3],
 				air: ([0.0; 3], 0.0),
+				inside: 0.0,
 			};
 		}
 		// Where the line of sight comes nearest to the globe's middle: on its visible edge, right
 		// over the edge, or level with it.
 		let closest = plus(self.camera.round_at, scaled(direction, nearest));
-		let air = self.air(
+		let (color, solid) = self.air(
 			clearance,
 			dot(closest, self.sun),
 			self.sunrise(normalised(closest)),
 		);
-		// The globe's own edge is smoothed over a pixel, so its shading reaches a little past it.
-		// Otherwise its bright ground would show there as a dotted line on the night side.
-		let pixel = length(self.camera.round_at) / self.camera.focal;
-		if clearance >= 1.0 + OVERHANG * pixel {
-			return Raw {
-				through: 1.0,
-				added: [0.0; 3],
-				air,
-			};
-		}
+		let last = LAST_HAZE.max(LAST_SQUARES * self.apart * pixel);
+		let inside = smoothstep(1.0, 1.0 - last, clearance);
+		let air = (color, solid * inside);
 		let place = normalised(plus(self.camera.round_at, scaled(direction, sight.hits())));
-		self.ground(place, direction, air)
+		self.ground(place, direction, air, inside)
 	}
 
 	/// How much the air over `place` on the globe's edge is filled with the light of a rising or
@@ -467,25 +480,16 @@ impl<'a> Light<'a> {
 		strength / (1.0 + (away / along).powi(2))
 	}
 
-	/// The glow round the globe or the haze over it, as a screen shows it: its color and how
-	/// solid it looks. `clearance` is how close the line of sight comes to the globe's middle (1
+	/// The haze over the globe, as a screen shows it: its color and how solid it looks. `clearance` is how close the line of sight comes to the globe's middle (1
 	/// at its edge), `facing` how much the sun faces the air there (as for [`SUNSET`]), and
 	/// `sunrise` how much a rising sun fills it (see [`Light::sunrise`]).
 	fn air(&self, clearance: f32, facing: f32, sunrise: f32) -> (Rgb, f32) {
 		let lit = ((facing - AIR_DARK) / (AIR_LIT - AIR_DARK)).clamp(0.0, 1.0);
-		let (solid, pale) = if clearance >= 1.0 {
-			let height = (clearance - 1.0) / GLOW_TOP;
-			let thick = GLOW_THICK * (1.0 - height).max(0.0).powf(GLOW_FADE);
-			(1.0 - (-thick).exp(), 0.35 * (1.0 - height))
-		} else {
-			// The more slantwise we look down, the more air there is in the way. Squaring it
-			// keeps the middle of the globe clear.
-			let slant = 1.0 / (1.0 - clearance * clearance).max(1e-4).sqrt();
-			(
-				HAZE * (1.0 - (-HAZE_THICK * (slant - 1.0).powi(2)).exp()),
-				0.25,
-			)
-		};
+		// The more slantwise we look down, the more air there is in the way. Squaring it keeps the
+		// middle of the globe clear.
+		let slant = 1.0 / (1.0 - clearance * clearance).max(1e-4).sqrt();
+		let solid = HAZE * (1.0 - (-HAZE_THICK * (slant - 1.0).powi(2)).exp());
+		let pale = 0.25 + 0.1 * smoothstep(0.95, 1.0, clearance);
 		let (day, sunset) = (self.colors.air().to_rgb(), self.colors.sunset().to_rgb());
 		let color = |day: f32, sunset: f32| {
 			let day = day + (1.0 - day) * pale;
@@ -500,14 +504,9 @@ impl<'a> Light<'a> {
 		if sunrise <= 0.0 {
 			return (color, solid);
 		}
-		// The sunrise's light lies over that, thinning out upwards and inwards, and is whitest
+		// The sunrise's light lies over that, thinning out inwards, and is whitest
 		// where it is strongest.
-		let over = clearance - 1.0;
-		let thinned = if over >= 0.0 {
-			(-over / RISE_UP).exp() * (1.0 - over / GLOW_TOP).max(0.0)
-		} else {
-			(over / RISE_IN).exp()
-		};
+		let thinned = ((clearance - 1.0).min(0.0) / RISE_IN).exp();
 		let strong = sunrise * thinned;
 		let rise = RISE * strong;
 		let hot = sunrise_color(self.colors, strong).to_rgb();
@@ -524,8 +523,9 @@ impl<'a> Light<'a> {
 
 	/// The light from the ground at `place` and the clouds over it, seen along `direction`,
 	/// before the air covers it.
-	/// `air` is the haze over it, which the clouds partly stand above.
-	fn ground(&self, place: Vector, direction: Vector, air: (Rgb, f32)) -> Raw {
+	/// `air` is the haze over it, which the clouds partly stand above, and `inside` fades out all
+	/// that is added to the ground by the globe's edge (1 well inside it, 0 on it).
+	fn ground(&self, place: Vector, direction: Vector, air: (Rgb, f32), inside: f32) -> Raw {
 		let up = dot(place, self.sun);
 		let sun = self.sunlight(up);
 		let facing = up.max(0.0);
@@ -553,7 +553,7 @@ impl<'a> Light<'a> {
 		let facing = facing * (1.35 - 0.35 * facing);
 		let lit = brightness(sun) * facing;
 		let shadow = 1.0 - CLOUD_SHADOW * shading;
-		let solid = CLOUD_SOLID * cloud;
+		let solid = CLOUD_SOLID * cloud * smoothstep(0.0, CLOUDS_CLEAR, steep) * inside;
 		let round = (1.0 + CLOUD_ROUND * (cloud - shading)).clamp(0.5, 1.5);
 		let cloud_light =
 			|k: usize| CLOUD_WHITE * (sun[k] * facing * round + sky) + night * MOONLIT[k];
@@ -572,9 +572,13 @@ impl<'a> Light<'a> {
 		Raw {
 			through: ((GROUND * lit * shadow + sky + night) * (1.0 - solid)).min(1.0),
 			added: std::array::from_fn(|k| {
-				cloud_light(k) * solid + (shine[k] + glow[k]) * (1.0 - solid)
+				cloud_light(k) * solid + (shine[k] + glow[k]) * (1.0 - solid) * inside
 			}),
-			air: (color, haze * (1.0 - HAZE_UNDER_CLOUDS * solid)),
+			air: (
+				color,
+				haze * (1.0 - HAZE_UNDER_CLOUDS * solid * smoothstep(0.1, 0.55, steep)),
+			),
+			inside,
 		}
 	}
 
@@ -767,21 +771,39 @@ mod tests {
 		let solid = |clearance: f32, facing: f32| light.air(clearance, facing, 0.0).1;
 		assert!(solid(0.99, 0.8) > solid(0.8, 0.8));
 		assert!(solid(0.8, 0.8) > solid(0.2, 0.8));
-		// Outside the globe it thins out to nothing.
-		assert!(solid(1.01, 0.8) > solid(1.05, 0.8));
-		assert_eq!(solid(1.0 + GLOW_TOP, 0.8), 0.0);
 	}
 
 	#[test]
 	fn the_air_turns_orange_at_sunset_and_goes_out_at_night() {
 		let light = light(camera_at(0.0), surface(0.3, 0.3));
-		for clearance in [0.98, 1.01] {
+		for clearance in [0.95, 0.98] {
 			let (day, _) = light.air(clearance, 0.8, 0.0);
 			assert!(day[2] > day[0], "blue by day: {day:?}");
 			let (dusk, solid) = light.air(clearance, SUNSET - 0.1, 0.0);
 			assert!(dusk[0] > dusk[2] && solid > 0.0, "orange: {dusk:?}");
 			assert_eq!(light.air(clearance, -0.5, 0.0).1, 0.0);
 		}
+	}
+
+	#[test]
+	fn the_haze_leaves_the_sheet_gently_before_the_globes_edge() {
+		let c = camera_at(0.0);
+		let light = light(c, c.up);
+		// Up from the middle of the picture to where the line of sight comes this close.
+		let haze = |clearance: f32| {
+			let (mut near, mut far) = (0.0, c.focal);
+			for _ in 0..40 {
+				let middle = (near + far) / 2.0;
+				if c.clearance(c.ray(c.centre_x, c.centre_y - middle)) < clearance {
+					near = middle;
+				} else {
+					far = middle;
+				}
+			}
+			light.look(c.centre_x, c.centre_y - near).air.1
+		};
+		assert!(haze(0.96) > 0.05);
+		assert!(haze(0.9999) < 0.01);
 	}
 
 	#[test]
@@ -813,12 +835,11 @@ mod tests {
 		assert!(
 			rising.sunrise(under) > rising.sunrise(normalised(plus(under, scaled(c.right, 0.3))))
 		);
-		// White-hot under the sun, orange further off, and joined to the plain air above.
+		// White-hot under the sun, and orange further off.
 		let (hot, solid) = rising.air(1.0, SUNSET, 1.0);
 		let (orange, less) = rising.air(1.0, SUNSET, 0.2);
 		assert!(hot[2] > orange[2] + 0.2, "{hot:?} {orange:?}");
 		assert!(solid > less);
-		assert_eq!(rising.air(1.0 + GLOW_TOP, SUNSET, 1.0).1, 0.0);
 		// Nothing of it with the sun well behind the globe or high over the edge.
 		for past in [-0.1, 0.5] {
 			assert_eq!(light(c, sun_past(past)).rise.1, 0.0, "{past}");

@@ -35,7 +35,7 @@ use gpui::{
 use crate::canyon::smoothstep;
 use crate::earth_globe::{
 	Camera, Outline, Vector, degrees, disc_outline, dot, fill_path, fill_path_by, layer_shapes,
-	limb_at, map_place, normalised, plus, project, scaled, stretched_unit,
+	length, limb_at, map_place, normalised, plus, project, scaled, stretched_unit,
 };
 use crate::earth_land::{
 	ABYSS, DEEP_SEA, DEEPER_SEA, DEEPEST_SEA, DRY_GRASSLAND, DUNES, HIGH_MOUNTAINS, HIGHLANDS,
@@ -84,6 +84,10 @@ const CITY_GLOW_SIZE: f32 = 1.8;
 /// a thread can reach 1 degree into the picture and a city's glow about 6.3 (half
 /// [`CITY_GLOW_SIZE`], plus the 3 times its blur that GPUI draws).
 const TOWN_MARGIN: f32 = 6.5;
+/// How squarely we have to look down on a town (the sine of the angle to the ground) for its
+/// light to show fully. It brightens gently up to there as it comes over the globe's edge;
+/// without that it would pop up.
+const TOWN_RISES: f32 = 0.26;
 
 /// How wide the threads of light between towns are drawn (degrees), and at least (pixels).
 const THREAD_WIDTH: f32 = 0.07;
@@ -134,11 +138,27 @@ const LIGHT_TOLERANCE: Tolerance = Tolerance {
 	bright: 0.03,
 };
 
-/// The rim of air round the globe's edge: how many pieces it is drawn in, how wide it is (a
-/// share of the globe's radius), and how visible.
+/// The rim of air round the globe's edge: how many pieces it is drawn in, and the bands that lie
+/// over each other to make it, widest first. For each band: how far it reaches in over the globe
+/// and out into space (shares of the globe's radius), and how visible it is. The wide ones
+/// melt into the haze and the glow either side; the last is a fine, clear line right on the edge.
 const RIM_PIECES: usize = 96;
-const RIM_WIDTH: f32 = 0.012;
-const RIM_ALPHA: f32 = 0.85;
+const RIM_BANDS: [(f32, f32, f32); 10] = [
+	(0.034, 0.0135, 0.05),
+	(0.0285, 0.011, 0.07),
+	(0.0235, 0.009, 0.09),
+	(0.019, 0.0073, 0.11),
+	(0.015, 0.0058, 0.13),
+	(0.0115, 0.0045, 0.15),
+	(0.0085, 0.0034, 0.17),
+	(0.0058, 0.0026, 0.19),
+	(0.0034, 0.0019, 0.22),
+	(0.0014, 0.0014, 0.6),
+];
+/// How many pieces the strip that tidies the globe's edge is made of, and how far from the Moon
+/// it stays (an angle, radians; see [`tidy_edge`]).
+const EDGE_PIECES: usize = 288;
+const MOON_ROOM: f32 = 0.03;
 /// How much pieces next to each other may differ, and the most each is cut into for that.
 const RIM_STEP: f32 = 0.03;
 const RIM_MOST_CUTS: usize = 12;
@@ -537,6 +557,7 @@ pub fn paint_earth(
 		paint_threads(&towns, exposure, colors, window);
 		window.paint_layer(|window| paint_city_glows(&towns, exposure, colors, window));
 		paint_towns(&towns, exposure, colors, window);
+		tidy_edge(&light, sky, colors, window);
 		paint_rim(&light, stretched_unit(sky.sun), colors, window);
 		window.paint_layer(|window| paint_flash(camera, sky.sun, colors, window));
 		if dark > 0.0 {
@@ -748,6 +769,45 @@ fn reaches_into(shape: &[Point<Pixels>], picture: Bounds<Pixels>) -> bool {
 		&& shape.iter().any(|p| p.y < to.y)
 }
 
+/// Paint a thin strip of plain space along the globe's edge, so that the edge is a clean curve.
+/// The light's sheet is made of squares and reaches a little past it, which would show as a
+/// zigzag on the night side of a theme's paler space. (In black space it can't be seen.) Left
+/// out by the sun and the Moon, which the strip would cut into.
+fn tidy_edge(light: &Light, sky: Sky, colors: EarthColors, window: &mut Window) {
+	if colors == EarthColors::Natural {
+		return;
+	}
+	let camera = light.camera();
+	let past = 1.0 + light.overhang() / camera.ground_scale(limb_at(camera, 0.0));
+	let at = |angle: f32, reach: f32| project(camera, scaled(limb_at(camera, angle), reach));
+	let clear = |angle: f32| {
+		let (x, y) = at(angle, 1.0);
+		let from_moon = plus(normalised(camera.true_ray(x, y)), scaled(sky.moon, -1.0));
+		light.glare(x, y) < 0.01 && length(from_moon) > MOON_ROOM
+	};
+	let corner = |(x, y): (f32, f32)| point(px(x), px(y));
+	let pieces: Vec<[Point<Pixels>; 4]> = (0..EDGE_PIECES)
+		.map(|piece| {
+			let angle = |piece: usize| TAU * piece as f32 / EDGE_PIECES as f32;
+			(angle(piece), angle(piece + 1))
+		})
+		.filter(|(start, end)| clear(*start) && clear(*end))
+		.map(|(start, end)| {
+			[
+				corner(at(start, 1.0)),
+				corner(at(end, 1.0)),
+				corner(at(end, past)),
+				corner(at(start, past)),
+			]
+		})
+		.collect();
+	// All in one shape, so no seams show between the pieces.
+	let outlines: Vec<&[Point<Pixels>]> = pieces.iter().map(|piece| piece.as_slice()).collect();
+	if let Some(path) = fill_path_by(&outlines, FillRule::NonZero) {
+		window.paint_path(path, colors.space());
+	}
+}
+
 /// Paint the rim of air round the globe's edge, in pieces each lit by where the sun is for that
 /// stretch of the edge: blue by day, orange where the edge crosses from day into night, fading
 /// out on the night side, and glowing white where the sun is just coming up. Each piece is one flat color, so where the color changes quickly the
@@ -755,9 +815,10 @@ fn reaches_into(shape: &[Point<Pixels>], picture: Bounds<Pixels>) -> bool {
 fn paint_rim(light: &Light, sun: Vector, colors: EarthColors, window: &mut Window) {
 	let camera = light.camera();
 	let (air, sunset) = (colors.air(), colors.sunset());
-	// Half the rim's width, as a share of the globe's radius: never thinner than a hairline.
+	// The least each band reaches, as a share of the globe's radius: a hairline.
 	let pixel = 1.0 / camera.ground_scale(limb_at(camera, 0.0));
-	let half = (RIM_WIDTH / 2.0).max(0.6 * pixel);
+	let hairline = 0.6 * pixel;
+	let picture = window.content_mask().bounds;
 	let at = |angle: f32, reach: f32| {
 		let (x, y) = project(camera, scaled(limb_at(camera, angle), reach));
 		point(px(x), px(y))
@@ -783,19 +844,23 @@ fn paint_rim(light: &Light, sun: Vector, colors: EarthColors, window: &mut Windo
 		if shown <= 0.0 {
 			continue;
 		}
-		let (inner, outer) = (1.0 - half, 1.0 + half);
-		let band = [
-			at(start, inner),
-			at(middle, inner),
-			at(end, inner),
-			at(end, outer),
-			at(middle, outer),
-			at(start, outer),
-		];
-		if let Some(path) = fill_path(&[&band]) {
-			let color = mix(air, sunset, sunset_share);
-			let color = mix(color, sunrise_color(colors, sunrise), sunrise);
-			window.paint_path(path, color.opacity(RIM_ALPHA * shown));
+		let color = mix(air, sunset, sunset_share);
+		let color = mix(color, sunrise_color(colors, sunrise), sunrise);
+		for (inwards, outwards, alpha) in RIM_BANDS {
+			let (inner, outer) = (1.0 - inwards.max(hairline), 1.0 + outwards.max(hairline));
+			let band = [
+				at(start, inner),
+				at(middle, inner),
+				at(end, inner),
+				at(end, outer),
+				at(middle, outer),
+				at(start, outer),
+			];
+			if reaches_into(&band, picture)
+				&& let Some(path) = fill_path(&[&band])
+			{
+				window.paint_path(path, color.opacity(alpha * shown));
+			}
 		}
 	}
 }
@@ -908,7 +973,7 @@ fn seen_towns(
 			if facing <= 0.0 || sunny >= 0.005 {
 				return None;
 			}
-			let shows = smoothstep(0.0, 0.12, facing) * smoothstep(0.005, -0.13, sunny);
+			let shows = smoothstep(0.0, TOWN_RISES, facing) * smoothstep(0.005, -0.13, sunny);
 			let (x, y) = project(camera, place);
 			let degree = camera.ground_scale(place) * 1f32.to_radians();
 			bounds
@@ -1101,7 +1166,7 @@ mod tests {
 	use super::*;
 	use gpui::size;
 
-	use crate::earth_globe::{Aim, length, surface};
+	use crate::earth_globe::{Aim, surface};
 	use crate::earth_shots::compass;
 
 	/// A camera three Earth radii out over `longitude`, looking straight down.
