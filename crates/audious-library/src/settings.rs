@@ -24,7 +24,8 @@ pub struct Settings {
 	pub volume: f32,
 	/// Output device selector (see `audious devices`). `None` = system default.
 	pub output_device: Option<String>,
-	/// ALSA card for exclusive mode (e.g. `USB`). Remembered even when exclusive mode is off.
+	/// Sound card for exclusive mode: an ALSA card id on Linux (e.g. `USB`), a Core Audio
+	/// device UID on macOS. Remembered even when exclusive mode is off.
 	pub exclusive_card: Option<String>,
 	pub exclusive: bool,
 	/// Sound cards (by full name, e.g. `Schiit Bifrost 2 Unison USB`) whose volume is fixed at
@@ -58,8 +59,11 @@ pub struct Settings {
 	pub crossfade_seconds: u32,
 	/// Whether the equalizer is on.
 	pub equalizer: bool,
-	/// Equalizer preamp in dB.
+	/// Equalizer preamp in dB, used when it isn't automatic.
 	pub equalizer_preamp_db: f32,
+	/// Whether the equalizer preamp follows the bands by itself. `None` until the user chooses:
+	/// see [`Settings::equalizer_auto_preamp`].
+	pub equalizer_preamp_auto: Option<bool>,
 	/// Equalizer band gains in dB, lowest band first. Kept as a list rather than a fixed-size
 	/// array so a file with the wrong number of values still loads: missing bands are 0 dB and
 	/// extra ones are ignored.
@@ -73,8 +77,11 @@ pub struct Settings {
 	pub mono: bool,
 	/// Keep the volume even within and between tracks (the background music effect).
 	pub background_music: bool,
-	/// Round off samples near full scale instead of cutting them off flat (soft clipping).
-	pub soft_clipping: bool,
+	/// Turn the volume down for a moment when a peak is too loud, instead of cutting the peak off
+	/// flat. Takes over from the "soft clipping" of older versions, so a file that has that on
+	/// starts with this on.
+	#[serde(alias = "soft_clipping")]
+	pub limiter: bool,
 	/// While bit-perfect mode is on: the effects it turned off, to turn back on when it is
 	/// switched off again. `None` when bit-perfect mode is off.
 	pub bit_perfect_restore: Option<BitPerfectRestore>,
@@ -95,6 +102,9 @@ pub struct Settings {
 	/// Limit the visualizer to 60 frames per second instead of the monitor's refresh rate.
 	/// On by default.
 	pub visualizer_60fps: bool,
+	/// Slow the visualizer to 30 frames per second while another window has the focus, to save
+	/// power. Doesn't apply in full screen. On by default.
+	pub visualizer_slow_unfocused: bool,
 	/// The waveform color of the Blur Scope visualizer (not Theme or Dynamic Blur Scope).
 	/// Also reads `blur_scope_colour`, its name in settings saved before the spelling changed.
 	#[serde(alias = "blur_scope_colour")]
@@ -133,13 +143,13 @@ pub struct Settings {
 	pub show_position_column: bool,
 	/// Show the tab bar above the playlist, with a tab for each playlist. On by default.
 	pub show_playlist_tabs: bool,
-	/// Darken the whole window a little while music is paused or stopped. On by default.
+	/// Darken the whole window a little while music is paused or stopped. Off by default.
 	pub dim_when_paused: bool,
 	/// How dark the window gets when dimmed, as the opacity of a black layer: weak
 	/// ([`DIM_WEAK`]), medium ([`DIM_MEDIUM`], the default) or strong ([`DIM_STRONG`]).
 	/// Read it through [`Settings::dim_strength`], which keeps a hand-edited value in range.
 	pub dim_intensity: f32,
-	/// Show a desktop notification when a new track starts playing (Linux). On by default.
+	/// Show a desktop notification when a new track starts playing. On by default.
 	pub track_notifications: bool,
 	/// How big the cover art cache (`~/.cache/audious/covers/`) may grow, in megabytes.
 	pub cover_cache_mb: u32,
@@ -186,8 +196,8 @@ pub enum ReplayGain {
 	Track,
 	/// The album's gain: albums match each other, songs within one keep their differences.
 	Album,
-	/// Album gain normally, track gain while shuffling (when songs from different albums
-	/// play next to each other). Same idea as Audacious's "Based on shuffle".
+	/// Album gain normally, track gain while shuffling songs from different albums. Shuffling
+	/// a single album keeps the album gain. Same idea as Audacious's "Based on shuffle".
 	Automatic,
 }
 
@@ -246,7 +256,8 @@ pub struct BitPerfectRestore {
 	pub extra_stereo: bool,
 	pub mono: bool,
 	pub background_music: bool,
-	pub soft_clipping: bool,
+	#[serde(alias = "soft_clipping")]
+	pub limiter: bool,
 	pub crossfade: bool,
 }
 
@@ -595,12 +606,13 @@ impl Default for Settings {
 			crossfade_seconds: 5,
 			equalizer: false,
 			equalizer_preamp_db: 0.0,
+			equalizer_preamp_auto: None,
 			equalizer_gains_db: Vec::new(),
 			extra_stereo: false,
 			extra_stereo_intensity: DEFAULT_EXTRA_STEREO_INTENSITY,
 			mono: false,
 			background_music: false,
-			soft_clipping: false,
+			limiter: false,
 			bit_perfect_restore: None,
 			left_dock: Dock {
 				visible: true,
@@ -615,6 +627,7 @@ impl Default for Settings {
 			visualizer_height: None,
 			visualizer_preset: VisualizerPreset::ThemeBlurScope,
 			visualizer_60fps: true,
+			visualizer_slow_unfocused: true,
 			blur_scope_color: VisualizerColor::default(),
 			blur_scope_custom_rgb: None,
 			cover_colors: BTreeMap::new(),
@@ -627,7 +640,7 @@ impl Default for Settings {
 			seek_bar_at_top: false,
 			show_position_column: true,
 			show_playlist_tabs: true,
-			dim_when_paused: true,
+			dim_when_paused: false,
 			dim_intensity: DIM_MEDIUM,
 			track_notifications: true,
 			cover_cache_mb: crate::cover_cache::DEFAULT_LIMIT_MB,
@@ -786,6 +799,14 @@ impl Settings {
 		}
 	}
 
+	/// Whether the equalizer preamp makes room for boosted bands by itself. Until the user
+	/// chooses, it does, unless they had already set a preamp by hand before Audious could do
+	/// this.
+	pub fn equalizer_auto_preamp(&self) -> bool {
+		self.equalizer_preamp_auto
+			.unwrap_or(self.equalizer_preamp_db == 0.0)
+	}
+
 	/// True while bit-perfect mode is on (see [`Settings::enter_bit_perfect`]).
 	pub fn bit_perfect_mode(&self) -> bool {
 		self.bit_perfect_restore.is_some()
@@ -800,7 +821,7 @@ impl Settings {
 			|| self.extra_stereo
 			|| self.mono
 			|| self.background_music
-			|| self.soft_clipping
+			|| self.limiter
 			|| self.crossfade
 	}
 
@@ -816,7 +837,7 @@ impl Settings {
 			extra_stereo: self.extra_stereo,
 			mono: self.mono,
 			background_music: self.background_music,
-			soft_clipping: self.soft_clipping,
+			limiter: self.limiter,
 			crossfade: self.crossfade,
 		});
 		self.replay_gain = ReplayGain::Off;
@@ -824,7 +845,7 @@ impl Settings {
 		self.extra_stereo = false;
 		self.mono = false;
 		self.background_music = false;
-		self.soft_clipping = false;
+		self.limiter = false;
 		self.crossfade = false;
 	}
 
@@ -841,7 +862,7 @@ impl Settings {
 		self.extra_stereo = restore.extra_stereo;
 		self.mono = restore.mono;
 		self.background_music = restore.background_music;
-		self.soft_clipping = restore.soft_clipping;
+		self.limiter = restore.limiter;
 		self.crossfade = restore.crossfade;
 	}
 
@@ -915,12 +936,12 @@ mod tests {
 	}
 
 	#[test]
-	fn dimming_when_paused_is_on_by_default_and_in_older_files() {
-		assert!(Settings::default().dim_when_paused);
+	fn dimming_when_paused_is_off_by_default_and_kept_when_saved_on() {
+		assert!(!Settings::default().dim_when_paused);
 		let older: Settings = serde_json::from_str(r#"{"shuffle": true}"#).unwrap();
-		assert!(older.dim_when_paused);
-		let off: Settings = serde_json::from_str(r#"{"dim_when_paused": false}"#).unwrap();
-		assert!(!off.dim_when_paused);
+		assert!(!older.dim_when_paused);
+		let on: Settings = serde_json::from_str(r#"{"dim_when_paused": true}"#).unwrap();
+		assert!(on.dim_when_paused);
 	}
 
 	#[test]
@@ -984,13 +1005,15 @@ mod tests {
 			crossfade_seconds: 8,
 			equalizer: true,
 			equalizer_preamp_db: -3.0,
+			equalizer_preamp_auto: Some(true),
 			equalizer_gains_db: vec![6.0, 5.0, 4.0, 2.0, 0.0, 0.0, 0.0, 0.0, 0.0, -1.5],
 			extra_stereo: true,
 			extra_stereo_intensity: 3.5,
 			mono: true,
 			background_music: true,
-			soft_clipping: true,
+			limiter: true,
 			visualizer_preset: VisualizerPreset::LavaLamp,
+			visualizer_slow_unfocused: false,
 			left_panel: LeftPanel::Playlists,
 			resume: Some(Resume {
 				playlist: 1,
@@ -1015,6 +1038,10 @@ mod tests {
 		assert!(s.visualizer, "visualizer is open unless closed");
 		assert_eq!(s.visualizer_height, None, "never resized: default height");
 		assert!(s.visualizer_60fps, "limited to 60 FPS unless turned off");
+		assert!(
+			s.visualizer_slow_unfocused,
+			"slows down in the background unless turned off"
+		);
 		assert_eq!(
 			s.visualizer_preset,
 			VisualizerPreset::ThemeBlurScope,
@@ -1047,7 +1074,7 @@ mod tests {
 			!s.background_music,
 			"background music is off until turned on"
 		);
-		assert!(!s.soft_clipping, "soft clipping is off until turned on");
+		assert!(!s.limiter, "the limiter is off until turned on");
 		assert!(!s.extra_stereo, "extra stereo is off until turned on");
 		assert!(!s.mono, "mono is off until turned on");
 		assert_eq!(
@@ -1448,6 +1475,31 @@ mod tests {
 		let loaded: VisualizerPreset = serde_json::from_str(&saved).unwrap();
 		assert_eq!(loaded, VisualizerPreset::DynamicSpectrum);
 		assert!(VisualizerPreset::ALL.contains(&VisualizerPreset::DynamicSpectrum));
+	}
+
+	#[test]
+	fn soft_clipping_from_older_versions_becomes_the_limiter() {
+		let load = |text| serde_json::from_str::<Settings>(text).expect("settings");
+		assert!(load(r#"{"soft_clipping": true}"#).limiter);
+		assert!(!load(r#"{"soft_clipping": false}"#).limiter);
+		// Also when bit-perfect mode had switched it off for the time being.
+		let mut settings = load(r#"{"bit_perfect_restore": {"soft_clipping": true}}"#);
+		assert!(!settings.limiter);
+		settings.leave_bit_perfect();
+		assert!(settings.limiter);
+	}
+
+	#[test]
+	fn the_equalizer_preamp_is_automatic_unless_it_was_set_by_hand() {
+		let load = |text| serde_json::from_str::<Settings>(text).expect("settings");
+		assert!(Settings::default().equalizer_auto_preamp());
+		// Files from before the choice existed.
+		assert!(load(r#"{"equalizer_preamp_db": 0.0}"#).equalizer_auto_preamp());
+		assert!(!load(r#"{"equalizer_preamp_db": -4.0}"#).equalizer_auto_preamp());
+		// Once chosen, the choice counts.
+		let chosen = r#"{"equalizer_preamp_db": -4.0, "equalizer_preamp_auto": true}"#;
+		assert!(load(chosen).equalizer_auto_preamp());
+		assert!(!load(r#"{"equalizer_preamp_auto": false}"#).equalizer_auto_preamp());
 	}
 
 	/// Settings with ReplayGain and a few effects on, and some effect details changed.

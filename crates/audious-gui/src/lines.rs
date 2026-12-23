@@ -945,6 +945,13 @@ struct Speck {
 /// Paint `scene` into `bounds` in `colors`: the background and its glow, the particles behind
 /// the ribbon, the ribbon, then the particles in front of it. Without `glitter` there are no
 /// particles.
+///
+/// The particles and the bloom are each painted in a layer (`paint_layer`) covering the whole
+/// band. GPUI decides itself what to send to the GPU together, and without the layers it mixes
+/// them in between the ribbon's paths. Every switch back to paths makes the GPU clear and smooth
+/// a picture as big as the window, which is slow on small GPUs; the layers keep the paths
+/// together. The paths themselves must stay out of layers: GPUI takes shapes in one layer not
+/// to overlap, and would blend see-through ones twice.
 pub fn paint_lines(
 	bounds: Bounds<Pixels>,
 	scene: LinesScene,
@@ -1004,19 +1011,23 @@ pub fn paint_lines(
 	window.with_content_mask(Some(ContentMask { bounds }), |window| {
 		for ribbon in shape.ribbons().iter().rev() {
 			// Particles behind this ribbon go first, so the ribbon passes in front of them.
-			while let Some(speck) = specks.next_if(|s| s.depth > ribbon.depth) {
-				paint_speck(speck, colors, window);
-			}
+			window.paint_layer(|window| {
+				while let Some(speck) = specks.next_if(|s| s.depth > ribbon.depth) {
+					paint_speck(speck, colors, window);
+				}
+			});
 			paint_ribbon(*ribbon, view, colors, window);
 		}
-		for speck in specks {
-			paint_speck(speck, colors, window);
-		}
+		window.paint_layer(|window| {
+			for speck in specks {
+				paint_speck(speck, colors, window);
+			}
+		});
 	});
 }
 
 /// Paint the ribbon: its see-through sheet, then its strands back to front, each with a soft
-/// glow underneath.
+/// glow underneath, then its bloom in a layer of its own (see [`paint_lines`]).
 fn paint_ribbon(ribbon: Ribbon, view: View, colors: LinesColors, window: &mut Window) {
 	let strands: Vec<(f32, Vec<Point<Pixels>>)> = (0..ribbon.strands)
 		.map(|strand| {
@@ -1045,7 +1056,7 @@ fn paint_ribbon(ribbon: Ribbon, view: View, colors: LinesColors, window: &mut Wi
 		}
 	}
 	if let (Some((_, front)), Some((_, back))) = (strands.first(), strands.last()) {
-		paint_bloom(ribbon, front, back, view, colors, window);
+		window.paint_layer(|window| paint_bloom(ribbon, front, back, view, colors, window));
 	}
 }
 
@@ -1105,8 +1116,9 @@ fn soft_spot(window: &mut Window, x: f32, y: f32, diameter: f32, color: Hsla) {
 		offset: point(px(0.0), px(0.0)),
 		blur_radius: px(diameter / 2.0),
 		spread_radius: px(0.0),
+		inset: false,
 	};
-	window.paint_shadows(
+	window.paint_drop_shadows(
 		circle(x, y, diameter / 2.0),
 		Corners::all(px(diameter / 4.0)),
 		&[shadow],
@@ -1203,7 +1215,7 @@ fn strand_points(ribbon: Ribbon, offset: f32, view: View) -> Vec<Point<Pixels>> 
 }
 
 /// A line `width` pixels wide through `points`, or `None` if there is nothing to draw.
-fn stroke_path(points: &[Point<Pixels>], width: f32) -> Option<Path<Pixels>> {
+fn stroke_path(points: &[Point<Pixels>], width: f32) -> Option<Path> {
 	let (first, rest) = points.split_first()?;
 	if rest.is_empty() {
 		return None;
@@ -1220,7 +1232,7 @@ fn stroke_path(points: &[Point<Pixels>], width: f32) -> Option<Path<Pixels>> {
 /// The filled surface between a ribbon's `front` and `back` strands: along the front from
 /// left to right, then back along the back strand. Where the twist makes the two cross, the
 /// outline crosses itself, and each part is still filled.
-fn sheet_path(front: &[Point<Pixels>], back: &[Point<Pixels>]) -> Option<Path<Pixels>> {
+fn sheet_path(front: &[Point<Pixels>], back: &[Point<Pixels>]) -> Option<Path> {
 	let (first, rest) = front.split_first()?;
 	if back.is_empty() {
 		return None;
@@ -1420,8 +1432,9 @@ fn paint_speck(speck: Speck, colors: LinesColors, window: &mut Window) {
 		offset: point(px(0.0), px(0.0)),
 		blur_radius: px(blur),
 		spread_radius: px(0.0),
+		inset: false,
 	};
-	window.paint_shadows(
+	window.paint_drop_shadows(
 		circle(speck.x, speck.y, halo),
 		Corners::all(px(halo / 2.0)),
 		&[shadow],

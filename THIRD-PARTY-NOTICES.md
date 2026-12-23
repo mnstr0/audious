@@ -3,7 +3,9 @@
 Audious itself is licensed under the Apache Licence 2.0 ([`LICENSE-APACHE`](LICENSE-APACHE)),
 with its own copyright notice in [`NOTICE`](NOTICE). It also contains, or is
 built with, work from the projects below, each under its own licence. This file lists the parts
-taken from Audacious and Zed, the bundled themes and icons, the crates patched in `vendor/`,
+taken from Audacious and Zed, the bundled themes and icons, the data behind the Earth
+visualizers (Natural Earth, NOAA's ETOPO 2022, NASA's Blue Marble and Black Marble, NASA's CGI Moon Kit and
+ESA's Hipparcos Catalogue), the crates patched in `vendor/`,
 libopus (built into the macOS app), and the MPL-2.0 crates (whose licence asks binaries to say where their source is). Every Rust crate
 built into Audious, with its licence text, is listed in
 [`THIRD-PARTY-CRATES.md`](THIRD-PARTY-CRATES.md), made by `scripts/update-crate-licences.sh`
@@ -111,7 +113,9 @@ SOFTWARE.
 ## GPUI (from Zed)
 
 Audious is built with [GPUI](https://github.com/zed-industries/zed/tree/main/crates/gpui), used
-unmodified as the `gpui` crate (and its `gpui_*` helper crates), version 0.2.2.
+as the `gpui` crate (and its `gpui_*` helper crates), version 0.3.0. Two of the helpers,
+`gpui_renderer_wgpu` and `gpui_platform_apple`, are copies in `vendor/` with one small change
+each: gradients are drawn without a dot pattern (see `vendor/README.md`).
 
 Two of Audious's files are adapted from examples that ship with GPUI, and say so at the top:
 
@@ -138,16 +142,6 @@ limitations under the License.
 
 The full Apache Licence 2.0 text is in [`LICENSE-APACHE`](LICENSE-APACHE).
 
-## xattr (patched copy in `vendor/xattr`)
-
-Audious builds a copy of [xattr](https://github.com/Stebalien/xattr) 0.2.3 with a one-line fix
-(see `vendor/README.md`). It is under MIT or Apache-2.0; both licence files are in
-`vendor/xattr/`, and the MIT one is also in `crates/audious-gui/assets/licences/LICENSE-xattr`.
-
-```
-Copyright (c) 2015 Steven Allen
-```
-
 ## libopus (built into the macOS app)
 
 [libopus](https://opus-codec.org), the reference Opus decoder, decodes `.opus` files. On macOS,
@@ -171,10 +165,11 @@ text is in `crates/audious-gui/assets/licences/LICENSE-MPL-2.0` (and in each `ve
 folder). Their source is available at the links below.
 
 - [Symphonia](https://github.com/pdeljanov/Symphonia), audio decoding: Copyright (c) 2019-2026
-  The Project Symphonia Developers. Audious changes two of its crates,
-  `symphonia-format-isomp4` and `symphonia-codec-aac`. The changed source is in
-  `vendor/symphonia-format-isomp4` and `vendor/symphonia-codec-aac` (each edit marked
-  `audios patch (gapless)`; see `vendor/README.md`), and stays under the MPL-2.0.
+  The Project Symphonia Developers. Audious changes three of its
+  crates, `symphonia-format-isomp4`, `symphonia-codec-aac` and `symphonia-bundle-flac` (the last
+  with a fix by nolight132 from [Sonora's copy](https://github.com/sonorahq/Symphonia)). The
+  changed source is in the `vendor/symphonia-*` folders (each edit marked with an `audios patch`
+  or `audious patch` comment; see `vendor/README.md`), and stays under the MPL-2.0.
 - [mpris-server](https://github.com/SeaDve/mpris-server), KDE media controls: by Dave Patrick
   Caberto. Used unmodified.
 - [nucleo-matcher](https://github.com/helix-editor/nucleo), library search: by Pascal Kuthe.
@@ -274,6 +269,22 @@ written from scratch, so no licence terms apply. They are listed for credit:
   and René J.V. Bertin, BSD-style licence), which keeps that playlist as a copy of the folder.
   Audious only reads Audacious's files and never changes them; none of the plugin's code is
   used.
+- WavPack, Monkey's Audio, True Audio, Shorten, AU and ADX files (`audious-core/src/formats/`):
+  which formats to add follows the input plugins of audacious-plugins:
+  - `src/wavpack` (WavPack), by the Audacious developers.
+  - `src/ffaudio` (Monkey's Audio, True Audio, Shorten and ADX, through FFmpeg): Copyright 2009
+    William Pitcock and Matti Hämäläinen; 2011-2016 John Lindgren (BSD-style licence).
+  - `src/sndfile` (AU, through libsndfile): Copyright 2005-2011 Audacious development team;
+    based on the xmms_sndfile plugin, Copyright 2000, 2002 Erik de Castro Lopo (GPL, version 2 or
+    later).
+
+  Those plugins hand the decoding to libraries; Audious has decoders of its own instead. None of
+  the code of the plugins or of the libraries (libwavpack, FFmpeg, libsndfile) is used or
+  included. The calculations and constant tables are part of each format, so any decoder has the
+  same ones. The formats were made by David Bryant (WavPack), Matthew Ashland (Monkey's Audio),
+  Alexander Djourik and Pavel Zhilin (True Audio), Tony Robinson (Shorten), Sun Microsystems and
+  NeXT (AU) and CRI Middleware (ADX). The decoders are checked against FFmpeg and its public test
+  files, which `scripts/get-reference-audio.sh` downloads and which are not part of Audious.
 - Blur Scope, Theme Blur Scope and Dynamic Blur Scope visualizers (`blur_scope.rs`, chosen in
   `visualizer.rs`), after the Blur Scope plugin in audacious-plugins (`src/blur_scope`,
   Copyright 2010-2012 John Lindgren; based on BMP, Copyright 2003-2004 the BMP development
@@ -281,15 +292,28 @@ written from scratch, so no licence terms apply. They are listed for credit:
   The look (a new waveform every 30 ms over a picture that is blurred and darkened each time,
   so old waveforms spread out like smoke) is recreated on the GPU from a model of what the
   plugin's blur does; none of its code is used.
-- Track notifications on Linux (`audious-gui/src/notifications.rs`): a low-urgency popup when
+- Track notifications (`audious-gui/src/notifications.rs`): a low-urgency popup when
   a new track starts, with the title, artist and album, the cover, and Pause and Next buttons,
   after the Desktop Notifications plugin in audacious-plugins (`src/notify`, Copyright 2010
   Maximilian Bogner; 2011-2013 John Lindgren and Jean-Alexandre Anglès d'Auriac; GPL, version 3
-  or later). Audious talks to the freedesktop notification server over D-Bus itself rather than
-  through libnotify; none of the plugin's code is used.
+  or later). Audious talks to the freedesktop notification server over D-Bus itself (on macOS,
+  to Apple's notification centre) rather than through libnotify; none of the plugin's code is
+  used.
 - Spectrum visualizer (`spectrum.rs`): its smoothing, gravity fall, autosens, bar count and
   Monstercat smoothing follow [CAVA](https://github.com/karlstav/cava) by Karl Stavestrand.
   CAVA is under the MIT licence; none of its code is used.
+- Recovering when the sound card is unplugged (`engine.rs`), choosing any output of a sound card
+  (`exclusive.rs`), showing when PipeWire resamples (`engine.rs`, `signal.rs`), a sharper filter
+  for sample rate conversion (`resample.rs`), gliding volume changes (`output.rs`) and equalizer
+  changes (`equalizer.rs`; extended to mono, extra stereo and ReplayGain in `glide.rs`), an
+  automatic equalizer preamp (`equalizer.rs`), a limiter that sees loud peaks coming
+  (`limiter.rs`), playing MP3s whose header says they are empty (`mpeg_header.rs`; done in a
+  different way here), a lower frame rate for the visualizers while the window is in the
+  background (`visualizer.rs`), and the build settings for smaller downloads (`release.yml`):
+  these came out of studying
+  [Sonora](https://github.com/sonorahq/sonora), a music player by the Sonora contributors (GPL,
+  version 3). None of Sonora's own code is used. The 32-bit FLAC fix, from its copy of
+  Symphonia, is code and is listed under "Symphonia and other MPL-2.0 crates" above.
 - Lines, Ribbons, Canyon and Earth visualizers (`lines.rs`, `canyon.rs`, `earth.rs`), with
   their Theme and Dynamic versions: inspired by the music visualizers and the menu's background
   wave in the PlayStation 3 system software by Sony. None of Sony's code, shaders, settings
@@ -307,10 +331,8 @@ from [Natural Earth](https://www.naturalearthdata.com), fetched from the
 
 - Continents and islands: `ne_110m_land`.
 - Ice sheets and glaciers: `ne_110m_glaciated_areas`.
-- Deserts: `ne_50m_geography_regions_polys`.
 - Shallow seas over the continental shelves: `ne_10m_bathymetry_K_200` (where the sea is
   less than 200 metres deep).
-- City lights: `ne_50m_populated_places_simple`.
 
 Natural Earth is in the public domain: it can be used for any purpose, with no credit
 required, and no licence terms apply. It is credited here because it is made by volunteers
@@ -341,6 +363,57 @@ Audious is not affiliated with or endorsed by NOAA. Only the traced outlines are
 (land above 500, 1,500 and 3,000 metres; snow above a snowline falling from about 5,000
 metres in the tropics to 1,000 metres near the poles; sea deeper than 3,000 and 5,500 metres),
 not the data itself.
+
+## Blue Marble dry land (NASA)
+
+The Earth visualizers' deserts and dry grasslands (`DRY_GRASSLAND`, `NEAR_DESERT` and `SAND` in
+`earth_land.rs`) are traced by `scripts/gen-earth-land.py` from the colors of NASA's Blue
+Marble: Next Generation, the August 2004 base map (`world.200408.3x5400x2700.jpg`), from NASA
+Earth Observatory's
+[Blue Marble](https://science.nasa.gov/earth/earth-observatory/blue-marble-next-generation/)
+pages:
+
+> NASA Earth Observatory images by Reto Stöckli, NASA's Goddard Space Flight Center.
+
+It may be used on the same terms as Black Marble below. Audious is not affiliated with or
+endorsed by NASA. Only the traced outlines are included, not the picture itself.
+
+## Black Marble night lights (NASA)
+
+The Earth visualizers' lights at night (`NIGHT_LIGHTS` in `earth_lights.rs`) are generated by
+`scripts/gen-earth-lights.py` from NASA's Black Marble 2016, the greyscale world map one pixel
+every 0.1 degrees (`BlackMarble_2016_01deg_gray_geo.tif`), from NASA Earth Observatory's
+[Earth at Night](https://earthobservatory.nasa.gov/features/NightLights) page:
+
+> NASA Earth Observatory images by Joshua Stevens, using Suomi NPP VIIRS data from Miguel
+> Román, NASA's Goddard Space Flight Center.
+
+NASA's [media usage guidelines](https://www.nasa.gov/nasa-brand-center/images-and-media/)
+say its images are generally not subject to copyright in the United States and may be used,
+including commercially, as long as they don't imply that NASA endorses a product or service
+(images with third-party copyright are marked as such). NASA Earth
+Observatory asks that it be credited for its images, as above. Audious is not affiliated
+with or endorsed by NASA. Only the map averaged into squares 0.3 degrees across, keeping the
+lit ones, is included, not the image itself.
+
+## CGI Moon Kit (NASA's Scientific Visualization Studio)
+
+The face of the Moon in the Earth visualizers (`MOON_FACE` in `earth_moon.rs`) is generated by
+`scripts/gen-earth-moon.py` from the color map of NASA's
+[CGI Moon Kit](https://svs.gsfc.nasa.gov/4720) (`lroc_color_poles_1k.jpg`, 1024 by 512
+pixels):
+
+> NASA's Scientific Visualization Studio. Visualizer: Ernie Wright (USRA). Scientist: Noah
+> Petro (NASA/GSFC). Color map adapted from the Lunar Reconnaissance Orbiter Camera's
+> Hapke Normalized WAC Mosaic (LROC team, Arizona State University).
+
+NASA's [media usage guidelines](https://www.nasa.gov/nasa-brand-center/images-and-media/)
+say its images are generally not subject to copyright in the United States and may be used,
+including commercially, as long as they don't imply that NASA endorses a product or service.
+NASA's Scientific Visualization Studio asks that it be credited for its work, as above.
+Audious is not affiliated with or endorsed by NASA. Only the Moon's near side, turned to
+greys and averaged into a grid of 24 by 24 cells as seen from the Earth, is included, not
+the image itself.
 
 ## Hipparcos star data (ESA)
 

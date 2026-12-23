@@ -90,13 +90,27 @@ fn cards_with_own_volume() -> Vec<(String, String)> {
 					.into_iter()
 					.filter_map(|card| {
 						let control = card.volume_control()?;
-						Some((card.id, control))
+						Some((card.selector(), control))
 					})
 					.collect()
 			})
 			.unwrap_or_default()
 	}
-	#[cfg(not(target_os = "linux"))]
+	#[cfg(target_os = "macos")]
+	{
+		audious_core::coreaudio_exclusive::cards()
+			.map(|cards| {
+				cards
+					.into_iter()
+					.filter_map(|card| {
+						let control = card.volume_control()?;
+						Some((card.uid, control))
+					})
+					.collect()
+			})
+			.unwrap_or_default()
+	}
+	#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 	{
 		Vec::new()
 	}
@@ -315,6 +329,7 @@ fn ui_scale_item(ctx: &Ctx) -> SettingItem {
 		SettingField::render(move |_, cx| {
 			let current = read.read(cx).settings.ui_scale();
 			h_flex()
+				.flex_wrap()
 				.gap_1p5()
 				.children(UI_SCALES.into_iter().enumerate().map(|(index, scale)| {
 					let state = read.clone();
@@ -975,7 +990,7 @@ fn replay_gain_mode_item(ctx: &Ctx) -> SettingItem {
 	.description(
 		"Track: every song plays at about the same loudness. Release: whole releases match, \
 		 and songs within a release keep their intended differences. Automatic: Release \
-		 normally, Track while shuffling.",
+		 normally, Track while shuffling a playlist with more than one release.",
 	)
 }
 
@@ -1118,14 +1133,15 @@ fn output_device_item(ctx: &Ctx) -> SettingItem {
 fn exclusive_output_group(ctx: &Ctx, cx: &App) -> SettingGroup {
 	SettingGroup::new()
 		.title("Exclusive (bit-perfect) output")
-		.description(
+		.description(format!(
 			"Switch between shared and exclusive output with the button in the \
-			 bottom-right corner of the window. Shared plays through PipeWire, so other \
+			 bottom-right corner of the window. Shared plays through {}, so other \
 			 apps can make sound at the same time, but your music may be resampled. \
 			 Exclusive gives the sound card to Audious alone, so the file's sample rate \
 			 and bit depth reach the DAC unchanged (bit-perfect); other apps can't play \
 			 on that card while it's on.",
-		)
+			crate::sound_server::name()
+		))
 		.item(show_output_mode_item())
 		.item(exclusive_card_item(ctx))
 		.item(fixed_volume_item(ctx, cx))
@@ -1136,7 +1152,12 @@ fn exclusive_card_item(ctx: &Ctx) -> SettingItem {
 		.choices
 		.cards
 		.iter()
-		.map(|(id, name)| (id.clone().into(), format!("{name} ({id})").into()))
+		.map(|(id, name)| {
+			(
+				id.clone().into(),
+				crate::palette::card_label(id, name, " ").into(),
+			)
+		})
 		.collect();
 	let (read, write) = (ctx.clone(), ctx.clone());
 	SettingItem::new(
@@ -1357,19 +1378,11 @@ fn playlist_page(ctx: &Ctx) -> SettingPage {
 					"Advance when the current track is removed",
 				)),
 		)
-		.when(track_notifications_supported(), |page| {
-			page.group(
-				SettingGroup::new()
-					.title("Notifications")
-					.item(track_notifications_item(ctx)),
-			)
-		})
-}
-
-/// Whether Audious can show a desktop notification when the track changes: Linux only, as
-/// it goes over D-Bus (see `notifications.rs`), which macOS doesn't have.
-fn track_notifications_supported() -> bool {
-	cfg!(target_os = "linux")
+		.group(
+			SettingGroup::new()
+				.title("Notifications")
+				.item(track_notifications_item(ctx)),
+		)
 }
 
 /// The switch for the desktop notification shown when a new track starts.
@@ -1382,10 +1395,14 @@ fn track_notifications_item(ctx: &Ctx) -> SettingItem {
 			move |on, cx| update_state(&write, cx, |s| s.settings.track_notifications = on),
 		),
 	)
-	.description(
+	.description(if cfg!(target_os = "macos") {
+		"A notification with the cover and Skip and Pause buttons. It isn't shown while the \
+		 Audious window is in front, since the track is on screen already. If none appear, \
+		 allow Audious under System Settings → Notifications."
+	} else {
 		"A desktop notification with the cover and Pause and Next buttons. It isn't shown \
-		 while the Audious window is in front, since the track is on screen already.",
-	)
+		 while the Audious window is in front, since the track is on screen already."
+	})
 }
 
 fn shuffle_item(ctx: &Ctx) -> SettingItem {
@@ -1841,6 +1858,11 @@ fn advanced_page(ctx: &Ctx) -> SettingPage {
 		)
 		.group(
 			SettingGroup::new()
+				.title("Visualizer")
+				.item(slow_unfocused_item(ctx)),
+		)
+		.group(
+			SettingGroup::new()
 				.title("Cover art cache")
 				.description(
 					"Audious keeps a copy of each release's cover on this computer, so a cover it has \
@@ -1923,6 +1945,7 @@ fn dim_intensity_item(ctx: &Ctx) -> SettingItem {
 				.items_center()
 				.child(
 					div()
+						.flex_shrink_0()
 						.w(rems_from_px(DIM_READOUT_WIDTH))
 						.text_sm()
 						.text_color(readout)
@@ -1957,6 +1980,21 @@ fn true_shuffle_item(ctx: &Ctx) -> SettingItem {
 		"With shuffle on, each next track is picked at random from the whole playlist, even \
 		 one that has just played; only the track playing now is left out. When this is off, \
 		 shuffle plays every track once before any of them comes round again.",
+	)
+}
+
+fn slow_unfocused_item(ctx: &Ctx) -> SettingItem {
+	let (read, write) = (ctx.state.clone(), ctx.state.clone());
+	SettingItem::new(
+		"Slow down when unfocused",
+		SettingField::switch(
+			move |cx| read.read(cx).settings.visualizer_slow_unfocused,
+			move |on, cx| update_state(&write, cx, |s| s.settings.visualizer_slow_unfocused = on),
+		),
+	)
+	.description(
+		"Draws the visualizer at 30 frames per second while you are using another window, to \
+		 save power. The full-screen visualizer always keeps its normal speed.",
 	)
 }
 

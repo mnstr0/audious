@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Generate crates/audious-gui/src/earth_land.rs from Natural Earth's maps and NOAA's ETOPO 2022.
+"""Generate crates/audious-gui/src/earth_land.rs from Natural Earth's maps, NOAA's ETOPO 2022
+and NASA's Blue Marble.
 
 Natural Earth (https://www.naturalearthdata.com) is in the public domain: free to use for any
 purpose, with no credit required. This script downloads its simplified world land outlines
-(1:110m), its populated places (1:50m), its ice sheets and glaciers (1:110m), its named
-regions (1:50m, for the deserts) and its map of where the sea is deeper than 200 metres
-(1:10m, for the shallow seas), as GeoJSON.
+(1:110m), its ice sheets and glaciers (1:110m) and its map of where the sea is deeper than 200
+metres (1:10m, for the shallow seas), as GeoJSON.
 
 ETOPO 2022 (NOAA National Centers for Environmental Information, 2022: ETOPO 2022 15
 Arc-Second Global Relief Model, https://doi.org/10.25921/fd45-gt74) gives the height of the
@@ -14,13 +14,22 @@ NOAA's ERDDAP server for every 60th of its points (one every quarter degree), as
 traces where the land rises above a few heights, where snow lies, and where the sea is
 deepest.
 
+Blue Marble: Next Generation (NASA Earth Observatory, by Reto Stöckli, NASA's Goddard Space
+Flight Center) is NASA's cloud-free picture of the Earth by day, here for August 2004. NASA's
+images are free to re-use, including commercially; NASA asks to be credited. This script
+works out from its colors how dry the land looks (see `dryness`), and traces the dry land in
+three steps, from dry grassland to bare sand. No part of the picture itself is kept.
+
 It writes them all as Rust constants for the Earth visualizer: the land to draw, its ice,
-deserts, heights and snow, the shallow and deep seas round it, and where its city lights go.
+deserts, heights and snow, and the shallow and deep seas round it. (The lights at night come
+from NASA's Black Marble instead, see `gen-earth-lights.py`.)
+
+Needs Pillow (`pacman -S python-pillow`, or `pip install pillow`) to read the picture.
 
 Usage (from the repository root):
     python3 scripts/gen-earth-land.py        # download, then write the file
-    python3 scripts/gen-earth-land.py LAND.geojson PLACES.geojson ICE.geojson REGIONS.geojson \
-        DEEP.geojson ETOPO.csv               # use downloaded files instead
+    python3 scripts/gen-earth-land.py LAND.geojson ICE.geojson DEEP.geojson ETOPO.csv \
+        BLUEMARBLE.jpg                            # use downloaded files instead
 Then run `cargo fmt` to lay the numbers out in the usual style.
 """
 
@@ -32,29 +41,25 @@ import sys
 import urllib.request
 from pathlib import Path
 
+from PIL import Image, ImageFilter
+
 BASE = "https://raw.githubusercontent.com/nvkelso/natural-earth-vector/master/geojson/"
 LAND_SOURCE = BASE + "ne_110m_land.geojson"
-PLACES_SOURCE = BASE + "ne_50m_populated_places_simple.geojson"
 ICE_SOURCE = BASE + "ne_110m_glaciated_areas.geojson"
-REGIONS_SOURCE = BASE + "ne_50m_geography_regions_polys.geojson"
 DEEP_SOURCE = BASE + "ne_10m_bathymetry_K_200.geojson"
 ETOPO_SOURCE = (
 	"https://coastwatch.pfeg.noaa.gov/erddap/griddap/ETOPO_2022_v1_15s.csv"
 	"?z%5B(-89.875):60:(89.875)%5D%5B(-179.875):60:(179.875)%5D"
 )
+BLUE_MARBLE_SOURCE = (
+	"https://assets.science.nasa.gov/content/dam/science/esd/eo/images/bmng/bmng-base/"
+	"august/world.200408.3x5400x2700.jpg"
+)
 OUTPUT = Path(__file__).resolve().parent.parent / "crates/audious-gui/src/earth_land.rs"
 # Coordinates are stored as whole hundredths of a degree (about a kilometre, far finer than
 # the 1:110m outlines), which fit an i16 and keep the file small.
 SCALE = 100
-# Populations are turned into a brightness from 0 to 1 on a log scale: a town of this many
-# people (or fewer) is the dimmest, a city of `BIGGEST` (or more) the brightest.
-SMALLEST = 30_000
-BIGGEST = 20_000_000
-DIMMEST = 5  # hundredths
-# Regions Natural Earth files as deserts that aren't sandy to look at from space: Punjab is
-# farmland and the Caatinga dry scrub.
-NOT_SANDY = {"PUNJAB", "CAATINGAS"}
-# Ice and desert outlines are thinned to a point at least this far (degrees) from the last,
+# Ice outlines are thinned to a point at least this far (degrees) from the last,
 # to match the coarse land outlines and keep the drawing cheap.
 THIN_STEP = 0.5
 # The shallow seas are worked out on a grid of squares this many degrees across: each square
@@ -85,6 +90,19 @@ DEPTHS = [3000, 5500]
 # degrees): for the land's heights and snow, and for the sea's depths.
 RELIEF_STRAIGHTEN, SMALLEST_RELIEF, SMALLEST_SNOW = 0.25, 1.0, 0.5
 DEPTH_STRAIGHTEN, SMALLEST_DEPTH = 0.4, 2.0
+# How dry the land must look (see `dryness`) for each step: dry grassland, near-desert and
+# bare sand. The Congo scores about 0, France 35, the Great Plains 105, Iran 170 and the
+# Sahara 225.
+DRYNESS = [90, 130, 172]
+# Land further from the equator than this (degrees) is never dry: its bare ground is tundra.
+DRIEST_LATITUDE = 56
+# How much the picture is blurred first (grid squares), to leave out specks, and how the
+# outlines are simplified, as for the heights.
+DRY_BLUR = 0.8
+DRY_STRAIGHTEN, SMALLEST_DRY = 0.2, 1.5
+# How many grid squares the dry land is carried out over the sea before it is cut off at the
+# coast, so it reaches the coast everywhere.
+OVER_SEA = 4
 
 
 def load(path, source):
@@ -109,25 +127,6 @@ def hundredths(degrees):
 	return int(round(degrees * SCALE))
 
 
-def brightness(population):
-	"""How bright a place's lights are, in hundredths (DIMMEST to 100), from its population."""
-	if population <= SMALLEST:
-		return DIMMEST
-	share = math.log(population / SMALLEST) / math.log(BIGGEST / SMALLEST)
-	return max(DIMMEST, min(100, int(round(share * 100))))
-
-
-def cities(data):
-	"""Flat `lon, lat, brightness` text for every populated place."""
-	numbers = []
-	for feature in data["features"]:
-		lon, lat = feature["geometry"]["coordinates"][:2]
-		population = feature["properties"].get("pop_max") or 0
-		for n in (hundredths(lon), hundredths(lat), brightness(population)):
-			numbers.append(str(n))
-	return ", ".join(numbers), len(data["features"])
-
-
 def rings(data):
 	"""Yield (outer ring, holes) for every polygon, as lists of (longitude, latitude)."""
 	for feature in data["features"]:
@@ -142,15 +141,136 @@ def rings(data):
 			yield polygon[0], polygon[1:]
 
 
-def deserts(data):
-	"""The outer ring of every desert region, except those that don't look sandy."""
-	found = []
-	for feature in data["features"]:
-		properties = feature["properties"]
-		kind = properties.get("FEATURECLA") or properties.get("featurecla") or ""
-		name = properties.get("NAME") or properties.get("name") or ""
-		if kind == "Desert" and name.upper() not in NOT_SANDY:
-			found.extend(outer for outer, _ in rings({"features": [feature]}))
+def dryness(red, green, blue):
+	"""How dry ground of this color (each 0 to 255) looks: bare ground is redder than it is
+	green, and bright. Snow is bright too, but not yellowish, so its brightness doesn't count."""
+	brightness = (red + green + blue) / 3
+	return 2 * (red - green) + min(brightness, 2.5 * max(0, red - blue))
+
+
+def dry_land(path, land):
+	"""The dry land's outlines, one list per step in `DRYNESS`, cut off at the coasts of the
+	`land` outlines."""
+	if path:
+		picture = Image.open(path)
+	else:
+		with urllib.request.urlopen(BLUE_MARBLE_SOURCE, timeout=300) as response:
+			picture = Image.open(io.BytesIO(response.read()))
+	columns, rows = round(360 / GRID_STEP), round(180 / GRID_STEP)
+	pixels = picture.convert("RGB").resize((columns, rows), Image.Resampling.BOX).load()
+	# The sea is nearly black and blue. `None` marks it. Rows go south to north, as elsewhere.
+	grid = [[None] * columns for _ in range(rows)]
+	for r in range(rows):
+		for c in range(columns):
+			red, green, blue = pixels[c, rows - 1 - r]
+			if red >= blue and red + green + blue > 40:
+				grid[r][c] = dryness(red, green, blue)
+	for _ in range(OVER_SEA):
+		grid = spread(grid)
+	# Pillow blurs the grid as a picture (its rows can go either way up).
+	scores = Image.new("F", (columns, rows))
+	scores.putdata([score or 0.0 for row in grid for score in row])
+	blurred = scores.convert("L").filter(ImageFilter.GaussianBlur(DRY_BLUR)).load()
+	steps = []
+	for driest in DRYNESS:
+		dry = [
+			[
+				abs(-90 + (r + 0.5) * GRID_STEP) < DRIEST_LATITUDE and blurred[c, r] > driest
+				for c in range(columns)
+			]
+			for r in range(rows)
+		]
+		steps.append(cut_to_land(traced_outlines(dry, DRY_STRAIGHTEN, SMALLEST_DRY), land))
+	return steps
+
+
+def spread(grid):
+	"""`grid` with every `None` square next to a filled one given its neighbours' average."""
+	rows, columns = len(grid), len(grid[0])
+	out = [row[:] for row in grid]
+	for r in range(rows):
+		for c in range(columns):
+			if grid[r][c] is not None:
+				continue
+			near = [
+				grid[y][x % columns]
+				for y in range(max(0, r - 1), min(rows, r + 2))
+				for x in range(c - 1, c + 2)
+				if grid[y][x % columns] is not None
+			]
+			if near:
+				out[r][c] = sum(near) / len(near)
+	return out
+
+
+def cut_to_land(outlines, land):
+	"""The parts of `outlines` (which have their inside on the left, see `traced`) that are
+	on `land`. Both are cut into pieces where they cross; the pieces of each that lie inside
+	the other are then joined end to end into the new outlines."""
+	# Moved a hair off the round grid positions, so no corner lies exactly on a coast.
+	outlines = [[(x + 0.00123, y + 0.00217) for x, y in ring] for ring in outlines]
+	coasts = []
+	for ring in land:
+		points = [tuple(p[:2]) for p in (ring[:-1] if ring[0] == ring[-1] else ring)]
+		twice = sum(x1 * y2 - x2 * y1 for (x1, y1), (x2, y2) in edges_of(points))
+		coasts.append(points if twice > 0 else points[::-1])
+	dry_edges = [edge for ring in outlines for edge in edges_of(ring)]
+	coast_edges = [edge for ring in coasts for edge in edges_of(ring)]
+	dry_cuts = [[] for _ in dry_edges]
+	coast_cuts = [[] for _ in coast_edges]
+	for i, ((ax, ay), (bx, by)) in enumerate(dry_edges):
+		for j, ((cx, cy), (dx, dy)) in enumerate(coast_edges):
+			if max(cx, dx) < min(ax, bx) or min(cx, dx) > max(ax, bx):
+				continue
+			if max(cy, dy) < min(ay, by) or min(cy, dy) > max(ay, by):
+				continue
+			across = (bx - ax) * (dy - cy) - (by - ay) * (dx - cx)
+			if across == 0:
+				continue
+			s = ((cx - ax) * (dy - cy) - (cy - ay) * (dx - cx)) / across
+			t = ((cx - ax) * (by - ay) - (cy - ay) * (bx - ax)) / across
+			if 0 < s < 1 and 0 < t < 1:
+				crossing = (ax + s * (bx - ax), ay + s * (by - ay))
+				dry_cuts[i].append((s, crossing))
+				coast_cuts[j].append((t, crossing))
+	following = {}  # each kept piece's start -> the ends of the pieces starting there
+	for edges, cuts, others in [
+		(dry_edges, dry_cuts, coast_edges),
+		(coast_edges, coast_cuts, dry_edges),
+	]:
+		for (start, end), cut in zip(edges, cuts):
+			stops = [start, *(p for _, p in sorted(cut)), end]
+			for a, b in zip(stops, stops[1:]):
+				if within(others, (a[0] + b[0]) / 2, (a[1] + b[1]) / 2):
+					following.setdefault(a, []).append(b)
+	joined = []
+	while following:
+		start = next(iter(following))
+		ring, here = [], start
+		while True:
+			ring.append(here)
+			ends = following[here]
+			here = ends.pop()
+			if not ends:
+				del following[ring[-1]]
+			if here == start:
+				break
+		if area(ring) >= SMALLEST_DRY / 2:
+			joined.append(ring)
+	return joined
+
+
+def edges_of(points):
+	"""The edges (start, end) of the closed outline `points`."""
+	return list(zip(points, points[1:] + points[:1]))
+
+
+def within(edges, lon, lat):
+	"""Whether the point is inside the shape with these `edges` (even-odd rule)."""
+	found = False
+	for (x1, y1), (x2, y2) in edges:
+		if (y1 > lat) != (y2 > lat) and lon < x1 + (lat - y1) / (y2 - y1) * (x2 - x1):
+			found = not found
 	return found
 
 
@@ -440,32 +560,30 @@ def rust_list(name, doc, outlines):
 
 def main():
 	land_path = sys.argv[1] if len(sys.argv) > 1 else None
-	places_path = sys.argv[2] if len(sys.argv) > 2 else None
-	ice_path = sys.argv[3] if len(sys.argv) > 3 else None
-	regions_path = sys.argv[4] if len(sys.argv) > 4 else None
-	deep_path = sys.argv[5] if len(sys.argv) > 5 else None
-	etopo_path = sys.argv[6] if len(sys.argv) > 6 else None
+	ice_path = sys.argv[2] if len(sys.argv) > 2 else None
+	deep_path = sys.argv[3] if len(sys.argv) > 3 else None
+	etopo_path = sys.argv[4] if len(sys.argv) > 4 else None
+	blue_marble_path = sys.argv[5] if len(sys.argv) > 5 else None
 	data = load(land_path, LAND_SOURCE)
 	ice = [r for r in (thinned(outer) for outer, _ in rings(load(ice_path, ICE_SOURCE))) if r]
-	regions = load(regions_path, REGIONS_SOURCE)
-	sand = [r for r in (thinned(outer) for outer in deserts(regions)) if r]
+	dry_grassland, near_desert, sand = dry_land(blue_marble_path, [r for r, _ in rings(data)])
 	shelf = shelves(load(deep_path, DEEP_SOURCE))
 	average, highest = relief_grids(load_text(etopo_path, ETOPO_SOURCE))
 	(hills, highlands, high_mountains), snow = relief(average, highest, ice)
 	deep_sea, deepest_sea = depths(average)
-	city_text, city_count = cities(load(places_path, PLACES_SOURCE))
 	land, water = [], []
 	for outer, holes in rings(data):
 		land.append(outer)
 		water.extend(holes)
 	header = (
-		"//! The world's land, ice, deserts, shallow seas and cities, from Natural Earth's\n"
-		"//! 1:110m land polygons and glaciated areas, 1:50m geography regions and populated\n"
-		"//! places, and 1:10m bathymetry (<https://www.naturalearthdata.com>), which are in\n"
+		"//! The world's land, ice, dry land and shallow seas. The land, ice and shallow seas are\n"
+		"//! from Natural Earth's 1:110m land polygons and glaciated areas and 1:10m bathymetry\n"
+		"//! (<https://www.naturalearthdata.com>), which are in\n"
 		"//! the public domain; and the land's heights, its snow and the deep seas, from NOAA's\n"
 		"//! ETOPO 2022 (NOAA National Centers for Environmental Information, 2022: ETOPO 2022\n"
 		"//! 15 Arc-Second Global Relief Model, <https://doi.org/10.25921/fd45-gt74>), which may\n"
-		"//! be used and redistributed for free.\n"
+		"//! be used and redistributed for free. The dry land is traced from the colors of NASA's\n"
+		"//! Blue Marble: Next Generation (NASA Earth Observatory, Reto Stöckli).\n"
 		"//!\n"
 		"//! Generated by `scripts/gen-earth-land.py`; don't edit by hand. Places are in whole\n"
 		"//! hundredths of a degree (east and north positive; 12345 is 123.45 degrees). Each\n"
@@ -485,7 +603,20 @@ def main():
 		+ "\n\n"
 		+ rust_list("ICE", "/// Ice sheets and glaciers, such as Greenland's and Antarctica's.", ice)
 		+ "\n\n"
-		+ rust_list("DESERTS", "/// The great sandy deserts, such as the Sahara.", sand)
+		+ rust_list(
+			"DRY_GRASSLAND",
+			"/// Dry land: grassland and scrub, and all drier land inside it. An outline inside\n"
+			"/// another cuts a hole, such as a greener valley.",
+			dry_grassland,
+		)
+		+ "\n\n"
+		+ rust_list(
+			"NEAR_DESERT",
+			"/// Drier land with few plants, as for [`DRY_GRASSLAND`], such as Iran.",
+			near_desert,
+		)
+		+ "\n\n"
+		+ rust_list("SAND", "/// Bare desert, as for [`DRY_GRASSLAND`], such as the Sahara.", sand)
 		+ "\n\n"
 		+ rust_list(
 			"HILLS",
@@ -529,21 +660,18 @@ def main():
 			"/// The deepest basins and trenches: sea deeper than 5,500 metres, as for [`DEEP_SEA`].",
 			deepest_sea,
 		)
-		+ "\n\n"
-		+ "/// Where people live, for the city lights: flat `longitude, latitude, brightness`\n"
-		+ "/// triples, brightness from 0 to 100 rising with the population (on a log scale).\n"
-		+ f"pub const CITIES: &[i16] = &[{city_text}];\n"
+		+ "\n"
 	)
 	OUTPUT.write_text(text, encoding="utf-8")
 	points = sum(len(r) - 1 for r in land + water)
 	print(
 		f"wrote {OUTPUT}: {len(land)} land outlines, {len(water)} water, {points} points, "
 		f"{len(ice)} ice ({sum(map(len, ice))} points), "
-		f"{len(sand)} deserts ({sum(map(len, sand))} points), "
+		f"dry land {[sum(map(len, b)) for b in (dry_grassland, near_desert, sand)]} points, "
 		f"heights {[sum(map(len, b)) for b in (hills, highlands, high_mountains)]} points, "
 		f"snow {sum(map(len, snow))} points, "
 		f"depths {[sum(map(len, b)) for b in (deep_sea, deepest_sea)]} points, "
-		f"{len(shelf)} shelf outlines ({sum(map(len, shelf))} points), {city_count} cities"
+		f"{len(shelf)} shelf outlines ({sum(map(len, shelf))} points)"
 	)
 
 

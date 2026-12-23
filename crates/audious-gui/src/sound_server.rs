@@ -19,11 +19,11 @@ pub fn name() -> &'static str {
 	})
 }
 
-/// Whether exclusive (bit-perfect) output is available here. It needs ALSA and the D-Bus
-/// device reservation, so only Linux has it; on other systems its menu entries, shortcuts,
-/// settings and status-bar button are hidden.
+/// Whether exclusive (bit-perfect) output is available here: on Linux through ALSA and the
+/// D-Bus device reservation, on macOS through Core Audio's hog mode. On other systems its menu
+/// entries, shortcuts, settings and status-bar button are hidden.
 pub fn exclusive_output_supported() -> bool {
-	cfg!(target_os = "linux")
+	cfg!(any(target_os = "linux", target_os = "macos"))
 }
 
 /// Looks for the servers' sockets in `runtime_dir` (normally `/run/user/<uid>`). PipeWire is

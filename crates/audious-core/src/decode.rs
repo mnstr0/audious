@@ -4,10 +4,16 @@ use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use symphonia::core::codecs::audio::{AudioCodecId, AudioDecoder, AudioDecoderOptions};
+use symphonia::core::codecs::audio::well_known::CODEC_ID_OPUS;
+use symphonia::core::codecs::audio::{
+	AudioCodecId, AudioCodecParameters, AudioDecoder, AudioDecoderOptions,
+};
 use symphonia::core::errors::Error as SymError;
 use symphonia::core::formats::probe::Hint;
-use symphonia::core::formats::{FormatOptions, FormatReader, SeekMode, SeekTo, TrackType};
+use symphonia::core::formats::well_known::{
+	FORMAT_ID_MP1, FORMAT_ID_MP2, FORMAT_ID_MP3, FORMAT_ID_OGG,
+};
+use symphonia::core::formats::{FormatOptions, FormatReader, SeekMode, SeekTo, Track, TrackType};
 use symphonia::core::io::{MediaSource, MediaSourceStream};
 use symphonia::core::meta::{MetadataOptions, StandardTag};
 use symphonia::core::units::{Time, TimeBase, Timestamp};
@@ -15,6 +21,9 @@ use symphonia::core::units::{Time, TimeBase, Timestamp};
 use crate::codecs;
 use crate::error::{Error, Result};
 use crate::format::StreamSpec;
+use crate::formats;
+use crate::mpeg_header::hide_empty_header;
+use crate::ogg_chain::{self, SharedSource};
 use crate::preload::Preload;
 use crate::replay_gain::{self, MeasuredParts, ReplayGainTags};
 
@@ -26,7 +35,7 @@ pub struct TrackInfo {
 	pub container: String,
 	/// Codec, e.g. "Free Lossless Audio Codec".
 	pub codec: String,
-	/// True if the codec stores the audio exactly (PCM, FLAC, ALAC). False for lossy codecs
+	/// True if the codec stores the audio exactly (PCM, FLAC, ALAC, WavPack...). False for lossy codecs
 	/// (MP3, AAC, Vorbis, Opus) and for any codec we don't recognise.
 	pub lossless: bool,
 	pub spec: StreamSpec,
@@ -73,10 +82,9 @@ pub struct Chunk<'a> {
 
 /// Decodes one file into interleaved `f32` chunks.
 pub struct Decoder {
-	reader: Box<dyn FormatReader>,
-	decoder: Box<dyn AudioDecoder>,
-	track_id: u32,
-	time_base: Option<TimeBase>,
+	stream: Stream,
+	/// The recordings that follow each other in the file, if there are several.
+	chain: Option<Chain>,
 	info: TrackInfo,
 	buf: Vec<f32>,
 	buf_pos: Option<Duration>,
@@ -120,76 +128,35 @@ impl Decoder {
 		file_bytes: Option<u64>,
 		started: Instant,
 	) -> Result<Self> {
-		let mss = MediaSourceStream::new(source, Default::default());
-
-		let mut hint = Hint::new();
-		if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
-			hint.with_extension(ext);
-		}
-
-		let mut reader = symphonia::default::get_probe()
-			.probe(
-				&hint,
-				mss,
-				FormatOptions::default(),
-				MetadataOptions::default(),
-			)
-			.map_err(|e| Error::read(path, e))?;
-
-		let track = reader
-			.default_track(TrackType::Audio)
-			.or_else(|| reader.first_track_known_codec(TrackType::Audio))
-			.ok_or(Error::NoAudioTrack)?;
-		let params = track
-			.codec_params
-			.as_ref()
-			.and_then(|p| p.audio())
-			.ok_or(Error::NoAudioTrack)?
-			.clone();
-		let track_id = track.id;
-		let time_base = track.time_base;
-
-		let decoder =
-			codecs::registry().make_audio_decoder(&params, &AudioDecoderOptions::default())?;
-
-		let duration = match (
-			track.duration,
-			time_base,
-			track.num_frames,
-			params.sample_rate,
-		) {
-			(Some(d), Some(tb), _, _) => tb.calc_duration(d).map(time_to_duration),
-			(_, _, Some(n), Some(rate)) => Some(Duration::from_secs_f64(n as f64 / rate as f64)),
-			_ => None,
+		let (mut stream, chain) = open_streams(path, source)?;
+		let params = &stream.params;
+		let duration = match &chain {
+			Some(chain) => Some(chain.duration),
+			None => stream.duration(),
 		};
+		let num_frames = stream.num_frames.filter(|_| chain.is_none());
+		let total_frames = total_frames(num_frames, duration, params.sample_rate);
+		let spec = StreamSpec {
+			sample_rate: params.sample_rate.unwrap_or(0),
+			channels: channel_count(params),
+			bits_per_sample: params.bits_per_sample,
+		};
+		let lossless = is_lossless(params.codec);
+		let container = stream.reader.format_info().long_name.to_string();
+		let codec = stream.decoder.codec_info().long_name.to_string();
 
-		let total_frames = total_frames(track.num_frames, duration, params.sample_rate);
-
-		let format_info = reader.format_info();
-		let container = format_info.long_name.to_string();
-		let codec = decoder.codec_info().long_name.to_string();
-
-		let (title, artist, album, tags, replay_gain) = read_tags(reader.as_mut());
+		let (title, artist, album, tags, replay_gain) = read_tags(stream.reader.as_mut());
 
 		let mut this = Decoder {
-			reader,
-			decoder,
-			track_id,
-			time_base,
+			skip_until: stream.starts_with_padding.then_some(stream.start),
+			stream,
+			chain,
 			info: TrackInfo {
 				path: path.to_owned(),
 				container,
 				codec,
-				lossless: is_lossless(params.codec),
-				spec: StreamSpec {
-					sample_rate: params.sample_rate.unwrap_or(0),
-					channels: params
-						.channels
-						.as_ref()
-						.map(|c| c.count() as u16)
-						.unwrap_or(0),
-					bits_per_sample: params.bits_per_sample,
-				},
+				lossless,
+				spec,
 				duration,
 				total_frames,
 				bitrate_kbps: file_bytes.and_then(|bytes| average_kbps(bytes, duration)),
@@ -203,7 +170,6 @@ impl Decoder {
 			buf: Vec::new(),
 			buf_pos: None,
 			pending: false,
-			skip_until: None,
 		};
 
 		// Decode the first packet: the decoded buffer is the authoritative source for the rate and
@@ -213,7 +179,7 @@ impl Decoder {
 		}
 		// Some containers (e.g. ALAC in MP4) only expose the bit depth via the decoder.
 		if this.info.spec.bits_per_sample.is_none() {
-			this.info.spec.bits_per_sample = this.decoder.codec_params().bits_per_sample;
+			this.info.spec.bits_per_sample = this.stream.decoder.codec_params().bits_per_sample;
 		}
 		if this.info.spec.sample_rate == 0 || this.info.spec.channels == 0 {
 			return Err(Error::Unsupported(
@@ -251,45 +217,96 @@ impl Decoder {
 	/// the track lands just before the end instead (see [`seek_target`]).
 	pub fn seek(&mut self, pos: Duration) -> Result<Duration> {
 		let pos = seek_target(pos, self.info.duration);
-		let time = Time::try_from_secs_f64(pos.as_secs_f64()).unwrap_or(Time::ZERO);
-		let seeked = self
+		if let Some(chain) = &self.chain {
+			let link = chain.link_at(pos);
+			if link != chain.current {
+				self.open_link(link)?;
+			}
+		}
+		let stream = &mut self.stream;
+		// Where to go within the stream. The end of a recording in the middle of a chain can't be
+		// seeked to either, so go to just before it and skip the rest while decoding.
+		let wanted = pos.saturating_sub(stream.position);
+		let reachable = match &self.chain {
+			Some(_) => seek_target(wanted, stream.duration()),
+			None => wanted,
+		};
+		let reachable = if stream.starts_with_padding {
+			reachable.saturating_sub(OPUS_PREROLL)
+		} else {
+			reachable
+		};
+		let time = reachable + stream.start_time();
+		let time = Time::try_from_secs_f64(time.as_secs_f64()).unwrap_or(Time::ZERO);
+		let seeked = stream
 			.reader
 			.seek(
 				SeekMode::Accurate,
 				SeekTo::Time {
 					time,
-					track_id: Some(self.track_id),
+					track_id: Some(stream.track_id),
 				},
 			)
 			.map_err(|e| Error::read(&self.info.path, e))?;
-		self.decoder.reset();
+		stream.decoder.reset();
 		self.pending = false;
 		// The reader lands on the packet containing the target; trim up to it while decoding.
-		self.skip_until = Some(seeked.required_ts);
-		Ok(self.ts_to_duration(seeked.required_ts).unwrap_or(pos))
+		let target = seeked.required_ts.max(stream.start);
+		let target = target.saturating_add(stream.ticks(wanted - reachable));
+		self.skip_until = Some(target);
+		Ok(self.stream.position_of(target).unwrap_or(pos))
+	}
+
+	/// Switch to recording number `link` of a chained file, at its start.
+	fn open_link(&mut self, link: usize) -> Result<()> {
+		let Some(chain) = &mut self.chain else {
+			return Ok(());
+		};
+		let mut stream = chain.open(&self.info.path, link)?;
+		stream.position = chain.links[link].position;
+		chain.current = link;
+		self.skip_until = stream.starts_with_padding.then_some(stream.start);
+		self.stream = stream;
+		Ok(())
+	}
+
+	/// Go on to the next recording of a chained file. Returns `false` if there is none.
+	fn open_next_link(&mut self) -> Result<bool> {
+		let next = self.chain.as_ref().map(|chain| chain.current + 1);
+		match next.filter(|&next| self.chain.as_ref().is_some_and(|c| next < c.links.len())) {
+			Some(next) => self.open_link(next).map(|()| true),
+			None => Ok(false),
+		}
 	}
 
 	/// Decode packets until one yields audio. Returns `false` at end of stream.
 	fn decode_next(&mut self) -> Result<bool> {
 		loop {
 			let started = Instant::now();
-			let next = self.reader.next_packet();
+			let next = self.stream.reader.next_packet();
 			log_slow_read("reading", &self.info.path, started.elapsed());
 			let packet = match next {
 				Ok(Some(p)) => p,
-				Ok(None) => return Ok(false),
-				// Chained OGG streams etc. Treat as end of this track.
-				Err(SymError::ResetRequired) => return Ok(false),
+				// The end, or where another recording starts that isn't in `chain`.
+				Ok(None) | Err(SymError::ResetRequired) => {
+					if self.open_next_link()? {
+						continue;
+					}
+					return Ok(false);
+				}
 				Err(SymError::IoError(e)) if e.kind() == std::io::ErrorKind::UnexpectedEof => {
+					if self.open_next_link()? {
+						continue;
+					}
 					return Ok(false);
 				}
 				Err(e) => return Err(Error::read(&self.info.path, e)),
 			};
-			if packet.track_id != self.track_id {
+			if packet.track_id != self.stream.track_id {
 				continue;
 			}
 			let mut pts = packet.pts;
-			let decoded = match self.decoder.decode(&packet) {
+			let decoded = match self.stream.decoder.decode(&packet) {
 				Ok(d) => d,
 				// Corrupt packet: skip it and keep going.
 				Err(SymError::DecodeError(e)) => {
@@ -326,7 +343,7 @@ impl Decoder {
 				}
 			}
 
-			self.buf_pos = self.ts_to_duration(pts);
+			self.buf_pos = self.stream.position_of(pts);
 			return Ok(true);
 		}
 	}
@@ -338,20 +355,273 @@ impl Decoder {
 			return 0;
 		}
 		let secs = self
+			.stream
 			.time_base
 			.and_then(|tb| tb.calc_time(Timestamp::new(delta)))
 			.map_or(0.0, |t| t.as_secs_f64());
 		(secs * self.info.spec.sample_rate as f64).round() as usize
 	}
+}
 
-	fn ts_to_duration(&self, ts: Timestamp) -> Option<Duration> {
-		if ts.is_negative() {
-			return Some(Duration::ZERO);
+/// One recording being decoded: usually the whole file, or one link of a chained one.
+struct Stream {
+	reader: Box<dyn FormatReader>,
+	decoder: Box<dyn AudioDecoder>,
+	params: AudioCodecParameters,
+	track_id: u32,
+	time_base: Option<TimeBase>,
+	/// The time stamp of the first frame that is heard. Not 0 in an Ogg file if its clock was
+	/// already running when the recording started, or if it is Opus, where the clock also counts
+	/// the padding at the start.
+	start: Timestamp,
+	/// Whether what comes before `start` is padding that has to be dropped.
+	starts_with_padding: bool,
+	/// Frames from `start` to the end, if known.
+	num_frames: Option<u64>,
+	/// The same in units of `time_base`.
+	ticks: Option<u64>,
+	/// Where in the file `start` is heard: after the earlier links of a chain.
+	position: Duration,
+}
+
+impl Stream {
+	/// Get ready to decode the audio track of `source`, the contents of `path` or part of them.
+	fn open(path: &Path, source: Box<dyn MediaSource>) -> Result<Self> {
+		let mss = MediaSourceStream::new(source, Default::default());
+
+		let mut hint = Hint::new();
+		if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
+			hint.with_extension(ext);
+		}
+
+		let mut reader = probe(path, &hint, mss)?;
+		if is_mpeg_audio(reader.as_ref()) && audio_track(reader.as_ref())?.num_frames == Some(0) {
+			log::warn!("{}: its header gives no length", path.display());
+			let source = hide_empty_header(reader.into_inner())
+				.map_err(|e| Error::read(path, SymError::IoError(e)))?;
+			reader = probe(path, &hint, source)?;
+		}
+
+		let track = audio_track(reader.as_ref())?;
+		let mut params = track
+			.codec_params
+			.as_ref()
+			.and_then(|p| p.audio())
+			.ok_or(Error::NoAudioTrack)?
+			.clone();
+		let track_id = track.id;
+		let time_base = track.time_base;
+
+		let is_ogg = reader.format_info().format == FORMAT_ID_OGG;
+		let mut start = if is_ogg {
+			track.start_ts.max(Timestamp::ZERO)
+		} else {
+			Timestamp::ZERO
+		};
+		let starts_with_padding = is_ogg && params.codec == CODEC_ID_OPUS;
+		if starts_with_padding {
+			start = start.saturating_add(u64::from(track.delay.unwrap_or(0)).into());
+			// It is dropped by its time stamps here, which also works after a seek and when the
+			// clock doesn't start at 0. So the decoder must not drop it as well.
+			codecs::opus::clear_pre_skip(&mut params);
+		}
+		// An Ogg file gives the time stamp of its end, not its length.
+		let before_start = start.get().unsigned_abs();
+		let num_frames = track.num_frames.map(|n| n.saturating_sub(before_start));
+		let ticks = track.duration.map(|d| d.get().saturating_sub(before_start));
+
+		// "Gapless" drops the padding an encoder adds around the music. An MP3 without a header
+		// that says how much there is has a length that is only a guess, and trimming the track to
+		// that would cut off its end.
+		let gapless = !is_mpeg_audio(reader.as_ref()) || track.delay.is_some();
+		let options = AudioDecoderOptions::default().gapless(gapless);
+		let decoder = codecs::registry().make_audio_decoder(&params, &options)?;
+
+		Ok(Self {
+			reader,
+			decoder,
+			params,
+			track_id,
+			time_base,
+			start,
+			starts_with_padding,
+			num_frames,
+			ticks,
+			position: Duration::ZERO,
+		})
+	}
+
+	fn duration(&self) -> Option<Duration> {
+		match (
+			self.ticks,
+			self.time_base,
+			self.num_frames,
+			self.params.sample_rate,
+		) {
+			(Some(d), Some(tb), _, _) => tb.calc_duration(d.into()).map(time_to_duration),
+			(_, _, Some(n), Some(rate)) => Some(Duration::from_secs_f64(n as f64 / rate as f64)),
+			_ => None,
+		}
+	}
+
+	/// What the stream's clock says at its start.
+	fn start_time(&self) -> Duration {
+		self.time_base
+			.and_then(|tb| tb.calc_time(self.start))
+			.map_or(Duration::ZERO, time_to_duration)
+	}
+
+	/// `length` in units of the stream's clock.
+	fn ticks(&self, length: Duration) -> symphonia::core::units::Duration {
+		let ticks = self
+			.time_base
+			.zip(Time::try_from_secs_f64(length.as_secs_f64()))
+			.and_then(|(tb, time)| tb.calc_timestamp(time))
+			.map_or(0, |ts| ts.get().unsigned_abs());
+		ticks.into()
+	}
+
+	/// Where in the file the frame with time stamp `ts` is heard.
+	fn position_of(&self, ts: Timestamp) -> Option<Duration> {
+		let since_start = Timestamp::new(ts.get().saturating_sub(self.start.get()));
+		if since_start.is_negative() {
+			return Some(self.position);
 		}
 		self.time_base
-			.and_then(|tb| tb.calc_time(ts))
-			.map(time_to_duration)
+			.and_then(|tb| tb.calc_time(since_start))
+			.map(|time| self.position + time_to_duration(time))
 	}
+}
+
+/// The recordings that follow each other in a chained Ogg file (see [`ogg_chain`]).
+struct Chain {
+	source: SharedSource,
+	links: Vec<Link>,
+	/// The one being decoded.
+	current: usize,
+	/// The length of all of them together.
+	duration: Duration,
+}
+
+struct Link {
+	/// Where in the file it is, in bytes.
+	bytes: std::ops::Range<u64>,
+	/// Where in the track it starts.
+	position: Duration,
+}
+
+impl Chain {
+	fn open(&self, path: &Path, link: usize) -> Result<Stream> {
+		let section = self.source.section(self.links[link].bytes.clone());
+		Stream::open(path, Box::new(section))
+	}
+
+	/// The recording heard at `pos`.
+	fn link_at(&self, pos: Duration) -> usize {
+		let after = self.links.partition_point(|link| link.position <= pos);
+		after.saturating_sub(1)
+	}
+}
+
+/// Open `source`, the contents of `path`. If it is a chained Ogg file, this returns its first
+/// recording and the whole chain.
+///
+/// Everything after the decoder expects one sample rate and channel count per track, so a chain
+/// ends before a recording that differs in those.
+fn open_streams(path: &Path, mut source: Box<dyn MediaSource>) -> Result<(Stream, Option<Chain>)> {
+	let ranges = ogg_chain::find_links(source.as_mut())
+		.map_err(|e| Error::read(path, SymError::IoError(e)))?;
+	let Some(first) = ranges.first() else {
+		return Ok((Stream::open(path, source)?, None));
+	};
+	let source = SharedSource::new(source);
+	let stream = Stream::open(path, Box::new(source.section(first.clone())))?;
+	let mut chain = Chain {
+		source,
+		links: Vec::new(),
+		current: 0,
+		duration: Duration::ZERO,
+	};
+	for bytes in ranges {
+		let link = if chain.links.is_empty() {
+			Ok((kind(&stream.params), stream.duration()))
+		} else {
+			Stream::open(path, Box::new(chain.source.section(bytes.clone())))
+				.map(|link| (kind(&link.params), link.duration()))
+		};
+		let number = chain.links.len() + 1;
+		match link {
+			Ok((found, Some(duration))) if found == kind(&stream.params) => {
+				chain.links.push(Link {
+					bytes,
+					position: chain.duration,
+				});
+				chain.duration += duration;
+			}
+			Ok(_) => {
+				log::warn!(
+					"{}: stops before recording {number}, which has another format",
+					path.display()
+				);
+				break;
+			}
+			Err(e) => {
+				log::warn!("{}: stops before recording {number}: {e}", path.display());
+				break;
+			}
+		}
+	}
+	let chain = (!chain.links.is_empty()).then_some(chain);
+	Ok((stream, chain))
+}
+
+/// What has to be the same for two recordings to be played as one track.
+fn kind(params: &AudioCodecParameters) -> (AudioCodecId, Option<u32>, u16) {
+	(params.codec, params.sample_rate, channel_count(params))
+}
+
+fn channel_count(params: &AudioCodecParameters) -> u16 {
+	params.channels.as_ref().map_or(0, |c| c.count() as u16)
+}
+
+/// The details of the chained Ogg file `path`, or `None` if it is an ordinary file. Tag readers
+/// work out the length from the clock at the end, which only covers the last recording.
+pub fn chained_ogg_info(path: &Path) -> Option<TrackInfo> {
+	let mut file = File::open(path).ok()?;
+	if ogg_chain::find_links(&mut file).ok()?.is_empty() {
+		return None;
+	}
+	Decoder::open(path).ok().map(|dec| dec.info().clone())
+}
+
+/// Work out what kind of file `source` (the contents of `path`) is, and get ready to read it.
+fn probe(
+	path: &Path,
+	hint: &Hint,
+	source: MediaSourceStream<'static>,
+) -> Result<Box<dyn FormatReader>> {
+	formats::probe()
+		.probe(
+			hint,
+			source,
+			FormatOptions::default(),
+			MetadataOptions::default(),
+		)
+		.map_err(|e| Error::read(path, e))
+}
+
+/// The track to play: the file's default audio track, or else the first we know the codec of.
+fn audio_track(reader: &dyn FormatReader) -> Result<&Track> {
+	reader
+		.default_track(TrackType::Audio)
+		.or_else(|| reader.first_track_known_codec(TrackType::Audio))
+		.ok_or(Error::NoAudioTrack)
+}
+
+/// True for a plain MP3 file (or its older relatives MP1 and MP2), not one inside another
+/// container.
+fn is_mpeg_audio(reader: &dyn FormatReader) -> bool {
+	[FORMAT_ID_MP1, FORMAT_ID_MP2, FORMAT_ID_MP3].contains(&reader.format_info().format)
 }
 
 /// True for codecs that store the audio exactly: linear PCM and the lossless compressed codecs.
@@ -370,6 +640,7 @@ fn is_lossless(codec: AudioCodecId) -> bool {
 		CODEC_ID_MONKEYS_AUDIO,
 		CODEC_ID_TTA,
 		CODEC_ID_TRUEHD,
+		formats::samples::CODEC_ID_SHORTEN,
 	]
 	.contains(&codec);
 	linear_pcm || lossless_compressed
@@ -441,6 +712,16 @@ fn read_tags(reader: &mut dyn FormatReader) -> Tags {
 		}
 		tags.push((tag.raw.key.clone(), tag.raw.value.to_string()));
 	}
+	// Symphonia has no standard name for Opus's own gain tags, so find them by their raw names.
+	// Done last because they win over ordinary gain tags, whichever comes first in the file.
+	let r128 = |name: &str| {
+		let (_, value) = tags
+			.iter()
+			.find(|(key, _)| key.eq_ignore_ascii_case(name))?;
+		replay_gain::parse_r128_gain(value)
+	};
+	gain.track_gain = r128("R128_TRACK_GAIN").or(gain.track_gain);
+	gain.album_gain = r128("R128_ALBUM_GAIN").or(gain.album_gain);
 	(title, artist, album, tags, gain)
 }
 
@@ -460,6 +741,10 @@ fn log_slow_read(what: &str, path: &Path, took: Duration) {
 /// to the exact last instant (FLAC: "unexpected end of file"; Ogg and MP4: "out-of-range");
 /// 10 ms before it works for every format, so this leaves a safe margin.
 const END_SEEK_MARGIN: Duration = Duration::from_millis(100);
+
+/// How much earlier than asked for to start decoding Opus after a seek. Its sound builds on what
+/// came before, so it needs a moment to settle; this is what the standard (RFC 7845) asks for.
+const OPUS_PREROLL: Duration = Duration::from_millis(80);
 
 /// Where to actually seek for a request of `pos` in a track `duration` long: `pos` itself,
 /// unless that is within [`END_SEEK_MARGIN`] of the end or past it, in which case just before

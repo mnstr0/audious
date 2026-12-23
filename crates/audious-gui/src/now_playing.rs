@@ -2,17 +2,16 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
 
-use crate::actions::{CONTEXT, ScrollToPlaying, ToggleLyrics};
+use crate::actions::{CONTEXT, ScrollToPlaying, ToggleLyrics, ToggleMiniPlayer};
 use crate::ui::IconName;
 use crate::ui::button::{Button, ButtonCustomVariant};
 use crate::ui::tooltip::Tooltip;
 use crate::ui::{ActiveTheme, h_flex, rems_from_px, v_flex};
 use gpui::{
-	AnyView, App, AppContext, Context, Div, Entity, FontWeight, Image, ImageFormat, ImageSource,
-	InteractiveElement, IntoElement, ObjectFit, ParentElement, Render, RenderImage, SharedString,
-	StatefulInteractiveElement, Styled, StyledImage, Window, div, hsla, img,
+	AnyView, App, AppContext, ClickEvent, Context, Div, Entity, FontWeight, Image, ImageFormat,
+	ImageSource, InteractiveElement, IntoElement, ObjectFit, ParentElement, Render, RenderImage,
+	SharedString, StatefulInteractiveElement, Styled, StyledImage, Window, div, hsla, img,
 	prelude::FluentBuilder, px,
 };
 
@@ -396,11 +395,11 @@ impl NowPlayingPanel {
 				theme::set_cover_colors(colors, cx);
 				let old = this.art.replace((path, cover.clone())).and_then(|(_, c)| c);
 				// Free the old cover's texture on the graphics card, unless it is the same image
-				// (same album). Not straight away: see COVER_RELEASE_DELAY.
+				// (same album).
 				if let Some(old) = old
 					&& !cover.as_ref().is_some_and(|new| new.same_as(&old))
 				{
-					release_cover_later(old.into_images(), cx);
+					release_cover(old.into_images(), cx);
 				}
 				cx.notify();
 			});
@@ -415,27 +414,13 @@ fn likely_same_album(a: &Path, b: &Path) -> bool {
 	a.parent() == b.parent()
 }
 
-/// How long a replaced cover stays on the graphics card before it is freed.
-///
-/// GPUI's Vulkan renderer (Blade) destroys an image's texture the moment it is dropped, even if
-/// a frame the GPU is still drawing uses it. Freeing covers straight away crashed the GPU
-/// ("device lost") when tracks changed quickly. Frames finish within milliseconds, so waiting
-/// a second is a wide safety margin, and covers are still freed, so memory doesn't pile up.
-const COVER_RELEASE_DELAY: Duration = Duration::from_secs(1);
-
-/// Free `images` (a cover and its smaller copies) on the graphics card after
-/// [`COVER_RELEASE_DELAY`]. The playlist's hover popup uses this for its cover too.
-pub fn release_cover_later(images: Vec<Arc<RenderImage>>, cx: &mut App) {
-	cx.spawn(async move |cx| {
-		cx.background_executor().timer(COVER_RELEASE_DELAY).await;
-		// Fails only if the app closed meanwhile, and then everything is freed anyway.
-		let _ = cx.update(|cx| {
-			for image in images {
-				cx.drop_image(image, None);
-			}
-		});
-	})
-	.detach();
+/// Free `images` (a cover and its smaller copies) on the graphics card. GPUI keeps an image that
+/// is still on screen until it no longer is. The playlist's hover popup uses this for its cover
+/// too.
+pub fn release_cover(images: Vec<Arc<RenderImage>>, cx: &mut App) {
+	for image in images {
+		cx.drop_image(image, None);
+	}
 }
 
 /// Read and decode the cover of the track at `path` (from `cache` when it was seen before), and
@@ -514,8 +499,19 @@ fn label_value(
 		)
 }
 
+/// The color of the signal-path text (see [`format::PathTone`]): green only when bit-perfect,
+/// neutral when Audious changes nothing but can't promise more (shared output, a lossy file),
+/// amber when Audious changes the audio. Used here and in the status bar.
+pub fn path_color(path: &SignalPath, theme: &crate::ui::Theme) -> gpui::Hsla {
+	match format::path_tone(path) {
+		format::PathTone::BitPerfect => theme.success,
+		format::PathTone::Untouched => theme.muted_foreground,
+		format::PathTone::Altered => theme.warning,
+	}
+}
+
 /// Tooltip listing every audio detail (from [`format::audio_details`]) as label/value rows.
-/// Used on the green/orange signal-path text here and in the status bar.
+/// Used on the signal-path text here and in the status bar.
 pub fn audio_tooltip(rows: Vec<(&'static str, String)>) -> Tooltip {
 	Tooltip::element(move |_, cx| {
 		let theme = cx.theme();
@@ -554,7 +550,7 @@ pub fn signal_path_tooltip(state: &Entity<AppState>, window: &mut Window, cx: &m
 			);
 			format::add_effect_rows(
 				&mut rows,
-				format::effect_rows(&now.path, settings, &now.info.replay_gain),
+				format::effect_rows(&now.path, settings, s.replay_gain(), &now.info.replay_gain),
 			);
 			rows
 		}
@@ -598,7 +594,7 @@ impl Render for NowPlayingPanel {
 		};
 		// When the track has lyrics, clicking the cover shows them in its place and clicking
 		// them shows the cover again. The tooltip is only on the cover, so it doesn't pop up
-		// over lyrics being read. Without lyrics the cover is just a picture.
+		// over lyrics being read. A double-click opens the miniplayer, lyrics or not.
 		let has_lyrics = self.lyrics.read(cx).has_lyrics();
 		let showing_lyrics = has_lyrics && self.showing_lyrics;
 		// Behind the lyrics, a blurred copy of the cover fills the square.
@@ -621,15 +617,30 @@ impl Render for NowPlayingPanel {
 					cx.notify();
 				}
 			}))
-			.when(has_lyrics && !showing_lyrics, |d| {
-				d.tooltip(|window, cx| {
-					Tooltip::for_action("Show lyrics", &ToggleLyrics, CONTEXT).build(window, cx)
+			.when(!showing_lyrics, |d| {
+				d.tooltip(move |window, cx| {
+					if has_lyrics {
+						let text = "Click for lyrics, double-click for the miniplayer";
+						Tooltip::text(text).build(window, cx)
+					} else {
+						let text = "Double-click for the miniplayer";
+						Tooltip::for_action(text, &ToggleMiniPlayer, CONTEXT).build(window, cx)
+					}
 				})
 			})
-			// The hand cursor shows the cover can be clicked, so only while it can.
-			.when(has_lyrics, |d| {
-				d.cursor_pointer()
-					.on_click(|_, window, cx| window.dispatch_action(Box::new(ToggleLyrics), cx))
+			// The hand cursor shows that a single click does something.
+			.when(has_lyrics, |d| d.cursor_pointer())
+			.on_click(move |event: &ClickEvent, window, cx| {
+				let clicks = event.click_count();
+				// The first click of a double-click has already switched the lyrics (waiting to
+				// see whether a second one comes would make them slow), so the second switches
+				// them back.
+				if has_lyrics && clicks <= 2 {
+					window.dispatch_action(Box::new(ToggleLyrics), cx);
+				}
+				if clicks == 2 {
+					window.dispatch_action(Box::new(ToggleMiniPlayer), cx);
+				}
 			})
 			.w(px(cover_side))
 			.h(px(cover_side))
@@ -653,11 +664,7 @@ impl Render for NowPlayingPanel {
 			.when(showing_lyrics, |d| d.child(self.lyrics.clone()))
 			.children(eyedropper);
 
-		let path_color = if now.path.is_unaltered() {
-			theme.success
-		} else {
-			theme.warning
-		};
+		let path_color = path_color(&now.path, &theme);
 		// Just the DAC's name, or the sound server's when shared (there's no single card).
 		let output = match &s.exclusive {
 			Some(x) => format::card_name(&x.card).to_string(),
@@ -702,8 +709,7 @@ impl Render for NowPlayingPanel {
 				))
 			});
 
-		// The green (bit-perfect / lossless) or orange (altered) signal-path line; hovering it
-		// shows every audio detail.
+		// The signal-path line, colored by `path_color`; hovering it shows every audio detail.
 		// Cloning an `Entity` copies a handle to the state, not the state itself.
 		let tooltip_state = self.state.clone();
 		// The label can be long ("ReplayGain · otherwise bit-perfect · extra stereo · ..."), so

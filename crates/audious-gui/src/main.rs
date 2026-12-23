@@ -13,6 +13,8 @@ mod cover;
 mod cover_picker;
 mod earth;
 mod earth_land;
+mod earth_lights;
+mod earth_moon;
 mod earth_stars;
 mod effects_dialog;
 mod equalizer_dialog;
@@ -25,18 +27,19 @@ mod library_panel;
 mod lines;
 mod lyrics_view;
 mod menu_bar;
+mod mini_player;
 // MPRIS (media keys, Plasma's media controls) talks D-Bus, which only Linux has.
 #[cfg(target_os = "linux")]
 mod mpris;
-// Desktop notifications on track change also talk D-Bus, Linux only.
 mod native_menus;
-#[cfg(target_os = "linux")]
+// Desktop notifications on track change: D-Bus on Linux, the notification centre on macOS.
 mod notifications;
 mod now_playing;
 mod opened_files;
 mod palette;
 mod playlist_view;
 mod playlists_panel;
+mod pointer;
 mod script_fonts;
 mod settings_dialog;
 mod sound_server;
@@ -82,7 +85,9 @@ fn main() {
 
 	// Icons (window controls, transport buttons) are SVG assets; without an asset source they
 	// render as nothing.
-	let app = Application::new().with_assets(ui::assets::Assets);
+	// `gpui_platform::application()` would do the same, but keep the platform object to itself.
+	let platform = gpui_platform::current_platform(false);
+	let app = Application::with_platform(platform.clone()).with_assets(ui::assets::Assets);
 	// Files opened from Finder (double-click, "Open With", dropped on the Dock icon) arrive as
 	// links while the app runs, not on the command line. This callback has no access to the
 	// app's state, so it passes them through a channel to a task started below. Linux never
@@ -93,6 +98,7 @@ fn main() {
 	});
 	app.run(move |cx: &mut App| {
 		ui::init(cx);
+		pointer::init(platform, cx);
 		actions::bind_keys(cx);
 		palette::init(cx);
 		menu_bar::init(cx);
@@ -116,7 +122,6 @@ fn main() {
 		bridge::start_library(&state, cx);
 		#[cfg(target_os = "linux")]
 		mpris::start(&state, cx);
-		#[cfg(target_os = "linux")]
 		notifications::start(&state, cx);
 		if native_menus::native_menu_bar() {
 			native_menus::install(&state, cx);
@@ -140,10 +145,7 @@ fn main() {
 				if files.is_empty() {
 					continue;
 				}
-				let played = cx.update(|cx| update_state(&open_state, cx, |s| s.play_files(files)));
-				if played.is_err() {
-					break;
-				}
+				cx.update(|cx| update_state(&open_state, cx, |s| s.play_files(files)));
 			}
 		})
 		.detach();
@@ -184,12 +186,11 @@ fn main() {
 		cx.spawn(async move |cx| {
 			use futures::StreamExt;
 			if quit_rx.next().await.is_some() {
-				// Fails only if the app is already shutting down, which is what we want anyway.
-				let _ = cx.update(|cx| cx.quit());
+				cx.update(|cx| cx.quit());
 			}
 		})
 		.detach();
-		cx.on_window_closed(|cx| {
+		cx.on_window_closed(|cx, _| {
 			if cx.windows().is_empty() {
 				cx.quit();
 			}
@@ -206,29 +207,35 @@ fn main() {
 				window_size,
 				cx,
 			))),
-			window_min_size: Some(size(px(480.), px(420.))),
+			// Small enough for the miniplayer; the workspace keeps the normal window larger.
+			window_min_size: Some(size(px(mini_player::MIN_SIDE), px(mini_player::MIN_SIDE))),
+			// GPUI would limit every redraw to 30 a second while another window has the focus. The
+			// visualizer does that itself, and Settings can turn it off.
+			inactive_frame_interval: None,
 			..TitleBar::window_options()
 		};
-		let opened = cx.open_window(options, |window, cx| {
+		let opened = cx.open_window(options, move |window, cx| {
 			report_gpu(window, &state, cx);
 			let workspace = cx.new(|cx| Workspace::new(state.clone(), window, cx));
 			// The frame draws the window's border, shadow and resize edges around it.
 			cx.new(|_| WindowFrame::new(workspace))
 		});
-		match opened {
+		// The window opens in the background; this waits for it.
+		cx.spawn(async move |cx| match opened.await {
 			// macOS opens a new app's window behind the one in front (e.g. Terminal) until
 			// the app asks to come forward. Linux desktops do that by themselves (GPUI's
 			// `activate` there only logs that it isn't needed), so only ask on macOS.
 			Ok(_) => {
 				if cfg!(target_os = "macos") {
-					cx.activate(true);
+					cx.update(|cx| cx.activate(true));
 				}
 			}
 			Err(e) => {
 				eprintln!("failed to open window: {e}");
-				cx.quit();
+				cx.update(|cx| cx.quit());
 			}
-		}
+		})
+		.detach();
 	});
 }
 

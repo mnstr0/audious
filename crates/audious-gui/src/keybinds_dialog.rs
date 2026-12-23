@@ -9,6 +9,7 @@
 
 use crate::native_menus::native_menu_bar;
 use crate::sound_server::exclusive_output_supported;
+use crate::ui::keys::parse_key;
 use crate::ui::menu::shortcut_text;
 use crate::ui::{ActiveTheme, BASE_REM_PX, WindowExt, h_flex, scaled_px, v_flex};
 use gpui::{App, FontWeight, IntoElement, Keystroke, ParentElement, Styled, Window, div};
@@ -104,7 +105,7 @@ const PLAYLISTS: Group = Group {
 			"Move playlist right",
 		),
 		kb(&["secondary-t"], "New playlist"),
-		kb(&["secondary-w"], "Close playlist (undo brings it back)"),
+		kb(&["secondary-w"], "Close playlist"),
 		kb(&["secondary-shift-t"], "Reopen closed playlist"),
 		kb(&["f2"], "Rename playlist"),
 		kb(
@@ -117,23 +118,29 @@ const PLAYLISTS: Group = Group {
 const TRACKS: Group = Group {
 	title: "Tracks",
 	keybinds: &[
-		kb(&["w", "up"], "Select the track above"),
-		kb(&["s", "down"], "Select the track below"),
-		kb(&["alt-w", "alt-up"], "Move selection up"),
-		kb(&["alt-s", "alt-down"], "Move selection down"),
+		kb(
+			&["w", "up"],
+			"Select the track above (from the top, the last)",
+		),
+		kb(
+			&["s", "down"],
+			"Select the track below (from the bottom, the first)",
+		),
+		kb(&["alt-shift-w", "alt-shift-up"], "Move selection up"),
+		kb(&["alt-shift-s", "alt-shift-down"], "Move selection down"),
 		kb(&["alt-q"], "Move to previous playlist"),
 		kb(&["alt-e"], "Move to next playlist"),
 		kb(&["f", "enter"], "Play the selected track"),
 		kb(&["x", "delete"], "Remove selected tracks"),
 		kb(
 			&["secondary-z"],
-			"Undo (removed / pasted tracks, deleted / moved playlists)",
+			"Undo (removed / pasted tracks, moved playlists)",
 		),
 		kb(&["secondary-shift-z"], "Redo"),
 		kb(&["secondary-c"], "Copy selected tracks"),
 		kb(&["secondary-v"], "Paste tracks (any playlist)"),
 		kb(&["secondary-a"], "Select all (library: every row shown)"),
-		kb(&["c"], "Scroll to the playing track"),
+		kb(&["c"], "Back to the playlist, at the playing track"),
 		kb(&["secondary-f"], "Find a track"),
 		kb(&["secondary-shift-f"], "Find and play a release"),
 	],
@@ -187,11 +194,11 @@ const PLAYLISTS_PANEL: Group = Group {
 		kb(&["w", "up"], "Move the highlight up"),
 		kb(&["s", "down"], "Move the highlight down"),
 		kb(
-			&["alt-w", "alt-up"],
+			&["alt-shift-w", "alt-shift-up"],
 			"Move the playlist up (tab to the left)",
 		),
 		kb(
-			&["alt-s", "alt-down"],
+			&["alt-shift-s", "alt-shift-down"],
 			"Move the playlist down (tab to the right)",
 		),
 		kb(
@@ -210,6 +217,8 @@ const VIEW: Group = Group {
 			"Focus the library / playlists panel",
 		),
 		kb(&["alt-d", "alt-right"], "Focus the playlist"),
+		kb(&["alt-w", "alt-up"], "Focus the playlist tabs"),
+		kb(&["alt-s", "alt-down"], "Back from the tabs to the tracks"),
 		kb(&["tab"], "Focus playlist / side panel"),
 		kb(&["shift-tab"], "Show which panel has focus"),
 		kb(&["alt-o"], "Sort menu (playlist columns / library order)"),
@@ -225,6 +234,8 @@ const VIEW: Group = Group {
 		kb(&["f11"], "Full screen"),
 		kb(&["shift-f11"], "Full-screen visualizer"),
 		kb(&["escape"], "Leave the full-screen visualizer"),
+		kb(&["secondary-shift-m"], "Miniplayer"),
+		kb(&["escape"], "Leave the miniplayer"),
 		kb(&["l"], "Show / hide lyrics"),
 	],
 };
@@ -407,7 +418,7 @@ fn key_box(keys: &str, cx: &App) -> impl IntoElement {
 /// "Ctrl+K Ctrl+T". If the notation can't be read (a typo in the table), the raw text is
 /// shown instead of crashing.
 fn key_label(keys: &str) -> String {
-	let parsed: Result<Vec<Keystroke>, _> = keys.split_whitespace().map(Keystroke::parse).collect();
+	let parsed: Result<Vec<Keystroke>, _> = keys.split_whitespace().map(parse_key).collect();
 	match parsed {
 		Ok(keystrokes) => shortcut_text(&keystrokes),
 		Err(_) => keys.to_string(),
@@ -452,7 +463,7 @@ mod tests {
 						.find("\n}")
 						.unwrap_or_else(|| panic!("{function} has a closing brace"));
 				source[start..end]
-					.split("KeyBinding::new(\"")
+					.split("bind(\"")
 					.skip(1)
 					.filter_map(|rest| rest.split('"').next())
 			})
@@ -489,10 +500,10 @@ mod tests {
 		"alt-shift-t",
 	];
 
-	/// The key strings of every `KeyBinding::new("...")` in `source`.
+	/// The key strings of every `bind("...")` in `source`.
 	fn keys_in(source: &'static str) -> impl Iterator<Item = &'static str> {
 		source
-			.split("KeyBinding::new(\"")
+			.split("bind(\"")
 			.skip(1)
 			.filter_map(|rest| rest.split('"').next())
 	}
@@ -512,7 +523,7 @@ mod tests {
 			.into_iter()
 			.flat_map(keys_in)
 			.flat_map(str::split_whitespace)
-			.map(|key| Keystroke::parse(key).expect("valid key in a binding"))
+			.map(|key| parse_key(key).expect("valid key in a binding"))
 			.collect()
 	}
 
@@ -531,7 +542,7 @@ mod tests {
 	fn no_binding_clashes_with_kde() {
 		let kde: Vec<Keystroke> = KDE_DEFAULTS
 			.iter()
-			.map(|key| Keystroke::parse(key).expect("valid KDE key"))
+			.map(|key| parse_key(key).expect("valid KDE key"))
 			.collect();
 		let bound = every_bound_keystroke();
 		assert!(bound.len() > 50, "found too few bindings: {}", bound.len());
@@ -598,7 +609,7 @@ mod tests {
 			.flat_map(|keybind| keybind.keys.iter());
 		for keys in every_key {
 			for key in keys.split_whitespace() {
-				assert!(Keystroke::parse(key).is_ok(), "can't read key {key:?}");
+				assert!(parse_key(key).is_ok(), "can't read key {key:?}");
 			}
 		}
 	}

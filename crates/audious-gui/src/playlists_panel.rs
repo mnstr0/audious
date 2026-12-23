@@ -3,9 +3,9 @@
 //! Click a row to show that playlist; double-click it (or press Enter, F or Shift+F) to show
 //! and play it from where it was paused, with its tab and track scrolled into view.
 //! Drag a row up or down to move the playlist, which moves its tab too. The ✕ at the left of a
-//! row deletes the playlist; Ctrl+Z brings it back, as it undoes a move.
+//! row deletes the playlist; Ctrl+Shift+T brings it back, and Ctrl+Z undoes a move.
 //!
-//! Keys: W/S (↑/↓) move the highlight, Alt+W/Alt+S (Alt+↑/↓) move the highlighted playlist,
+//! Keys: W/S (↑/↓) move the highlight, Alt+Shift+W/S (or ↑/↓) move the highlighted playlist,
 //! X or Delete deletes it. Ctrl+P (⌘P on macOS) shows or hides the panel.
 
 use std::cell::Cell;
@@ -211,7 +211,7 @@ impl PlaylistsPanel {
 	/// shown playlist (or the first one listed, if the filter hides it), so it is obvious
 	/// where the keys will act.
 	pub fn take_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-		window.focus(&self.focus);
+		window.focus(&self.focus, cx);
 		if self.highlight(cx).is_none() {
 			let visible = self.visible_rows(cx);
 			let active = self.state.read(cx).session.active;
@@ -311,7 +311,7 @@ impl PlaylistsPanel {
 		window: &mut Window,
 		cx: &mut Context<Self>,
 	) {
-		window.focus(&self.focus);
+		window.focus(&self.focus, cx);
 		if matches!(event, ClickEvent::Mouse(m) if m.down.click_count >= 2) {
 			self.show_and_play(row, cx);
 		} else {
@@ -319,7 +319,7 @@ impl PlaylistsPanel {
 		}
 	}
 
-	/// Delete the playlist at `row` (✕, X or Delete). Ctrl+Z brings it back. The highlight
+	/// Delete the playlist at `row` (✕, X or Delete). Ctrl+Shift+T brings it back. The highlight
 	/// stays at the same place, now on the playlist that took its row.
 	fn delete(&mut self, row: usize, cx: &mut Context<Self>) {
 		update_state(&self.state, cx, |s| s.close_playlist(row));
@@ -328,7 +328,7 @@ impl PlaylistsPanel {
 		cx.notify();
 	}
 
-	/// Move the playlist at `from` to row `to` (a drop, or Alt+W/S). Its tab moves with it,
+	/// Move the playlist at `from` to row `to` (a drop, or Alt+Shift+W/S). Its tab moves with it,
 	/// and the highlight follows it.
 	fn move_playlist(&mut self, from: usize, to: usize, cx: &mut Context<Self>) {
 		update_state(&self.state, cx, |s| s.move_playlist(from, to));
@@ -338,7 +338,7 @@ impl PlaylistsPanel {
 		cx.notify();
 	}
 
-	/// Alt+W / Alt+S: move the highlighted playlist one place up (`-1`) or down (`1`).
+	/// Alt+Shift+W / Alt+Shift+S: move the highlighted playlist one place up (`-1`) or down (`1`).
 	fn move_highlighted(&mut self, delta: isize, cx: &mut Context<Self>) {
 		let len = self.playlist_count(cx);
 		let Some(row) = self.highlight(cx) else {
@@ -536,7 +536,7 @@ impl Render for PlaylistsPanel {
 							count,
 							cx.processor(|this, range, _window, cx| this.render_rows(range, cx)),
 						)
-						.track_scroll(self.scroll.clone())
+						.track_scroll(&self.scroll)
 						.size_full(),
 					)
 					.child(Scrollbar::new(

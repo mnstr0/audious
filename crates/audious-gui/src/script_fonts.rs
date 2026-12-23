@@ -192,7 +192,7 @@ pub fn start_detection(ui_family: SharedString, cx: &mut App) {
 	cx.spawn(async move |cx| {
 		let fonts = detect.await;
 		// Fails only if the app is closing.
-		let _ = cx.update(|cx| {
+		cx.update(|cx| {
 			cx.set_global(DetectedFonts(Arc::new(fonts)));
 			cx.refresh_windows();
 		});

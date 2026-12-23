@@ -21,6 +21,20 @@ opusic-sys.workspace = true
 # Audious.app runs on Macs without Homebrew's opus. Needs `cmake` to build. Linux keeps using the
 # system's libopus (the `opus` package). See THIRD-PARTY-NOTICES.md for its licence.
 opusic-sys = { workspace = true, features = ["bundled"] }
+# Apple's Core Audio functions, for exclusive mode on macOS (coreaudio_exclusive.rs): hog mode,
+# the DAC's physical sample format and its own volume control. cpal already uses these crates,
+# so nothing new is downloaded; the features match cpal's, plus `objc2-core-audio-types` for
+# the list of formats a DAC offers.
+objc2-core-audio = { version = "0.3", default-features = false, features = [
+	"std",
+	"AudioHardware",
+	"objc2-core-audio-types",
+] }
+objc2-core-audio-types = { version = "0.3", default-features = false, features = [
+	"std",
+	"CoreAudioBaseTypes",
+] }
+objc2-core-foundation = "0.3"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # ALSA: exclusive-mode output (alsa_out.rs), the sound card's hardware volume (hw_volume.rs),

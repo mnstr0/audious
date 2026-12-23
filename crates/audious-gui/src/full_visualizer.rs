@@ -167,7 +167,7 @@ pub struct CardDetails {
 }
 
 /// The card's line under the artist: "Album · 1997", just one of them, or nothing.
-fn album_line(album: Option<&str>, year: Option<u16>) -> Option<String> {
+pub fn album_line(album: Option<&str>, year: Option<u16>) -> Option<String> {
 	match (album, year) {
 		(Some(album), Some(year)) => Some(format!("{album} · {year}")),
 		(Some(album), None) => Some(album.to_string()),
@@ -187,7 +187,7 @@ pub fn card_max_width(screen_width: f32, layout: LayoutClass) -> f32 {
 
 /// One line of the card's text, in the style `cell` makes. It never wraps: a line too long
 /// for the card loops round, starting at `slide_from` (see [`looping_marquee`]).
-fn card_line(
+pub fn card_line(
 	id: &'static str,
 	cell: impl Fn() -> Div,
 	text: impl Into<SharedString>,

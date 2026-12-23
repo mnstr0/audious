@@ -8,7 +8,6 @@
 //!   do, as Mac apps do ("Hide Visualizer" while it shows, "Show Visualizer" while it
 //!   doesn't). [`install`] rebuilds the menus whenever one of those settings changes.
 //! - Entries for features that don't exist yet are left out rather than greyed out.
-//! - Exclusive output is left out: it is Linux-only (see `sound_server`).
 //! - Full screen is left out of View: macOS adds its own "Enter Full Screen" there.
 //! - Mac conventions: About, Settings and Quit sit in the app menu (the bold one titled with
 //!   the app's name), and the playlist (tab) commands sit in File, like New Tab and Close
@@ -45,6 +44,7 @@ struct MenuState {
 	shuffle: bool,
 	repeat: Repeat,
 	bit_perfect: bool,
+	exclusive: bool,
 }
 
 impl MenuState {
@@ -59,6 +59,7 @@ impl MenuState {
 			shuffle: s.shuffle,
 			repeat: s.repeat,
 			bit_perfect: s.bit_perfect_mode(),
+			exclusive: s.exclusive,
 		}
 	}
 }
@@ -96,6 +97,7 @@ fn menu(name: &'static str, items: Vec<MenuItem>) -> Menu {
 	Menu {
 		name: name.into(),
 		items,
+		disabled: false,
 	}
 }
 
@@ -184,6 +186,15 @@ fn output_menu(state: MenuState) -> Menu {
 			MenuItem::separator(),
 			MenuItem::action(
 				show_hide(
+					state.exclusive,
+					"Turn Exclusive Output Off",
+					"Turn Exclusive (Bit-Perfect) Output On",
+				),
+				ToggleExclusive,
+			),
+			MenuItem::action("Choose Exclusive Device…", ChooseExclusiveCard),
+			MenuItem::action(
+				show_hide(
 					state.bit_perfect,
 					"Turn Bit-Perfect Off (Effects and ReplayGain Back On)",
 					"Turn Bit-Perfect On (Effects and ReplayGain Off)",
@@ -245,6 +256,7 @@ fn view_menu(state: MenuState) -> Menu {
 			),
 			MenuItem::separator(),
 			MenuItem::action("Full-Screen Visualizer", ToggleVisualizerFullScreen),
+			MenuItem::action("Miniplayer", ToggleMiniPlayer),
 			MenuItem::action("Lyrics", ToggleLyrics),
 			MenuItem::separator(),
 			MenuItem::action(
@@ -284,6 +296,7 @@ mod tests {
 			shuffle: false,
 			repeat: Repeat::Off,
 			bit_perfect: false,
+			exclusive: false,
 		}
 	}
 
@@ -299,6 +312,7 @@ mod tests {
 			shuffle: true,
 			repeat: Repeat::One,
 			bit_perfect: true,
+			exclusive: true,
 		}
 	}
 
@@ -350,12 +364,7 @@ mod tests {
 	/// (see the module comment), so adding an entry to one reminds you of the other.
 	#[test]
 	fn native_menus_match_the_in_window_menus() {
-		let left_out_on_purpose = [
-			"Placeholder",
-			"ToggleExclusive",
-			"ChooseExclusiveCard",
-			"ToggleFullScreen",
-		];
+		let left_out_on_purpose = ["Placeholder", "ToggleFullScreen"];
 		let expected: BTreeSet<String> = in_window_actions()
 			.into_iter()
 			.filter(|name| !left_out_on_purpose.contains(&name.as_str()))
@@ -378,6 +387,14 @@ mod tests {
 			"Show Playlists Panel"
 		);
 		assert_eq!(name_for(all_on(), "ToggleVisualizer"), "Hide Visualizer");
+		assert_eq!(
+			name_for(all_on(), "ToggleExclusive"),
+			"Turn Exclusive Output Off"
+		);
+		assert_eq!(
+			name_for(all_off(), "ToggleExclusive"),
+			"Turn Exclusive (Bit-Perfect) Output On"
+		);
 		assert_eq!(name_for(all_off(), "ToggleVisualizer"), "Show Visualizer");
 		assert_eq!(
 			name_for(all_on(), "ToggleSeekBarPosition"),
@@ -409,6 +426,7 @@ mod tests {
 			"ToggleVisualizerFpsLimit",
 			"ToggleShuffle",
 			"CycleRepeat",
+			"ToggleExclusive",
 			"ToggleBitPerfect",
 		]
 		.into_iter()

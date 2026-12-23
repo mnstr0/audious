@@ -14,13 +14,21 @@
 //! Anything added with `.child(...)` (our menu bar) sits on the left of the bar. The app's name
 //! is drawn in the middle of the bar, centred on the window rather than on the space left over.
 //! [`TitleBar::on_title_click`] makes that name clickable.
+//!
+//! In a window too narrow for everything, the name goes first, then the window buttons that
+//! have another way to do the same (see [`Fit`]).
+
+use std::cell::Cell;
+use std::rc::Rc;
 
 use gpui::{
 	AnyElement, App, Context, Decorations, Hsla, InteractiveElement, IntoElement, MouseButton,
-	MouseDownEvent, MouseMoveEvent, ParentElement, Render, RenderOnce, StatefulInteractiveElement,
-	Styled, TitlebarOptions, Window, WindowOptions, div, point, prelude::FluentBuilder, px, white,
+	MouseDownEvent, MouseMoveEvent, ParentElement, Pixels, Render, RenderOnce,
+	StatefulInteractiveElement, Styled, TitlebarOptions, Window, WindowOptions, div, point,
+	prelude::FluentBuilder, px, white,
 };
 
+use super::window_frame::SHADOW;
 use super::{ActiveTheme, Icon, IconName, Theme, h_flex, rems_from_px};
 
 /// Height of the title bar, in pixels. The window buttons are square at this size.
@@ -35,6 +43,9 @@ const MAC_LEFT_PADDING: f32 = 78.0;
 const TRAFFIC_LIGHT_INSET: f32 = 9.0;
 /// The name shown in the middle of the bar.
 const APP_TITLE: &str = "Audious";
+/// Room the app's name takes, in pixels, with its highlight. A little more than it measures, as
+/// fonts differ.
+const TITLE_WIDTH: f32 = 80.0;
 /// Space around the app's name inside its pill-shaped highlight.
 const TITLE_PILL_PADDING_X: f32 = 10.0;
 const TITLE_PILL_PADDING_Y: f32 = 2.0;
@@ -48,6 +59,7 @@ const TITLE_PILL_PADDING_Y: f32 = 2.0;
 pub struct TitleBar {
 	children: Vec<AnyElement>,
 	on_title_click: Option<TitleClickHandler>,
+	contents_width: Rc<Cell<Pixels>>,
 }
 
 /// What to do when the app's name is clicked.
@@ -62,6 +74,13 @@ impl TitleBar {
 	/// Run `handler` when the app's name in the middle of the bar is clicked.
 	pub fn on_title_click(mut self, handler: impl Fn(&mut Window, &mut App) + 'static) -> Self {
 		self.on_title_click = Some(Box::new(handler));
+		self
+	}
+
+	/// How wide the bar's contents (the menus) are, measured by whoever draws them. Without it
+	/// the bar takes them to have no width.
+	pub fn contents_width(mut self, width: Rc<Cell<Pixels>>) -> Self {
+		self.contents_width = width;
 		self
 	}
 
@@ -104,6 +123,50 @@ impl Render for DragState {
 	}
 }
 
+/// What there is room for in the bar.
+#[derive(Debug, PartialEq, Eq)]
+struct Fit {
+	title: bool,
+	/// The window buttons to show, from left to right.
+	buttons: Vec<WindowButton>,
+}
+
+impl Fit {
+	/// Fit the app's name and `buttons` into a bar `width` wide whose menus end at `menus_end`,
+	/// both in pixels at normal size. The menus come first: nothing else can replace them.
+	fn new(width: f32, menus_end: f32, mut buttons: Vec<WindowButton>) -> Self {
+		let buttons_start = |buttons: &[WindowButton]| {
+			let buttons = buttons.len() as f32 * TITLE_BAR_HEIGHT;
+			width - buttons
+		};
+		// The name is in the middle of the bar, so it needs room on both sides of that.
+		let title_start = (width - TITLE_WIDTH) / 2.0;
+		let title =
+			title_start >= menus_end && title_start + TITLE_WIDTH <= buttons_start(&buttons);
+		while buttons_start(&buttons) < menus_end {
+			let least = (0..buttons.len()).min_by_key(|&i| buttons[i].importance());
+			match least.filter(|&i| buttons[i] != WindowButton::Close) {
+				Some(least) => buttons.remove(least),
+				None => break,
+			};
+		}
+		Self { title, buttons }
+	}
+}
+
+/// How wide the title bar is: the window without the frame around it.
+fn bar_width(window: &Window) -> Pixels {
+	let frame = match window.window_decorations() {
+		Decorations::Server => 0.0,
+		Decorations::Client { tiling } => {
+			// The shadow and the line around the window, on each side that has them.
+			let sides = [tiling.left, tiling.right];
+			sides.iter().filter(|&&snapped| !snapped).count() as f32 * (SHADOW + 1.0)
+		}
+	};
+	window.viewport_size().width - px(frame)
+}
+
 impl RenderOnce for TitleBar {
 	fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
 		let theme = cx.theme().clone();
@@ -121,6 +184,33 @@ impl RenderOnce for TitleBar {
 		} else {
 			LEFT_PADDING
 		};
+
+		let mut buttons = Vec::new();
+		// Always there, so there is a way back out of full screen. Not on macOS: there the green
+		// traffic light (and View → Enter Full Screen) does that.
+		if !cfg!(target_os = "macos") {
+			buttons.push(if fullscreen {
+				WindowButton::ExitFullScreen
+			} else {
+				WindowButton::EnterFullScreen
+			});
+		}
+		if show_window_buttons {
+			if controls.minimize {
+				buttons.push(WindowButton::Minimize);
+			}
+			if controls.maximize {
+				buttons.push(if maximized {
+					WindowButton::Restore
+				} else {
+					WindowButton::Maximize
+				});
+			}
+			buttons.push(WindowButton::Close);
+		}
+		let unit = rems_from_px(1.).to_pixels(window.rem_size());
+		let menus_end = left_padding + self.contents_width.get() / unit;
+		let fit = Fit::new(bar_width(window) / unit, menus_end, buttons);
 
 		h_flex()
 			.id("title-bar")
@@ -170,40 +260,15 @@ impl RenderOnce for TitleBar {
 					window.show_window_menu(event.position)
 				})
 			})
-			.child(app_title(&theme, self.on_title_click))
+			.when(fit.title, |bar| {
+				bar.child(app_title(&theme, self.on_title_click))
+			})
 			.child(h_flex().h_full().flex_1().min_w_0().children(self.children))
 			.child(
 				h_flex()
 					.h_full()
 					.flex_shrink_0()
-					// Always shown, so there is a way back out of full screen. Not on macOS: there
-					// the green traffic light (and View → Enter Full Screen) does that.
-					.when(!cfg!(target_os = "macos"), |b| {
-						b.child(window_button(
-							if fullscreen {
-								WindowButton::ExitFullScreen
-							} else {
-								WindowButton::EnterFullScreen
-							},
-							&theme,
-						))
-					})
-					.when(show_window_buttons, |b| {
-						b.when(controls.minimize, |b| {
-							b.child(window_button(WindowButton::Minimize, &theme))
-						})
-						.when(controls.maximize, |b| {
-							b.child(window_button(
-								if maximized {
-									WindowButton::Restore
-								} else {
-									WindowButton::Maximize
-								},
-								&theme,
-							))
-						})
-						.child(window_button(WindowButton::Close, &theme))
-					}),
+					.children(fit.buttons.into_iter().map(|b| window_button(b, &theme))),
 			)
 	}
 }
@@ -270,6 +335,19 @@ impl WindowButton {
 			Self::Maximize => "window-maximize",
 			Self::Restore => "window-restore",
 			Self::Close => "window-close",
+		}
+	}
+
+	/// Which buttons to keep when there isn't room for all: the higher, the longer it stays.
+	/// The others can be done without, as full screen is also on F11 and in the View menu,
+	/// double-clicking the bar maximises, and right-clicking it gives the desktop's window menu.
+	fn importance(self) -> u8 {
+		match self {
+			Self::EnterFullScreen => 0,
+			Self::Maximize | Self::Restore => 1,
+			Self::Minimize => 2,
+			Self::ExitFullScreen => 3,
+			Self::Close => 4,
 		}
 	}
 
@@ -350,6 +428,28 @@ mod tests {
 
 	fn theme() -> Theme {
 		Theme::from_colors(true, |_| None)
+	}
+
+	#[test]
+	fn the_bar_makes_room_for_the_menus() {
+		use WindowButton::*;
+		let all = vec![EnterFullScreen, Minimize, Maximize, Close];
+		let fit = |width, menus_end| {
+			let fit = Fit::new(width, menus_end, all.clone());
+			(fit.title, fit.buttons)
+		};
+		assert_eq!(fit(900.0, 220.0), (true, all.clone()));
+		// The name would touch the menus, or the buttons.
+		assert_eq!(fit(500.0, 220.0), (false, all.clone()));
+		assert_eq!(fit(340.0, 0.0), (false, all.clone()));
+		// Now the menus reach the buttons.
+		assert_eq!(fit(356.0, 220.0), (false, all.clone()), "just fits");
+		assert_eq!(fit(355.0, 220.0), (false, vec![Minimize, Maximize, Close]));
+		assert_eq!(fit(300.0, 220.0), (false, vec![Minimize, Close]));
+		assert_eq!(fit(260.0, 220.0), (false, vec![Close]));
+		assert_eq!(fit(100.0, 220.0), (false, vec![Close]), "always there");
+		// macOS draws its own buttons, and has its menus elsewhere.
+		assert!(Fit::new(480.0, MAC_LEFT_PADDING, Vec::new()).title);
 	}
 
 	#[test]

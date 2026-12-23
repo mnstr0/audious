@@ -88,8 +88,9 @@ use crate::lines::{eased, followed, unit};
 use crate::state::Transport;
 
 use gpui::{
-	Bounds, BoxShadow, ContentMask, Corners, FillOptions, Hsla, Path, PathBuilder, PathStyle,
-	Pixels, Point, Window, fill, hsla, linear_color_stop, linear_gradient, point, px, size,
+	Bounds, BoxShadow, ContentMask, Corners, FillOptions, FillRule, Hsla, Path, PathBuilder,
+	PathStyle, Pixels, Point, Window, fill, hsla, linear_color_stop, linear_gradient, point, px,
+	size,
 };
 
 /// How far apart the rows of ground are, front to back (world units).
@@ -1293,7 +1294,7 @@ fn paint_sun_glow(camera: Camera, height: f32, colors: CanyonColors, window: &mu
 		point(px(x - diameter / 2.0), px(y - diameter / 2.0)),
 		size(px(diameter), px(diameter)),
 	);
-	window.paint_shadows(
+	window.paint_drop_shadows(
 		disc,
 		Corners::all(px(diameter / 2.0)),
 		&[BoxShadow {
@@ -1301,6 +1302,7 @@ fn paint_sun_glow(camera: Camera, height: f32, colors: CanyonColors, window: &mu
 			offset: point(px(0.0), px(0.0)),
 			blur_radius: px(diameter / 2.0),
 			spread_radius: px(0.0),
+			inset: false,
 		}],
 	);
 }
@@ -1430,23 +1432,37 @@ fn split_at_folds(
 /// under the next one (which is painted after it, on top), when that stretch is painted (see
 /// [`reaches_under`]); its gradient stops where the shape itself ends and keeps its last color
 /// beyond, which is the color the next shape starts with, so the overlap matches.
+///
+/// The colors are the slow part (see [`smoothed_color`]), so they are worked out last, only for
+/// shapes that will be painted, and a color shared with the shape before is used again.
 fn strip_shapes(row: &Row, behind: &Row, bounds: Bounds<Pixels>) -> Vec<Shape> {
 	let mut shapes = Vec::new();
+	// The point where the last painted shape ended, and its color there.
+	let mut last_end: Option<(usize, Hsla)> = None;
 	let facing = |stretch: usize| stretch_facing(row, behind, stretch);
 	for (start, end) in piece_ends(row.first, row.step, row.points.len(), row.piece) {
 		for (start, end, _) in split_at_folds(start, end, facing) {
-			let Some((shown, left, right)) = piece_outline(row, behind, start, end) else {
+			let Some(shown) = piece_outline(row, behind, start, end) else {
 				continue;
 			};
 			let shown_range = x_range(&shown);
-			let reaches_on = reaches_under(facing(end));
-			let outline = match piece_outline(row, behind, start, end + 1) {
-				Some((longer, _, _)) if reaches_on => longer,
-				_ => shown,
+			let longer = if reaches_under(facing(end)) {
+				piece_outline(row, behind, start, end + 1)
+			} else {
+				None
 			};
+			let outline = longer.unwrap_or(shown);
 			if !overlaps(&outline, bounds) {
 				continue;
 			}
+			let left = match last_end {
+				Some((point, color)) if point == start => Some(color),
+				_ => smoothed_color(row, behind, start),
+			};
+			let (Some(left), Some(right)) = (left, smoothed_color(row, behind, end)) else {
+				continue;
+			};
+			last_end = Some((end, right));
 			let (from, to) = gradient_stops(shown_range, x_range(&outline));
 			shapes.push(Shape {
 				outline,
@@ -1470,17 +1486,12 @@ fn reaches_under(next: Option<Facing>) -> bool {
 }
 
 /// The outline of the part of the strip between `row` and the row `behind` it that runs over
-/// `row`'s points `start..=end`, and the colors at its left and right ends, or `None` if the
-/// row behind doesn't reach that far or part of it is behind the camera.
-fn piece_outline(
-	row: &Row,
-	behind: &Row,
-	start: usize,
-	end: usize,
-) -> Option<(Vec<Point<Pixels>>, Hsla, Hsla)> {
-	let back: Vec<(Point<Pixels>, Hsla)> = (start..=end)
+/// `row`'s points `start..=end`, or `None` if the row behind doesn't reach that far or part of
+/// it is behind the camera.
+fn piece_outline(row: &Row, behind: &Row, start: usize, end: usize) -> Option<Vec<Point<Pixels>>> {
+	let back: Vec<Point<Pixels>> = (start..=end)
 		.rev()
-		.map(|index| behind.at(row.column(index)))
+		.map(|index| behind.at(row.column(index)).map(|(p, _)| p))
 		.collect::<Option<_>>()?;
 	let front: Vec<Point<Pixels>> = row
 		.points
@@ -1488,13 +1499,7 @@ fn piece_outline(
 		.iter()
 		.copied()
 		.collect::<Option<_>>()?;
-	let outline = front
-		.into_iter()
-		.chain(back.iter().map(|&(p, _)| p))
-		.collect();
-	let left = smoothed_color(row, behind, start)?;
-	let right = smoothed_color(row, behind, end)?;
-	Some((outline, left, right))
+	Some(front.into_iter().chain(back).collect())
 }
 
 /// The color of the strip between `row` and the row `behind` it at `row`'s point `index`, as
@@ -1650,7 +1655,7 @@ fn runs(points: &[Option<Point<Pixels>>]) -> Vec<Vec<Point<Pixels>>> {
 }
 
 /// A line `width` pixels wide through `points`, or `None` if there is nothing to draw.
-fn stroke_path(points: &[Point<Pixels>], width: f32) -> Option<Path<Pixels>> {
+fn stroke_path(points: &[Point<Pixels>], width: f32) -> Option<Path> {
 	let (first, rest) = points.split_first()?;
 	if rest.is_empty() {
 		return None;
@@ -1669,12 +1674,14 @@ fn stroke_path(points: &[Point<Pixels>], width: f32) -> Option<Path<Pixels>> {
 /// It uses the "non-zero" rule: where the outline goes round a spot more than once (where
 /// ground facing the camera overlaps itself), the spot is filled. GPUI's usual "even-odd" rule
 /// would leave it empty.
-fn fill_path(outline: &[Point<Pixels>]) -> Option<Path<Pixels>> {
+fn fill_path(outline: &[Point<Pixels>]) -> Option<Path> {
 	let (first, rest) = outline.split_first()?;
 	if rest.len() < 2 {
 		return None;
 	}
-	let mut path = PathBuilder::fill().with_style(PathStyle::Fill(FillOptions::non_zero()));
+	let mut path = PathBuilder::fill().with_style(PathStyle::Fill(FillOptions {
+		fill_rule: FillRule::NonZero,
+	}));
 	path.move_to(*first);
 	for p in rest {
 		path.line_to(*p);

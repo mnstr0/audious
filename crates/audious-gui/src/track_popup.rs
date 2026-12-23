@@ -23,7 +23,7 @@ use audious_library::{CoverCache, Track};
 
 use crate::cover;
 use crate::format;
-use crate::now_playing::{image_format, release_cover_later};
+use crate::now_playing::{image_format, release_cover};
 use crate::script_fonts::{ScriptFonts, text_cell};
 use crate::state::AppState;
 use crate::ui::{ActiveTheme, IconName, h_flex, rems_from_px, v_flex};
@@ -90,11 +90,10 @@ impl TrackPopup {
 			};
 			popup.load_cover(cache, path, cover_pixels, cx);
 			popup.show_after_extra_delay(cx);
-			// Free the cover's texture on the graphics card once the popup closes (not straight
-			// away; see `release_cover_later`).
+			// Free the cover's texture on the graphics card once the popup closes.
 			cx.on_release(|popup: &mut Self, cx| {
 				if let CoverState::Ready(image) = &popup.cover {
-					release_cover_later(vec![image.clone()], cx);
+					release_cover(vec![image.clone()], cx);
 				}
 			})
 			.detach();

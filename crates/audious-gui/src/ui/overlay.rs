@@ -12,14 +12,15 @@ use std::time::Duration;
 
 use gpui::{
 	AnchoredPositionMode, Animation, AnimationExt, AnyElement, App, BoxShadow, Context, Entity,
-	FocusHandle, FontWeight, Global, Hsla, InteractiveElement, IntoElement, KeyBinding,
-	MouseButton, ParentElement, Pixels, Render, ScrollHandle, StatefulInteractiveElement, Styled,
-	WeakEntity, Window, WindowId, actions, anchored, div, hsla, point, prelude::FluentBuilder, px,
-	relative, rems,
+	FocusHandle, FontWeight, Global, Hsla, InteractiveElement, IntoElement, MouseButton,
+	ParentElement, Pixels, Render, ScrollHandle, StatefulInteractiveElement, Styled, WeakEntity,
+	Window, WindowId, actions, anchored, div, hsla, point, prelude::FluentBuilder, px, relative,
+	rems,
 };
 
 use super::button::Button;
 use super::dialog::{CloseHandler, Dialog};
+use super::keys::bind;
 use super::notification::{Notification, NotificationKind, NotificationQueue};
 use super::rems_from_px;
 use super::spotlight::{SPOTLIGHT_DURATION, SPOTLIGHT_PADDING, spotlight_opacity, target_bounds};
@@ -33,6 +34,15 @@ const DIALOG_PADDING: f32 = 16.0;
 const TITLE_LINE_HEIGHT: f32 = 1.618;
 /// A dialog never gets wider than this share of the window, however magnified the interface.
 const MAX_DIALOG_WIDTH_SHARE: f32 = 0.95;
+
+/// The room a dialog `width` pixels wide has for its contents, for contents that arrange
+/// themselves by it. Less than usual in a narrow window. Both are in pixels at normal size.
+pub fn dialog_content_width(width: f32, window: &Window) -> f32 {
+	let unit = rems_from_px(1.).to_pixels(window.rem_size());
+	let widest = window.viewport_size().width * MAX_DIALOG_WIDTH_SHARE / unit;
+	// 2 for the border.
+	width.min(widest) - 2. * DIALOG_PADDING - 2.
+}
 
 /// Set when a dialog is about to be opened by a mouse click on a menu entry. Opening a dialog
 /// reads and clears it: a dialog opened by mouse waits for Tab before the keyboard drives it.
@@ -60,7 +70,7 @@ const DIALOG_CONTEXT: &str = "AudiousDialog";
 /// Space between the notifications and the window's right edge, and between them and the
 /// top bars (see [`Overlay::notification_top`]).
 const NOTIFICATION_MARGIN: f32 = 16.0;
-/// Width of a notification.
+/// Width of a notification, where the window has room for it.
 const NOTIFICATION_WIDTH: f32 = 340.0;
 
 /// Like [`DIALOG_CONTEXT`], but off while a text box in the dialog has the keyboard, so letter
@@ -73,13 +83,13 @@ const DIALOG_NOT_TYPING: &str = "AudiousDialog && !AudiousInput";
 /// it. Call once at startup.
 pub fn init(cx: &mut App) {
 	cx.bind_keys([
-		KeyBinding::new("escape", CloseDialog, Some(DIALOG_CONTEXT)),
-		KeyBinding::new("tab", FocusNext, Some(DIALOG_CONTEXT)),
-		KeyBinding::new("shift-tab", FocusPrevious, Some(DIALOG_CONTEXT)),
-		KeyBinding::new("w", FocusPrevious, Some(DIALOG_NOT_TYPING)),
-		KeyBinding::new("up", FocusPrevious, Some(DIALOG_NOT_TYPING)),
-		KeyBinding::new("s", FocusNext, Some(DIALOG_NOT_TYPING)),
-		KeyBinding::new("down", FocusNext, Some(DIALOG_NOT_TYPING)),
+		bind("escape", CloseDialog, Some(DIALOG_CONTEXT)),
+		bind("tab", FocusNext, Some(DIALOG_CONTEXT)),
+		bind("shift-tab", FocusPrevious, Some(DIALOG_CONTEXT)),
+		bind("w", FocusPrevious, Some(DIALOG_NOT_TYPING)),
+		bind("up", FocusPrevious, Some(DIALOG_NOT_TYPING)),
+		bind("s", FocusNext, Some(DIALOG_NOT_TYPING)),
+		bind("down", FocusNext, Some(DIALOG_NOT_TYPING)),
 	]);
 }
 
@@ -180,6 +190,7 @@ impl Overlay {
 							offset: point(px(0.), px(0.)),
 							blur_radius: px(10.),
 							spread_radius: px(1.),
+							inset: false,
 						}])
 						.with_animation(
 							("spotlight", self.spotlights_shown),
@@ -197,7 +208,7 @@ impl Overlay {
 		self.restore_focus = window.focused(cx);
 		self.dialog = Some(build);
 		self.body_scroll = ScrollHandle::new();
-		window.focus(&self.focus);
+		window.focus(&self.focus, cx);
 		// The dialog's controls only exist once it has been drawn, so wait two frames, then move
 		// focus to the first one. If the dialog put focus somewhere itself (a text box) or the
 		// user already clicked elsewhere, leave it alone.
@@ -207,9 +218,9 @@ impl Overlay {
 		if !by_mouse {
 			window.on_next_frame(move |window, _| {
 				window.refresh();
-				window.on_next_frame(move |window, _| {
+				window.on_next_frame(move |window, cx| {
 					if dialog_focus.is_focused(window) {
-						window.focus_next();
+						window.focus_next(cx);
 					}
 				});
 			});
@@ -226,7 +237,7 @@ impl Overlay {
 			on_close(window, cx);
 		}
 		if let Some(previous) = self.restore_focus.take() {
-			window.focus(&previous);
+			window.focus(&previous, cx);
 		}
 		cx.notify();
 	}
@@ -322,8 +333,8 @@ impl Overlay {
 						this.close_dialog(window, cx)
 					}))
 					// Controls that are tab stops (see `setting.rs`) receive the focus.
-					.on_action(|_: &FocusNext, window, _| window.focus_next())
-					.on_action(|_: &FocusPrevious, window, _| window.focus_prev())
+					.on_action(|_: &FocusNext, window, cx| window.focus_next(cx))
+					.on_action(|_: &FocusPrevious, window, cx| window.focus_prev(cx))
 					// A click inside the dialog must not reach the backdrop and close it.
 					.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
 					.when_some(dialog.width, |d, w| d.w(w))
@@ -385,7 +396,7 @@ impl Overlay {
 					.child(
 						v_flex()
 							.relative()
-							.flex_shrink()
+							.flex_shrink_1()
 							.min_h_0()
 							// Reach into the dialog's right padding, so the scrollbar sits there
 							// instead of over the content; the content keeps its place.
@@ -393,7 +404,7 @@ impl Overlay {
 							.child(
 								v_flex()
 									.id("dialog-body")
-									.flex_shrink()
+									.flex_shrink_1()
 									.min_h_0()
 									.overflow_y_scroll()
 									.track_scroll(&self.body_scroll)
@@ -410,18 +421,23 @@ impl Overlay {
 	}
 
 	/// The notification stack in the top-right corner, below the top bars, newest at the bottom.
+	/// It spans the window between its margins, so that in a narrow window the notifications
+	/// shrink to fit instead of running off the left edge.
 	fn render_notifications(&self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
 		v_flex()
 			.absolute()
 			.top(self.notification_top.get())
 			.mt(rems_from_px(NOTIFICATION_MARGIN))
+			.left(rems_from_px(NOTIFICATION_MARGIN))
 			.right(rems_from_px(NOTIFICATION_MARGIN))
-			.w(rems_from_px(NOTIFICATION_WIDTH))
+			.items_end()
 			.gap_2()
 			.children(self.notifications.items().iter().map(|(id, note)| {
 				let id = *id;
 				h_flex()
 					.id(("notification", id as usize))
+					.w_full()
+					.max_w(rems_from_px(NOTIFICATION_WIDTH))
 					.occlude()
 					.items_start()
 					.gap_2()

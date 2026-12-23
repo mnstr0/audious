@@ -5,7 +5,7 @@ use std::time::{Duration, UNIX_EPOCH};
 
 use audious_core::replay_gain;
 use lofty::config::ParseOptions;
-use lofty::file::{AudioFile, TaggedFileExt};
+use lofty::file::{AudioFile, FileType, TaggedFileExt};
 use lofty::picture::PictureType;
 use lofty::prelude::ItemKey;
 use lofty::probe::Probe;
@@ -14,10 +14,11 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Result, io_err};
 
-/// File extensions the player can decode (see the README format table).
+/// File extensions the player can decode (listed in the README).
 pub const AUDIO_EXTENSIONS: &[&str] = &[
 	"flac", "wav", "wave", "aif", "aiff", "aifc", "caf", "m4a", "m4b", "mp4", "alac", "mka", "mkv",
-	"webm", "mp3", "mp2", "mp1", "ogg", "oga", "opus", "aac", "adts",
+	"webm", "wv", "ape", "tta", "shn", "au", "snd", "mp3", "mp2", "mp1", "ogg", "oga", "opus",
+	"aac", "adts", "adx",
 ];
 
 pub fn is_audio_file(path: &Path) -> bool {
@@ -191,9 +192,17 @@ pub fn read_track(path: &Path) -> Result<Track> {
 				apply_tag(&mut track, tag);
 			}
 			track.replay_gain = read_replay_gain(file.tags());
+			// Several recordings joined into one file: lofty gets the length wrong.
+			if matches!(file.file_type(), FileType::Opus | FileType::Vorbis)
+				&& let Some(info) = audious_core::decode::chained_ogg_info(path)
+			{
+				track.duration_ms = info.duration.map_or(0, |d| d.as_millis() as u64);
+				track.bitrate_kbps = info.bitrate_kbps;
+			}
 		}
 		Err(lofty_err) => {
-			// Fall back to symphonia, which reads some containers lofty doesn't (e.g. MKA, CAF).
+			// Fall back to symphonia, which reads some formats lofty doesn't (e.g. MKA, CAF, True
+			// Audio).
 			let dec = audious_core::Decoder::open(path).map_err(|e| Error::Tags {
 				path: path.to_owned(),
 				message: format!("{lofty_err}; {e}"),
@@ -203,10 +212,12 @@ pub fn read_track(path: &Path) -> Result<Track> {
 			track.sample_rate = Some(info.spec.sample_rate);
 			track.bit_depth = info.spec.bits_per_sample.map(|b| b as u8);
 			track.channels = Some(info.spec.channels as u8);
+			track.bitrate_kbps = info.bitrate_kbps;
 			track.title = info.title.clone();
 			track.artist = info.artist.clone();
 			track.album = info.album.clone();
 			track.replay_gain = info.replay_gain.into();
+			apply_raw_tags(&mut track, &info.tags);
 		}
 	}
 
@@ -231,17 +242,42 @@ fn apply_tag(track: &mut Track, tag: &Tag) {
 	track.year = tag.date().map(|d| d.year).filter(|y| *y > 0);
 }
 
+/// Fill in the less common tags from raw names and values, as the decoder's tag reader gives them.
+/// The names are those of ID3v2 and of APE tags.
+fn apply_raw_tags(track: &mut Track, tags: &[(String, String)]) {
+	let text = |names: &[&str]| {
+		let is_wanted = |key: &str| names.iter().any(|name| key.eq_ignore_ascii_case(name));
+		let (_, value) = tags.iter().find(|(key, _)| is_wanted(key))?;
+		let value = value.trim();
+		(!value.is_empty()).then(|| value.to_string())
+	};
+	// "3/12" is number 3 of 12, and "1994-05-31" is in 1994.
+	let number = |names: &[&str]| -> Option<u32> {
+		let value = text(names)?;
+		let digits = value.split(|c: char| !c.is_ascii_digit()).next()?;
+		digits.parse().ok().filter(|&number| number > 0)
+	};
+	track.genre = text(&["TCON", "Genre"]);
+	track.album_artist = text(&["TPE2", "Album Artist", "AlbumArtist"]);
+	track.track_no = number(&["TRCK", "Track", "TrackNumber"]);
+	track.disc_no = number(&["TPOS", "Disc", "DiscNumber"]);
+	track.year = number(&["TDRC", "TYER", "Year", "Date"]).and_then(|year| year.try_into().ok());
+}
+
 /// Read the ReplayGain tags, looking through every tag block in the file.
 ///
 /// A file can carry more than one tag block (an MP3 often has both ID3v2 and APE), and the
 /// scanner that wrote ReplayGain may have used one that isn't the primary block, so each value
-/// is taken from the first block that has it.
+/// is taken from the first block that has it. Opus's own R128 gain tags win over ordinary ones,
+/// as they do when the file is played.
 fn read_replay_gain(tags: &[Tag]) -> TrackReplayGain {
 	let value = |key: ItemKey| tags.iter().find_map(|tag| tag.get_string(key));
+	let r128 = |key: ItemKey| value(key).and_then(replay_gain::parse_r128_gain);
+	let gain = |key: ItemKey| value(key).and_then(replay_gain::parse_gain);
 	TrackReplayGain {
-		track_gain_db: value(ItemKey::ReplayGainTrackGain).and_then(replay_gain::parse_gain),
+		track_gain_db: r128(ItemKey::R128TrackGain).or(gain(ItemKey::ReplayGainTrackGain)),
 		track_peak: value(ItemKey::ReplayGainTrackPeak).and_then(replay_gain::parse_peak),
-		album_gain_db: value(ItemKey::ReplayGainAlbumGain).and_then(replay_gain::parse_gain),
+		album_gain_db: r128(ItemKey::R128AlbumGain).or(gain(ItemKey::ReplayGainAlbumGain)),
 		album_peak: value(ItemKey::ReplayGainAlbumPeak).and_then(replay_gain::parse_peak),
 	}
 }
@@ -377,6 +413,60 @@ mod tests {
 	}
 
 	#[test]
+	fn reads_the_formats_our_own_decoders_play() {
+		let cases = [
+			("wavpack_24_96k.wv", 96_000, Some(24)),
+			("tta_16_44k.tta", 44_100, Some(16)),
+			("au_24_96k.au", 96_000, Some(24)),
+			("adx_44k.adx", 44_100, Some(16)),
+		];
+		for (name, rate, bits) in cases {
+			let Some(path) = test_file(name) else {
+				eprintln!("skipping: run scripts/gen-test-audio.sh");
+				return;
+			};
+			assert!(is_audio_file(&path), "{name}");
+			let t = read_track(&path).unwrap_or_else(|e| panic!("{name}: {e}"));
+			assert_eq!((t.sample_rate, t.bit_depth), (Some(rate), bits), "{name}");
+			assert!(
+				t.duration_ms.abs_diff(5000) < 10,
+				"{name}: {} ms",
+				t.duration_ms
+			);
+		}
+	}
+
+	#[test]
+	fn reads_raw_tags() {
+		let tags = [
+			("TRCK", "3/12"),
+			("Disc", "2"),
+			("TDRC", "1994-05-31"),
+			("genre", " Rock "),
+			("ALBUM ARTIST", ""),
+		];
+		let tags = tags.map(|(key, value)| (key.to_string(), value.to_string()));
+		let mut track = Track::default();
+		apply_raw_tags(&mut track, &tags);
+		assert_eq!((track.track_no, track.disc_no), (Some(3), Some(2)));
+		assert_eq!(track.year, Some(1994));
+		assert_eq!(track.genre.as_deref(), Some("Rock"));
+		assert_eq!(track.album_artist, None);
+	}
+
+	#[test]
+	fn chained_ogg_files_have_their_full_length() {
+		for name in ["chained_48k.opus", "chained_vorbis_48k.ogg"] {
+			let Some(path) = test_file(name) else {
+				eprintln!("skipping: run scripts/gen-test-audio.sh");
+				return;
+			};
+			let track = read_track(&path).unwrap_or_else(|e| panic!("{name}: {e}"));
+			assert_eq!(track.duration_ms, 10_000, "{name}");
+		}
+	}
+
+	#[test]
 	fn infers_artist_and_album_from_folders() {
 		let mut t = Track {
 			path: "/music/Alanis Morissette/So-Called Chaos/01.flac".into(),
@@ -437,6 +527,39 @@ mod tests {
 		assert_eq!(track.replay_gain.track_gain_db, Some(-7.25));
 		assert_eq!(track.replay_gain.album_peak, Some(0.5));
 		assert_eq!(track.replay_gain.track_peak, None);
+	}
+
+	/// The library and the player read tags with different crates, so check that both understand
+	/// Opus's own gain tags, and let them win over an ordinary gain tag in the same file.
+	#[test]
+	fn opus_r128_gain_is_read_by_the_library_and_the_player() {
+		use lofty::config::WriteOptions;
+		use lofty::tag::TagExt;
+		let Some(source) = test_file("opus_48k.opus") else {
+			eprintln!("skipping: run scripts/gen-test-audio.sh");
+			return;
+		};
+		let dir = tempfile::tempdir().expect("create temp dir");
+		let path = dir.path().join("tagged.opus");
+		std::fs::copy(&source, &path).expect("copy test file");
+
+		let mut tag = Tag::new(lofty::tag::TagType::VorbisComments);
+		tag.insert_text(ItemKey::R128TrackGain, "-2560".into());
+		tag.insert_text(ItemKey::R128AlbumGain, "-1280".into());
+		tag.insert_text(ItemKey::ReplayGainTrackGain, "-1.00 dB".into());
+		tag.save_to_path(&path, WriteOptions::default())
+			.expect("write tags");
+
+		let expected = TrackReplayGain {
+			track_gain_db: Some(-5.0),
+			album_gain_db: Some(0.0),
+			..Default::default()
+		};
+		let track = read_track(&path).expect("read tagged file");
+		assert_eq!(track.replay_gain, expected, "library");
+		let player = audious_core::Decoder::open(&path).expect("open tagged file");
+		let played: TrackReplayGain = player.info().replay_gain.into();
+		assert_eq!(played, expected, "player");
 	}
 
 	#[test]

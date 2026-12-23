@@ -84,10 +84,26 @@ use crate::state::{AppState, Transport};
 
 /// The length of one frame when the visualizer is limited to 60 frames per second.
 const FRAME_60: Duration = Duration::from_nanos(16_666_667);
+/// The length of one frame while another window has the focus: 30 frames per second.
+const FRAME_30: Duration = Duration::from_nanos(33_333_333);
 /// The timer fires this much early. A frame can only appear on a monitor refresh, so a timer that
 /// fires just after a refresh would push the frame to the one after it and the rate would sag.
 /// Firing early lets the frame land on the refresh closest to 16.7 ms.
 const FRAME_EARLY: Duration = Duration::from_millis(4);
+
+/// How long a frame should last, or `None` to follow the monitor. `slow_down` is true when the
+/// visualizer should save power because the user is working in another window; it wins over the
+/// 60 FPS limit.
+fn frame_length(limit_60: bool, slow_down: bool) -> Option<Duration> {
+	if slow_down {
+		Some(FRAME_30)
+	} else if limit_60 {
+		Some(FRAME_60)
+	} else {
+		None
+	}
+}
+
 /// The Blur Scope colors: the waveform in the color picked in Settings, on the black the
 /// band is painted with for this preset (see `render`).
 fn chosen_scope_colors(settings: &Settings) -> ScopeColors {
@@ -264,9 +280,9 @@ pub struct VisualizerPanel {
 	earth_visits: usize,
 	/// The visualizer drawn last time, to notice arriving at Earth from another one.
 	last_preset: Option<VisualizerPreset>,
-	/// When the last frame was drawn, to space the next one out when limited to 60 FPS.
+	/// When the last frame was drawn, to space the next one out when the speed is limited.
 	last_frame: Instant,
-	/// The pending timer that draws the next frame while limited to 60 FPS. Replacing it
+	/// The pending timer that draws the next frame while the speed is limited. Replacing it
 	/// cancels the old one, so only one is ever waiting.
 	next_frame: Option<Task<()>>,
 }
@@ -312,15 +328,21 @@ impl VisualizerPanel {
 	}
 
 	/// Ask for another frame. Normally that is the monitor's next refresh; with the 60 FPS
-	/// limit on, a timer waits out the rest of the 16.7 ms first (a `Task` is a background job
-	/// that stops if it is dropped).
+	/// limit on, or in the background (unless turned off in Settings), a timer waits out the
+	/// rest of the frame first (a `Task` is a background job that stops if it is dropped). A
+	/// full-screen window keeps its speed without the focus: it may be playing on a second
+	/// monitor. GPUI redraws the window when it gains or loses the focus, so the speed changes
+	/// at once.
 	fn request_next_frame(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-		if !self.state.read(cx).settings.visualizer_60fps {
+		let settings = &self.state.read(cx).settings;
+		let background = !window.is_window_active() && !window.is_fullscreen();
+		let slow_down = background && settings.visualizer_slow_unfocused;
+		let Some(length) = frame_length(settings.visualizer_60fps, slow_down) else {
 			self.next_frame = None;
 			window.request_animation_frame();
 			return;
-		}
-		let wait = (FRAME_60 - FRAME_EARLY).saturating_sub(self.last_frame.elapsed());
+		};
+		let wait = (length - FRAME_EARLY).saturating_sub(self.last_frame.elapsed());
 		self.next_frame = Some(cx.spawn(async move |this, cx| {
 			cx.background_executor().timer(wait).await;
 			this.update(cx, |_, cx| cx.notify()).ok();
@@ -470,9 +492,7 @@ impl VisualizerPanel {
 				// Inside a layer, every quad and glow shares one draw order, so GPUI skips
 				// working out which of them lies on top of which. They are still drawn in the
 				// order painted (oldest first), so the picture is the same.
-				window.paint_layer(bounds, |window| {
-					paint_blur_scope(bounds, &waves, colors, window)
-				})
+				window.paint_layer(|window| paint_blur_scope(bounds, &waves, colors, window))
 			},
 		)
 		.size_full()
@@ -939,6 +959,14 @@ mod tests {
 		assert!(!arrives_at_earth(Some(DynamicEarth), ThemeEarth));
 		assert!(!arrives_at_earth(Some(Earth), BlurScope));
 		assert!(!arrives_at_earth(None, BlurScope));
+	}
+
+	#[test]
+	fn the_visualizer_slows_down_in_the_background() {
+		assert_eq!(frame_length(false, false), None, "follows the monitor");
+		assert_eq!(frame_length(true, false), Some(FRAME_60));
+		assert_eq!(frame_length(true, true), Some(FRAME_30));
+		assert_eq!(frame_length(false, true), Some(FRAME_30));
 	}
 
 	#[test]

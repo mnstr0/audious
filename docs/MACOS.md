@@ -99,7 +99,7 @@ This puts the code in a folder called `audious` in your home folder. (If the Mac
 
 The first `cargo build` takes a while, because it compiles GPUI and everything else from scratch. Later builds only redo what changed and are much faster.
 
-**Warnings you can ignore:** five `use of deprecated type alias 'libc::uint32_t'` warnings from `vendor/xattr` (a third-party crate this project keeps with a small fix), and a note that `block` and `proc-macro-error2` "contain code that will be rejected by a future version of Rust" (both come with GPUI). None of them stop the build. It finished successfully if the last line starts with `Finished`.
+The build finished successfully if the last line starts with `Finished`.
 
 Now try it:
 
@@ -193,12 +193,24 @@ Xcode, Homebrew, CMake and Rust stay installed for other uses; remove them separ
 ## What's different on macOS
 
 - **Shortcuts:** `Ctrl` in the [keyboard shortcuts](SHORTCUTS.md) is `⌘ Cmd` on a Mac (`⌘ O` opens files, `⌘ Q` quits). In text fields, jumping a word at a time uses `⌥ Option`, as in other Mac apps.
-- **Sound** goes through Core Audio. Exclusive (bit-perfect) mode is Linux-only, so its menu entries, shortcuts, settings and status-bar button are hidden.
+- **Sound** goes through Core Audio. **Exclusive (bit-perfect) output** is new on macOS and still being tested. It works differently from Linux:
+  - It uses Core Audio's *hog mode*: while it's on, Audious has the device to itself, and other apps and the system's alert sounds can't play through it (on Linux, PipeWire hands the sound card over instead). If macOS refuses, Audious shows an error and keeps playing without exclusive access; the status then reads "lossless to Core Audio", never "bit-perfect".
+  - The DAC switches to each file's sample rate, and Audious picks the DAC's sample format with the most bits at that rate. When exclusive mode ends, the device goes back to the format it had before.
+  - Audious hands macOS 32-bit float samples, which carry 24 bits exactly, so files up to 24 bits reach the DAC unchanged. A 32-bit file keeps its top 24 bits (as on Linux, where Audious works in the same 24 bits).
+  - The **Device check** row in the audio details says "confirmed by Core Audio" once macOS reports the device running at the track's rate. The sample format shown is the DAC's own when it holds fewer bits than Audious sends.
+  - The volume slider moves the device's own volume when it has one (the one the menu bar's volume control uses), so the samples stay untouched. Otherwise it turns the samples down, which isn't bit-perfect; **Fixed volume** in Settings → Audio keeps it at 100%.
+  - In shared mode, the status on Linux also says when PipeWire resamples the music. On macOS there is no such message: opening a track sets the device to the track's sample rate.
+  - Devices are listed by name only, since Core Audio's ids are long internal strings. In the terminal player, `-x` takes part of the device's name.
 - **Audio thread priority:** on Linux, Audious asks RealtimeKit to run its audio threads before other work. On a Mac it asks for nothing, since Core Audio already runs its own sound thread at real-time priority.
 - **No media keys or Control Center** "Now Playing" controls yet (MPRIS, which provides them on Linux, doesn't exist on macOS).
-- **No desktop notification when a track changes** (Linux-only: it uses D-Bus, which macOS doesn't have), so its switch under **Settings → Playlist** is hidden.
+- **Notifications when a track changes** are Mac notifications (new, not yet tested on a Mac). As on Linux, they show the title, artist, album and cover, have **Skip** and **Pause** buttons, stay away while the Audious window is in front, and can be turned off under **Settings → Playlist**. What's different:
+  - They only work from `Audious.app` (step 6). Started with `cargo run`, Audious logs that they are unavailable and plays on.
+  - macOS asks for permission the first time there is one to show. Change your answer, or the style, under **System Settings → Notifications → Audious**.
+  - In the default banner style, macOS shows the buttons when you move the pointer over the notification, possibly behind an **Options** button.
+  - Covers can be JPEG, PNG or GIF; with any other kind the notification comes without a picture.
 - **Menus** are in the menu bar at the top of the screen: About, Settings and Quit under **Audious**, and the playlist (tab) commands under **File**. Mac menus can't show checkmarks, so on/off entries say what they will do ("Hide Visualizer" / "Show Visualizer", "Turn Shuffle On"). They can't be greyed out either: **Rescan Library** stays in the menu while a library or ReplayGain scan runs, and choosing it shows a notification saying which scan is in progress. `F10` and `⌥ F` don't open menus (`⌥ F` types `ƒ`, as usual).
 - **Window:** macOS's own close, minimise and full-screen buttons (the "traffic lights") replace Audious's window buttons; full screen is the green button or **View → Enter Full Screen**.
+- **Miniplayer** (new, not yet tested on a Mac): drag it by its top edge, where the title bar would be; on Linux the whole cover works. The track details and controls fade out once the mouse has been still for about four seconds, not as soon as it leaves the window.
 - **Importing from Audacious** looks in `~/.config/audacious/` on a Mac too, as Audacious keeps its playlists and settings there on every system.
 - **Color picker:** the eyedropper for the Blur Scope color (Settings → Customization → Visualizer) opens Apple's standard color panel.
 - **Lyrics** use New York, the serif sister of the Mac's system font (or Georgia if New York can't be found).
@@ -215,6 +227,6 @@ Xcode, Homebrew, CMake and Rust stay installed for other uses; remove them separ
 | `command not found: cargo` | Run `. "$HOME/.cargo/env"` or open a new Terminal window (step 4). |
 | `scan: ... Operation not permitted` | See [Music folder permission](#music-folder-permission). |
 | "Apple could not verify…" when opening the app | See [Using the app on another Mac](#using-the-app-on-another-mac). |
-| Build fails in `proc-macro-error2` (``extern crate `proc_macro` is private``) or in `block` ("static of uninhabited type") after updating Rust | Known problems in crates GPUI pulls in; the fixes are in the watch list in [`vendor/README.md`](../vendor/README.md). |
+| No notification when a track changes | Use `Audious.app` rather than `cargo run`, switch to another app (none appear while Audious is in front), and check **System Settings → Notifications → Audious** and that Focus (Do Not Disturb) is off. To see the reason macOS gives, run `/Applications/Audious.app/Contents/MacOS/Audious` in Terminal. |
 
 Still stuck? Open an issue with the full error message and the output of `sw_vers` and `rustc --version`.

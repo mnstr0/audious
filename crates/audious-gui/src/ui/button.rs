@@ -17,11 +17,12 @@ use std::rc::Rc;
 
 use gpui::{
 	Action, App, ClickEvent, Div, ElementId, FocusHandle, Hsla, InteractiveElement, Interactivity,
-	IntoElement, KeyBinding, NoAction, ParentElement, Pixels, Rems, RenderOnce, SharedString,
-	Stateful, StatefulInteractiveElement, Styled, Window, actions, div, prelude::FluentBuilder, px,
-	relative, transparent_black,
+	IntoElement, NoAction, ParentElement, Pixels, Rems, RenderOnce, SharedString, Stateful,
+	StatefulInteractiveElement, Styled, Window, actions, div, prelude::FluentBuilder, px, relative,
+	transparent_black,
 };
 
+use super::keys::bind;
 use super::overlay::{FocusNext, FocusPrevious};
 use super::{ActiveTheme, Icon, IconName, Theme, Tooltip, h_flex, rems_from_px};
 
@@ -43,20 +44,20 @@ const BUTTON_ROW_CONTEXT: &str = "AudiousButtonRow";
 pub fn init(cx: &mut App) {
 	let context = Some(BUTTON_CONTEXT);
 	cx.bind_keys([
-		KeyBinding::new("space", NoAction, context),
-		KeyBinding::new("enter", NoAction, context),
-		KeyBinding::new("f", Press, context),
+		bind("space", NoAction, context),
+		bind("enter", NoAction, context),
+		bind("f", Press, context),
 	]);
 	let row = Some(BUTTON_ROW_CONTEXT);
 	cx.bind_keys([
-		KeyBinding::new("a", FocusPrevious, row),
-		KeyBinding::new("left", FocusPrevious, row),
-		KeyBinding::new("d", FocusNext, row),
-		KeyBinding::new("right", FocusNext, row),
-		KeyBinding::new("w", NoAction, row),
-		KeyBinding::new("up", NoAction, row),
-		KeyBinding::new("s", NoAction, row),
-		KeyBinding::new("down", NoAction, row),
+		bind("a", FocusPrevious, row),
+		bind("left", FocusPrevious, row),
+		bind("d", FocusNext, row),
+		bind("right", FocusNext, row),
+		bind("w", NoAction, row),
+		bind("up", NoAction, row),
+		bind("s", NoAction, row),
+		bind("down", NoAction, row),
 	]);
 }
 
@@ -272,6 +273,8 @@ pub struct Button {
 	/// bound in (see [`Button::tooltip_for_action`]).
 	tooltip_action: Option<(Box<dyn Action>, &'static str)>,
 	variant: Variant,
+	/// Text and icon color in place of the look's own (see [`Button::label_color`]).
+	label_color: Option<Hsla>,
 	size: Size,
 	radius: Pixels,
 	/// Drawn pressed-in (see [`Button::selected`]); drop-downs add "my menu is open" to it.
@@ -298,6 +301,7 @@ impl Button {
 			tooltip: None,
 			tooltip_action: None,
 			variant: Variant::Ghost,
+			label_color: None,
 			size: Size::Medium,
 			radius: px(6.),
 			selected: false,
@@ -361,6 +365,13 @@ impl Button {
 	/// Use the caller's colors.
 	pub fn custom(mut self, colors: ButtonCustomVariant) -> Self {
 		self.variant = Variant::Custom(colors);
+		self
+	}
+
+	/// Draw the text and icon in `color`, hovered or not, keeping the rest of the look.
+	/// `None` leaves the look's own color.
+	pub fn label_color(mut self, color: Option<Hsla>) -> Self {
+		self.label_color = color;
 		self
 	}
 
@@ -430,7 +441,11 @@ impl InteractiveElement for Button {
 
 impl RenderOnce for Button {
 	fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-		let colors = self.variant.colors(cx.theme());
+		let mut colors = self.variant.colors(cx.theme());
+		if let Some(color) = self.label_color {
+			colors.fg = color;
+			colors.hover_fg = color;
+		}
 		let ring = cx.theme().primary;
 		let size = self.size;
 		let icon_only = self.label.is_none();
@@ -447,7 +462,7 @@ impl RenderOnce for Button {
 		if self.take_focus
 			&& let Some(handle) = &focus
 		{
-			window.focus(handle);
+			window.focus(handle, cx);
 		}
 		let focused = focus.as_ref().is_some_and(|f| f.is_focused(window));
 		let press = self.on_click.clone().filter(|_| interactive);
@@ -520,7 +535,15 @@ impl RenderOnce for Button {
 			.when_some(self.icon, |b, icon| {
 				b.child(Icon::new(icon).size(size.icon()))
 			})
-			.when_some(self.label, |b, label| b.child(label))
+			.when_some(self.label, |b, label| {
+				if self.trailing_icon.is_some() {
+					// A drop-down shows whatever was picked, which can be long: cut it off
+					// at the arrow rather than let it spill out of a narrow button.
+					b.child(div().min_w_0().truncate().child(label))
+				} else {
+					b.child(label)
+				}
+			})
 			.when_some(self.trailing_icon, |b, icon| {
 				b.child(Icon::new(icon).size(size.icon()))
 			})

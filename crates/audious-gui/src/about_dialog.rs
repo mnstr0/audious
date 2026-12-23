@@ -1,10 +1,10 @@
 //! The About popup (About → About Audious…): what the app is, that it's vibecoded, the two
 //! projects it's built on (Audacious and Zed), the projects that inspired features (the
-//! Audacious lyrics plugin, its playlist plugins and Search Tool, its Blur Scope, Silence
-//! Removal and Extra Stereo plugins, its Desktop Notifications plugin, meltform, CAVA and the
+//! Audacious lyrics plugin, its playlist plugins and Search Tool, its file format plugins, its Blur Scope, Silence
+//! Removal and Extra Stereo plugins, its Desktop Notifications plugin, meltform, CAVA, Sonora and the
 //! PlayStation 3's music visualizers), the map
 //! data of the Earth
-//! visualizers (Natural Earth, NOAA's ETOPO 2022 and ESA's Hipparcos stars), the built-in color themes with their licences,
+//! visualizers (Natural Earth, NOAA's ETOPO 2022, NASA's Blue Marble, Black Marble and CGI Moon Kit, and ESA's Hipparcos stars), the built-in color themes with their licences,
 //! plus the licence notices for code taken from other projects. "Show licence texts" opens the
 //! full licence text of every theme and of everything in [`NOTICES`].
 //!
@@ -97,6 +97,20 @@ const EFFECT_PLUGINS_TEXT: &str = "The Blur Scope visualizers (Blur Scope, Theme
 	Silence Removal threshold and the Extra Stereo effect follow the plugins of the same names. \
 	Only the ideas are borrowed; no code was copied.";
 
+const FORMAT_PLUGINS_URL: &str =
+	"https://github.com/audacious-media-player/audacious-plugins/tree/master/src";
+const FORMAT_PLUGINS_TITLE: &str = "File format plugins from audacious-plugins by William \
+	Pitcock, Matti Hämäläinen, John Lindgren, Erik de Castro Lopo and others";
+/// The plugins are under a BSD-style licence or the GPL, but none of their code (or that of the
+/// libraries they use) is used, so they are credited here rather than in [`NOTICES`] (details in
+/// THIRD-PARTY-NOTICES.md).
+const FORMAT_PLUGINS_TEXT: &str = "Which less common files Audious plays follows Audacious's \
+	WavPack, FFaudio and Sndfile plugins: WavPack, Monkey's Audio, True Audio, Shorten, AU and \
+	ADX. Audious reads them with decoders of its own. Only the ideas are borrowed; no code was \
+	copied. The formats themselves are the work of David Bryant (WavPack), Matthew Ashland \
+	(Monkey's Audio), Alexander Djourik and Pavel Zhilin (True Audio), Tony Robinson (Shorten), \
+	Sun Microsystems and NeXT (AU) and CRI Middleware (ADX).";
+
 const NOTIFY_PLUGIN_URL: &str =
 	"https://github.com/audacious-media-player/audacious-plugins/tree/master/src/notify";
 const NOTIFY_PLUGIN_TITLE: &str = "Desktop Notifications plugin from audacious-plugins by \
@@ -104,7 +118,7 @@ const NOTIFY_PLUGIN_TITLE: &str = "Desktop Notifications plugin from audacious-p
 /// The plugin is under the GPL, but none of its code is used (Audious talks to the
 /// notification server itself instead of using libnotify), so it is credited here rather than
 /// in [`NOTICES`], which holds the licences of code Audious includes.
-const NOTIFY_PLUGIN_TEXT: &str = "The track notifications on Linux follow Audacious's Desktop \
+const NOTIFY_PLUGIN_TEXT: &str = "The track notifications follow Audacious's Desktop \
 	Notifications plugin: a quiet popup when a new track starts, with the title over the artist \
 	and album, the cover art, and Pause and Next buttons. Only the ideas are borrowed; no code \
 	was copied.";
@@ -130,6 +144,21 @@ const CAVA_TEXT: &str = "The Spectrum visualizer's smooth bar movement and its f
 	and down for loud), more bars in a wider band, and Monstercat smoothing that turns spikes \
 	into hills. Only the ideas are borrowed; no code was copied.";
 
+const SONORA_URL: &str = "https://github.com/sonorahq/sonora";
+const SONORA_TITLE: &str = "Sonora by the Sonora contributors (music player)";
+/// Sonora is under the GPL, but none of its own code is used, so it is credited here. The FLAC
+/// fix does include code: it comes from Sonora's copy of Symphonia (MPL-2.0), and is credited
+/// with Symphonia in [`NOTICES`].
+const SONORA_TEXT: &str = "Several improvements came out of studying Sonora, another music \
+	player made with Rust and GPUI: picking up again after the sound card is unplugged, choosing \
+	any output of a sound card, showing when the sound server changes the sample rate, a sharper \
+	filter for sample rate conversion, volume and equalizer changes that glide instead of \
+	jumping (which Audious also does for mono, extra stereo and ReplayGain), an automatic \
+	equalizer preamp, a limiter that sees loud peaks coming, playing MP3s whose header says they are empty, a lower frame rate for the visualizers while the window is in the \
+	background, and build settings that make the downloads smaller. Only the ideas are borrowed \
+	from the player; no code was copied. The fix for 32-bit stereo FLAC files does come from \
+	Sonora's copy of the Symphonia library, and is listed with Symphonia in the licence texts.";
+
 const PS3_URL: &str = "https://en.wikipedia.org/wiki/PlayStation_3_system_software";
 const PS3_TITLE: &str = "PlayStation 3 system software by Sony (music visualizers)";
 /// None of Sony's code, shaders, settings values or images are used (every scene is drawn from
@@ -151,10 +180,9 @@ const NATURAL_EARTH_TITLE: &str = "Natural Earth (map data for the Earth visuali
 /// its own heading instead of sitting under "Inspired by".
 const NATURAL_EARTH_TEXT: &str = "The Earth visualizers draw the real planet from Natural \
 	Earth's free map data: the continents and islands (1:110m land outlines), the ice sheets \
-	and glaciers (1:110m glaciated areas), the deserts (1:50m geography regions), the \
+	and glaciers (1:110m glaciated areas), and the \
 	shallow seas over the continental shelves (1:10m bathymetry, where the sea \
-	is less than 200 metres deep) and the city lights (1:50m populated places, brighter for \
-	bigger cities). Natural Earth is in the public domain and is made by volunteers and \
+	is less than 200 metres deep). Natural Earth is in the public domain and is made by volunteers and \
 	supported by the North American Cartographic Information Society (NACIS). The files were \
 	fetched from the natural-earth-vector copy on GitHub and thinned out by \
 	scripts/gen-earth-land.py.";
@@ -170,6 +198,46 @@ const ETOPO_TEXT: &str = "The Earth visualizers' hills, highlands and high mount
 	point every quarter degree was fetched from NOAA's CoastWatch ERDDAP server and traced \
 	into outlines by scripts/gen-earth-land.py. Audious is not affiliated with or endorsed by \
 	NOAA.";
+
+const BLUE_MARBLE_URL: &str =
+	"https://science.nasa.gov/earth/earth-observatory/blue-marble-next-generation/";
+const BLUE_MARBLE_TITLE: &str = "Blue Marble: Next Generation (dry land for the Earth visualizers)";
+/// Free to use like Black Marble (see [`BLACK_MARBLE_TEXT`]), with the image's own credit.
+const BLUE_MARBLE_TEXT: &str = "The Earth visualizers' deserts and dry grasslands are where \
+	NASA's Blue Marble: Next Generation picture of the Earth (August 2004) shows dry ground: \
+	NASA Earth Observatory images by Reto Stöckli, NASA's Goddard Space Flight Center. NASA's \
+	images are generally not subject to copyright in the US and may be used freely, and NASA \
+	asks for this credit. The dry land was worked out from the picture's colors and traced \
+	into outlines by scripts/gen-earth-land.py; the picture itself is not included. Audious \
+	is not affiliated with or endorsed by NASA.";
+
+const BLACK_MARBLE_URL: &str = "https://earthobservatory.nasa.gov/features/NightLights";
+const BLACK_MARBLE_TITLE: &str = "Black Marble 2016 (night lights for the Earth visualizers)";
+/// NASA's images are generally not subject to copyright in the US and may be used, even
+/// commercially, without implying NASA's endorsement; Earth Observatory asks for credit, so
+/// no licence text has to come along. This is the image's own credit line.
+const BLACK_MARBLE_TEXT: &str = "The Earth visualizers' lights on the night side are where \
+	NASA's Black Marble 2016 map of the Earth at night sees them: NASA Earth Observatory \
+	images by Joshua Stevens, using Suomi NPP VIIRS data from Miguel Román, NASA's Goddard \
+	Space Flight Center. NASA's images are generally not subject to copyright in the US \
+	and may be used freely, and NASA asks for this credit. The greyscale world map (one pixel every 0.1 degrees) was averaged into squares and \
+	its lit squares kept by scripts/gen-earth-lights.py. Audious is not affiliated with or \
+	endorsed by NASA.";
+
+const MOON_KIT_URL: &str = "https://svs.gsfc.nasa.gov/4720";
+const MOON_KIT_TITLE: &str = "CGI Moon Kit (the Moon's face for the Earth visualizers)";
+/// Like Black Marble, NASA's work is generally not subject to copyright in the US and may be
+/// used, even commercially, without implying NASA's endorsement; the Scientific Visualization
+/// Studio asks for credit, so no licence text has to come along. These are the page's credits.
+const MOON_KIT_TEXT: &str = "The Earth visualizers' Moon shows its real face, the dark seas \
+	and bright highlands of the side it always turns to the Earth, from NASA's CGI Moon Kit: \
+	NASA's Scientific Visualization Studio (visualizer Ernie Wright, USRA; scientist Noah \
+	Petro, NASA/GSFC), with its color map adapted from the Lunar Reconnaissance Orbiter \
+	Camera team's Hapke Normalized WAC Mosaic (Arizona State University). NASA's images are \
+	generally not subject to copyright in the US and may be used freely, and NASA asks for \
+	this credit. The smallest color map was turned to greys and averaged into a grid of the \
+	Moon's near side by scripts/gen-earth-moon.py. Audious is not affiliated with or endorsed \
+	by NASA.";
 
 const HIPPARCOS_URL: &str = "https://www.cosmos.esa.int/web/hipparcos/catalogues";
 const HIPPARCOS_TITLE: &str = "Hipparcos Catalogue (stars for the Earth visualizers)";
@@ -206,11 +274,10 @@ const LICENCES_TITLE: &str = "Licences";
 const LICENCES_TEXT: &str = "Audious is licensed under Apache-2.0. It includes the \
 	Background Music effect from audacious-plugins (Copyright 2023 Michel Fleur, BSD-style \
 	licence), the built-in themes listed above (MIT), GPUI (Copyright 2022 - 2025 Zed \
-	Industries, Inc., Apache-2.0), Lucide icons (ISC), a patched copy of xattr (Copyright \
-	(c) 2015 Steven Allen, MIT), libopus in the macOS app (Copyright 2001-2023 Xiph.Org and \
+	Industries, Inc., Apache-2.0), Lucide icons (ISC), libopus in the macOS app (Copyright 2001-2023 Xiph.Org and \
 	others, BSD-3-Clause) and Symphonia, mpris-server, nucleo-matcher and option-ext \
-	(MPL-2.0; their source, with Audious's changes to two Symphonia crates, is linked in the \
-	licence texts). Full notices:";
+	(MPL-2.0; their source, with Audious's changes to three Symphonia crates, one of them a fix \
+	from Sonora, is linked in the licence texts). Full notices:";
 
 const CRATES_URL: &str = "https://github.com/mnstr0/audious/blob/main/THIRD-PARTY-CRATES.md";
 /// Introduces the list of every Rust crate's licence (`THIRD-PARTY-CRATES.md`, made by
@@ -240,7 +307,8 @@ const NOTICES: &[Notice] = &[
 	},
 	Notice {
 		name: "GPUI (from Zed)",
-		credit: "Copyright 2022 - 2025 Zed Industries, Inc. Used as the gpui crate 0.2.2; the \
+		credit: "Copyright 2022 - 2025 Zed Industries, Inc. Used as the gpui crate 0.3.0, with \
+			a small change to its two renderers (Audious's vendor folder); the \
 			text field (ui/text_input.rs) and window frame (ui/window_frame.rs) are adapted \
 			from its input.rs and window_shadow.rs examples. \
 			https://github.com/zed-industries/zed",
@@ -253,13 +321,6 @@ const NOTICES: &[Notice] = &[
 		licence: include_str!("../assets/icons/LICENSE-LUCIDE"),
 	},
 	Notice {
-		name: "xattr",
-		credit: "Copyright (c) 2015 Steven Allen. A copy with a small fix is in Audious's \
-			vendor/xattr folder; also available under Apache-2.0. \
-			https://github.com/Stebalien/xattr",
-		licence: include_str!("../assets/licences/LICENSE-xattr"),
-	},
-	Notice {
 		name: "libopus",
 		credit: "Copyright 2001-2023 Xiph.Org, Skype Limited, Octasic, Jean-Marc Valin, \
 			Timothy B. Terriberry, CSIRO, Gregory Maxwell, Mark Borgerding, Erik de Castro Lopo, \
@@ -270,8 +331,9 @@ const NOTICES: &[Notice] = &[
 	Notice {
 		name: "Symphonia, mpris-server, nucleo-matcher and option-ext",
 		credit: "Symphonia: Copyright (c) 2019-2026 The Project Symphonia Developers, \
-			https://github.com/pdeljanov/Symphonia. Audious changes symphonia-format-isomp4 and \
-			symphonia-codec-aac; the changed source is in Audious's vendor folder, \
+			https://github.com/pdeljanov/Symphonia. Audious changes symphonia-format-isomp4, \
+			symphonia-codec-aac and symphonia-bundle-flac (the last with a fix by nolight132 from \
+			Sonora, https://github.com/sonorahq/Symphonia); the changed source is in Audious's vendor folder, \
 			https://github.com/mnstr0/audious/tree/main/vendor. \
 			mpris-server: Dave Patrick Caberto, https://github.com/SeaDve/mpris-server. \
 			nucleo-matcher: Pascal Kuthe, https://github.com/helix-editor/nucleo. \
@@ -375,6 +437,15 @@ pub fn body(scroll: &ScrollHandle, window: &mut Window, cx: &mut App) -> impl In
 					cx,
 				))
 				.child(project_section(
+					"format-plugins-link",
+					FORMAT_PLUGINS_TITLE,
+					FORMAT_PLUGINS_TEXT,
+					FORMAT_PLUGINS_URL,
+					scroll,
+					window,
+					cx,
+				))
+				.child(project_section(
 					"notify-plugin-link",
 					NOTIFY_PLUGIN_TITLE,
 					NOTIFY_PLUGIN_TEXT,
@@ -397,6 +468,15 @@ pub fn body(scroll: &ScrollHandle, window: &mut Window, cx: &mut App) -> impl In
 					CAVA_TITLE,
 					CAVA_TEXT,
 					CAVA_URL,
+					scroll,
+					window,
+					cx,
+				))
+				.child(project_section(
+					"sonora-link",
+					SONORA_TITLE,
+					SONORA_TEXT,
+					SONORA_URL,
 					scroll,
 					window,
 					cx,
@@ -429,6 +509,33 @@ pub fn body(scroll: &ScrollHandle, window: &mut Window, cx: &mut App) -> impl In
 					ETOPO_TITLE,
 					ETOPO_TEXT,
 					ETOPO_URL,
+					scroll,
+					window,
+					cx,
+				))
+				.child(project_section(
+					"blue-marble-link",
+					BLUE_MARBLE_TITLE,
+					BLUE_MARBLE_TEXT,
+					BLUE_MARBLE_URL,
+					scroll,
+					window,
+					cx,
+				))
+				.child(project_section(
+					"black-marble-link",
+					BLACK_MARBLE_TITLE,
+					BLACK_MARBLE_TEXT,
+					BLACK_MARBLE_URL,
+					scroll,
+					window,
+					cx,
+				))
+				.child(project_section(
+					"moon-kit-link",
+					MOON_KIT_TITLE,
+					MOON_KIT_TEXT,
+					MOON_KIT_URL,
 					scroll,
 					window,
 					cx,
@@ -627,7 +734,7 @@ const LICENCE_SCROLL_STEP: f32 = 80.0;
 /// Scroll the licence texts `distance` pixels further down (negative: up), within its range.
 fn scroll_text(scroll: &ScrollHandle, distance: f32, window: &mut Window) {
 	let offset = scroll.offset();
-	let max = f32::from(scroll.max_offset().height);
+	let max = f32::from(scroll.max_offset().y);
 	let y = scrolled_by(offset.y.into(), distance, max);
 	scroll.set_offset(point(offset.x, px(y)));
 	window.refresh();
@@ -830,6 +937,31 @@ mod tests {
 	}
 
 	#[test]
+	fn credits_the_audacious_format_plugins() {
+		assert_eq!(
+			FORMAT_PLUGINS_URL,
+			"https://github.com/audacious-media-player/audacious-plugins/tree/master/src"
+		);
+		for name in ["audacious-plugins", "William Pitcock", "John Lindgren"] {
+			assert!(
+				FORMAT_PLUGINS_TITLE.contains(name),
+				"{name} is not credited"
+			);
+		}
+		for format in [
+			"WavPack",
+			"Monkey's Audio",
+			"True Audio",
+			"Shorten",
+			"AU",
+			"ADX",
+		] {
+			assert!(FORMAT_PLUGINS_TEXT.contains(format), "{format} is missing");
+		}
+		assert!(FORMAT_PLUGINS_TEXT.contains("no code was copied"));
+	}
+
+	#[test]
 	fn credits_the_audacious_notify_plugin() {
 		assert_eq!(
 			NOTIFY_PLUGIN_URL,
@@ -880,10 +1012,32 @@ mod tests {
 	}
 
 	#[test]
+	fn credits_sonora_for_its_ideas() {
+		assert_eq!(SONORA_URL, "https://github.com/sonorahq/sonora");
+		assert!(SONORA_TITLE.contains("Sonora"));
+		for idea in [
+			"unplugged",
+			"any output of a sound card",
+			"sound server changes the sample rate",
+			"sample rate conversion",
+			"volume and equalizer changes that glide",
+			"automatic equalizer preamp",
+			"limiter that sees loud peaks coming",
+			"MP3s whose header says they are empty",
+			"visualizers",
+			"downloads smaller",
+		] {
+			assert!(SONORA_TEXT.contains(idea), "{idea} is not credited");
+		}
+		assert!(SONORA_TEXT.contains("no code was copied"));
+		assert!(SONORA_TEXT.contains("32-bit stereo FLAC"));
+	}
+
+	#[test]
 	fn credits_natural_earth_for_the_earth_maps() {
 		assert_eq!(NATURAL_EARTH_URL, "https://www.naturalearthdata.com");
 		assert!(NATURAL_EARTH_TITLE.contains("Natural Earth"));
-		for data in ["continents", "ice", "deserts", "shallow seas", "city"] {
+		for data in ["continents", "ice", "shallow seas"] {
 			assert!(NATURAL_EARTH_TEXT.contains(data), "{data} is not credited");
 		}
 		assert!(NATURAL_EARTH_TEXT.contains("public domain"));
@@ -903,6 +1057,48 @@ mod tests {
 		));
 		assert!(ETOPO_TEXT.contains("used and redistributed for free"));
 		assert!(ETOPO_TEXT.contains("not affiliated with or endorsed by NOAA"));
+	}
+
+	#[test]
+	fn credits_nasa_blue_marble_for_the_dry_land() {
+		assert!(BLUE_MARBLE_URL.contains("blue-marble-next-generation"));
+		assert!(BLUE_MARBLE_TITLE.contains("Blue Marble"));
+		assert!(BLUE_MARBLE_TEXT.contains("deserts"));
+		assert!(BLUE_MARBLE_TEXT.contains("Reto Stöckli, NASA's Goddard Space Flight Center"));
+		assert!(BLUE_MARBLE_TEXT.contains("not affiliated with or endorsed by NASA"));
+	}
+
+	#[test]
+	fn credits_nasa_black_marble_for_the_night_lights() {
+		assert_eq!(
+			BLACK_MARBLE_URL,
+			"https://earthobservatory.nasa.gov/features/NightLights"
+		);
+		assert!(BLACK_MARBLE_TITLE.contains("Black Marble"));
+		assert!(BLACK_MARBLE_TEXT.contains("night side"));
+		// The image's own credit line, and that NASA doesn't stand behind Audious.
+		assert!(BLACK_MARBLE_TEXT.contains(
+			"NASA Earth Observatory images by Joshua Stevens, using Suomi NPP VIIRS data from \
+			 Miguel Román, NASA's Goddard Space Flight Center"
+		));
+		assert!(BLACK_MARBLE_TEXT.contains("not affiliated with or endorsed by NASA"));
+	}
+
+	#[test]
+	fn credits_nasa_svs_moon_kit_for_the_moon() {
+		assert_eq!(MOON_KIT_URL, "https://svs.gsfc.nasa.gov/4720");
+		assert!(MOON_KIT_TITLE.contains("CGI Moon Kit"));
+		// The page's credits, and that NASA doesn't stand behind Audious.
+		for credit in [
+			"NASA's Scientific Visualization Studio",
+			"Ernie Wright",
+			"Noah Petro",
+			"Hapke Normalized WAC Mosaic",
+			"Arizona State University",
+		] {
+			assert!(MOON_KIT_TEXT.contains(credit), "{credit} is not credited");
+		}
+		assert!(MOON_KIT_TEXT.contains("not affiliated with or endorsed by NASA"));
 	}
 
 	#[test]
@@ -931,13 +1127,28 @@ mod tests {
 			);
 		}
 		let names: Vec<&str> = NOTICES.iter().map(|n| n.name).collect();
-		for name in ["audacious-plugins", "GPUI", "Lucide", "xattr", "Symphonia"] {
+		for name in ["audacious-plugins", "GPUI", "Lucide", "Symphonia"] {
 			assert!(
 				names.iter().any(|n| n.contains(name)),
 				"{name} is not credited"
 			);
 		}
 		assert!(NOTICES[0].licence.contains("Copyright 2023 Michel Fleur"));
+	}
+
+	#[test]
+	fn credits_sonora_for_the_flac_fix() {
+		let symphonia = NOTICES
+			.iter()
+			.find(|n| n.name.contains("Symphonia"))
+			.expect("Symphonia has a notice");
+		assert!(symphonia.credit.contains("nolight132"));
+		assert!(
+			symphonia
+				.credit
+				.contains("https://github.com/sonorahq/Symphonia")
+		);
+		assert!(LICENCES_TEXT.contains("Sonora"));
 	}
 
 	#[test]
@@ -949,7 +1160,6 @@ mod tests {
 			"Background Music",
 			"GPUI",
 			"Lucide",
-			"xattr",
 			"libopus",
 			"Symphonia",
 			"mpris-server",

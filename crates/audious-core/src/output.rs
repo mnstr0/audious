@@ -23,24 +23,27 @@ pub struct DeviceInfo {
 	pub busy: Option<String>,
 }
 
-/// Card index of a raw ALSA device id like `alsa:hw:CARD=2,DEV=0`.
-pub(crate) fn raw_card_index(id: &str) -> Option<u32> {
+/// Card index and output number of a raw ALSA device id: `(2, 0)` for `alsa:hw:CARD=2,DEV=0`.
+pub(crate) fn raw_output(id: &str) -> Option<(u32, u32)> {
 	let rest = id.strip_prefix("alsa:")?;
 	let rest = rest
 		.strip_prefix("hw:")
 		.or_else(|| rest.strip_prefix("plughw:"))?;
-	rest.strip_prefix("CARD=")?.split(',').next()?.parse().ok()
+	let rest = rest.strip_prefix("CARD=")?;
+	// ALSA means device 0 when none is named.
+	let (card, device) = rest.split_once(",DEV=").unwrap_or((rest, "0"));
+	Some((card.parse().ok()?, device.parse().ok()?))
 }
 
 fn busy_holder(id: &str) -> Option<String> {
 	#[cfg(target_os = "linux")]
 	{
-		let index = raw_card_index(id)?;
-		crate::exclusive::holder(index).map(|h| h.to_string())
+		let (card, device) = raw_output(id)?;
+		crate::exclusive::holder(card, device).map(|h| h.to_string())
 	}
 	#[cfg(not(target_os = "linux"))]
 	{
-		let _ = raw_card_index(id);
+		let _ = raw_output(id);
 		None
 	}
 }
@@ -156,11 +159,11 @@ pub struct OutputFormat {
 	pub packed: bool,
 }
 
-/// The result of asking the kernel what a sound card was actually set to (exclusive mode).
+/// The result of asking the system what a sound card was actually set to (exclusive mode).
 ///
-/// We ask ALSA for a rate and sample format, but it may pick a "nearest" one, and the audio
-/// library doesn't tell us what it got. So after opening the device we read the kernel's own
-/// report and compare.
+/// We ask ALSA (Linux) or Core Audio (macOS) for a rate and sample format, but it may pick a
+/// "nearest" one, and the audio library doesn't tell us what it got. So after opening the
+/// device we read the system's own report and compare.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum DeviceCheck {
 	/// Not checked: a sound server sits in between (shared mode), or the kernel's report
@@ -177,6 +180,8 @@ impl fmt::Display for DeviceCheck {
 	fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
 		f.write_str(match self {
 			DeviceCheck::Unverified => "not checked",
+			// Who reported it: the kernel's ALSA driver on Linux, Core Audio on macOS.
+			DeviceCheck::Confirmed if cfg!(target_os = "macos") => "confirmed by Core Audio",
 			DeviceCheck::Confirmed => "confirmed by ALSA",
 			DeviceCheck::Mismatch => "MISMATCH: the card is not running at these settings",
 		})
@@ -223,11 +228,15 @@ pub(crate) fn format_bits(fmt: SampleFormat) -> u32 {
 }
 
 /// Preference order among the sample formats we can drive.
+///
+/// Float comes first. It holds every sample of our own `f32` pipeline exactly, so the integer
+/// formats have nothing to add, and it alone can carry peaks above full scale (see
+/// [`to_device_range`]).
 fn format_rank(fmt: SampleFormat) -> u32 {
 	match fmt {
-		SampleFormat::I32 => 6,
-		SampleFormat::I24 => 5,
-		SampleFormat::F32 => 4,
+		SampleFormat::F32 => 6,
+		SampleFormat::I32 => 5,
+		SampleFormat::I24 => 4,
 		SampleFormat::I16 => 3,
 		_ => 0, // unsupported by our callback
 	}
@@ -239,6 +248,24 @@ pub(crate) const PIPELINE_BITS: u32 = 24;
 /// Bit depth assumed for a source that doesn't report one.
 pub(crate) const ASSUMED_SOURCE_BITS: u32 = 24;
 
+/// How well a device configuration suits `spec`; the highest score wins. Channel match counts
+/// first, then whether the format holds the precision that reaches it, then format preference.
+fn config_score(spec: &StreamSpec, channels: u16, fmt: SampleFormat) -> (u32, bool, u32) {
+	let channel_score = if channels == spec.channels {
+		2
+	} else if channels >= 2 && spec.channels <= 2 {
+		1
+	} else {
+		0
+	};
+	// A 32-bit file has only `PIPELINE_BITS` left by the time it gets here.
+	let bits = spec
+		.bits_per_sample
+		.unwrap_or(ASSUMED_SOURCE_BITS)
+		.min(PIPELINE_BITS);
+	(channel_score, format_bits(fmt) >= bits, format_rank(fmt))
+}
+
 /// Pick the best device configuration for `spec`: the native rate if any config supports it,
 /// otherwise the device's default rate (requires resampling). Whether the result is bit-perfect
 /// for a given track is decided by [`crate::SignalPath`].
@@ -248,27 +275,13 @@ pub fn choose_format(device: &cpal::Device, spec: &StreamSpec) -> Result<OutputF
 		.map_err(device_err)?
 		.filter(|c| format_rank(c.sample_format()) > 0)
 		.collect();
-	let source_bits = spec.bits_per_sample.unwrap_or(ASSUMED_SOURCE_BITS);
-
-	// Score: channel match first, then whether the format holds the source's precision, then
-	// format preference.
-	let score = |ch: u16, fmt: SampleFormat| {
-		let ch_score = if ch == spec.channels {
-			2
-		} else if ch >= 2 && spec.channels <= 2 {
-			1
-		} else {
-			0
-		};
-		(ch_score, format_bits(fmt) >= source_bits, format_rank(fmt))
-	};
 
 	// The best config that supports `rate`, if any.
 	let best_at = |rate: u32| {
 		configs
 			.iter()
 			.filter(|c| c.min_sample_rate() <= rate && rate <= c.max_sample_rate())
-			.max_by_key(|c| score(c.channels(), c.sample_format()))
+			.max_by_key(|c| config_score(spec, c.channels(), c.sample_format()))
 	};
 	let output_format =
 		|rate, channels, sample_format, buffer_range: &cpal::SupportedBufferSize| OutputFormat {
@@ -314,9 +327,6 @@ pub struct Shared {
 	pub paused: AtomicBool,
 	/// `f32` bits of the linear volume.
 	pub volume: AtomicU32,
-	/// Round off samples near and above full scale instead of cutting them off flat (see
-	/// [`soft_clip`]).
-	pub soft_clip: AtomicBool,
 	/// Frames handed to the device since the output was opened.
 	pub frames_played: AtomicU64,
 	/// Incremented by the engine to ask the callback to discard everything in the ring buffer.
@@ -351,56 +361,25 @@ impl Shared {
 	pub fn level(&self) -> Level {
 		Level {
 			volume: self.volume(),
-			soft_clip: self.soft_clip.load(Ordering::Relaxed),
 		}
 	}
 }
 
-/// What the output does to every sample on its way to the device: the volume, and whether
-/// samples near full scale are rounded off.
+/// What the output does to every sample on its way to the device: the volume.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Level {
 	/// Linear volume, `1.0` = 100%.
 	pub volume: f32,
-	/// Round off samples near and above full scale (see [`soft_clip`]) rather than cutting
-	/// them off flat.
-	pub soft_clip: bool,
 }
 
 impl Level {
-	/// Full volume and no soft clipping: samples pass through untouched.
-	pub const UNTOUCHED: Self = Self {
-		volume: 1.0,
-		soft_clip: false,
-	};
+	/// Full volume: samples pass through untouched.
+	pub const UNTOUCHED: Self = Self { volume: 1.0 };
 
-	/// One sample with the volume and soft clipping applied, ready for the device conversion.
-	fn apply(self, s: f32) -> f32 {
-		let s = s * self.volume;
-		let s = if self.soft_clip { soft_clip(s) } else { s };
-		to_device_range(s)
+	/// One sample with the volume applied, ready for conversion to the device format `T`.
+	fn apply<T: SizedSample>(self, s: f32) -> f32 {
+		to_device_range::<T>(s * self.volume)
 	}
-}
-
-/// Soft clipping never changes a sample quieter than this: 0.8 of full scale, about -1.9 dBFS.
-const SOFT_CLIP_KNEE: f32 = 0.8;
-
-/// Round off a sample that is near or over full scale. Without this, a sample pushed past full
-/// scale (by the equalizer, a ReplayGain pre-amp or a loud lossy file) is cut off flat by the
-/// device conversion, which is heard as harsh distortion.
-///
-/// Below [`SOFT_CLIP_KNEE`] the sample is returned unchanged. Above it the curve bends smoothly
-/// towards full scale, so however far a sample goes over, it lands just inside. Audacious's soft
-/// clipping reshapes everything above 0.4 (about -8 dBFS); this leaves all but the loudest
-/// peaks alone.
-pub fn soft_clip(s: f32) -> f32 {
-	let level = s.abs();
-	if level <= SOFT_CLIP_KNEE {
-		return s;
-	}
-	let room = 1.0 - SOFT_CLIP_KNEE;
-	let rounded = SOFT_CLIP_KNEE + room * ((level - SOFT_CLIP_KNEE) / room).tanh();
-	rounded.copysign(s)
 }
 
 /// The two ways of reaching a sound card.
@@ -417,6 +396,9 @@ enum Backend {
 pub struct Output {
 	backend: Backend,
 	started: bool,
+	/// Set by cpal's error callback, on another thread, when the stream has ended for good.
+	/// Each output has its own flag, so a late error from an old one can't stop a new one.
+	failed: Arc<AtomicBool>,
 	pub format: OutputFormat,
 }
 
@@ -441,16 +423,20 @@ impl Output {
 			log::debug!("fixed period rejected; using driver default buffer");
 			config.buffer_size = cpal::BufferSize::Default;
 		}
+		let failed = Arc::new(AtomicBool::new(false));
+		// The callback gets its own handle to the flag (`clone` copies the handle, not the flag).
+		let on_failure = failed.clone();
 		let stream = match format.sample_format {
-			SampleFormat::I32 => build::<i32>(device, &config, consumer, shared),
-			SampleFormat::I24 => build::<I24>(device, &config, consumer, shared),
-			SampleFormat::F32 => build::<f32>(device, &config, consumer, shared),
-			SampleFormat::I16 => build::<i16>(device, &config, consumer, shared),
+			SampleFormat::I32 => build::<i32>(device, &config, consumer, shared, on_failure),
+			SampleFormat::I24 => build::<I24>(device, &config, consumer, shared, on_failure),
+			SampleFormat::F32 => build::<f32>(device, &config, consumer, shared, on_failure),
+			SampleFormat::I16 => build::<i16>(device, &config, consumer, shared, on_failure),
 			other => return Err(Error::Device(format!("unsupported sample format {other}"))),
 		}?;
 		Ok(Output {
 			backend: Backend::Cpal(stream),
 			started: false,
+			failed,
 			format,
 		})
 	}
@@ -467,6 +453,7 @@ impl Output {
 		Output {
 			backend: Backend::Alsa(stream),
 			started: false,
+			failed: Arc::default(),
 			format,
 		}
 	}
@@ -482,6 +469,23 @@ impl Output {
 			self.started = true;
 		}
 		Ok(())
+	}
+
+	/// Whether the output has ended by itself and will never play again, e.g. because the sound
+	/// card was unplugged. It has to be opened anew.
+	pub fn has_failed(&self) -> bool {
+		self.failed.load(Ordering::Acquire)
+			|| match &self.backend {
+				Backend::Cpal(_) => false,
+				#[cfg(target_os = "linux")]
+				Backend::Alsa(stream) => stream.has_failed(),
+			}
+	}
+
+	/// Pretend the sound card was unplugged. Only the Linux tests use it.
+	#[cfg(all(test, target_os = "linux"))]
+	pub(crate) fn simulate_failure(&self) {
+		self.failed.store(true, Ordering::Release);
 	}
 
 	/// Wait until the sound card has played everything handed to it so far.
@@ -525,6 +529,7 @@ fn build<T>(
 	config: &StreamConfig,
 	mut consumer: rtrb::Consumer<f32>,
 	shared: Arc<Shared>,
+	failed: Arc<AtomicBool>,
 ) -> Result<cpal::Stream>
 where
 	T: SizedSample + FromSample<f32> + Send + 'static,
@@ -543,10 +548,94 @@ where
 		fill_period(&mut consumer, &shared, &mut state, data, channels);
 	};
 
-	let err_fn = |e: cpal::Error| log::warn!("output stream: {e}");
+	let err_fn = move |e: cpal::Error| {
+		log::warn!("output stream: {e}");
+		if ends_stream(e.kind()) {
+			failed.store(true, Ordering::Release);
+		}
+	};
 	device
 		.build_output_stream(*config, callback, err_fn, None)
 		.map_err(device_err)
+}
+
+/// Whether an error from a running cpal stream means it won't play again until it is reopened.
+/// The others are passing trouble (an underrun) or just news (the system moved the stream to
+/// another device, where it plays on).
+fn ends_stream(kind: cpal::ErrorKind) -> bool {
+	use cpal::ErrorKind::{DeviceNotAvailable, HostUnavailable, StreamInvalidated};
+	matches!(
+		kind,
+		DeviceNotAvailable | HostUnavailable | StreamInvalidated
+	)
+}
+
+/// How long a volume change takes to glide from the old level to the new one, in seconds.
+/// Changing it in one jump puts a small step in the waveform, and dragging the slider makes a
+/// row of them, heard as a faint crackle ("zipper noise").
+const VOLUME_GLIDE_SECONDS: f64 = 0.025;
+
+/// The software volume on its way from one level to another, moving a little every frame.
+#[derive(Debug, Clone, Copy)]
+struct VolumeGlide {
+	from: f32,
+	to: f32,
+	/// Frames of the glide already played, out of `total`.
+	done: usize,
+	total: usize,
+}
+
+impl VolumeGlide {
+	/// Resting at `volume`; later changes take `total` frames (`0` = at once).
+	fn new(volume: f32, total: usize) -> Self {
+		Self {
+			from: volume,
+			to: volume,
+			done: total,
+			total,
+		}
+	}
+
+	/// The volume after `frames` frames of the glide. Ends on exactly `to`, so that at 100% the
+	/// samples are untouched again.
+	fn at(&self, frames: usize) -> f32 {
+		if frames >= self.total {
+			self.to
+		} else {
+			self.from + (self.to - self.from) * (frames as f32 / self.total as f32)
+		}
+	}
+
+	fn now(&self) -> f32 {
+		self.at(self.done)
+	}
+
+	/// The volume for the frame `frame` places ahead of the ones already played.
+	fn gain(&self, frame: usize) -> f32 {
+		self.at(self.done + frame + 1)
+	}
+
+	/// Start gliding to `volume` from wherever the volume is now, unless already going there.
+	fn aim(&mut self, volume: f32) {
+		if volume != self.to {
+			self.from = self.now();
+			self.to = volume;
+			self.done = 0;
+		}
+	}
+
+	/// Go to `volume` at once, for when nothing is being heard.
+	fn snap(&mut self, volume: f32) {
+		*self = Self::new(volume, self.total);
+	}
+
+	fn advance(&mut self, frames: usize) {
+		self.done = (self.done + frames).min(self.total);
+	}
+
+	fn frames_left(&self) -> usize {
+		self.total - self.done
+	}
 }
 
 /// Length of the short fades that keep pause, resume, seek and skip from clicking, in seconds.
@@ -578,17 +667,22 @@ pub(crate) struct PeriodState {
 	fade_frames: usize,
 	/// Frames of fade-in still to apply to the audio that plays next. `0` = none.
 	fade_in_left: usize,
+	/// The volume being applied, which follows [`Shared::volume`] smoothly.
+	volume: VolumeGlide,
 }
 
 impl PeriodState {
 	/// State for a new output at `sample_rate`. An output opened while paused fades in when
 	/// playback resumes, since what is queued may start part-way through a track.
 	pub(crate) fn new(sample_rate: u32, shared: &Shared) -> Self {
-		let fade_frames = declick_frames(sample_rate);
-		Self::with_fade_frames(fade_frames, shared)
+		let glide_frames = (f64::from(sample_rate) * VOLUME_GLIDE_SECONDS).round() as usize;
+		Self {
+			volume: VolumeGlide::new(shared.volume(), glide_frames),
+			..Self::with_fade_frames(declick_frames(sample_rate), shared)
+		}
 	}
 
-	/// State with fades of `fade_frames` frames (`0` turns them off).
+	/// State with fades of `fade_frames` frames (`0` turns them off) and no volume glide.
 	fn with_fade_frames(fade_frames: usize, shared: &Shared) -> Self {
 		let paused = shared.paused.load(Ordering::Relaxed);
 		Self {
@@ -596,6 +690,7 @@ impl PeriodState {
 			was_paused: paused,
 			fade_frames,
 			fade_in_left: if paused { fade_frames } else { 0 },
+			volume: VolumeGlide::new(shared.volume(), 0),
 		}
 	}
 }
@@ -621,14 +716,14 @@ impl Ramp {
 	}
 }
 
-/// Like [`read_into`], but moves at most `max_frames` frames and multiplies each by `ramp`'s
-/// gain. Returns the number of samples written.
+/// Like [`read_into`], but moves at most `max_frames` frames and multiplies each by what `gain`
+/// gives for it (frame 0 is the first one moved). Returns the number of samples written.
 fn read_ramped<T>(
 	consumer: &mut rtrb::Consumer<f32>,
 	data: &mut [T],
 	channels: usize,
 	level: Level,
-	ramp: Ramp,
+	gain: impl Fn(usize) -> f32,
 	max_frames: usize,
 ) -> usize
 where
@@ -647,7 +742,7 @@ where
 		.zip(first.iter().chain(second))
 		.enumerate()
 	{
-		*out = T::from_sample(quantise::<T>(level.apply(s * ramp.gain(i / channels))));
+		*out = T::from_sample(quantise::<T>(level.apply::<T>(s * gain(i / channels))));
 	}
 	chunk.commit_all();
 	n
@@ -681,7 +776,11 @@ where
 		total: frames,
 		rising: false,
 	};
-	let n = read_ramped(consumer, data, channels, shared.level(), ramp, frames);
+	// A volume change still on its way stays where it is: this fades to silence anyway.
+	let level = Level {
+		volume: state.volume.now(),
+	};
+	let n = read_ramped(consumer, data, channels, level, |i| ramp.gain(i), frames);
 	shared
 		.frames_played
 		.fetch_add((n / channels) as u64, Ordering::Relaxed);
@@ -735,6 +834,7 @@ pub(crate) fn fill_period<T>(
 		}
 		state.flush_seen = flush;
 		state.was_paused = paused;
+		state.volume.snap(shared.volume());
 		shared.scope.clear();
 		shared.flush_done.store(flush, Ordering::Release);
 		return;
@@ -749,6 +849,7 @@ pub(crate) fn fill_period<T>(
 			fade_out(consumer, shared, state, data, channels)
 		};
 		data[n..].fill(silence);
+		state.volume.snap(shared.volume());
 		state.was_paused = true;
 		return;
 	}
@@ -757,12 +858,14 @@ pub(crate) fn fill_period<T>(
 	// Waiting for the engine to queue a head start after a flush. The fade-in set up by the
 	// flush stays pending and runs once audio flows.
 	if shared.priming.load(Ordering::Acquire) {
+		state.volume.snap(shared.volume());
 		data.fill(silence);
 		return;
 	}
 
 	let want = data.len();
 	let level = shared.level();
+	state.volume.aim(level.volume);
 	show_to_scope(consumer, &shared.scope, want, channels);
 	let mut n = 0;
 	// Bit-perfect audio starts exactly as it is. Checked here rather than where the fade-in is
@@ -770,16 +873,30 @@ pub(crate) fn fill_period<T>(
 	if state.fade_in_left > 0 && shared.bit_perfect.load(Ordering::Relaxed) {
 		state.fade_in_left = 0;
 	}
-	if state.fade_in_left > 0 {
-		let ramp = Ramp {
+	// Frames that need a gain of their own: a fade-in, a volume change, or both at once.
+	let shaped = state.fade_in_left.max(state.volume.frames_left());
+	if shaped > 0 {
+		let fade_in = (state.fade_in_left > 0).then(|| Ramp {
 			start: state.fade_frames - state.fade_in_left,
 			total: state.fade_frames,
 			rising: true,
-		};
-		n = read_ramped(consumer, data, channels, level, ramp, state.fade_in_left);
-		state.fade_in_left -= n / channels;
+		});
+		let volume = state.volume;
+		let gain = |i| fade_in.map_or(1.0, |ramp| ramp.gain(i)) * volume.gain(i);
+		// `gain` includes the volume.
+		let level = Level { volume: 1.0 };
+		n = read_ramped(consumer, data, channels, level, gain, shaped);
+		state.fade_in_left = state.fade_in_left.saturating_sub(n / channels);
+		state.volume.advance(n / channels);
 	}
-	n += read_into(consumer, &mut data[n..], channels, level);
+	// Everything after that plays at one steady level.
+	if n / channels == shaped {
+		n += read_into(consumer, &mut data[n..], channels, level);
+	}
+	if n == 0 {
+		// Nothing was heard, so there is nothing to keep smooth.
+		state.volume.snap(level.volume);
+	}
 	if n < want {
 		data[n..].fill(silence);
 		// A partially filled buffer means the decoder fell behind mid-stream (an empty one
@@ -840,16 +957,35 @@ where
 	T: SizedSample + FromSample<f32>,
 {
 	if level == Level::UNTOUCHED {
-		// Bit-perfect path: no arithmetic on the samples (the clamp never changes a sample
-		// that came from a 16- or 24-bit source).
+		// Bit-perfect path: a sample the device can hold exactly goes through as it is (the
+		// clamp never changes a sample that came from a 16- or 24-bit source). Anything else
+		// was altered earlier (ReplayGain, resampling, a lossy file, ...) or has more bits than
+		// the device, so it is rounded. Judging each sample by itself keeps this right where a
+		// bit-perfect track and an altered one meet in the queue.
 		for (o, &s) in out.iter_mut().zip(src) {
-			*o = T::from_sample(to_device_range(s));
+			let s = to_device_range::<T>(s);
+			let s = if is_whole_step::<T>(s) {
+				s
+			} else {
+				quantise::<T>(s)
+			};
+			*o = T::from_sample(s);
 		}
 	} else {
 		for (o, &s) in out.iter_mut().zip(src) {
-			*o = T::from_sample(quantise::<T>(level.apply(s)));
+			*o = T::from_sample(quantise::<T>(level.apply::<T>(s)));
 		}
 	}
+}
+
+/// True if the device format `T` can hold `s` exactly, so there is nothing to round.
+fn is_whole_step<T: SizedSample>(s: f32) -> bool {
+	if is_float::<T>() {
+		return true;
+	}
+	let bits = format_bits(T::FORMAT);
+	// Multiplying by a power of two is exact, so a fraction here is really in the sample.
+	bits == 0 || (s * (1u64 << (bits - 1)) as f32).fract() == 0.0
 }
 
 /// Round a processed sample to the nearest step of the device format `T`, with dither on
@@ -864,7 +1000,7 @@ where
 /// On devices of [`DITHER_MAX_BITS`] or fewer, a little noise is added before rounding (see
 /// [`tpdf_noise`]).
 fn quantise<T: SizedSample>(s: f32) -> f32 {
-	if matches!(T::FORMAT, SampleFormat::F32 | SampleFormat::F64) {
+	if is_float::<T>() {
 		return s;
 	}
 	let bits = format_bits(T::FORMAT);
@@ -928,16 +1064,40 @@ fn device_err(e: impl fmt::Display) -> Error {
 	Error::Device(e.to_string())
 }
 
+/// Core Audio's "there is no such object" error (`kAudioHardwareBadObjectError`): the letters
+/// `!obj` read as one number.
+const CORE_AUDIO_BAD_OBJECT: u32 = u32::from_be_bytes(*b"!obj");
+
+/// Whether `error` means that the system doesn't know the device we tried to use (any more).
+/// Only macOS reports this. cpal passes Core Audio's number on only inside its message, so that
+/// is where we look for it.
+pub(crate) fn is_unknown_device(error: &Error) -> bool {
+	matches!(error, Error::Device(message) if message.contains(&CORE_AUDIO_BAD_OBJECT.to_string()))
+}
+
+/// True if `T` is a floating-point format.
+fn is_float<T: SizedSample>() -> bool {
+	matches!(T::FORMAT, SampleFormat::F32 | SampleFormat::F64)
+}
+
 /// Largest sample value that still fits in every integer device format. It equals the biggest
 /// 24-bit value (`8_388_607 / 2^23`) and is exactly representable as an `f32`.
 const MAX_SAMPLE: f32 = 8_388_607.0 / 8_388_608.0;
 
-/// Clamp a sample into the range the device conversion can handle.
+/// Clamp a sample into the range the conversion to the device format `T` can handle.
 ///
 /// cpal's `f32 -> I24` conversion doesn't clamp, so a sample at or above `1.0` (from the
 /// resampler, a lossy decoder or a float WAV) would wrap around into a loud click. Samples
 /// from 16- and 24-bit sources are always inside the range, so they pass through unchanged.
-fn to_device_range(s: f32) -> f32 {
+///
+/// Float formats can hold louder samples, so those are left alone. Loud MP3s often decode to
+/// peaks a little above full scale, and the sound server may still turn them down to where they
+/// fit; cut off here, they would be lost for good. What doesn't fit in the end is cut off by the
+/// sound server.
+fn to_device_range<T: SizedSample>(s: f32) -> f32 {
+	if is_float::<T>() {
+		return s;
+	}
 	s.clamp(-1.0, MAX_SAMPLE)
 }
 
@@ -947,14 +1107,62 @@ mod tests {
 	use cpal::Sample;
 
 	#[test]
+	fn a_device_macos_no_longer_knows_is_recognised() {
+		// What cpal says when a device disappeared between finding and opening it.
+		let gone =
+			device_err("An error unknown to the coreaudio-rs API occurred, OSStatus: 560947818");
+		assert!(is_unknown_device(&gone));
+		assert!(!is_unknown_device(&device_err("no default output device")));
+		assert!(!is_unknown_device(&Error::NoAudioTrack));
+	}
+
+	#[test]
 	fn overs_do_not_wrap_in_24_bit() {
 		for s in [1.0f32, 1.5, 100.0] {
-			let v = <I24 as Sample>::from_sample(to_device_range(s)).inner();
+			let v = <I24 as Sample>::from_sample(to_device_range::<I24>(s)).inner();
 			assert_eq!(v, (1 << 23) - 1, "sample {s}");
 		}
 		for s in [-1.0f32, -1.5, -100.0] {
-			let v = <I24 as Sample>::from_sample(to_device_range(s)).inner();
+			let v = <I24 as Sample>::from_sample(to_device_range::<I24>(s)).inner();
 			assert_eq!(v, -(1 << 23), "sample {s}");
+		}
+	}
+
+	/// Peaks above full scale reach a float device as they are, at full volume and below it, and
+	/// are still cut off for an integer device.
+	#[test]
+	fn overs_survive_on_float_devices_only() {
+		let peaks = [1.5f32, -1.25, 1.0, 0.5];
+		for (volume, expected) in [(1.0, peaks), (0.5, [0.75, -0.625, 0.5, 0.25])] {
+			let mut out = [0.0f32; 4];
+			convert(&peaks, &mut out, Level { volume });
+			assert_eq!(out, expected, "float at volume {volume}");
+		}
+		let mut out = [0i32; 4];
+		convert(&peaks, &mut out, Level::UNTOUCHED);
+		assert!(out[0] > i32::MAX - 256, "cut off at the top: {}", out[0]);
+		assert_eq!(out[1], i32::MIN, "cut off at the bottom");
+	}
+
+	/// A sound server that takes everything gets float, whatever the file; a sound card without
+	/// float gets the integer format with the most bits.
+	#[test]
+	fn float_is_preferred_where_there_is_a_choice() {
+		let best = |bits, formats: &[SampleFormat]| {
+			let spec = StreamSpec {
+				sample_rate: 44_100,
+				channels: 2,
+				bits_per_sample: bits,
+			};
+			formats
+				.iter()
+				.copied()
+				.max_by_key(|&fmt| config_score(&spec, 2, fmt))
+		};
+		use SampleFormat::{F32, I16, I24, I32};
+		for bits in [None, Some(16), Some(24), Some(32)] {
+			assert_eq!(best(bits, &[F32, I16, I24, I32]), Some(F32), "{bits:?}");
+			assert_eq!(best(bits, &[I16, I24, I32]), Some(I32), "{bits:?}");
 		}
 	}
 
@@ -964,11 +1172,92 @@ mod tests {
 		let mut v = -(1i32 << 23);
 		while v < (1 << 23) {
 			let f = v as f32 / (1u32 << 23) as f32;
-			assert_eq!(to_device_range(f), f, "value {v}");
+			assert_eq!(to_device_range::<I24>(f), f, "value {v}");
 			v += 997;
 		}
 		let top = ((1i32 << 23) - 1) as f32 / (1u32 << 23) as f32;
-		assert_eq!(to_device_range(top), top);
+		assert_eq!(to_device_range::<I24>(top), top);
+	}
+
+	#[test]
+	fn only_lasting_errors_end_a_stream() {
+		use cpal::ErrorKind;
+		assert!(ends_stream(ErrorKind::DeviceNotAvailable), "unplugged");
+		assert!(ends_stream(ErrorKind::StreamInvalidated));
+		assert!(ends_stream(ErrorKind::HostUnavailable));
+		assert!(!ends_stream(ErrorKind::Xrun), "a gap, then it plays on");
+		assert!(
+			!ends_stream(ErrorKind::DeviceChanged),
+			"the system moved it to another device"
+		);
+		assert!(!ends_stream(ErrorKind::RealtimeDenied));
+	}
+
+	/// State for the volume tests: changes glide over 4 frames.
+	fn gliding(shared: &Shared) -> PeriodState {
+		PeriodState {
+			volume: VolumeGlide::new(shared.volume(), 4),
+			..PeriodState::with_fade_frames(0, shared)
+		}
+	}
+
+	#[test]
+	fn a_volume_change_glides_and_lands_exactly() {
+		let (mut producer, mut consumer) = rtrb::RingBuffer::new(64);
+		for _ in 0..12 {
+			producer.push(0.5f32).expect("room");
+			producer.push(-0.5f32).expect("room");
+		}
+		let shared = Shared::new(0.0);
+		let mut state = gliding(&shared);
+		shared.volume.store(1.0f32.to_bits(), Ordering::Relaxed);
+
+		// The glide carries on from one buffer to the next, both channels alike.
+		let mut out = [0.0f32; 4];
+		fill_period(&mut consumer, &shared, &mut state, &mut out, 2);
+		assert_eq!(out, [0.125, -0.125, 0.25, -0.25]);
+		let mut out = [0.0f32; 8];
+		fill_period(&mut consumer, &shared, &mut state, &mut out, 2);
+		assert_eq!(
+			out,
+			[0.375, -0.375, 0.5, -0.5, 0.5, -0.5, 0.5, -0.5],
+			"untouched again once at 100%"
+		);
+	}
+
+	#[test]
+	fn a_new_volume_part_way_starts_from_where_the_glide_is() {
+		let mut glide = VolumeGlide::new(1.0, 4);
+		glide.aim(0.0);
+		glide.advance(2);
+		assert_eq!(glide.now(), 0.5);
+		glide.aim(1.0);
+		assert_eq!(glide.now(), 0.5, "no jump");
+		assert_eq!(glide.gain(0), 0.625);
+		assert_eq!(glide.gain(3), 1.0);
+	}
+
+	#[test]
+	fn a_volume_change_while_paused_applies_at_once() {
+		let (_producer, mut consumer) = level_queue(8);
+		let shared = Shared::new(1.0);
+		let mut state = gliding(&shared);
+		shared.paused.store(true, Ordering::Relaxed);
+		shared.volume.store(0.5f32.to_bits(), Ordering::Relaxed);
+		let mut out = [0.0f32; 2];
+		fill_period(&mut consumer, &shared, &mut state, &mut out, 1);
+		shared.paused.store(false, Ordering::Relaxed);
+		fill_period(&mut consumer, &shared, &mut state, &mut out, 1);
+		assert_eq!(out, [LEVEL * 0.5; 2]);
+	}
+
+	#[test]
+	fn raw_output_reads_the_card_and_output_number() {
+		assert_eq!(raw_output("alsa:hw:CARD=2,DEV=0"), Some((2, 0)));
+		assert_eq!(raw_output("alsa:plughw:CARD=0,DEV=7"), Some((0, 7)));
+		assert_eq!(raw_output("alsa:hw:CARD=1"), Some((1, 0)));
+		assert_eq!(raw_output("alsa:pipewire"), None);
+		assert_eq!(raw_output("coreaudio:BuiltInSpeakerDevice"), None);
 	}
 
 	/// 16-bit value `v` as a pipeline sample.
@@ -1430,68 +1719,6 @@ mod tests {
 	}
 
 	#[test]
-	fn soft_clipping_leaves_samples_below_the_knee_alone() {
-		for s in [0.0f32, 0.1, -0.4, 0.79, -SOFT_CLIP_KNEE, SOFT_CLIP_KNEE] {
-			assert_eq!(soft_clip(s), s, "sample {s}");
-		}
-	}
-
-	#[test]
-	fn soft_clipping_rounds_overs_off_just_inside_full_scale() {
-		let mut last = SOFT_CLIP_KNEE;
-		for i in 1..=400 {
-			let s = SOFT_CLIP_KNEE + i as f32 * 0.01;
-			let y = soft_clip(s);
-			assert!(y >= last, "keeps rising: {s} gave {y}, below {last}");
-			assert!(y <= 1.0, "never past full scale: {s} gave {y}");
-			assert_eq!(soft_clip(-s), -y, "the same for negative samples");
-			last = y;
-		}
-		// A sample just over full scale is turned down a little, not cut off.
-		let y = soft_clip(1.0);
-		assert!(y > 0.9 && y < 0.99, "1.0 became {y}");
-	}
-
-	#[test]
-	fn soft_clipping_has_no_corner_at_the_knee() {
-		// Just above the knee, the output follows the input almost exactly (slope 1).
-		let s = SOFT_CLIP_KNEE + 0.001;
-		assert!((soft_clip(s) - s).abs() < 1e-5);
-	}
-
-	#[test]
-	fn soft_clipping_applies_after_the_volume() {
-		let (mut producer, mut consumer) = rtrb::RingBuffer::<f32>::new(4);
-		producer.push(1.5).expect("room");
-		producer.push(1.5).expect("room");
-		let mut data = [0.0f32; 2];
-		let level = Level {
-			volume: 0.5,
-			soft_clip: true,
-		};
-		read_into(&mut consumer, &mut data, 1, level);
-		// Turned down to 0.75 first, which is below the knee: nothing to round off.
-		assert_eq!(data, [0.75, 0.75]);
-	}
-
-	#[test]
-	fn the_output_soft_clips_when_asked() {
-		let (mut producer, mut consumer) = rtrb::RingBuffer::<f32>::new(8);
-		let shared = Shared::new(1.0);
-		let mut state = PeriodState::with_fade_frames(0, &shared);
-		let mut data = [0.0f32; 2];
-		for on in [false, true] {
-			shared.soft_clip.store(on, Ordering::Relaxed);
-			producer.push(1.2).expect("room");
-			producer.push(-1.2).expect("room");
-			fill_period(&mut consumer, &shared, &mut state, &mut data, 2);
-			let expected = if on { soft_clip(1.2) } else { MAX_SAMPLE };
-			assert!(expected < MAX_SAMPLE || !on);
-			assert_eq!(data[0], expected, "soft clipping {on}");
-		}
-	}
-
-	#[test]
 	fn volume_scales_samples() {
 		let (mut producer, mut consumer) = rtrb::RingBuffer::<f32>::new(4);
 		for v in [1000, -2000] {
@@ -1499,10 +1726,7 @@ mod tests {
 		}
 		// A 32-bit device: 16-bit devices add dither, which would blur the exact values.
 		let mut data = [0i32; 2];
-		let half_volume = Level {
-			volume: 0.5,
-			soft_clip: false,
-		};
+		let half_volume = Level { volume: 0.5 };
 		assert_eq!(read_into(&mut consumer, &mut data, 2, half_volume), 2);
 		assert_eq!(data, [500 << 16, -1000 << 16]);
 	}
@@ -1516,13 +1740,53 @@ mod tests {
 			producer.push(v as f32 / 8_388_608.0).expect("room");
 		}
 		let mut data = [I24::EQUILIBRIUM; 2];
-		let half_volume = Level {
-			volume: 0.5,
-			soft_clip: false,
-		};
+		let half_volume = Level { volume: 0.5 };
 		read_into(&mut consumer, &mut data, 2, half_volume);
 		// 500.5 and -500.5: cutting off the fraction would give 500 and -500.
 		assert_eq!(data.map(|v| v.inner()), [501, -501]);
+	}
+
+	/// ReplayGain, the equalizer, resampling and lossy decoding change the samples before they get
+	/// here, so they need rounding at 100% volume too.
+	#[test]
+	fn altered_samples_are_rounded_at_full_volume() {
+		let step = 1.0 / 8_388_608.0;
+		let mut out = [I24::EQUILIBRIUM; 4];
+		let altered = [0.6 * step, -0.6 * step, 700.7 * step, -700.7 * step];
+		convert(&altered, &mut out, Level::UNTOUCHED);
+		assert_eq!(out.map(|v| v.inner()), [1, -1, 701, -701]);
+	}
+
+	/// A sound quieter than one 16-bit step survives at 100% volume, thanks to dither.
+	#[test]
+	fn altered_samples_are_dithered_on_16_bit_devices_at_full_volume() {
+		let n = 200_000;
+		let quiet = vec![0.25 / 32_768.0; n];
+		let mut out = vec![0i16; n];
+		convert(&quiet, &mut out, Level::UNTOUCHED);
+		let mean = out.iter().map(|&v| f64::from(v)).sum::<f64>() / n as f64;
+		assert!(
+			(mean - 0.25).abs() < 0.02,
+			"average {mean} steps, wanted 0.25"
+		);
+	}
+
+	/// Every possible 16-bit sample reaches 16-, 24- and 32-bit devices exactly, with no dither.
+	#[test]
+	fn every_16_bit_sample_passes_untouched() {
+		let values: Vec<i16> = (i16::MIN..=i16::MAX).collect();
+		let samples: Vec<f32> = values.iter().map(|&v| f32::from(v) / 32_768.0).collect();
+		let mut as_16 = vec![0i16; values.len()];
+		let mut as_24 = vec![I24::EQUILIBRIUM; values.len()];
+		let mut as_32 = vec![0i32; values.len()];
+		convert(&samples, &mut as_16, Level::UNTOUCHED);
+		convert(&samples, &mut as_24, Level::UNTOUCHED);
+		convert(&samples, &mut as_32, Level::UNTOUCHED);
+		assert!(as_16 == values, "16-bit samples changed");
+		for ((&v, a), b) in values.iter().zip(as_24).zip(as_32) {
+			assert_eq!(a.inner(), i32::from(v) << 8);
+			assert_eq!(b, i32::from(v) << 16);
+		}
 	}
 
 	#[test]
@@ -1596,7 +1860,8 @@ mod tests {
 			let want_top = s > 0.0;
 			// The rounding without dither noise, so the 16-bit result is exact (dithered 16-bit
 			// output has its own test below).
-			let v16 = <i16 as Sample>::from_sample(round_to_step(to_device_range(s), 16, 0.0));
+			let v16 =
+				<i16 as Sample>::from_sample(round_to_step(to_device_range::<i16>(s), 16, 0.0));
 			let v24 = <I24 as Sample>::from_sample(quantise::<I24>(s)).inner();
 			let v32 = <i32 as Sample>::from_sample(quantise::<i32>(s));
 			if want_top {
@@ -1617,7 +1882,7 @@ mod tests {
 	fn dithered_16_bit_full_scale_never_wraps() {
 		for _ in 0..2000 {
 			for s in [MAX_SAMPLE, 1.0] {
-				let v = <i16 as Sample>::from_sample(quantise::<i16>(to_device_range(s)));
+				let v = <i16 as Sample>::from_sample(quantise::<i16>(to_device_range::<i16>(s)));
 				assert!(v >= i16::MAX - 1, "{s} gave {v}");
 			}
 			let v = <i16 as Sample>::from_sample(quantise::<i16>(-1.0));

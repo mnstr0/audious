@@ -361,7 +361,7 @@ impl TabBarState {
 			.map_or(0.0, |last| now.duration_since(last).as_secs_f32())
 			.min(MAX_EDGE_SCROLL_STEP);
 		self.last_edge_scroll = Some(now);
-		let max_scroll = f32::from(self.scroll.max_offset().width);
+		let max_scroll = f32::from(self.scroll.max_offset().x);
 		let before = self.scroll_x();
 		let x = scrolled_by(before, speed * seconds, max_scroll);
 		let y = self.scroll.offset().y;
@@ -471,7 +471,7 @@ fn click_was_drag(event: &ClickEvent) -> bool {
 			let moved = click.up.position.x - click.down.position.x;
 			f32::from(moved).abs() >= DRAG_THRESHOLD
 		}
-		ClickEvent::Keyboard(_) => false,
+		ClickEvent::Keyboard(_) | ClickEvent::Touch(_) => false,
 	}
 }
 
@@ -664,7 +664,7 @@ impl RenderOnce for TabBar {
 										click_state.read(cx).label_press
 											== Some(click.down.position)
 									}
-									ClickEvent::Keyboard(_) => true,
+									ClickEvent::Keyboard(_) | ClickEvent::Touch(_) => true,
 								};
 								let double = if on_label {
 									on_double_click.as_ref()

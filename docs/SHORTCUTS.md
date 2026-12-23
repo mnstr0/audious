@@ -3,7 +3,7 @@
 The player is built to be used with the left hand resting on `W A S D`, with `Shift`, `Ctrl` and `Alt` under the little finger and thumb.
 
 - **Every arrow key has a WASD twin** that does the same thing: `W` = `↑`, `A` = `←`, `S` = `↓`, `D` = `→`.
-- **Modifiers mean the same thing everywhere.** On its own a key moves, `Shift` turns it into a player control, `Alt` moves things around.
+- **Modifiers mean the same thing everywhere.** On its own a key moves, `Shift` turns it into a player control, `Alt` moves the keyboard around the window or moves things (`Alt + Shift + W` / `S` moves the selected tracks).
 - **No clashes with KDE Plasma.** Nothing uses `Meta` or `Ctrl + Alt`, or any other shortcut Plasma sets up out of the box, and a test keeps it that way.
 
 Help → View Keybinds… (`Shift + F1`) shows the full list inside the app.
@@ -14,9 +14,10 @@ On macOS, read `Ctrl` in these tables as `⌘ Cmd` (`⌘ O` opens files, `⌘ Q`
 
 | | `W` / `S` (`↑` / `↓`) | `A` / `D` (`←` / `→`) |
 |---|---|---|
-| **On its own** | Select the track above / below | Seek backward / forward 5 s |
+| **On its own** | Select the track above / below (loops round at either end) | Seek backward / forward 5 s |
 | **`Shift`** | Volume up / down | Previous / next track |
-| **`Alt`** | Move the selected tracks up / down | Focus the side panel (library or playlists) / the playlist |
+| **`Alt`** | Focus the playlist tabs / back to the tracks | Focus the side panel (library or playlists) / the playlist |
+| **`Alt + Shift`** | Move the selected tracks up / down | |
 
 ## Playback
 
@@ -35,18 +36,18 @@ On macOS, read `Ctrl` in these tables as `⌘ Cmd` (`⌘ O` opens files, `⌘ Q`
 |---|---|
 | `F` or `Enter` | Play the selected track |
 | `X` or `Delete` | Remove the selected tracks |
-| `Ctrl + Z` / `Ctrl + Shift + Z` | Undo / redo removing or pasting tracks, and deleting or moving a playlist (with its tab's ✕, `Ctrl + W`, a drag or the playlists panel), newest first |
+| `Ctrl + Z` / `Ctrl + Shift + Z` | Undo / redo removing or pasting tracks, and moving a playlist (with a drag or the playlists panel), newest first. Closing a playlist isn't undone (use `Ctrl + Shift + T`) and clears this history |
 | `Ctrl + C` / `Ctrl + V` | Copy the selected tracks / paste them into any playlist |
 | `Ctrl + A` | Select all (in the library: every row shown) |
-| `C` | Scroll to the playing track |
+| `C` | Back to the playlist from any panel, scrolled to the playing track (not while typing, or in a popup or menu) |
 | `Ctrl + F` | Find a track |
 | `Alt + Q` / `Alt + E` | Move the selected tracks to the previous / next playlist |
 | `Alt + O` | Sort menu: pick a column to sort by (again for the other direction) |
 | `Q` / `E` (`Ctrl + PgUp` / `PgDn`) | Previous / next playlist |
 | `Shift + Q` / `Shift + E` (`Ctrl + Shift + PgUp` / `PgDn`) | Move the playlist tab left / right |
 | `Ctrl + T` | New playlist |
-| `Ctrl + W` | Close playlist (`Ctrl + Z` brings it back) |
-| `Ctrl + Shift + T` | Reopen the last closed playlist |
+| `Ctrl + W` | Close playlist (`Ctrl + Shift + T` brings it back) |
+| `Ctrl + Shift + T` | Reopen the last closed playlist (closed with `Ctrl + W`, its tab's ✕ or the playlists panel) |
 | `F2` | Rename playlist |
 | `Ctrl + E` or `Ctrl + Shift + P` | Find a playlist by name |
 | `Ctrl + Shift + F` | Find and play a release (`Enter` plays it, or `↓` then `F` / `Space`) |
@@ -85,9 +86,9 @@ In the library list, `W A S D` move around instead of seeking. To search, press 
 | Shortcut | Action |
 |---|---|
 | `W` / `S` (`↑` / `↓`) | Move the highlight |
-| `Alt + W` / `Alt + S` (`Alt + ↑` / `↓`) | Move the highlighted playlist up / down (its tab moves left / right) |
+| `Alt + Shift + W` / `Alt + Shift + S` (`Alt + Shift + ↑` / `↓`) | Move the highlighted playlist up / down (its tab moves left / right) |
 | `F`, `Enter` or `Shift + F` | Play the highlighted playlist from where it was paused (carries on if it is already playing, otherwise from the top), and scroll to its tab and track |
-| `X` or `Delete` | Delete the highlighted playlist (`Ctrl + Z` brings it back) |
+| `X` or `Delete` | Delete the highlighted playlist (`Ctrl + Shift + T` brings it back) |
 
 ## Focus, view and popups
 
@@ -95,6 +96,8 @@ In the library list, `W A S D` move around instead of seeking. To search, press 
 |---|---|
 | `Tab` | Switch focus between the playlist and the side panel (library or playlists) |
 | `Alt + A` / `Alt + D` (`Alt + ←` / `→`) | Focus the side panel / the playlist |
+| `Alt + W` (`Alt + ↑`) | Focus the playlist tabs (when shown; in the library list, only `Alt + ↑`, as `Alt + W` goes to the search box): `A` / `D` (`←` / `→`) switch playlist, `X` or `Delete` closes it |
+| `Alt + S` (`Alt + ↓`), `S` or `↓` | From the tabs, back to the first track |
 | `Shift + Tab` | Show which panel has focus |
 | `F10` or `Alt + F` | Open the menus |
 | `F1` | Command palette |
@@ -107,6 +110,7 @@ In the library list, `W A S D` move around instead of seeking. To search, press 
 | `Shift + T` | Change the theme (opens the list, scrolled to the one in use; ↑/↓ preview, Esc puts the old one back) |
 | `F11` | Full screen |
 | `Shift + F11` | Full-screen visualizer |
+| `Ctrl + Shift + M` | Miniplayer, or back to the normal window (`Esc` also leaves it; double-clicking the cover does both) |
 | `Esc` | Leave the full-screen visualizer |
 | `L` | Show the lyrics in place of the cover, or the cover again (when the track has lyrics) |
 | `Ctrl + O` | Open files |

@@ -6,7 +6,8 @@ use std::time::Duration;
 use audious_core::equalizer::{self, BAND_FREQUENCIES};
 use audious_core::signal::SHARED_OUTPUT;
 use audious_core::{
-	AppliedGain, ExclusiveInfo, GainSource, MeasuredParts, ReplayGainTags, SignalPath, TrackInfo,
+	AppliedGain, ExclusiveInfo, GainSource, MeasuredParts, ReplayGainSettings, ReplayGainTags,
+	SignalPath, TrackInfo,
 };
 use audious_library::Settings;
 use audious_library::settings::ReplayGain;
@@ -133,6 +134,14 @@ pub fn short_codec(long: &str) -> String {
 		"FLAC"
 	} else if l.contains("apple lossless") {
 		"ALAC"
+	} else if l.starts_with("wavpack") {
+		"WavPack"
+	} else if l.contains("monkey's audio") {
+		"APE"
+	} else if l.contains("true audio") {
+		"TTA"
+	} else if l.contains("adx") {
+		"ADX"
 	} else if l.contains("layer 3") {
 		"MP3"
 	} else if l.contains("advanced audio") {
@@ -199,13 +208,7 @@ pub fn audio_details(
 			channels(out.channels)
 		),
 	));
-	rows.push((
-		"Resampling",
-		match now.path.resampling {
-			Some((from, to)) => format!("{} → {}", rate(from), rate(to)),
-			None => "none".into(),
-		},
-	));
+	rows.push(("Resampling", resampling_text(&now.path)));
 	match exclusive {
 		Some(x) => {
 			rows.push(("Device", format!("exclusive: {}", x.card)));
@@ -242,12 +245,29 @@ pub fn audio_details(
 	rows
 }
 
+/// Who resamples this track and to what rate: Audious, the sound server after it, both or nobody.
+fn resampling_text(path: &SignalPath) -> String {
+	let ours = path
+		.resampling
+		.map(|(from, to)| format!("{} → {}", rate(from), rate(to)));
+	let server = path
+		.server_resampling
+		.map(|(from, to)| format!("{} → {} by {SHARED_OUTPUT}", rate(from), rate(to)));
+	match (ours, server) {
+		(Some(ours), Some(server)) => format!("{ours}, then {server}"),
+		(Some(text), None) | (None, Some(text)) => text,
+		(None, None) => "none".into(),
+	}
+}
+
 /// One row per sound effect that is changing this track, with its settings, as `(label, value)`
-/// rows. The engine decides which effects are active (`path`); `settings` supplies the details.
+/// rows. The engine decides which effects are active (`path`); `settings` supplies the details,
+/// and `gain` is what the engine was told about ReplayGain (see `AppState::replay_gain`).
 /// Empty when no effect is active.
 pub fn effect_rows(
 	path: &SignalPath,
 	settings: &Settings,
+	gain: ReplayGainSettings,
 	tags: &ReplayGainTags,
 ) -> Vec<(&'static str, String)> {
 	let mut rows = Vec::new();
@@ -256,7 +276,7 @@ pub fn effect_rows(
 			ReplayGain::Off => "off",
 			ReplayGain::Track => "track gain",
 			ReplayGain::Album => "release gain",
-			ReplayGain::Automatic => "automatic (release, track when shuffling)",
+			ReplayGain::Automatic => "automatic (release, track when shuffling several)",
 		};
 		let mut text = format!(
 			"{mode} · pre-amp {:+.1} dB · untagged {:+.1} dB",
@@ -266,8 +286,7 @@ pub fn effect_rows(
 			text.push_str(" · prevents clipping");
 		}
 		rows.push(("Gain mode", text));
-		let engine_settings = crate::state::engine_replay_gain(settings);
-		if let Some(applied) = tags.applied(engine_settings) {
+		if let Some(applied) = tags.applied(gain) {
 			rows.push(("Gain applied", applied_gain_text(&applied)));
 		}
 	}
@@ -286,8 +305,8 @@ pub fn effect_rows(
 	if path.background_music {
 		rows.push(("Background", "even volume (background music)".into()));
 	}
-	if path.soft_clipping {
-		rows.push(("Soft clipping", "on".into()));
+	if path.limiter {
+		rows.push(("Limiter", "on".into()));
 	}
 	if path.crossfade {
 		rows.push(("Crossfade", format!("{} s", settings.crossfade_seconds)));
@@ -320,10 +339,11 @@ fn applied_gain_text(applied: &AppliedGain) -> String {
 }
 
 /// The equalizer's preset name (or "custom"), preamp and every band, e.g.
-/// `Rock · preamp -3.0 dB · 31 Hz +6.0 · 62 Hz +5.0 · ...`.
+/// `Rock · automatic preamp -5.1 dB · 31 Hz +6.0 · 62 Hz +5.0 · ...`.
 fn equalizer_text(settings: &Settings) -> String {
 	// The gains as the engine gets them (a settings file may list too few bands).
-	let gains = crate::state::engine_equalizer(settings).gains_db;
+	let eq = crate::state::engine_equalizer(settings);
+	let gains = eq.gains_db;
 	let preset = equalizer::matching_preset(&gains).map_or("custom", |p| p.name);
 	let bands: Vec<String> = BAND_FREQUENCIES
 		.iter()
@@ -331,8 +351,13 @@ fn equalizer_text(settings: &Settings) -> String {
 		.map(|(hz, db)| format!("{} {db:+.1}", band_name(*hz)))
 		.collect();
 	format!(
-		"{preset} · preamp {:+.1} dB · {}",
-		settings.equalizer_preamp_db,
+		"{preset} · {}preamp {:+.1} dB · {}",
+		if settings.equalizer_auto_preamp() {
+			"automatic "
+		} else {
+			""
+		},
+		eq.preamp_db,
 		bands.join(" · ")
 	)
 }
@@ -418,6 +443,30 @@ fn gain_and_peak(gain_db: Option<f32>, peak: Option<f32>) -> Option<String> {
 	}
 }
 
+/// How the signal-path label is colored. Only real bit-perfect playback gets the "all good"
+/// color, so shared output never looks like a guarantee it can't give.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PathTone {
+	/// The file reaches the DAC bit for bit (exclusive mode, nothing changed). Green.
+	BitPerfect,
+	/// Audious changes nothing, but it can't promise more: the sound server in between may
+	/// still mix or resample (shared output), or the file is lossy to begin with. Neutral.
+	Untouched,
+	/// Audious changes the audio (resampling, volume, effects, ...). Amber.
+	Altered,
+}
+
+/// The [`PathTone`] for `path`.
+pub fn path_tone(path: &SignalPath) -> PathTone {
+	if path.is_bit_perfect() {
+		PathTone::BitPerfect
+	} else if path.is_unaltered() {
+		PathTone::Untouched
+	} else {
+		PathTone::Altered
+	}
+}
+
 /// The signal-path label cut into its parts at the " · " separators, with the separator kept
 /// at the end of every part but the last (`["ReplayGain ·", "extra stereo"]`). The Now Playing
 /// dock lays the parts out so that a long label wraps between parts, never in the middle of one.
@@ -488,6 +537,7 @@ fn stamp_for(t: crate::clock::LocalDateTime, order: DateOrder) -> String {
 #[cfg(test)]
 mod tests {
 	use super::*;
+	use crate::state::engine_replay_gain;
 
 	#[test]
 	fn history_stamp_follows_the_date_order() {
@@ -600,6 +650,11 @@ mod tests {
 		assert_eq!(rate(44_100), "44.1 kHz");
 		assert_eq!(rate(192_000), "192 kHz");
 		assert_eq!(short_codec("MPEG Audio Layer 3"), "MP3");
+		assert_eq!(short_codec("WavPack (lossy)"), "WavPack");
+		assert_eq!(short_codec("Monkey's Audio"), "APE");
+		assert_eq!(short_codec("True Audio"), "TTA");
+		assert_eq!(short_codec("Shorten"), "Shorten");
+		assert_eq!(short_codec("CRI ADX"), "ADX");
 		assert_eq!(thousands(0), "0");
 		assert_eq!(thousands(999), "999");
 		assert_eq!(thousands(1_000), "1,000");
@@ -621,6 +676,31 @@ mod tests {
 		assert_eq!(remaining_time(Duration::from_secs(10), None), None);
 	}
 
+	#[test]
+	fn only_bit_perfect_paths_get_the_bit_perfect_tone() {
+		assert_eq!(path_tone(&clean_path(true)), PathTone::BitPerfect);
+		assert_eq!(
+			path_tone(&clean_path(false)),
+			PathTone::Untouched,
+			"shared output: lossless to the sound server, not bit-perfect"
+		);
+		let lossy = SignalPath {
+			lossy_source: true,
+			..clean_path(true)
+		};
+		assert_eq!(path_tone(&lossy), PathTone::Untouched, "lossy source");
+		let resampled = SignalPath {
+			resampling: Some((44_100, 48_000)),
+			..clean_path(false)
+		};
+		assert_eq!(path_tone(&resampled), PathTone::Altered);
+		let quieter = SignalPath {
+			volume_scaled: true,
+			..clean_path(true)
+		};
+		assert_eq!(path_tone(&quieter), PathTone::Altered);
+	}
+
 	/// A signal path that changes nothing: lossless file, native rate, full volume. In exclusive
 	/// mode the kernel has confirmed the card's settings.
 	fn clean_path(exclusive: bool) -> SignalPath {
@@ -635,8 +715,9 @@ mod tests {
 			extra_stereo: false,
 			mono: false,
 			background_music: false,
-			soft_clipping: false,
+			limiter: false,
 			crossfade: false,
+			server_resampling: None,
 			exclusive,
 			device: if exclusive {
 				DeviceCheck::Confirmed
@@ -715,7 +796,13 @@ mod tests {
 		);
 		assert_eq!(row(&rows, "Resampling"), Some("none"));
 		assert_eq!(row(&rows, "Device"), Some("exclusive: USB DAC"));
-		assert_eq!(row(&rows, "Device check"), Some("confirmed by ALSA"));
+		// Named for who checked: the kernel's ALSA driver on Linux, Core Audio on macOS.
+		let checked_by = if cfg!(target_os = "macos") {
+			"confirmed by Core Audio"
+		} else {
+			"confirmed by ALSA"
+		};
+		assert_eq!(row(&rows, "Device check"), Some(checked_by));
 		assert_eq!(row(&rows, "Buffer"), Some("882 frames (20.0 ms)"));
 		assert_eq!(row(&rows, "Volume"), Some("100%"));
 		assert_eq!(row(&rows, "File"), Some("/music/a.flac"));
@@ -759,6 +846,23 @@ mod tests {
 		assert_eq!(
 			row(&rows, "Volume"),
 			Some("50% (scales samples, not bit-perfect)")
+		);
+	}
+
+	#[test]
+	fn audio_details_name_the_sound_server_when_it_resamples() {
+		let mut path = SignalPath {
+			server_resampling: Some((44_100, 48_000)),
+			..clean_path(false)
+		};
+		let rows = audio_details(&flac_now(path, None), None, 1.0, &[]);
+		let by_server = format!("44.1 kHz → 48 kHz by {SHARED_OUTPUT}");
+		assert_eq!(row(&rows, "Resampling"), Some(by_server.as_str()));
+
+		path.resampling = Some((96_000, 44_100));
+		assert_eq!(
+			resampling_text(&path),
+			format!("96 kHz → 44.1 kHz, then {by_server}")
 		);
 	}
 
@@ -913,6 +1017,7 @@ mod tests {
 		let rows = effect_rows(
 			&clean_path(true),
 			&Settings::default(),
+			ReplayGainSettings::default(),
 			&ReplayGainTags::default(),
 		);
 		assert!(rows.is_empty());
@@ -933,17 +1038,36 @@ mod tests {
 			crossfade: true,
 			..clean_path(true)
 		};
-		let rows = effect_rows(&path, &settings, &ReplayGainTags::default());
+		let rows = effect_rows(
+			&path,
+			&settings,
+			engine_replay_gain(&settings, false),
+			&ReplayGainTags::default(),
+		);
 		let eq = row(&rows, "Equalizer").expect("equalizer row");
 		assert!(eq.starts_with("custom · preamp -3.0 dB · 31 Hz +6.0 · 62 Hz +0.0"));
 		assert!(eq.contains("16 kHz +0.0"));
+		let automatic = Settings {
+			equalizer_preamp_auto: Some(true),
+			..settings.clone()
+		};
+		let rows = effect_rows(
+			&path,
+			&automatic,
+			engine_replay_gain(&automatic, false),
+			&ReplayGainTags::default(),
+		);
+		let eq = row(&rows, "Equalizer").expect("equalizer row");
+		assert!(eq.starts_with("custom · automatic preamp -6.0 dB · 31 Hz +6.0"));
+		let rows = effect_rows(
+			&path,
+			&settings,
+			engine_replay_gain(&settings, false),
+			&ReplayGainTags::default(),
+		);
 		assert_eq!(row(&rows, "Extra stereo"), Some("intensity 3.5"));
 		assert_eq!(row(&rows, "Crossfade"), Some("8 s"));
-		assert_eq!(
-			row(&rows, "Soft clipping"),
-			None,
-			"inactive effects stay out"
-		);
+		assert_eq!(row(&rows, "Limiter"), None, "inactive effects stay out");
 	}
 
 	/// Release gain picked, no clipping: the sum is shown.
@@ -963,7 +1087,12 @@ mod tests {
 			album_gain: Some(-7.29),
 			album_peak: Some(0.5),
 		};
-		let rows = effect_rows(&path, &settings, &tags);
+		let rows = effect_rows(
+			&path,
+			&settings,
+			engine_replay_gain(&settings, false),
+			&tags,
+		);
 		assert_eq!(
 			row(&rows, "Gain applied"),
 			Some("release gain -7.29 dB + pre-amp +0.0 dB = -7.29 dB")
@@ -987,7 +1116,12 @@ mod tests {
 			track_peak: Some(0.8),
 			..Default::default()
 		};
-		let rows = effect_rows(&path, &settings, &tags);
+		let rows = effect_rows(
+			&path,
+			&settings,
+			engine_replay_gain(&settings, false),
+			&tags,
+		);
 		assert_eq!(
 			row(&rows, "Gain applied"),
 			Some(
@@ -1008,7 +1142,12 @@ mod tests {
 			replay_gain: true,
 			..clean_path(true)
 		};
-		let rows = effect_rows(&path, &settings, &ReplayGainTags::default());
+		let rows = effect_rows(
+			&path,
+			&settings,
+			engine_replay_gain(&settings, false),
+			&ReplayGainTags::default(),
+		);
 		assert_eq!(
 			row(&rows, "Gain applied"),
 			Some("untagged gain -8.00 dB + pre-amp +0.0 dB = -8.00 dB")
@@ -1018,9 +1157,9 @@ mod tests {
 	#[test]
 	fn effect_rows_go_before_the_output_row() {
 		let mut rows = audio_details(&flac_now(clean_path(true), None), None, 1.0, &[]);
-		add_effect_rows(&mut rows, vec![("Soft clipping", "on".into())]);
+		add_effect_rows(&mut rows, vec![("Limiter", "on".into())]);
 		let at = |label: &str| rows.iter().position(|(l, _)| *l == label);
-		assert!(at("Soft clipping") < at("Output"));
-		assert_eq!(at("Soft clipping").map(|i| i + 1), at("Output"));
+		assert!(at("Limiter") < at("Output"));
+		assert_eq!(at("Limiter").map(|i| i + 1), at("Output"));
 	}
 }

@@ -8,9 +8,9 @@
 //! Earth doesn't react to the music: it turns while music plays and rests when it stops.
 //!
 //! **How the 3D works.** As in Lines and Canyon, the scene is kept in 3D and each frame every
-//! point is *projected* to where a camera would see it. The Earth is a ball one unit across
-//! from its middle, and the camera circles it [`CAMERA_DISTANCE`] away, always looking at its
-//! middle, so the globe is drawn as a circle (see [`Camera`]). Like the PS3's camera, it also
+//! point is *projected* to where a camera would see it. The Earth reaches one unit from its
+//! middle at the equator, and the camera circles it [`CAMERA_DISTANCE`] away, always looking at
+//! its middle (see [`Camera`]). Like the PS3's camera, it also
 //! glides slowly in and out, from a close view where the globe overflows the band to a far one
 //! where it sits small among the stars (see [`EarthScene::globe_share`]). After each shot,
 //! from under a minute to nearly five minutes of play (see [`SHOT_LENGTHS`]), the picture
@@ -18,13 +18,22 @@
 //! nearer or further, sometimes tilted or with the globe off to one side (see [`VIEWS`] and
 //! [`view_at`]).
 //!
+//! **The Earth's shape.** The Earth isn't quite a ball: its spin makes it bulge at the equator
+//! and flattens it at the poles, a shape called an *oblate spheroid*. It is 12,756 km across at
+//! the equator but about 43 km less from pole to pole, one part in 298.257 (see [`FLATTENING`]).
+//! That shape is a ball squashed along one line, which keeps the sums simple: everything on
+//! the ground is kept on a round ball one unit in radius, and [`project`] squashes it on its way
+//! to the screen. Which side of the ball the camera sees is worked out by stretching the
+//! camera's place to match (see [`RoundView`]), so the globe's edge is exactly right too.
+//!
 //! **The far side.** The camera can only see the part of the globe facing it, a cap that ends
 //! at the globe's visible edge (its *limb*). Continents that wrap round the back are cut at
 //! that edge, and their visible stretches joined along it (see [`outline_points`]).
 //!
-//! **The ground.** Land is green, with the great sandy deserts tan and the ice sheets white,
+//! **The ground.** Land is green, turning tan in three steps where NASA's Blue Marble shows
+//! it is dry (see [`paint_dry_land`]), with the ice sheets white,
 //! and the shallow seas over the continental shelves a lighter blue than the deep sea (also
-//! from Natural Earth, see [`crate::earth_land::DESERTS`], [`crate::earth_land::ICE`] and
+//! from Natural Earth, see [`crate::earth_land::ICE`] and
 //! [`crate::earth_land::SHELF`]). The land's heights come from NOAA's ETOPO 2022: it browns
 //! as it rises through three heights, each with a lit edge facing the sun and a shadowed one
 //! away from it, the highest peaks carry snow, and the deep ocean floor and its deepest
@@ -44,8 +53,10 @@
 //! covering the part of the globe a little further from the sun than the last (see
 //! [`shade_shape`]), so the darkness builds up smoothly, with a faint warm glow along the
 //! twilight (see [`paint_twilight_glow`]). The fuller the Moon, the less dark the night (see
-//! [`night_light`]). On the night side, the world's cities light up, brighter the more people
-//! live there (see [`crate::earth_land::CITIES`]), and the Moon glints on the sea.
+//! [`night_light`]). On the night side, the Earth's real lights shine where NASA's Black
+//! Marble satellite map sees them (see [`TOWNS`] and [`paint_towns`]), joined by thin threads
+//! of light where the map shows the way between them lit (see [`THREADS`] and
+//! [`paint_threads`]), and the Moon glints on the sea.
 //!
 //! **Clouds.** Clouds float just above the ground, gathered where real clouds gather (see
 //! [`cloud_home`]), drifting slowly westwards near the equator and eastwards further out (see
@@ -59,11 +70,16 @@
 //!
 //! **The sky.** Behind the globe are the real stars, the 5,000 or so the eye can see (down to
 //! magnitude 6) from ESA's Hipparcos Catalogue (see [`crate::earth_stars::BRIGHT_STARS`]), in their real places as the
-//! Earth turns under them (see [`star_turn`]), each giving its true share of light (see [`star_look`]). Then the real Moon (in its real place and phase, see
-//! [`moon_direction`]) and the sun: a burnt-out white disc in a warm, layered halo with a long
+//! Earth turns under them (see [`star_turn`]), each giving its true share of light (see [`star_look`]). Then the real Moon, in its real place (see
+//! [`moon_direction`]), showing its real face from NASA's CGI Moon Kit (see
+//! [`crate::earth_moon::MOON_FACE`]): dark seas and bright highlands, turned the way the Moon's
+//! north points (see [`moon_face`]) and lit by the sun the way its dusty ground scatters light
+//! (see [`moon_shade`]), so the phase and its curved shadow line come from the light itself,
+//! with a faint earthshine on the dark side. Then the sun: a burnt-out white disc in a warm, layered halo with a long
 //! faint tail, like a hot ball of gas far away (see [`paint_sun`]). Near the Earth's edge its
 //! glow spills over the globe (see [`sun_spill`]). When the sun is just at the Earth's edge, a
-//! sunrise flash with a long streak of light blooms there (see [`paint_sunrise`]). Each star
+//! sunrise flash blooms there, a small copy of the sun's own white-hot core and layered halo
+//! (see [`paint_sunrise`]). Each star
 //! has its real color, from how hot it is: blue-white, white, warm white or orange (see
 //! [`star_color`]). The atmosphere is drawn
 //! as stacked shells of air, thicker near the ground, blue on the sunlit side and reddening
@@ -85,21 +101,27 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::canyon::smoothstep;
 use crate::earth_land::{
-	CITIES, DEEP_SEA, DEEPEST_SEA, DESERTS, HIGH_MOUNTAINS, HIGHLANDS, HILLS, ICE, LAND, SHELF,
-	SNOW, WATER,
+	DEEP_SEA, DEEPEST_SEA, DRY_GRASSLAND, HIGH_MOUNTAINS, HIGHLANDS, HILLS, ICE, LAND, NEAR_DESERT,
+	SAND, SHELF, SNOW, WATER,
 };
+use crate::earth_lights::{THREADS, TOWNS};
+use crate::earth_moon::{MOON_FACE, MOON_FACE_CELLS};
 use crate::earth_stars::BRIGHT_STARS;
 use crate::lava_lamp::mix;
 use crate::lines::{eased, unit};
 use crate::state::Transport;
 
 use gpui::{
-	Background, Bounds, BoxShadow, ContentMask, Corners, Hsla, Path, PathBuilder, Pixels, Point,
-	Window, fill, hsla, linear_color_stop, linear_gradient, point, px, size,
+	Background, Bounds, BoxShadow, ContentMask, Corners, FillOptions, FillRule, Hsla, Path,
+	PathBuilder, PathStyle, Pixels, Point, Window, fill, hsla, linear_color_stop, linear_gradient,
+	point, px, size,
 };
 
 /// How far the camera is from the Earth's middle, in Earth radii.
 const CAMERA_DISTANCE: f32 = 3.2;
+/// How much shorter the Earth is from pole to pole than across the equator, as a share of its
+/// width there (its *oblateness*): the real Earth's, one part in 298.257.
+const FLATTENING: f32 = 1.0 / 298.257;
 /// How wide the globe is drawn, as a share of the band's shorter side, halfway through the
 /// camera's glide (see [`EarthScene::globe_share`]), and how far either way the glide takes it:
 /// in until the globe overflows the band, out until it sits small among the stars.
@@ -194,33 +216,57 @@ const DAY_FLOOR: f32 = 0.3;
 const DAY_CURVE: f32 = 0.7;
 /// The night side's brightness: dark, but the land can still just be made out.
 const NIGHT: f32 = 0.08;
-/// Twilight: daylight starts to fade this far before the sunset line, and is gone this far
-/// past it (both as how far the sun is above or below the horizon, roughly in radians).
+/// Where the sun sets: how much it is facing the ground (see [`brightness`]) as the last of it
+/// goes out of sight. That is a little below 0, with the sun's middle 0.833 degrees under the
+/// horizon: the sun is a disc, whose top edge sets last, and the air bends its light over the
+/// horizon. (This is the sine of that angle.) So a little more than half the Earth has the sun up.
+const SUNSET: f32 = -0.01454;
+/// Twilight: daylight starts to fade this far before the sunset line ([`SUNSET`]), and is gone
+/// this far past it (both as how far the sun is above or below the horizon, roughly in radians).
 const TWILIGHT_ABOVE: f32 = 0.06;
 const TWILIGHT_BELOW: f32 = 0.18;
 /// How much brighter (like [`NIGHT`]) a full Moon makes the night side.
 const MOONLIGHT: f32 = 0.05;
 /// The warm glow along the twilight, where the ground sees the sun low and red: how many
 /// bands draw it, where it starts and ends (how much the sun faces the ground, see
-/// [`brightness`]), and how strong it is at its middle.
+/// [`brightness`], more than at [`SUNSET`]), and how strong it is at its middle.
 const GLOW_BANDS: usize = 24;
 const GLOW_REACH: (f32, f32) = (0.04, -0.08);
 const GLOW_ALPHA: f32 = 0.06;
 /// Day and night are drawn as this many layers of darkness (see [`shade_layers`]).
 const SHADE_LAYERS: usize = 64;
-/// How far from the point under the sun the last layer begins (radians, about 100 degrees):
+/// This many of those layers are painted together (see [`paint_shade`]).
+const SHADE_GROUP: usize = 8;
+/// How far from the point under the sun the last layer begins (radians, about 101 degrees):
 /// past it, it is full night.
-const SHADE_REACH: f32 = 1.75;
+const SHADE_REACH: f32 = 1.77;
 /// Points along the curved edge of each layer.
 const EDGE_POINTS: usize = 72;
-/// A city light's size (pixels, for a globe 500 pixels across; it scales with the globe),
-/// and how far its specks spread around the city (degrees, for the biggest cities).
-const CITY_SIZE: f32 = 1.6;
-const CITY_SPREAD: f32 = 0.9;
-/// Cities at least this bright (0 to 1, see [`crate::earth_land::CITIES`]) also get a soft
-/// glow around them, `CITY_GLOW_SIZE` times the size of a speck.
+/// How many points the outline of the filled globe has (see [`paint_disc`]).
+const DISC_POINTS: usize = 360;
+/// How wide a town's dot is drawn on the night side (degrees), from the faintest town to the
+/// brightest: small next to the gaps between towns, so the threads joining them show.
+const TOWN_SIZE: (f32, f32) = (0.1, 0.28);
+/// The opacity of the faintest towns. Opacity rises with the square of a town's brightness
+/// (see [`town_opacity`]), so the many small towns stay faint and the cities stand out.
+const TOWN_FAINTEST: f32 = 0.16;
+/// The smallest town dot (pixels), so lights stay visible on a small, far globe.
+const TOWN_MIN_SIZE: f32 = 1.2;
+/// Towns at least this bright (0 to 1, see [`TOWNS`]), the hearts of the big cities, also get
+/// a soft glow this wide (degrees).
 const CITY_GLOW: f32 = 0.6;
-const CITY_GLOW_SIZE: f32 = 7.0;
+const CITY_GLOW_SIZE: f32 = 1.8;
+/// Towns further than this outside the picture (degrees) are skipped. Their dots are tiny, but
+/// a thread can reach 1 degree into the picture and a city's glow about 6.3 (half
+/// [`CITY_GLOW_SIZE`], plus the 3 times its blur that GPUI draws).
+const TOWN_MARGIN: f32 = 6.5;
+/// How wide the threads of light between towns are drawn (degrees), and at least (pixels).
+const THREAD_WIDTH: f32 = 0.07;
+const THREAD_MIN_WIDTH: f32 = 0.9;
+/// The opacity of a thread along the faintest way, and along a fully lit one.
+const THREAD_ALPHA: (f32, f32) = (0.07, 0.5);
+/// The threads are drawn in this many steps of opacity, each step one shape for the GPU.
+const THREAD_SHADES: usize = 10;
 /// The size of a star's dot (pixels): a little over a pixel, so even the faintest don't blur
 /// away to nothing. Only stars brighter than [`STAR_FULL`] are drawn bigger (see
 /// [`star_look`]).
@@ -244,24 +290,42 @@ const MOON_SCALE: f32 = 1.5;
 /// The Moon's true size seen from the Earth: the tangent of its radius's angle (about a
 /// quarter of a degree).
 const MOON_RADIUS: f32 = 0.0045;
-/// The sun's disc, a ball of gas so bright it burns out to flat white: its size (a share of
-/// the globe's radius on screen) and how close to pure white it is. A soft white-hot glow
-/// [`SUN_CORE`] across sits round it, so its edge glows rather than being cut sharp.
+/// How much bigger than its cell each dot of the Moon's face is drawn (see [`paint_moon`]), so
+/// neighbouring dots overlap with no gaps between them.
+const MOON_DOT_OVERLAP: f32 = 1.5;
+/// How bright the Moon's night side is when the Earth, seen from the Moon, is full (as a share
+/// of full sunlight): sunlight bounced off the Earth, the "earthshine" that lets a thin crescent's
+/// dark side be made out.
+const EARTHSHINE: f32 = 0.1;
+/// Where the pole of the sun's yearly path round the sky (the ecliptic's north pole) is among
+/// the stars: right ascension and declination (degrees). The Moon's axis points within a
+/// degree and a half of it, so it is the Moon's north (see [`moon_face`]).
+const ECLIPTIC_POLE: (f32, f32) = (270.0, 66.56);
+/// The sun's disc: its size (a share of the globe's radius on screen) and how far its color
+/// is paled from the halo's orange towards white, so it reads as a hot, pale peach rather
+/// than flat white. A soft glow [`SUN_CORE`] across sits round it, so its edge glows rather
+/// than being cut sharp.
 const SUN_DISC: f32 = 0.09;
-const SUN_DISC_WHITE: f32 = 0.95;
+const SUN_DISC_WHITE: f32 = 0.775;
 const SUN_CORE: f32 = 0.16;
+/// The soft blur round the disc, like light diffusing through a lens: a glow this wide (a
+/// share of the globe's radius), between the disc's color and the halo's, this visible.
+const SUN_BLUR: f32 = 0.32;
+const SUN_BLUR_ALPHA: f32 = 0.55;
 /// The sun's halo, drawn as glows of growing size (a share of the globe's radius), each
 /// fainter: added up, they make a warm glow that is bright close to the sun and fades
 /// smoothly into a long, faint tail, as a real lens does.
-const SUN_HALO: [(f32, f32); 4] = [(0.3, 0.35), (0.7, 0.16), (1.4, 0.07), (2.8, 0.03)];
+const SUN_HALO: [(f32, f32); 4] = [(0.3, 0.4), (0.7, 0.18), (1.4, 0.08), (2.8, 0.03)];
 /// The share of the halo drawn over the globe rather than behind it, so a visible sun's glow
 /// spills across the Earth's edge (see [`sun_spill`]).
 const SUN_SPILL: f32 = 0.5;
 /// The sunrise flash peaks when the sun is exactly at the Earth's edge on screen and fades
 /// as it moves this far from it (a share of the globe's radius), in or out.
 const FLASH_REACH: f32 = 0.05;
-/// The flash's streak of light: its length and height (shares of the globe's radius).
-const STREAK: (f32, f32) = (2.2, 0.03);
+/// How big the flash's halo is next to the sun's own (see [`SUN_HALO`]), and how wide its
+/// white-hot core is (a share of the globe's radius).
+const FLASH_HALO: f32 = 0.4;
+const FLASH_CORE: f32 = 0.12;
 /// The atmosphere's shells (see [`paint_atmosphere`]): how many, how high the top one
 /// reaches (a share of the globe's radius), and how visible a shell at the ground would be.
 const SHELLS: usize = 12;
@@ -272,13 +336,18 @@ const SHELL_ALPHA: f32 = 0.11;
 const AIR_THINNING: f32 = 0.04;
 /// The air is dark where the sun faces it less than `AIR_DARK` (see [`brightness`]) and fully
 /// lit from `AIR_LIT`. It still glows a little past sunset, as high air catches the light.
-const AIR_DARK: f32 = -0.2;
-const AIR_LIT: f32 = 0.15;
+const AIR_DARK: f32 = SUNSET - 0.2;
+const AIR_LIT: f32 = SUNSET + 0.15;
 /// The rim of air round the globe's edge: how many pieces it is drawn in, how wide its thin
 /// bright line is (a share of the globe's radius), and how visible.
 const RIM_PIECES: usize = 96;
 const RIM_WIDTH: f32 = 0.012;
 const RIM_ALPHA: f32 = 0.85;
+/// Where the rim's color changes quickly, its pieces are cut finer so that next to each other
+/// they differ by about this much (a share of the whole change from blue to orange, or from
+/// dark to lit), but each of the [`RIM_PIECES`] is cut into at most `RIM_MOST_CUTS`.
+const RIM_STEP: f32 = 0.03;
+const RIM_MOST_CUTS: usize = 12;
 /// The sun's reflection on the sea: its size (a share of the globe's radius) and how visible
 /// it is.
 const GLINT_SIZE: f32 = 0.14;
@@ -302,6 +371,12 @@ const RELIEF: [&[&[i16]]; 3] = [HILLS, HIGHLANDS, HIGH_MOUNTAINS];
 /// How far each height band's color goes from the land's towards the mountains' (see
 /// [`EarthColors::relief`]).
 const RELIEF_TINTS: [f32; 3] = [0.3, 0.65, 1.0];
+/// The dry land's steps, greenest first: dry grassland, near-desert and bare sand. Each lies
+/// inside the one before.
+const DRY_LAND: [&[&[i16]]; 3] = [DRY_GRASSLAND, NEAR_DESERT, SAND];
+/// How strongly each step is painted in the sand's color. They are see-through, so they add up
+/// (the sand ends up about three quarters sand-colored) and the hills show through them.
+const DRY_ALPHAS: [f32; 3] = [0.3, 0.35, 0.45];
 /// How far a height band's lit and shadowed edges reach out from it (a share of the globe's
 /// radius, the same for every band, so the edges of bands inside each other don't stack up),
 /// and how visible the shadow and the light are: faint, so they shade rather than outline.
@@ -340,6 +415,8 @@ const SLICK_SIZE: f32 = 0.08;
 /// [`HAZE_LAYERS`] rings from the middle out (see [`haze_layers`]), as see-through as
 /// [`HAZE_ALPHA`] at the very edge, building up as fast as [`HAZE_THICKNESS`] says.
 const HAZE_LAYERS: usize = 40;
+/// This many of those rings are painted together (see [`paint_haze`]).
+const HAZE_GROUP: usize = 8;
 const HAZE_ALPHA: f32 = 0.38;
 const HAZE_THICKNESS: f32 = 0.6;
 /// The ground's texture: places scattered over the globe (those on land are kept), each
@@ -461,6 +538,15 @@ impl EarthColors {
 		}
 	}
 
+	/// The Moon's sunlit highlands: a slightly warm grey in the natural colors, like the real
+	/// Moon; otherwise the same as the stars.
+	fn moon(self) -> Hsla {
+		match self {
+			EarthColors::Natural => hsla(40.0 / 360.0, 0.08, 0.86, 1.0),
+			_ => self.stars(),
+		}
+	}
+
 	/// A star whose real color is `real` (see [`star_color`]): exactly that in the natural
 	/// colors, otherwise the theme's star color tinted towards it.
 	fn star(self, real: Hsla) -> Hsla {
@@ -478,6 +564,16 @@ impl EarthColors {
 			EarthColors::Dynamic { line, light, .. } => {
 				mix(light.unwrap_or(line), hsla(0.0, 0.0, 1.0, 1.0), 0.6)
 			}
+		}
+	}
+
+	/// The sun's own disc and halo (and the sunrise flash, which is drawn like a small sun):
+	/// a warm light orange in the natural colors, warmer than the light it casts on the Earth
+	/// ([`EarthColors::sun`]); the theme's sun color otherwise.
+	fn sun_glow(self) -> Hsla {
+		match self {
+			EarthColors::Natural => hsla(32.5 / 360.0, 1.0, 0.755, 1.0),
+			_ => self.sun(),
 		}
 	}
 
@@ -502,7 +598,7 @@ impl EarthColors {
 	/// City lights on the night side.
 	fn lights(self) -> Hsla {
 		match self {
-			EarthColors::Natural => hsla(40.0 / 360.0, 0.9, 0.68, 1.0),
+			EarthColors::Natural => hsla(42.5 / 360.0, 0.62, 0.79, 1.0),
 			EarthColors::Theme { accent, .. } => accent,
 			EarthColors::Dynamic { line, light, .. } => light.unwrap_or(line),
 		}
@@ -538,10 +634,8 @@ impl EarthColors {
 			}
 		};
 		match self {
-			EarthColors::Natural if dot.sand => toned(self.sand()),
-			EarthColors::Natural => toned(climate(dot.latitude)),
-			_ if dot.sand => toned(self.sand()),
-			_ => toned(self.land()),
+			EarthColors::Natural => toned(mix(climate(dot.latitude), self.sand(), dot.dry)),
+			_ => toned(mix(self.land(), self.sand(), dot.dry)),
 		}
 	}
 
@@ -564,7 +658,7 @@ impl EarthColors {
 		mix(self.sea(), self.night(), DEEP_SEA_SHADES[level])
 	}
 
-	/// The great sandy deserts.
+	/// Bare desert; other dry land is part of the way to it (see [`DRY_ALPHAS`]).
 	fn sand(self) -> Hsla {
 		match self {
 			EarthColors::Natural => hsla(36.0 / 360.0, 0.38, 0.42, 1.0),
@@ -691,6 +785,58 @@ pub fn moon_direction(unix_seconds: f64) -> Vector {
 	above_globe(longitude, latitude, days)
 }
 
+/// Which way the Moon's face is turned, seen from the Earth (each one unit long, in the frame
+/// of [`surface`]): its east (where Mare Crisium is), its north, and straight out of the face
+/// towards the Earth.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct MoonFace {
+	east: Vector,
+	north: Vector,
+	toward_earth: Vector,
+}
+
+/// The Moon's face (see [`MoonFace`]) for a Moon in direction `moon` from the Earth, when the
+/// Earth has turned `turn` under the stars (see [`star_turn`]). The Moon always turns the same
+/// face to the Earth, with its north towards the ecliptic's north pole ([`ECLIPTIC_POLE`]), so
+/// that is all it takes. (Its small nods, which let us see a little round its edges over a
+/// month, are left out.)
+fn moon_face(moon: Vector, turn: f32) -> MoonFace {
+	let (right_ascension, declination) = ECLIPTIC_POLE;
+	let pole = surface(
+		right_ascension.to_radians() - turn,
+		declination.to_radians(),
+	);
+	// The pole's part that is across our line of sight, not along it.
+	let north = normalised(plus(pole, scaled(moon, -dot(pole, moon))));
+	MoonFace {
+		// Looking along `moon` with north up, this is to the right: the Moon's east.
+		east: cross(moon, north),
+		north,
+		toward_earth: scaled(moon, -1.0),
+	}
+}
+
+/// The middle of cell `(row, column)` of [`MOON_FACE`], as `(east, north)` from -1 to 1 across
+/// the face seen straight on.
+fn moon_cell_middle(row: usize, column: usize) -> (f32, f32) {
+	let cells = MOON_FACE_CELLS as f32;
+	let east = -1.0 + (2.0 * column as f32 + 1.0) / cells;
+	let north = 1.0 - (2.0 * row as f32 + 1.0) / cells;
+	(east, north)
+}
+
+/// How sunlit a patch of the Moon looks (0 to 1), where `to_sun` is how much it faces the sun
+/// and `to_viewer` how much it faces us (both the cosine of the angle, 1 head-on). The Moon's
+/// dusty ground doesn't dim towards the edge the way a smooth ball does: light is scattered
+/// back almost evenly, which is why a full Moon looks like a flat disc. This is the usual rule
+/// for that ground (Lommel-Seeliger), scaled so a full Moon is 1 all over.
+fn moon_shade(to_sun: f32, to_viewer: f32) -> f32 {
+	if to_sun <= 0.0 {
+		return 0.0;
+	}
+	(2.0 * to_sun / (to_sun + to_viewer.max(0.0))).min(1.0)
+}
+
 /// Days since noon UTC on 1 January 2000, the usual starting point for these formulas.
 fn days_since_2000(unix_seconds: f64) -> f64 {
 	unix_seconds / 86_400.0 - 10_957.5
@@ -771,6 +917,24 @@ fn inside(lon_lat: &[i16], lon: f32, lat: f32) -> bool {
 	inside
 }
 
+/// Whether `(lon, lat)` (degrees) is in the shape `outlines` make together, where one inside
+/// another cuts a hole (see [`paint_layer`]): it is inside an odd number of them.
+fn in_layer(outlines: &[&[i16]], lon: f32, lat: f32) -> bool {
+	outlines.iter().filter(|o| inside(o, lon, lat)).count() % 2 == 1
+}
+
+/// How much of the ground's color at `(lon, lat)` (degrees) is the sand's, from 0 in green
+/// land up to about three quarters in bare desert: what the steps of [`DRY_LAND`] there add
+/// up to.
+fn dryness(lon: f32, lat: f32) -> f32 {
+	let green = DRY_LAND
+		.iter()
+		.zip(DRY_ALPHAS)
+		.filter(|(step, _)| in_layer(step, lon, lat))
+		.fold(1.0, |green, (_, alpha)| green * (1.0 - alpha));
+	1.0 - green
+}
+
 /// Whether the place at `(lon, lat)` (degrees) is land rather than sea.
 fn on_land(lon: f32, lat: f32) -> bool {
 	LAND.iter().any(|o| inside(o, lon, lat)) && !WATER.iter().any(|o| inside(o, lon, lat))
@@ -788,10 +952,11 @@ fn longitude_of(p: Vector) -> f32 {
 
 /// How bright the ground is (0 to 1) where the sun is `facing` (the [`dot`] of the ground's
 /// direction with the sun's: 1 overhead, 0 on the horizon, below 0 set): full daylight
-/// overhead, dimmer at a slant, then a twilight fade into the night's [`NIGHT`].
+/// overhead, dimmer at a slant, then a twilight fade around [`SUNSET`] into the night's
+/// [`NIGHT`].
 fn brightness(facing: f32) -> f32 {
 	let day = DAY_FLOOR + (1.0 - DAY_FLOOR) * facing.max(0.0).powf(DAY_CURVE);
-	let light = smoothstep(-TWILIGHT_BELOW, TWILIGHT_ABOVE, facing);
+	let light = smoothstep(SUNSET - TWILIGHT_BELOW, SUNSET + TWILIGHT_ABOVE, facing);
 	NIGHT + (day - NIGHT) * light
 }
 
@@ -879,6 +1044,41 @@ fn surface(longitude: f32, latitude: f32) -> Vector {
 	(cos_lat * sin_lon, sin_lat, cos_lat * cos_lon)
 }
 
+/// The point on the round globe (see [`FLATTENING`]) for the place at `longitude` and `latitude`
+/// (radians) on a map.
+///
+/// A map's latitude is the angle the ground there faces, not the angle from the Earth's middle.
+/// On a ball the two are the same, but the Earth's flattened poles make them differ by up to a
+/// tenth of a degree, so the latitude is adjusted to land in the right place once squashed.
+fn map_place(longitude: f32, latitude: f32) -> Vector {
+	squashed_unit(surface(longitude, latitude))
+}
+
+/// `p` squashed from pole to pole like the Earth (see [`FLATTENING`]).
+fn squashed(p: Vector) -> Vector {
+	(p.0, p.1 * (1.0 - FLATTENING), p.2)
+}
+
+/// `p` stretched from pole to pole: the opposite of [`squashed`].
+fn stretched(p: Vector) -> Vector {
+	(p.0, p.1 / (1.0 - FLATTENING), p.2)
+}
+
+/// The direction of [`stretched`] `p` (one unit long).
+///
+/// For the sun's direction, this is where it is as the round globe sees it (see [`RoundView`]).
+/// The flattened ground faces a slightly different way from the round globe's, and stretching the
+/// sun's direction allows for that: the line where the sun is exactly on the horizon comes out
+/// just right, and anywhere else how much the sun faces the ground is right to within 0.4%.
+fn stretched_unit(p: Vector) -> Vector {
+	normalised(stretched(p))
+}
+
+/// The direction of [`squashed`] `p` (one unit long).
+fn squashed_unit(p: Vector) -> Vector {
+	normalised(squashed(p))
+}
+
 /// One of the camera's views (see [`VIEWS`]).
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct View {
@@ -944,6 +1144,8 @@ struct Camera {
 	/// Which way is right and up in the picture (one unit long each).
 	right: Vector,
 	up: Vector,
+	/// The same camera as the round globe sees it, for telling which side it sees.
+	round: RoundView,
 	/// How strongly points are enlarged (pixels per unit, one unit in front of the camera).
 	focal: f32,
 	/// The same for things infinitely far away (stars, the sun, the Moon). It doesn't change as
@@ -957,6 +1159,38 @@ struct Camera {
 	/// Half the band's size (pixels).
 	half_width: f32,
 	half_height: f32,
+}
+
+/// How the round globe (the Earth before it is squashed, see [`FLATTENING`]) sees the camera.
+///
+/// Squashing the globe is the same as leaving it round and stretching everything else the other
+/// way. So with the camera's place stretched, the part of the round globe it sees is a plain cap,
+/// and squashing that cap gives exactly the part of the real Earth the camera sees.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct RoundView {
+	/// The direction from the globe's middle to the stretched camera (one unit long).
+	eye: Vector,
+	/// Which way is right and up, at right angles to `eye` (one unit long each).
+	right: Vector,
+	up: Vector,
+	/// How far towards the camera a point must be (its [`dot`] with `eye`) to be on the visible
+	/// side. It isn't 0, because from close by a camera sees a bit less than half a ball.
+	horizon: f32,
+}
+
+impl RoundView {
+	/// For a camera in direction `eye` with `right` to its right (one unit long each).
+	fn new(eye: Vector, right: Vector) -> Self {
+		let distance = CAMERA_DISTANCE * length(stretched(eye));
+		let eye = stretched_unit(eye);
+		let right = normalised(plus(right, scaled(eye, -dot(right, eye))));
+		RoundView {
+			eye,
+			right,
+			up: cross(eye, right),
+			horizon: 1.0 / distance,
+		}
+	}
 }
 
 impl Camera {
@@ -987,6 +1221,7 @@ impl Camera {
 			eye,
 			right,
 			up,
+			round: RoundView::new(eye, right),
 			focal: radius * enlarge,
 			sky_focal: sky_radius * enlarge,
 			centre_x: left + width / 2.0 * (1.0 + view.shift.0),
@@ -996,27 +1231,24 @@ impl Camera {
 		}
 	}
 
-	/// The size the sun's glow, rays and flash are drawn to (pixels): the globe's radius at
+	/// The size the sun's glow, halo and flash are drawn to (pixels): the globe's radius at
 	/// the middle of the camera's glide, so they keep their size as the camera glides.
 	fn sky_radius(self) -> f32 {
 		self.sky_focal / (CAMERA_DISTANCE * CAMERA_DISTANCE - 1.0).sqrt()
 	}
 
-	/// How big the globe is drawn: the radius of its circle on screen (pixels).
+	/// How big the globe is drawn: its radius on screen at the equator (pixels). Towards the
+	/// poles it is very slightly less (see [`FLATTENING`] and [`from_globe`]).
 	fn screen_radius(self) -> f32 {
 		self.focal / (CAMERA_DISTANCE * CAMERA_DISTANCE - 1.0).sqrt()
 	}
 }
 
-/// How far towards the camera a point must be (its [`dot`] with [`Camera::eye`]) to be on the
-/// visible side. It isn't 0, because from close by a camera sees a bit less than half a ball.
-fn horizon() -> f32 {
-	1.0 / CAMERA_DISTANCE
-}
-
-/// Where the point `p` (on or inside the globe) appears on screen (pixels). The camera is
-/// outside the globe looking at its middle, so every such point is in front of it.
+/// Where the point `p` (on or inside the round globe) appears on screen (pixels), once squashed
+/// to the Earth's shape (see [`FLATTENING`]). The camera is outside the globe looking at its
+/// middle, so every such point is in front of it.
 fn project(camera: Camera, p: Vector) -> (f32, f32) {
+	let p = squashed(p);
 	let depth = CAMERA_DISTANCE - dot(p, camera.eye);
 	let x = camera.centre_x + camera.focal * dot(p, camera.right) / depth;
 	let y = camera.centre_y - camera.focal * dot(p, camera.up) / depth;
@@ -1027,36 +1259,35 @@ fn project(camera: Camera, p: Vector) -> (f32, f32) {
 /// where a hidden point is slid to, so hidden coastline runs along the edge.
 fn limb_point(camera: Camera, p: Vector) -> Vector {
 	// The part of `p` that is across the view, at right angles to the camera's direction.
-	let across = plus(p, scaled(camera.eye, -dot(p, camera.eye)));
+	let view = camera.round;
+	let across = plus(p, scaled(view.eye, -dot(p, view.eye)));
 	let direction = if length(across) > 1e-4 {
 		normalised(across)
 	} else {
-		camera.right // straight behind the middle: any direction will do
+		view.right // straight behind the middle: any direction will do
 	};
-	let h = horizon();
-	plus(
-		scaled(camera.eye, h),
-		scaled(direction, (1.0 - h * h).sqrt()),
-	)
+	let h = view.horizon;
+	plus(scaled(view.eye, h), scaled(direction, (1.0 - h * h).sqrt()))
 }
 
 /// The angle of a point on the globe's edge round the picture (radians), for following the
 /// edge between two hidden points.
 fn limb_angle(camera: Camera, p: Vector) -> f32 {
-	dot(p, camera.up).atan2(dot(p, camera.right))
+	dot(p, camera.round.up).atan2(dot(p, camera.round.right))
 }
 
 /// The point on the globe's edge at `angle` round the picture (see [`limb_angle`]).
 fn limb_at(camera: Camera, angle: f32) -> Vector {
-	let h = horizon();
-	let direction = plus(
-		scaled(camera.right, angle.cos()),
-		scaled(camera.up, angle.sin()),
-	);
-	plus(
-		scaled(camera.eye, h),
-		scaled(direction, (1.0 - h * h).sqrt()),
-	)
+	limb_towards(camera, angle.cos(), angle.sin())
+}
+
+/// The point on the globe's edge in the direction `across` to the right and `upwards` in the
+/// picture (together one unit long).
+fn limb_towards(camera: Camera, across: f32, upwards: f32) -> Vector {
+	let view = camera.round;
+	let h = view.horizon;
+	let direction = plus(scaled(view.right, across), scaled(view.up, upwards));
+	plus(scaled(view.eye, h), scaled(direction, (1.0 - h * h).sqrt()))
 }
 
 /// A visible stretch of an outline: from where it comes into view over the globe's edge
@@ -1068,14 +1299,76 @@ struct Stretch {
 	leaves: f32,
 }
 
-/// The outline `lon_lat` (flat longitude, latitude pairs in hundredths of a degree, see
-/// [`crate::earth_land`]) as seen by `camera`, cut to the side of the globe facing it, as one
-/// or more shapes to fill. `None` if none of it is visible, or if it encloses nothing.
-///
-/// An outline that only runs out and back along a line (the map has a few such slivers)
-/// encloses nothing, and has no way round to keep its inside on the inside, so it is skipped:
-/// where the globe's edge cut it, it could otherwise be joined the long way round the edge
-/// and cover the whole globe for a moment.
+/// One outline of the map, placed on the globe. The camera moves round it, but the outline
+/// itself never changes, so this is worked out once and kept (see [`globe_map`]).
+struct Outline {
+	/// Its points, on the globe's surface (one unit from the Earth's middle).
+	points: Vec<Vector>,
+	/// Which way round it goes (see [`goes_anticlockwise`]).
+	anticlockwise: bool,
+}
+
+impl Outline {
+	/// The outline `lon_lat` (flat longitude, latitude pairs in hundredths of a degree, see
+	/// [`crate::earth_land`]), or `None` if it encloses nothing.
+	///
+	/// An outline that only runs out and back along a line (the map has a few such slivers)
+	/// encloses nothing, and has no way round to keep its inside on the inside, so it is
+	/// skipped: where the globe's edge cut it, it could otherwise be joined the long way round
+	/// the edge and cover the whole globe for a moment.
+	fn new(lon_lat: &[i16]) -> Option<Self> {
+		let pairs = lon_lat.as_chunks::<2>().0;
+		if signed_area(pairs) == 0.0 {
+			return None;
+		}
+		Some(Self {
+			points: pairs
+				.iter()
+				.map(|&[lon, lat]| map_place(degrees(lon).to_radians(), degrees(lat).to_radians()))
+				.collect(),
+			anticlockwise: goes_anticlockwise(pairs),
+		})
+	}
+}
+
+/// Every layer of the map (see [`crate::earth_land`]), placed on the globe.
+struct GlobeMap {
+	land: Vec<Outline>,
+	water: Vec<Outline>,
+	ice: Vec<Outline>,
+	/// The dry land's steps, greenest first (see [`DRY_LAND`]).
+	dry_land: [Vec<Outline>; 3],
+	snow: Vec<Outline>,
+	shelf: Vec<Outline>,
+	/// The deep sea, then its deepest parts.
+	sea_depths: [Vec<Outline>; 2],
+	/// The land's height bands, lowest first (see [`RELIEF`]).
+	relief: [Vec<Outline>; 3],
+}
+
+/// The map placed on the globe, worked out the first time it is needed, then kept, so each
+/// frame only has to work out where the camera sees it (see [`outline_points`]).
+fn globe_map() -> &'static GlobeMap {
+	static MAP: OnceLock<GlobeMap> = OnceLock::new();
+	MAP.get_or_init(|| {
+		let place = |outlines: &[&[i16]]| -> Vec<Outline> {
+			outlines.iter().filter_map(|o| Outline::new(o)).collect()
+		};
+		GlobeMap {
+			land: place(LAND),
+			water: place(WATER),
+			ice: place(ICE),
+			dry_land: DRY_LAND.map(place),
+			snow: place(SNOW),
+			shelf: place(SHELF),
+			sea_depths: [DEEP_SEA, DEEPEST_SEA].map(place),
+			relief: RELIEF.map(place),
+		}
+	})
+}
+
+/// `outline` as seen by `camera`, cut to the side of the globe facing it, as one or more
+/// shapes to fill. `None` if none of it is visible.
 ///
 /// An outline that goes behind the globe is cut into visible stretches, joined along the
 /// globe's edge. Two rules make the joins right:
@@ -1087,17 +1380,12 @@ struct Stretch {
 ///   round) where a stretch enters, which isn't always the next stretch along the outline. So
 ///   one outline can make several separate shapes: the visible bits of a continent whose coast
 ///   dips behind the globe here and there.
-fn outline_points(camera: Camera, lon_lat: &[i16]) -> Option<Vec<Vec<Point<Pixels>>>> {
-	let pairs = lon_lat.as_chunks::<2>().0;
-	if signed_area(pairs) == 0.0 {
-		return None;
-	}
-	let points: Vec<Vector> = pairs
-		.iter()
-		.map(|&[lon, lat]| surface(degrees(lon).to_radians(), degrees(lat).to_radians()))
-		.collect();
-	let h = horizon();
-	let shows = |p: Vector| dot(p, camera.eye) >= h;
+fn outline_points(camera: Camera, outline: &Outline) -> Option<Vec<Vec<Point<Pixels>>>> {
+	let points = &outline.points;
+	let anticlockwise = outline.anticlockwise;
+	let h = camera.round.horizon;
+	let eye = camera.round.eye;
+	let shows = |p: Vector| dot(p, eye) >= h;
 	if !points.iter().any(|&p| shows(p)) {
 		return None;
 	}
@@ -1106,7 +1394,7 @@ fn outline_points(camera: Camera, lon_lat: &[i16]) -> Option<Vec<Vec<Point<Pixel
 	// outline that never goes out of view is drawn as it is.
 	let Some(start) = (0..count).find(|&i| !shows(points[i]) && shows(points[(i + 1) % count]))
 	else {
-		return Some(vec![projected(camera, &points)]);
+		return Some(vec![projected(camera, points)]);
 	};
 	let mut stretches: Vec<Stretch> = Vec::new();
 	let mut current: Option<Stretch> = None;
@@ -1122,7 +1410,7 @@ fn outline_points(camera: Camera, lon_lat: &[i16]) -> Option<Vec<Vec<Point<Pixel
 			continue;
 		}
 		// The outline crosses the edge between these two points: find where.
-		let (here, there) = (dot(p, camera.eye), dot(next, camera.eye));
+		let (here, there) = (dot(p, eye), dot(next, eye));
 		let t = (h - here) / (there - here);
 		let crossing = limb_point(camera, plus(scaled(p, 1.0 - t), scaled(next, t)));
 		let angle = limb_angle(camera, crossing);
@@ -1140,7 +1428,6 @@ fn outline_points(camera: Camera, lon_lat: &[i16]) -> Option<Vec<Vec<Point<Pixel
 			});
 		}
 	}
-	let anticlockwise = goes_anticlockwise(pairs);
 	// For each stretch, the one whose start is nearest round the edge from its end.
 	let joins: Vec<usize> = stretches
 		.iter()
@@ -1253,7 +1540,8 @@ enum Shade {
 /// case the shape is that stretch, closed off along the globe's edge on whichever side is
 /// darker.
 fn shade_shape(camera: Camera, sun: Vector, threshold: f32) -> Shade {
-	let h = horizon();
+	let h = camera.round.horizon;
+	let eye = camera.round.eye;
 	let ring = (1.0 - threshold * threshold).max(0.0).sqrt();
 	// Two directions at right angles to the sun, to walk round the circle with.
 	let helper = if sun.1.abs() < 0.9 {
@@ -1275,11 +1563,11 @@ fn shade_shape(camera: Camera, sun: Vector, threshold: f32) -> Shade {
 	};
 	// How far towards the camera the circle's point at angle `a` is:
 	// `base + sway * cos(a - middle)`.
-	let base = threshold * dot(sun, camera.eye);
-	let (ue, ve) = (dot(u, camera.eye), dot(v, camera.eye));
+	let base = threshold * dot(sun, eye);
+	let (ue, ve) = (dot(u, eye), dot(v, eye));
 	let sway = ring * (ue * ue + ve * ve).sqrt();
 	let middle = ve.atan2(ue);
-	let under_camera_dark = dot(camera.eye, sun) < threshold;
+	let under_camera_dark = dot(eye, sun) < threshold;
 	let cut = if sway > 1e-6 {
 		(h - base) / sway
 	} else if base >= h {
@@ -1327,18 +1615,11 @@ fn shade_shape(camera: Camera, sun: Vector, threshold: f32) -> Shade {
 
 /// The globe's outline on screen, as a polygon.
 fn disc_outline(camera: Camera) -> Vec<Point<Pixels>> {
-	(0..EDGE_POINTS)
-		.map(|i| {
-			let (x, y) = project(camera, limb_at(camera, TAU * i as f32 / EDGE_POINTS as f32));
-			point(px(x), px(y))
-		})
-		.collect()
+	ring(camera, 1.0)
 }
 
-/// The outlines that fill `shade` on the globe whose outline is `disc`. GPUI fills shapes
-/// "even-odd": where outlines overlap, the part inside both is left empty. So the globe with
-/// an outline inside it is the globe with a hole, and two shades' outlines together fill
-/// just the band between them.
+/// The outlines that fill `shade` on the globe whose outline is `disc`: its outer outline, then
+/// the hole in it, if it has one.
 fn shade_outlines(shade: Shade, disc: &[Point<Pixels>]) -> Vec<Vec<Point<Pixels>>> {
 	match shade {
 		Shade::Nothing => Vec::new(),
@@ -1348,18 +1629,77 @@ fn shade_outlines(shade: Shade, disc: &[Point<Pixels>]) -> Vec<Vec<Point<Pixels>
 	}
 }
 
-/// Paint day and night over the globe: each of [`shade_layers`] in the night color, the
-/// night as bright as `night` (see [`night_light`]).
+/// The part of the globe in `wide` but not in `narrow`, a shade lying inside it, or `None` if
+/// that is nothing.
+///
+/// Both often run along the globe's edge, where they must cancel out exactly: many bands are
+/// painted on top of each other, so even a faint leftover adds up to a bright line. So `wide`'s
+/// outlines go round one way and `narrow`'s the other, and the "non-zero" rule subtracts one
+/// from the other. ("Even-odd" leaves the half-covered pixels along a shared edge filled.)
+fn band_path(wide: Shade, narrow: Shade, disc: &[Point<Pixels>]) -> Option<Path> {
+	let mut outlines = Vec::new();
+	for (shade, adds) in [(wide, true), (narrow, false)] {
+		let has_hole = matches!(shade, Shade::Outside(_));
+		for (k, mut outline) in shade_outlines(shade, disc).into_iter().enumerate() {
+			// A shade's second outline is a hole in it, so it counts the other way.
+			let clockwise = adds != (has_hole && k == 1);
+			if (turning(&outline) > 0.0) != clockwise {
+				outline.reverse();
+			}
+			outlines.push(outline);
+		}
+	}
+	let outlines: Vec<&[Point<Pixels>]> = outlines.iter().map(Vec::as_slice).collect();
+	fill_path_by(&outlines, FillRule::NonZero)
+}
+
+/// Which way `outline` goes round: above 0 for clockwise on screen, below 0 for the other way.
+/// (It is twice the area inside.)
+fn turning(outline: &[Point<Pixels>]) -> f32 {
+	let next = outline.iter().cycle().skip(1);
+	outline
+		.iter()
+		.zip(next)
+		.map(|(a, b)| f32::from(a.x) * f32::from(b.y) - f32::from(b.x) * f32::from(a.y))
+		.sum()
+}
+
+/// Paint day and night over the globe: [`shade_layers`] in the night color, the night as
+/// bright as `night` (see [`night_light`]).
+///
+/// The layers are too faint to paint one by one: the screen only has 256 steps of brightness,
+/// and on dark ground each layer would change less than one, so it would be rounded away and
+/// the night would stay too bright. So every [`SHADE_GROUP`] of them are painted together, as
+/// bands side by side that are each as dark as the group's layers covering them add up to.
 fn paint_shade(camera: Camera, sun: Vector, night: f32, colors: EarthColors, window: &mut Window) {
 	let color = colors.night();
 	let disc = disc_outline(camera);
-	for (threshold, alpha) in shade_layers(night) {
-		let outlines = shade_outlines(shade_shape(camera, sun, threshold), &disc);
-		let outlines: Vec<&[Point<Pixels>]> = outlines.iter().map(Vec::as_slice).collect();
-		if let Some(path) = fill_path(&outlines) {
-			window.paint_path(path, color.opacity(alpha));
+	for group in shade_layers(night).chunks(SHADE_GROUP) {
+		for (k, alpha) in group_opacity(group).into_iter().enumerate() {
+			let wide = shade_shape(camera, sun, group[k].0);
+			let narrow = match group.get(k + 1) {
+				Some(&(threshold, _)) => shade_shape(camera, sun, threshold),
+				None => Shade::Nothing,
+			};
+			if let Some(path) = band_path(wide, narrow, &disc) {
+				window.paint_path(path, color.opacity(alpha));
+			}
 		}
 	}
+}
+
+/// How solid (0 clear, 1 solid) the first layer of `group` is, then the first two on top of each
+/// other, and so on, up to all of them. Each layer has where it starts and its own opacity (see
+/// [`shade_layers`] and [`haze_layers`]).
+fn group_opacity(group: &[(f32, f32)]) -> Vec<f32> {
+	let mut left = 1.0; // how much light gets through the layers so far
+	group
+		.iter()
+		.map(|&(_, alpha)| {
+			left *= 1.0 - alpha;
+			1.0 - left
+		})
+		.collect()
 }
 
 /// Paint the warm glow along the twilight, where the ground sees the sun low and red: in
@@ -1368,76 +1708,186 @@ fn paint_twilight_glow(camera: Camera, sun: Vector, colors: EarthColors, window:
 	let color = colors.sunset();
 	let disc = disc_outline(camera);
 	let (from, to) = GLOW_REACH;
-	let edge = |band: usize| from + (to - from) * band as f32 / GLOW_BANDS as f32;
+	let edge = |band: usize| SUNSET + from + (to - from) * band as f32 / GLOW_BANDS as f32;
 	for band in 0..GLOW_BANDS {
-		let mut outlines = shade_outlines(shade_shape(camera, sun, edge(band)), &disc);
-		outlines.extend(shade_outlines(
-			shade_shape(camera, sun, edge(band + 1)),
-			&disc,
-		));
-		let outlines: Vec<&[Point<Pixels>]> = outlines.iter().map(Vec::as_slice).collect();
+		let wide = shade_shape(camera, sun, edge(band + 1));
+		let narrow = shade_shape(camera, sun, edge(band));
 		let middle = (band as f32 + 0.5) / GLOW_BANDS as f32;
 		let alpha = GLOW_ALPHA * (std::f32::consts::PI * middle).sin();
-		if let Some(path) = fill_path(&outlines) {
+		if let Some(path) = band_path(wide, narrow, &disc) {
 			window.paint_path(path, color.opacity(alpha));
 		}
 	}
 }
 
-/// Paint the city lights on the night side: each city a few specks scattered round it, more,
-/// bigger and brighter the more people live there, the biggest with a soft glow, fading in
-/// through twilight and towards the globe's edge.
-fn paint_cities(
+/// Where every town in [`TOWNS`] is on the globe, worked out once, then kept.
+fn town_places() -> &'static [Vector] {
+	static PLACES: OnceLock<Vec<Vector>> = OnceLock::new();
+	PLACES.get_or_init(|| {
+		TOWNS
+			.iter()
+			.map(|&[lon, lat, _]| map_place(degrees(lon).to_radians(), degrees(lat).to_radians()))
+			.collect()
+	})
+}
+
+/// A town of [`TOWNS`] as the camera sees it: where on screen (pixels), and how much its light
+/// shows (0 to 1), fading in through twilight and out towards the globe's edge.
+#[derive(Clone, Copy)]
+struct SeenTown {
+	x: f32,
+	y: f32,
+	shows: f32,
+}
+
+/// Every town as the camera sees it, in the order of [`TOWNS`]: `None` for those in daylight,
+/// behind the globe, or so far outside the picture (`bounds`) that none of their light
+/// reaches into it (see [`TOWN_MARGIN`]).
+fn seen_towns(camera: Camera, sun: Vector, bounds: Bounds<Pixels>) -> Vec<Option<SeenTown>> {
+	let h = camera.round.horizon;
+	let in_reach = bounds.dilate(px(TOWN_MARGIN * degree_pixels(camera)));
+	town_places()
+		.iter()
+		.map(|&place| {
+			let shows = smoothstep(h, h + 0.12, dot(place, camera.round.eye))
+				* smoothstep(SUNSET + 0.02, SUNSET - 0.12, dot(place, sun));
+			if shows <= 0.0 {
+				return None;
+			}
+			let (x, y) = project(camera, place);
+			in_reach
+				.contains(&point(px(x), px(y)))
+				.then_some(SeenTown { x, y, shows })
+		})
+		.collect()
+}
+
+/// How many pixels a degree of the ground is in the middle of the globe.
+fn degree_pixels(camera: Camera) -> f32 {
+	camera.screen_radius() * 1f32.to_radians()
+}
+
+/// Paint the threads of light joining the `towns` (see [`THREADS`]) into a web: thin
+/// lines, brighter the brighter the way between the towns is. Threads of about the same
+/// opacity are drawn together as one shape, as thousands of single ones would be slow.
+fn paint_threads(
 	camera: Camera,
-	sun: Vector,
+	towns: &[Option<SeenTown>],
+	exposure: f32,
+	colors: EarthColors,
+	window: &mut Window,
+) {
+	let true_width = THREAD_WIDTH * degree_pixels(camera);
+	let width = true_width.max(THREAD_MIN_WIDTH);
+	// On a small globe the threads are drawn wider than they are, so they are drawn fainter to
+	// match, or they would outshine the cities.
+	let thinned = true_width / width;
+	// "Non-zero" fills a spot that several threads cross; the usual "even-odd" rule would leave
+	// it empty.
+	let filled = || {
+		PathBuilder::fill().with_style(PathStyle::Fill(FillOptions {
+			fill_rule: FillRule::NonZero,
+		}))
+	};
+	let mut shades: [Option<PathBuilder>; THREAD_SHADES] = Default::default();
+	for &[a, b, lit] in THREADS.as_chunks::<3>().0 {
+		let (Some(a), Some(b)) = (towns[usize::from(a)], towns[usize::from(b)]) else {
+			continue;
+		};
+		let alpha = thread_opacity(f32::from(lit) / 100.0) * a.shows.min(b.shows);
+		let Some(shade) = thread_shade(alpha) else {
+			continue;
+		};
+		let path = shades[shade].get_or_insert_with(filled);
+		add_line(path, (a.x, a.y), (b.x, b.y), width);
+	}
+	for (shade, path) in shades.into_iter().enumerate() {
+		// Building only fails for a broken shape; then there's nothing to draw.
+		if let Some(path) = path.and_then(|path| path.build().ok()) {
+			let alpha = (shade_opacity(shade) * thinned * exposure).min(1.0);
+			window.paint_path(path, colors.lights().opacity(alpha));
+		}
+	}
+}
+
+/// How opaque a thread is, from how lit the way along it is (0 to 1).
+fn thread_opacity(lit: f32) -> f32 {
+	THREAD_ALPHA.0 + (THREAD_ALPHA.1 - THREAD_ALPHA.0) * lit * lit
+}
+
+/// Which of the [`THREAD_SHADES`] a thread of opacity `alpha` is drawn in, or `None` if it is
+/// too faint to see.
+fn thread_shade(alpha: f32) -> Option<usize> {
+	let step = (alpha / THREAD_ALPHA.1 * THREAD_SHADES as f32).round() as usize;
+	step.checked_sub(1)
+		.map(|shade| shade.min(THREAD_SHADES - 1))
+}
+
+/// The opacity the threads of `shade` (see [`thread_shade`]) are drawn with.
+fn shade_opacity(shade: usize) -> f32 {
+	THREAD_ALPHA.1 * (shade + 1) as f32 / THREAD_SHADES as f32
+}
+
+/// Add a straight line `width` pixels wide to `path`, as a thin rectangle.
+fn add_line(path: &mut PathBuilder, from: (f32, f32), to: (f32, f32), width: f32) {
+	let (dx, dy) = (to.0 - from.0, to.1 - from.1);
+	let long = (dx * dx + dy * dy).sqrt();
+	if long < 1e-3 {
+		return;
+	}
+	// Half the width, at right angles to the line.
+	let (ox, oy) = (-dy / long * width / 2.0, dx / long * width / 2.0);
+	let corner = |(x, y): (f32, f32), side: f32| point(px(x + ox * side), px(y + oy * side));
+	path.move_to(corner(from, 1.0));
+	path.line_to(corner(from, -1.0));
+	path.line_to(corner(to, -1.0));
+	path.line_to(corner(to, 1.0));
+	path.close();
+}
+
+/// Paint the `towns` on the night side: a dot each, bigger and brighter the brighter the town,
+/// the hearts of the big cities with a soft glow.
+fn paint_towns(
+	camera: Camera,
+	towns: &[Option<SeenTown>],
 	exposure: f32,
 	colors: EarthColors,
 	window: &mut Window,
 ) {
 	let light = colors.lights();
-	let scale = (camera.screen_radius() / 250.0).clamp(0.5, 2.0);
-	let h = horizon();
-	for (i, &[lon, lat, size]) in CITIES.as_chunks::<3>().0.iter().enumerate() {
-		let (lon, lat, size) = (degrees(lon), degrees(lat), degrees(size));
-		let place = surface(lon.to_radians(), lat.to_radians());
-		let facing_camera = dot(place, camera.eye);
-		let dark = smoothstep(0.02, -0.12, dot(place, sun));
-		if facing_camera < h || dark <= 0.0 {
+	let degree = degree_pixels(camera);
+	for (&[_, _, brightness], town) in TOWNS.iter().zip(towns) {
+		let Some(SeenTown { x, y, shows }) = *town else {
 			continue;
-		}
-		let alpha =
-			((0.35 + 0.65 * size) * dark * smoothstep(h, h + 0.12, facing_camera) * exposure)
-				.min(1.0);
-		let specks = 1 + (size * 3.0) as u32;
-		for s in 0..specks {
-			let seed = (i as u32).wrapping_mul(8).wrapping_add(s);
-			let spread = CITY_SPREAD * size * if s == 0 { 0.0 } else { 1.0 };
-			let dx = spread * (unit(seed) - 0.5);
-			let dy = spread * (unit(seed ^ 0x5555_5555) - 0.5);
-			let speck = surface((lon + dx).to_radians(), (lat + dy).to_radians());
-			let (x, y) = project(camera, speck);
-			let diameter = CITY_SIZE * scale * (0.7 + 0.6 * size);
-			let dot_alpha = alpha * if s == 0 { 1.0 } else { 0.7 };
-			window.paint_quad(
-				fill(circle(x, y, diameter), light.opacity(dot_alpha))
-					.corner_radii(px(diameter / 2.0)),
-			);
-		}
-		if size >= CITY_GLOW {
-			let (x, y) = project(camera, place);
-			let glow = CITY_SIZE * scale * CITY_GLOW_SIZE * size;
-			window.paint_shadows(
+		};
+		let brightness = f32::from(brightness) / 100.0;
+		let alpha = (town_opacity(brightness) * shows * exposure).min(1.0);
+		let (small, big) = TOWN_SIZE;
+		let diameter = ((small + (big - small) * brightness) * degree).max(TOWN_MIN_SIZE);
+		window.paint_quad(
+			fill(circle(x, y, diameter), light.opacity(alpha)).corner_radii(px(diameter / 2.0)),
+		);
+		if brightness >= CITY_GLOW {
+			let glow = CITY_GLOW_SIZE * degree * brightness;
+			window.paint_drop_shadows(
 				circle(x, y, glow),
 				Corners::all(px(glow / 2.0)),
 				&[BoxShadow {
-					color: light.opacity(0.25 * alpha),
+					color: light.opacity(0.2 * alpha),
 					offset: point(px(0.0), px(0.0)),
 					blur_radius: px(glow),
 					spread_radius: px(0.0),
+					inset: false,
 				}],
 			);
 		}
 	}
+}
+
+/// How opaque a town is drawn, from its brightness (0 to 1): faint towns barely show, and
+/// opacity climbs steeply towards the brightest.
+fn town_opacity(brightness: f32) -> f32 {
+	TOWN_FAINTEST + (1.0 - TOWN_FAINTEST) * brightness * brightness
 }
 
 /// The square around a circle `diameter` pixels wide centred on `(x, y)`.
@@ -1461,10 +1911,20 @@ fn project_far(camera: Camera, direction: Vector) -> Option<(f32, f32)> {
 	Some((x, y))
 }
 
-/// How far `(x, y)` is from the middle of the globe on screen, as a share of its radius (so
-/// below 1 is in front of the globe).
+/// How far `(x, y)` is from the middle of the globe on screen, as a share of the way to the
+/// globe's edge in that direction (so below 1 is in front of the globe).
 fn from_globe(camera: Camera, x: f32, y: f32) -> f32 {
-	((x - camera.centre_x).powi(2) + (y - camera.centre_y).powi(2)).sqrt() / camera.screen_radius()
+	let from_middle = |x: f32, y: f32| (x - camera.centre_x).hypot(y - camera.centre_y);
+	let distance = from_middle(x, y);
+	if distance < 1e-3 {
+		return 0.0;
+	}
+	let (across, upwards) = (
+		(x - camera.centre_x) / distance,
+		(camera.centre_y - y) / distance,
+	);
+	let (edge_x, edge_y) = project(camera, limb_towards(camera, across, upwards));
+	distance / from_middle(edge_x, edge_y)
 }
 
 /// The direction (in the frame of [`surface`]) of `star` (`[right ascension, declination,
@@ -1610,9 +2070,11 @@ fn paint_stars(camera: Camera, turn: f32, exposure: f32, colors: EarthColors, wi
 	}
 }
 
-/// Paint the Moon, if it is in view and not behind the globe: a disc with its dark side drawn
-/// over it, set by where the sun is (its phase). A small disc, so a dark disc slid away from
-/// the sun is close enough to the true shape of each phase.
+/// Paint the Moon, if it is in view and not behind the globe: its real near side from NASA's
+/// map (see [`crate::earth_moon`]), the dark seas and bright highlands, as one small soft dot
+/// per cell of [`MOON_FACE`], turned the way the Moon's north is in the picture. Each dot is
+/// lit by the real sun (see [`moon_shade`]), so the phase, its curved shadow line and the
+/// ball's roundness all come from the light, and the night side keeps a faint earthshine.
 fn paint_moon(camera: Camera, sky: Sky, colors: EarthColors, window: &mut Window) {
 	let Some((x, y)) = project_far(camera, sky.moon) else {
 		return;
@@ -1621,24 +2083,38 @@ fn paint_moon(camera: Camera, sky: Sky, colors: EarthColors, window: &mut Window
 	if from_globe(camera, x, y) < 1.0 + radius / camera.screen_radius() {
 		return;
 	}
-	window.paint_quad(fill(circle(x, y, 2.0 * radius), colors.stars()).corner_radii(px(radius)));
-	// How lit it is: 0 new (the sun behind it), 1 full (the sun behind us).
-	let lit = (1.0 - dot(sky.moon, sky.sun)) / 2.0;
-	// Which way the sun is from the Moon, on screen.
-	let away = (dot(sky.sun, camera.right), -dot(sky.sun, camera.up));
-	let length = (away.0 * away.0 + away.1 * away.1).sqrt().max(1e-3);
-	let slide = 2.0 * radius * lit;
-	let (dx, dy) = (-away.0 / length * slide, -away.1 / length * slide);
-	window.paint_quad(
-		fill(
-			circle(x + dx, y + dy, 2.0 * radius),
-			colors.space().opacity(0.92),
-		)
-		.corner_radii(px(radius)),
-	);
+	let face = moon_face(sky.moon, sky.stars);
+	// How full the Earth looks from the Moon: full when the Moon is new.
+	let earthshine = EARTHSHINE * (1.0 + dot(sky.moon, sky.sun)) / 2.0;
+	// Which way the Moon's east and north point on screen (pixels per Moon radius).
+	let on_screen = |v: Vector| (dot(v, camera.right), -dot(v, camera.up));
+	let (east, north) = (on_screen(face.east), on_screen(face.north));
+	let diameter = 2.0 * radius / MOON_FACE_CELLS as f32 * MOON_DOT_OVERLAP;
+	let (space, ground) = (colors.space(), colors.moon());
+	for (row, cells) in MOON_FACE.iter().enumerate() {
+		for (column, &albedo) in cells.iter().enumerate() {
+			if albedo == 0 {
+				continue;
+			}
+			let (e, n) = moon_cell_middle(row, column);
+			let out = (1.0 - e * e - n * n).max(0.0).sqrt();
+			let normal = plus(
+				plus(scaled(face.east, e), scaled(face.north, n)),
+				scaled(face.toward_earth, out),
+			);
+			let light = (moon_shade(dot(normal, sky.sun), out) + earthshine).min(1.0);
+			let color = mix(space, ground, f32::from(albedo) / 255.0 * light);
+			let (cx, cy) = (
+				x + radius * (e * east.0 + n * north.0),
+				y + radius * (e * east.1 + n * north.1),
+			);
+			window
+				.paint_quad(fill(circle(cx, cy, diameter), color).corner_radii(px(diameter / 2.0)));
+		}
+	}
 }
 
-/// Paint the sun, if it is in view: a white disc in a soft white-hot glow, inside a warm,
+/// Paint the sun, if it is in view: a pale, hot disc in a soft blur, inside a warm orange,
 /// layered halo. It is drawn before the globe, so the globe hides it when it is behind;
 /// [`paint_sun_spill`] adds the part of the halo that spills over the globe.
 fn paint_sun(camera: Camera, sky: Sky, colors: EarthColors, window: &mut Window) {
@@ -1646,15 +2122,18 @@ fn paint_sun(camera: Camera, sky: Sky, colors: EarthColors, window: &mut Window)
 		return;
 	};
 	let radius = camera.sky_radius();
-	let color = colors.sun();
+	let color = colors.sun_glow();
+	let disc_color = sun_disc_color(color);
 	paint_sun_halo(window, x, y, radius, color, 1.0 - sun_spill(camera, x, y));
-	glow(window, x, y, SUN_CORE * radius, sun_disc_color(color));
+	let blur = mix(color, disc_color, 0.5).opacity(SUN_BLUR_ALPHA);
+	glow(window, x, y, SUN_BLUR * radius, blur);
+	glow(window, x, y, SUN_CORE * radius, disc_color);
 	let disc = SUN_DISC * radius;
-	window.paint_quad(fill(circle(x, y, disc), sun_disc_color(color)).corner_radii(px(disc / 2.0)));
+	window.paint_quad(fill(circle(x, y, disc), disc_color).corner_radii(px(disc / 2.0)));
 }
 
-/// The color of the sun's disc and core: nearly white, as it burns out, while the halo
-/// round it keeps the sun's warmer color.
+/// The color of the sun's disc and core: the halo's color paled towards white, as it burns
+/// out, while the halo round it keeps the sun's full warm color.
 fn sun_disc_color(color: Hsla) -> Hsla {
 	mix(color, hsla(0.0, 0.0, 1.0, 1.0), SUN_DISC_WHITE)
 }
@@ -1684,12 +2163,19 @@ fn paint_sun_spill(camera: Camera, sky: Sky, colors: EarthColors, window: &mut W
 		return;
 	};
 	let strength = sun_spill(camera, x, y);
-	paint_sun_halo(window, x, y, camera.sky_radius(), colors.sun(), strength);
+	paint_sun_halo(
+		window,
+		x,
+		y,
+		camera.sky_radius(),
+		colors.sun_glow(),
+		strength,
+	);
 }
 
 /// Paint a soft round glow `diameter` pixels across centred on `(x, y)`.
 fn glow(window: &mut Window, x: f32, y: f32, diameter: f32, color: Hsla) {
-	window.paint_shadows(
+	window.paint_drop_shadows(
 		circle(x, y, diameter),
 		Corners::all(px(diameter / 2.0)),
 		&[BoxShadow {
@@ -1697,47 +2183,38 @@ fn glow(window: &mut Window, x: f32, y: f32, diameter: f32, color: Hsla) {
 			offset: point(px(0.0), px(0.0)),
 			blur_radius: px(diameter / 2.0),
 			spread_radius: px(0.0),
+			inset: false,
 		}],
 	);
 }
 
 /// Paint the sunrise flash: when the sun is right at the globe's edge (just about to come out
-/// from behind it, or just gone), a burst of light where it touches the edge with a long
-/// streak of light across it, like a camera catching the first ray of sunrise.
+/// from behind it, or just gone), a burst of light where it touches the edge. It is drawn
+/// like a small sun, a white-hot core in a warm, layered halo, so it matches the sun itself.
 fn paint_sunrise(camera: Camera, sky: Sky, colors: EarthColors, window: &mut Window) {
 	let Some((x, y)) = project_far(camera, sky.sun) else {
 		return;
 	};
-	let radius = camera.screen_radius();
-	let off_edge = from_globe(camera, x, y) - 1.0;
+	let share = from_globe(camera, x, y);
+	let off_edge = share - 1.0;
 	let flash = (-(off_edge / FLASH_REACH).powi(2)).exp();
 	if flash < 0.02 {
 		return;
 	}
 	// Where the sun touches the globe's edge, on screen.
-	let (dx, dy) = (x - camera.centre_x, y - camera.centre_y);
-	let reach = (dx * dx + dy * dy).sqrt().max(1e-3);
 	let (ex, ey) = (
-		camera.centre_x + dx / reach * radius,
-		camera.centre_y + dy / reach * radius,
+		camera.centre_x + (x - camera.centre_x) / share,
+		camera.centre_y + (y - camera.centre_y) / share,
 	);
-	let color = colors.sun();
+	let color = colors.sun_glow();
 	let scale = camera.sky_radius();
-	glow(window, ex, ey, 0.5 * scale, color.opacity(0.6 * flash));
-	glow(window, ex, ey, 0.12 * scale, color.opacity(flash));
-	let (long, tall) = (STREAK.0 * scale, STREAK.1 * scale);
-	window.paint_shadows(
-		Bounds::new(
-			point(px(ex - long / 2.0), px(ey - tall / 2.0)),
-			size(px(long), px(tall)),
-		),
-		Corners::all(px(tall / 2.0)),
-		&[BoxShadow {
-			color: color.opacity(0.55 * flash),
-			offset: point(px(0.0), px(0.0)),
-			blur_radius: px(tall * 2.0),
-			spread_radius: px(0.0),
-		}],
+	paint_sun_halo(window, ex, ey, FLASH_HALO * scale, color, flash);
+	glow(
+		window,
+		ex,
+		ey,
+		FLASH_CORE * scale,
+		sun_disc_color(color).opacity(flash),
 	);
 }
 
@@ -1746,8 +2223,8 @@ fn paint_sunrise(camera: Camera, sky: Sky, colors: EarthColors, window: &mut Win
 /// looks paler, high air a deeper blue. Each shell is lit by the sun, blue on the day side and
 /// reddening towards the night side, where it fades out. Drawn before the globe, which covers
 /// their middles.
-fn paint_atmosphere(camera: Camera, sky: Sky, colors: EarthColors, window: &mut Window) {
-	let light = EdgeLight::new(camera, sky.sun);
+fn paint_atmosphere(camera: Camera, sun: Vector, colors: EarthColors, window: &mut Window) {
+	let light = EdgeLight::new(camera, sun);
 	let (air, sunset) = (colors.air(), colors.sunset());
 	for shell in (0..SHELLS).rev() {
 		let share = (shell + 1) as f32 / SHELLS as f32;
@@ -1757,7 +2234,7 @@ fn paint_atmosphere(camera: Camera, sky: Sky, colors: EarthColors, window: &mut 
 		let Some(path) = fill_path(&[&ring(camera, 1.0 + height)]) else {
 			continue;
 		};
-		window.paint_path(path, light.shell(day, sunset, alpha));
+		window.paint_path(path, light.shell(day, sunset, alpha, 1.0));
 	}
 }
 
@@ -1775,10 +2252,11 @@ struct EdgeLight {
 
 impl EdgeLight {
 	fn new(camera: Camera, sun: Vector) -> Self {
-		let h = horizon();
-		let (across, upwards) = (dot(sun, camera.right), dot(sun, camera.up));
+		let view = camera.round;
+		let h = view.horizon;
+		let (across, upwards) = (dot(sun, view.right), dot(sun, view.up));
 		EdgeLight {
-			middle: h * dot(camera.eye, sun),
+			middle: h * dot(view.eye, sun),
 			swing: (1.0 - h * h).sqrt() * across.hypot(upwards),
 			towards: upwards.atan2(across),
 		}
@@ -1791,7 +2269,11 @@ impl EdgeLight {
 
 	/// The color for a shell of air `alpha` visible: from clear on the night side, through
 	/// `sunset` near the twilight, to `day` on the sunlit side.
-	fn shell(self, day: Hsla, sunset: Hsla, alpha: f32) -> Background {
+	///
+	/// GPUI stretches a gradient over the shape it fills. For a ring inside the globe, `reach`
+	/// is its size as a share of the globe's (1 for the globe's edge and the air above it), so
+	/// that its colors still line up with those at the edge.
+	fn shell(self, day: Hsla, sunset: Hsla, alpha: f32, reach: f32) -> Background {
 		let lit = |facing: f32| alpha * smoothstep(AIR_DARK, AIR_LIT, facing);
 		if self.swing < 1e-3 {
 			return day.opacity(lit(self.middle)).into();
@@ -1806,56 +2288,127 @@ impl EdgeLight {
 			// The whole edge is on one side of the twilight.
 			return day.opacity(lit(self.middle)).into();
 		}
+		let stretched = |place: f32| 0.5 + (place - 0.5) / reach;
 		// GPUI measures a gradient's angle in degrees from "up", turning clockwise.
 		let angle = self.towards.cos().atan2(self.towards.sin()).to_degrees();
 		linear_gradient(
 			angle,
-			linear_color_stop(sunset.opacity(lit(facing_at(dark))), dark),
-			linear_color_stop(day.opacity(lit(facing_at(bright))), bright),
+			linear_color_stop(sunset.opacity(lit(facing_at(dark))), stretched(dark)),
+			linear_color_stop(day.opacity(lit(facing_at(bright))), stretched(bright)),
 		)
 	}
 }
 
-/// The outline of a circle round the globe's middle on screen, `scale` times the globe's size.
+/// The globe's outline on screen, `scale` times its size.
 fn ring(camera: Camera, scale: f32) -> Vec<Point<Pixels>> {
-	let radius = camera.screen_radius() * scale;
 	(0..EDGE_POINTS)
-		.map(|i| {
-			let angle = TAU * i as f32 / EDGE_POINTS as f32;
-			point(
-				px(camera.centre_x + radius * angle.cos()),
-				px(camera.centre_y - radius * angle.sin()),
-			)
-		})
+		.map(|i| edge_point(camera, TAU * i as f32 / EDGE_POINTS as f32, scale))
 		.collect()
 }
 
-/// Paint the rim of air round the globe's edge, in [`RIM_PIECES`] pieces, each lit by where
-/// the sun is for that stretch of the edge: blue by day, orange where the edge crosses from
-/// day into night, fading out on the night side. (The haze inside it is [`paint_haze`].)
-fn paint_rim(camera: Camera, sky: Sky, colors: EarthColors, window: &mut Window) {
+/// The point at `angle` round the globe's edge (see [`limb_angle`]) on screen, moved in or out
+/// to `scale` times as far from the globe's middle.
+fn edge_point(camera: Camera, angle: f32, scale: f32) -> Point<Pixels> {
+	let (x, y) = project(camera, limb_at(camera, angle));
+	point(
+		px(camera.centre_x + (x - camera.centre_x) * scale),
+		px(camera.centre_y + (y - camera.centre_y) * scale),
+	)
+}
+
+/// Fill the whole globe with `color`. Its outline has more points than [`ring`]'s, as this one
+/// is seen against the black of space, where corners would show.
+fn paint_disc(camera: Camera, color: Hsla, window: &mut Window) {
+	let outline: Vec<Point<Pixels>> = (0..DISC_POINTS)
+		.map(|i| edge_point(camera, TAU * i as f32 / DISC_POINTS as f32, 1.0))
+		.collect();
+	if let Some(path) = fill_path(&[&outline]) {
+		window.paint_path(path, color);
+	}
+}
+
+/// Paint the rim of air round the globe's edge, in pieces each lit by where the sun is for
+/// that stretch of the edge: blue by day, orange where the edge crosses from day into night,
+/// fading out on the night side. Each piece is one flat color, so where the color changes
+/// quickly the pieces are cut finer (see [`rim_angles`]), or the steps between them would
+/// show. (The haze inside it is [`paint_haze`].)
+fn paint_rim(camera: Camera, sun: Vector, colors: EarthColors, window: &mut Window) {
 	let radius = camera.screen_radius();
 	let (air, sunset) = (colors.air(), colors.sunset());
 	let width = (RIM_WIDTH * radius).max(1.2);
-	let light = EdgeLight::new(camera, sky.sun);
-	for piece in 0..RIM_PIECES {
-		let start = TAU * piece as f32 / RIM_PIECES as f32;
-		let end = TAU * (piece + 1) as f32 / RIM_PIECES as f32;
-		let facing = light.facing((start + end) / 2.0);
-		let lit = smoothstep(AIR_DARK, AIR_LIT, facing);
+	let light = EdgeLight::new(camera, sun);
+	// The rim's inner and outer edge at `angle`: the globe's edge there, moved half the rim's
+	// width towards the globe's middle or away from it.
+	let edges = |angle: f32| {
+		let (x, y) = project(camera, limb_at(camera, angle));
+		let (dx, dy) = (x - camera.centre_x, y - camera.centre_y);
+		let reach = (dx * dx + dy * dy).sqrt().max(1e-3);
+		let at = |shift: f32| {
+			let scale = (reach + shift) / reach;
+			point(
+				px(camera.centre_x + dx * scale),
+				px(camera.centre_y + dy * scale),
+			)
+		};
+		(at(-width / 2.0), at(width / 2.0))
+	};
+	// Each piece is a filled band, its ends sharing their corners exactly with the pieces next
+	// to it. (Stroked lines overlapped a little at their ends and left a gap on the outside,
+	// so the see-through rim looked beaded: brighter where pieces doubled up, darker between.)
+	for pair in rim_angles(light).windows(2) {
+		let (start, end) = (pair[0], pair[1]);
+		let (sunset_share, lit) = rim_look(light, (start + end) / 2.0);
 		if lit <= 0.0 {
 			continue;
 		}
-		let color = mix(air, sunset, (-(facing / 0.18).powi(2)).exp());
-		let along = |angle: f32| {
-			let (x, y) = project(camera, limb_at(camera, angle));
-			point(px(x), px(y))
-		};
-		let line = [along(start), along((start + end) / 2.0), along(end)];
-		if let Some(path) = stroke_path(&line, width) {
+		let color = mix(air, sunset, sunset_share);
+		let (inner_start, outer_start) = edges(start);
+		let (inner_middle, outer_middle) = edges((start + end) / 2.0);
+		let (inner_end, outer_end) = edges(end);
+		let band = [
+			inner_start,
+			inner_middle,
+			inner_end,
+			outer_end,
+			outer_middle,
+			outer_start,
+		];
+		if let Some(path) = fill_path(&[&band]) {
 			window.paint_path(path, color.opacity(RIM_ALPHA * lit));
 		}
 	}
+}
+
+/// How the rim looks at `angle` round the edge: how far its color has turned from the day's
+/// blue to the sunset's orange (0 to 1), and how lit it is (0 dark to 1 fully lit).
+fn rim_look(light: EdgeLight, angle: f32) -> (f32, f32) {
+	let facing = light.facing(angle);
+	let sunset_share = (-((facing - SUNSET) / 0.18).powi(2)).exp();
+	(sunset_share, smoothstep(AIR_DARK, AIR_LIT, facing))
+}
+
+/// Where the rim's pieces start and end, as angles round the edge from 0 to a full turn: the
+/// edge is cut into [`RIM_PIECES`], and each of those is cut again into smaller pieces where
+/// the rim's color or brightness changes (see [`rim_look`]), so that next to each other the
+/// pieces differ by about [`RIM_STEP`] at most.
+fn rim_angles(light: EdgeLight) -> Vec<f32> {
+	let mut angles = vec![0.0];
+	for piece in 0..RIM_PIECES {
+		let start = TAU * piece as f32 / RIM_PIECES as f32;
+		let end = TAU * (piece + 1) as f32 / RIM_PIECES as f32;
+		// How much the look changes across the piece, measured through its middle so a
+		// change that rises and falls again inside it still counts.
+		let (a, b, c) = (
+			rim_look(light, start),
+			rim_look(light, (start + end) / 2.0),
+			rim_look(light, end),
+		);
+		let change = |x: (f32, f32), y: (f32, f32)| (x.0 - y.0).abs().max((x.1 - y.1).abs());
+		let total = change(a, b) + change(b, c);
+		let cuts = ((total / RIM_STEP).ceil() as usize).clamp(1, RIM_MOST_CUTS);
+		angles.extend((1..=cuts).map(|cut| start + (end - start) * cut as f32 / cuts as f32));
+	}
+	angles
 }
 
 /// Where light from direction `light` (the sun's or the Moon's) bounces off the globe straight
@@ -1865,11 +2418,11 @@ fn paint_rim(camera: Camera, sky: Sky, colors: EarthColors, window: &mut Window)
 fn reflection_spot(camera: Camera, light: Vector) -> Option<(Vector, f32)> {
 	let spot = normalised(plus(light, camera.eye));
 	let (facing_camera, facing_light) = (dot(spot, camera.eye), dot(spot, light));
-	if facing_camera < horizon() + 0.02 || facing_light < 0.05 {
+	let h = camera.round.horizon;
+	if facing_camera < h + 0.02 || facing_light < 0.05 {
 		return None;
 	}
-	let shown =
-		smoothstep(0.05, 0.4, facing_light) * smoothstep(horizon(), horizon() + 0.2, facing_camera);
+	let shown = smoothstep(0.05, 0.4, facing_light) * smoothstep(h, h + 0.2, facing_camera);
 	Some((spot, shown))
 }
 
@@ -1902,7 +2455,8 @@ fn reflection_glare(camera: Camera, p: Vector, x: f32, y: f32) -> Glare {
 
 /// Paint the sun's reflection on the sea: a soft highlight where the sea's surface would
 /// bounce sunlight straight to the camera. Drawn before the land, so the land hides it and
-/// the coast cuts it off sharply; [`paint_land_glint`] adds the sheen on land on top.
+/// the coast cuts it off sharply; [`paint_land_glint`] adds the sheen on land on top. Its soft
+/// parts go in layers of their own (see [`paint_earth`]).
 fn paint_sea_glint(camera: Camera, sky: Sky, time: f32, colors: EarthColors, window: &mut Window) {
 	let Some((spot, shown)) = reflection_spot(camera, sky.sun) else {
 		return;
@@ -1911,38 +2465,42 @@ fn paint_sea_glint(camera: Camera, sky: Sky, time: f32, colors: EarthColors, win
 	let glare = reflection_glare(camera, spot, x, y);
 	let radius = camera.screen_radius();
 	let color = colors.sun();
-	paint_glare(
-		window,
-		glare,
-		GLINT_SIZE * radius,
-		color,
-		GLINT_ALPHA * shown,
-	);
-	paint_glare(
-		window,
-		glare,
-		GLINT_CORE * radius,
-		color,
-		GLINT_CORE_ALPHA * shown,
-	);
+	window.paint_layer(|window| {
+		paint_glare(
+			window,
+			glare,
+			GLINT_SIZE * radius,
+			color,
+			GLINT_ALPHA * shown,
+		);
+		paint_glare(
+			window,
+			glare,
+			GLINT_CORE * radius,
+			color,
+			GLINT_CORE_ALPHA * shown,
+		);
+	});
 	let hot = glare_outline(glare, HOT_CORE * radius);
 	if let Some(path) = fill_path(&[&hot]) {
 		let white = mix(color, hsla(0.0, 0.0, 1.0, 1.0), HOT_CORE_WHITE);
 		window.paint_path(path, white.opacity(HOT_CORE_ALPHA * shown));
 	}
 	let side = (SPARKLE_SIZE * radius).max(1.0);
-	for (p, strength) in sea_sparkles(camera, sky.sun, spot, time) {
-		let alpha = SPARKLE_ALPHA * strength * shown;
-		if alpha < FAINTEST_SPARKLE {
-			continue;
+	window.paint_layer(|window| {
+		for (p, strength) in sea_sparkles(camera, sky.sun, spot, time) {
+			let alpha = SPARKLE_ALPHA * strength * shown;
+			if alpha < FAINTEST_SPARKLE {
+				continue;
+			}
+			let (x, y) = project(camera, p);
+			let square = Bounds::new(
+				point(px(x - side / 2.0), px(y - side / 2.0)),
+				size(px(side), px(side)),
+			);
+			window.paint_quad(fill(square, color.opacity(alpha)));
 		}
-		let (x, y) = project(camera, p);
-		let square = Bounds::new(
-			point(px(x - side / 2.0), px(y - side / 2.0)),
-			size(px(side), px(side)),
-		);
-		window.paint_quad(fill(square, color.opacity(alpha)));
-	}
+	});
 }
 
 /// The glitter round the sun's glint at scene time `time`: points fixed to the sea's surface
@@ -2045,7 +2603,7 @@ fn sheen(p: Vector) -> f32 {
 	let (lon, lat) = (longitude_of(p).to_degrees(), latitude_of(p).to_degrees());
 	if !on_land(lon, lat) {
 		1.0
-	} else if DESERTS.iter().any(|o| inside(o, lon, lat)) {
+	} else if in_layer(SAND, lon, lat) {
 		DESERT_SHEEN
 	} else if ICE.iter().any(|o| inside(o, lon, lat)) {
 		ICE_SHEEN
@@ -2068,7 +2626,8 @@ fn paint_moon_glint(
 		return;
 	};
 	let full = (1.0 - dot(sky.moon, sky.sun)) / 2.0;
-	let dark = smoothstep(0.05, -0.15, dot(spot, sky.sun));
+	let facing = dot(spot, stretched_unit(sky.sun));
+	let dark = smoothstep(SUNSET + 0.05, SUNSET - 0.15, facing);
 	let strength = MOON_GLINT_ALPHA * shown * full * dark * exposure * sheen(spot);
 	if strength < 0.01 {
 		return;
@@ -2160,20 +2719,6 @@ fn bloom_tints(color: Hsla) -> (Hsla, Hsla) {
 	let fringe = mix(color, hsla(215.0 / 360.0, 1.0, 0.75, 1.0), 0.5);
 	let core = mix(color, hsla(0.0, 0.0, 1.0, 1.0), 0.3);
 	(fringe, core)
-}
-
-/// A line `width` pixels wide through `points`, or `None` if there is nothing to draw.
-fn stroke_path(points: &[Point<Pixels>], width: f32) -> Option<Path<Pixels>> {
-	let (first, rest) = points.split_first()?;
-	if rest.is_empty() {
-		return None;
-	}
-	let mut path = PathBuilder::stroke(px(width));
-	path.move_to(*first);
-	for p in rest {
-		path.line_to(*p);
-	}
-	path.build().ok()
 }
 
 /// One puff of cloud: where it is (a direction from the Earth's middle, one unit long), how
@@ -2371,7 +2916,8 @@ fn shadow_of(at: Vector, sun: Vector) -> Vector {
 /// fading to nothing towards the edge (so soft puffs never spill over it), or `None` once it
 /// has gone.
 fn edge_fade(camera: Camera, p: Vector) -> Option<f32> {
-	let fade = smoothstep(horizon() + 0.02, horizon() + 0.3, dot(p, camera.eye));
+	let view = camera.round;
+	let fade = smoothstep(view.horizon + 0.02, view.horizon + 0.3, dot(p, view.eye));
 	(fade > 0.0).then_some(fade)
 }
 
@@ -2379,7 +2925,7 @@ fn edge_fade(camera: Camera, p: Vector) -> Option<f32> {
 /// twilight fades them like the ground they fall on.
 fn paint_cloud_shadows(camera: Camera, sun: Vector, puffs: &[Puff], window: &mut Window) {
 	for puff in puffs {
-		let day = smoothstep(0.0, 0.25, dot(puff.at, sun));
+		let day = smoothstep(SUNSET, 0.25, dot(puff.at, sun));
 		// Thin cells and veils cast too faint a shadow to be worth drawing.
 		if day <= 0.0 || puff.thickness < SHADOW_THICKNESS {
 			continue;
@@ -2432,7 +2978,7 @@ fn paint_clouds(
 /// How much the setting sun tints a cloud the sun is `facing` (see [`brightness`]): up to
 /// [`SUNSET_TINT`] right at the twilight line, nothing beyond [`SUNSET_REACH`] or so.
 fn sunset_tint(facing: f32) -> f32 {
-	SUNSET_TINT * (-(facing / SUNSET_REACH).powi(2)).exp()
+	SUNSET_TINT * (-((facing - SUNSET) / SUNSET_REACH).powi(2)).exp()
 }
 
 /// How wide (pixels) to draw a puff of radius `size` (an angle on the globe) at `(x, y)` on
@@ -2451,7 +2997,7 @@ fn paint_puff(window: &mut Window, x: f32, y: f32, diameter: f32, blur: f32, col
 	if diameter < 0.5 {
 		return;
 	}
-	window.paint_shadows(
+	window.paint_drop_shadows(
 		circle(x, y, diameter),
 		Corners::all(px(diameter / 2.0)),
 		&[BoxShadow {
@@ -2459,6 +3005,7 @@ fn paint_puff(window: &mut Window, x: f32, y: f32, diameter: f32, blur: f32, col
 			offset: point(px(0.0), px(0.0)),
 			blur_radius: px(blur * diameter),
 			spread_radius: px(0.0),
+			inset: false,
 		}],
 	);
 }
@@ -2515,42 +3062,60 @@ fn haze_layers() -> Vec<(f32, f32)> {
 /// Paint the haze over the globe near its edge (see [`haze_layers`]), lit like the air round
 /// it: pale blue by day, warm at the twilight, clear at night.
 ///
-/// Each ring's inner edge wobbles a little (see [`wobbly_ring`]), by up to the gap to the
-/// next ring, so the faint steps between rings don't line up into visible circles.
-fn paint_haze(camera: Camera, sky: Sky, colors: EarthColors, window: &mut Window) {
-	let light = EdgeLight::new(camera, sky.sun);
+/// Each ring's inner edge wobbles a little (see [`haze_wobble`]), so the faint steps between rings don't line up into visible circles.
+///
+/// Like the night's layers (see [`paint_shade`]), the rings are too faint to paint one by one
+/// without the screen rounding their color off, so every [`HAZE_GROUP`] are painted together.
+fn paint_haze(camera: Camera, sun: Vector, colors: EarthColors, window: &mut Window) {
+	let light = EdgeLight::new(camera, sun);
 	let day = mix(colors.air(), hsla(0.0, 0.0, 1.0, 1.0), 0.25);
 	let edge = ring(camera, 1.0);
 	let layers = haze_layers();
-	for (k, &(start, alpha)) in layers.iter().enumerate() {
-		let next = layers.get(k + 1).map_or(1.0, |&(next, _)| next);
-		let inner = wobbly_ring(camera, start, next - start, k as u32);
-		let Some(path) = fill_path(&[&edge, &inner]) else {
-			continue;
-		};
-		window.paint_path(path, light.shell(day, colors.sunset(), alpha));
+	let inner = |k: usize| wobbly_ring(camera, layers[k].0, haze_wobble(&layers, k), k as u32);
+	for (g, group) in layers.chunks(HAZE_GROUP).enumerate() {
+		for (i, alpha) in group_opacity(group).into_iter().enumerate() {
+			let k = g * HAZE_GROUP + i;
+			// Up to where the group's next ring starts; its last one reaches the globe's edge.
+			let last = i + 1 == group.len();
+			let (outer, reach) = if last {
+				(edge.clone(), 1.0)
+			} else {
+				(inner(k + 1), layers[k + 1].0)
+			};
+			if let Some(path) = fill_path(&[&outer, &inner(k)]) {
+				window.paint_path(path, light.shell(day, colors.sunset(), alpha, reach));
+			}
+		}
 	}
+}
+
+/// How far ring `k` of `layers` may wobble (see [`paint_haze`]): the smaller of the gaps to the
+/// rings on either side of it. Each ring moves by half its wobble at most, so two rings never
+/// cross, which would show as a bright sliver.
+fn haze_wobble(layers: &[(f32, f32)], k: usize) -> f32 {
+	let start = layers[k].0;
+	let next = layers.get(k + 1).map_or(1.0, |&(next, _)| next);
+	let before = match k {
+		0 => 0.0,
+		_ => layers[k - 1].0,
+	};
+	(next - start).min(start - before)
 }
 
 /// Like [`ring`], but each point is moved in or out by up to half of `wobble` (a share of
 /// the globe's radius), differently for each `seed` and the same every frame.
 fn wobbly_ring(camera: Camera, scale: f32, wobble: f32, seed: u32) -> Vec<Point<Pixels>> {
-	let radius = camera.screen_radius();
 	(0..EDGE_POINTS)
 		.map(|i| {
 			let angle = TAU * i as f32 / EDGE_POINTS as f32;
 			let shift = wobble * (unit(0x0F00_0000 ^ (seed * 1000 + i as u32)) - 0.5);
-			let r = radius * (scale + shift).max(0.0);
-			point(
-				px(camera.centre_x + r * angle.cos()),
-				px(camera.centre_y - r * angle.sin()),
-			)
+			edge_point(camera, angle, (scale + shift).max(0.0))
 		})
 		.collect()
 }
 
-/// Paint each of `outlines` (land, deserts, ice or lakes) as its own shape in `color`.
-fn paint_ground(camera: Camera, outlines: &[&[i16]], color: Hsla, window: &mut Window) {
+/// Paint each of `outlines` (land, ice or lakes) as its own shape in `color`.
+fn paint_ground(camera: Camera, outlines: &[Outline], color: Hsla, window: &mut Window) {
 	for outline in outlines {
 		let Some(shapes) = outline_points(camera, outline) else {
 			continue;
@@ -2567,7 +3132,7 @@ fn paint_ground(camera: Camera, outlines: &[&[i16]], color: Hsla, window: &mut W
 /// seams.
 fn paint_shelf(camera: Camera, colors: EarthColors, window: &mut Window) {
 	paint_layer(
-		&layer_shapes(camera, SHELF),
+		&layer_shapes(camera, &globe_map().shelf),
 		(0.0, 0.0),
 		colors.shelf(),
 		window,
@@ -2576,7 +3141,7 @@ fn paint_shelf(camera: Camera, colors: EarthColors, window: &mut Window) {
 
 /// Paint the deep ocean floor and, darker, the deepest basins and trenches over the sea.
 fn paint_sea_depths(camera: Camera, colors: EarthColors, window: &mut Window) {
-	for (level, outlines) in [DEEP_SEA, DEEPEST_SEA].into_iter().enumerate() {
+	for (level, outlines) in globe_map().sea_depths.iter().enumerate() {
 		let shapes = layer_shapes(camera, outlines);
 		paint_layer(&shapes, (0.0, 0.0), colors.deep_sea(level), window);
 	}
@@ -2588,7 +3153,7 @@ fn paint_sea_depths(camera: Camera, colors: EarthColors, window: &mut Window) {
 /// the side facing the sun, the way slopes catch the light (see [`relief_shift`]).
 fn paint_relief(camera: Camera, sun: Vector, colors: EarthColors, window: &mut Window) {
 	let shift = relief_shift(camera, sun);
-	for (level, outlines) in RELIEF.into_iter().enumerate() {
+	for (level, outlines) in globe_map().relief.iter().enumerate() {
 		let shapes = layer_shapes(camera, outlines);
 		if shapes.is_empty() {
 			continue;
@@ -2599,6 +3164,15 @@ fn paint_relief(camera: Camera, sun: Vector, colors: EarthColors, window: &mut W
 			paint_layer(&shapes, (x, y), colors.sun().opacity(RELIEF_LIGHT), window);
 		}
 		paint_layer(&shapes, (0.0, 0.0), colors.relief(level), window);
+	}
+}
+
+/// Tint the dry land towards the sand's color, a little more with each step, so green land
+/// turns gradually to desert. The steps are see-through, so the hills under them still show.
+fn paint_dry_land(camera: Camera, colors: EarthColors, window: &mut Window) {
+	for (outlines, alpha) in globe_map().dry_land.iter().zip(DRY_ALPHAS) {
+		let shapes = layer_shapes(camera, outlines);
+		paint_layer(&shapes, (0.0, 0.0), colors.sand().opacity(alpha), window);
 	}
 }
 
@@ -2619,7 +3193,7 @@ fn relief_shift(camera: Camera, sun: Vector) -> Option<(f32, f32)> {
 }
 
 /// The on-screen shapes of all of `outlines` (see [`outline_points`]), for [`paint_layer`].
-fn layer_shapes(camera: Camera, outlines: &[&[i16]]) -> Vec<Vec<Point<Pixels>>> {
+fn layer_shapes(camera: Camera, outlines: &[Outline]) -> Vec<Vec<Point<Pixels>>> {
 	outlines
 		.iter()
 		.filter_map(|outline| outline_points(camera, outline))
@@ -2681,8 +3255,8 @@ struct GroundDot {
 	at: Vector,
 	/// Its latitude (degrees), for its climate (see [`climate`]).
 	latitude: f32,
-	/// Whether it is in a sandy desert.
-	sand: bool,
+	/// How dry the ground is there (see [`dryness`]).
+	dry: f32,
 	/// How much darker (-1) or lighter (1) than the ground around it.
 	tone: f32,
 	/// Its radius, as an angle on the globe (radians), within [`DOT_SIZE`].
@@ -2724,7 +3298,7 @@ fn ground_dots() -> &'static [GroundDot] {
 	static DOTS: OnceLock<Vec<GroundDot>> = OnceLock::new();
 	DOTS.get_or_init(|| {
 		let (land, water) = (bounding_boxes(LAND), bounding_boxes(WATER));
-		let (ice, sand) = (bounding_boxes(ICE), bounding_boxes(DESERTS));
+		let ice = bounding_boxes(ICE);
 		(0..GROUND_DOTS)
 			.filter_map(|i| {
 				let seed = 0x0E00_0000 ^ (i as u32).wrapping_mul(4);
@@ -2740,7 +3314,7 @@ fn ground_dots() -> &'static [GroundDot] {
 				Some(GroundDot {
 					at: surface(longitude.to_radians(), latitude.to_radians()),
 					latitude,
-					sand: on(DESERTS, &sand),
+					dry: dryness(longitude, latitude),
 					tone: 2.0 * unit(seed + 2) - 1.0,
 					size: DOT_SIZE.0 + (DOT_SIZE.1 - DOT_SIZE.0) * unit(seed + 3),
 				})
@@ -2794,22 +3368,28 @@ fn sun_in_frame(camera: Camera, sun: Vector) -> f32 {
 		* smoothstep(0.98, 1.06, from_globe(camera, x, y))
 }
 
-/// Paint the camera's `exposure` (see [`exposure`]) over the globe `disc`: a see-through dark
+/// Paint the camera's `exposure` (see [`exposure`]) over the globe: a see-through dark
 /// layer to dim it, or a faint glow of air color to lift its darkest parts.
-fn paint_exposure(disc: Bounds<Pixels>, exposure: f32, colors: EarthColors, window: &mut Window) {
-	let radius = disc.size.width / 2.0;
+fn paint_exposure(camera: Camera, exposure: f32, colors: EarthColors, window: &mut Window) {
 	let layer = if exposure < 1.0 {
 		hsla(0.0, 0.0, 0.0, 1.0 - exposure)
 	} else {
 		colors.air().opacity(EXPOSURE_LIFT * (exposure - 1.0))
 	};
-	window.paint_quad(fill(disc, layer).corner_radii(radius));
+	paint_disc(camera, layer, window);
 }
 
 /// Paint `scene` into `bounds` in `colors`, with the sun and Moon where `sky` says (see
 /// [`sky_now`]): space with its stars, the Moon and the sun, the atmosphere's halo, the globe
-/// (sea, land, day and night, city lights), the glint on the sea, the rim of air, and the
-/// sunrise flash.
+/// (sea, land, day and night, city lights), the glint on the sea, the rim of air, the sun's
+/// glow spilling over the globe, and the sunrise flash.
+///
+/// Everything made of many dots or soft glows is painted in a layer (`paint_layer`) covering the
+/// whole band. GPUI decides itself what to send to the GPU together, and without the layers it
+/// mixes the dots in between the paths (land, shade, haze). Every switch back to paths makes the
+/// GPU clear and smooth a picture as big as the window, which is slow on small GPUs; the layers
+/// keep the paths together. The paths themselves must stay out of layers: GPUI takes shapes in
+/// one layer not to overlap, and would blend see-through ones twice.
 pub fn paint_earth(
 	bounds: Bounds<Pixels>,
 	scene: EarthScene,
@@ -2818,6 +3398,8 @@ pub fn paint_earth(
 	window: &mut Window,
 ) {
 	let sun = sky.sun;
+	// The same sun, for lighting the round globe (see `stretched_unit`).
+	let sunlight = stretched_unit(sun);
 	window.paint_quad(fill(bounds, colors.space()));
 	let width = f32::from(bounds.size.width);
 	let height = f32::from(bounds.size.height);
@@ -2834,47 +3416,46 @@ pub fn paint_earth(
 		width,
 		height,
 	);
-	let radius = camera.screen_radius();
-	let disc = Bounds::new(
-		point(px(camera.centre_x - radius), px(camera.centre_y - radius)),
-		size(px(2.0 * radius), px(2.0 * radius)),
-	);
 	let exposure = exposure(camera, sky);
+	let map = globe_map();
 	window.with_content_mask(Some(ContentMask { bounds }), |window| {
-		paint_stars(camera, sky.stars, exposure, colors, window);
-		paint_moon(camera, sky, colors, window);
-		paint_sun(camera, sky, colors, window);
-		paint_atmosphere(camera, sky, colors, window);
-		window.paint_quad(fill(disc, colors.sea()).corner_radii(px(radius)));
+		window.paint_layer(|window| paint_stars(camera, sky.stars, exposure, colors, window));
+		window.paint_layer(|window| paint_moon(camera, sky, colors, window));
+		window.paint_layer(|window| paint_sun(camera, sky, colors, window));
+		paint_atmosphere(camera, sunlight, colors, window);
+		paint_disc(camera, colors.sea(), window);
 		paint_sea_depths(camera, colors, window);
 		paint_shelf(camera, colors, window);
 		paint_sea_glint(camera, sky, scene.time, colors, window);
-		paint_ground(camera, LAND, colors.land(), window);
+		paint_ground(camera, &map.land, colors.land(), window);
 		paint_relief(camera, sun, colors, window);
-		paint_ground(camera, DESERTS, colors.sand(), window);
+		paint_dry_land(camera, colors, window);
 		paint_layer(
-			&layer_shapes(camera, SNOW),
+			&layer_shapes(camera, &map.snow),
 			(0.0, 0.0),
 			colors.snow(),
 			window,
 		);
-		paint_ground(camera, ICE, colors.ice(), window);
-		paint_ground(camera, WATER, colors.sea(), window);
-		paint_ground_dots(camera, colors, window);
+		paint_ground(camera, &map.ice, colors.ice(), window);
+		paint_ground(camera, &map.water, colors.sea(), window);
+		window.paint_layer(|window| paint_ground_dots(camera, colors, window));
 		let puffs = cloud_puffs(scene.time);
-		paint_cloud_shadows(camera, sun, &puffs, window);
-		paint_shade(camera, sun, night_light(sky), colors, window);
-		paint_twilight_glow(camera, sun, colors, window);
-		paint_cities(camera, sun, exposure, colors, window);
-		paint_moon_glint(camera, sky, exposure, colors, window);
+		window.paint_layer(|window| paint_cloud_shadows(camera, sunlight, &puffs, window));
+		paint_shade(camera, sunlight, night_light(sky), colors, window);
+		paint_twilight_glow(camera, sunlight, colors, window);
+		let towns = seen_towns(camera, sunlight, bounds);
+		// The threads are paths, so they stay out of the layer (see above).
+		paint_threads(camera, &towns, exposure, colors, window);
+		window.paint_layer(|window| paint_towns(camera, &towns, exposure, colors, window));
+		window.paint_layer(|window| paint_moon_glint(camera, sky, exposure, colors, window));
 		// The haze is drawn under the clouds: they stand above most of the air.
-		paint_haze(camera, sky, colors, window);
-		paint_clouds(camera, sun, &puffs, colors, window);
-		paint_exposure(disc, exposure, colors, window);
-		paint_land_glint(camera, sky, colors, window);
-		paint_rim(camera, sky, colors, window);
-		paint_sun_spill(camera, sky, colors, window);
-		paint_sunrise(camera, sky, colors, window);
+		paint_haze(camera, sunlight, colors, window);
+		window.paint_layer(|window| paint_clouds(camera, sunlight, &puffs, colors, window));
+		paint_exposure(camera, exposure, colors, window);
+		window.paint_layer(|window| paint_land_glint(camera, sky, colors, window));
+		paint_rim(camera, sunlight, colors, window);
+		window.paint_layer(|window| paint_sun_spill(camera, sky, colors, window));
+		window.paint_layer(|window| paint_sunrise(camera, sky, colors, window));
 		if dark > 0.0 {
 			window.paint_quad(fill(bounds, colors.space().opacity(dark)));
 		}
@@ -2883,8 +3464,13 @@ pub fn paint_earth(
 
 /// The filled shape inside `outlines` (several outlines make one shape, where an outline
 /// inside another cuts a hole), or `None` if there is nothing to draw.
-fn fill_path(outlines: &[&[Point<Pixels>]]) -> Option<Path<Pixels>> {
-	let mut path = PathBuilder::fill();
+fn fill_path(outlines: &[&[Point<Pixels>]]) -> Option<Path> {
+	fill_path_by(outlines, FillRule::EvenOdd)
+}
+
+/// Like [`fill_path`], with `fill_rule` saying which parts of overlapping outlines are filled.
+fn fill_path_by(outlines: &[&[Point<Pixels>]], fill_rule: FillRule) -> Option<Path> {
+	let mut path = PathBuilder::fill().with_style(PathStyle::Fill(FillOptions { fill_rule }));
 	let mut any = false;
 	for outline in outlines {
 		let Some((first, rest)) = outline.split_first() else {
@@ -2950,7 +3536,9 @@ mod tests {
 	#[test]
 	fn the_point_under_the_camera_is_drawn_in_the_middle() {
 		let c = camera_at(0.5);
-		let (x, y) = project(c, surface(0.5, CAMERA_LATITUDE));
+		// The ground on the line from the Earth's middle to the camera. (On the flattened Earth
+		// its latitude on a map is a little different from the camera's angle.)
+		let (x, y) = project(c, c.round.eye);
 		assert!((x - 400.0).abs() < 1e-3 && (y - 200.0).abs() < 1e-3);
 	}
 
@@ -2970,21 +3558,121 @@ mod tests {
 	}
 
 	#[test]
-	fn edge_points_land_on_the_globes_circle() {
+	fn the_globe_is_flattened_from_pole_to_pole_like_the_earth() {
+		// Seen from above the equator with north up, at every longitude, and from over a pole.
+		let level = View {
+			latitude: 0.0,
+			roll: 0.0,
+			scale: 1.0,
+			shift: (0.0, 0.0),
+		};
+		let camera = |view: View, longitude: f32| {
+			Camera::new(view, longitude, GLOBE_SHARE, 0.0, 0.0, 20_000.0, 20_000.0)
+		};
+		let radius_at = |c: Camera, angle: f32| {
+			let (x, y) = project(c, limb_at(c, angle));
+			(x - c.centre_x).hypot(y - c.centre_y)
+		};
+		for longitude in [0.0, 1.0, 2.5, -2.0] {
+			let c = camera(level, longitude);
+			let (equator, pole) = (radius_at(c, 0.0), radius_at(c, TAU / 4.0));
+			assert!((equator - c.screen_radius()).abs() < 0.02, "{equator}");
+			let flattening = (equator - pole) / equator;
+			assert!((1.0 / flattening - 298.257).abs() < 1.0, "{flattening}");
+			// On the real Earth, 6,378 km from middle to equator, that is about 21 km.
+			assert!((flattening * 6378.0 - 21.4).abs() < 0.1);
+		}
+		// Looking straight down on a pole, the globe is a true circle.
+		let over_pole = camera(
+			View {
+				latitude: TAU / 4.0 - 0.001,
+				..level
+			},
+			0.0,
+		);
+		let first = radius_at(over_pole, 0.0);
+		for step in 1..8 {
+			let radius = radius_at(over_pole, step as f32 * TAU / 8.0);
+			assert!((radius / first - 1.0).abs() < 1e-5, "{radius} and {first}");
+		}
+	}
+
+	#[test]
+	fn map_places_face_the_way_their_latitude_says() {
+		for latitude in [-1.4, -0.8, 0.0, 0.3, 0.8, 1.2] {
+			let p = map_place(0.7, latitude);
+			assert!((length(p) - 1.0).abs() < 1e-6, "on the round globe");
+			// The squashed globe's ground there points along the round globe's, stretched.
+			let up = stretched_unit(p);
+			assert!(close(up, surface(0.7, latitude)), "{latitude}");
+		}
+	}
+
+	#[test]
+	fn the_sun_lights_the_flattened_ground_the_right_way() {
+		// The sun at midsummer, midwinter, an equinox and in between.
+		for declination in [23.44_f32, -23.44, 0.0, 10.0] {
+			let sun = surface(0.4, declination.to_radians());
+			let sunlight = stretched_unit(sun);
+			for i in 0..72 {
+				for j in -17..=17 {
+					let p = surface(i as f32 * TAU / 72.0, j as f32 * TAU / 72.0);
+					let actual = dot(stretched_unit(p), sun);
+					let used = dot(p, sunlight);
+					assert!((used - actual).abs() <= 0.004 * actual.abs() + 1e-6);
+				}
+			}
+			// Where the sun is exactly on the horizon, there is no error at all.
+			let along = normalised(cross(sunlight, (0.0, 1.0, 0.0)));
+			let across = cross(sunlight, along);
+			for step in 0..36 {
+				let (sin, cos) = (step as f32 * TAU / 36.0).sin_cos();
+				let p = plus(scaled(along, cos), scaled(across, sin));
+				assert!(dot(stretched_unit(p), sun).abs() < 1e-6);
+			}
+		}
+	}
+
+	#[test]
+	fn the_sun_sets_just_below_the_horizon() {
+		assert!((SUNSET - (-0.833_f32).to_radians().sin()).abs() < 1e-5);
+		// The warmest light is right at sunset, and it is dark by the last layer of shade.
+		assert!(sunset_tint(SUNSET) > sunset_tint(SUNSET + 0.01));
+		assert!(sunset_tint(SUNSET) > sunset_tint(SUNSET - 0.01));
+		assert!((brightness(SHADE_REACH.cos()) - NIGHT).abs() < 1e-6);
+		// Away from sunset the day side is as bright as ever.
+		let day = DAY_FLOOR + (1.0 - DAY_FLOOR) * 0.5_f32.powf(DAY_CURVE);
+		assert!((brightness(0.5) - day).abs() < 1e-6);
+	}
+
+	#[test]
+	fn the_edge_is_where_the_camera_just_grazes_the_ground() {
+		// From every view, the line from the camera to an edge point runs along the ground
+		// there: at right angles to the way the squashed ground faces.
+		for view in VIEWS {
+			let c = Camera::new(view, 0.8, GLOBE_SHARE, 0.0, 0.0, 800.0, 400.0);
+			for step in 0..36 {
+				let p = limb_at(c, step as f32 * TAU / 36.0);
+				let up = stretched_unit(p);
+				let to_camera = plus(scaled(c.eye, CAMERA_DISTANCE), scaled(squashed(p), -1.0));
+				assert!(dot(up, to_camera).abs() < 1e-5);
+			}
+		}
+	}
+
+	#[test]
+	fn edge_points_land_on_the_globes_edge() {
 		let c = camera_at(1.0);
 		for step in 0..36 {
 			let p = limb_at(c, step as f32 * TAU / 36.0);
 			assert!((length(p) - 1.0).abs() < 1e-5, "on the surface");
 			assert!(
-				(dot(p, c.eye) - horizon()).abs() < 1e-5,
+				(dot(p, c.round.eye) - c.round.horizon).abs() < 1e-5,
 				"on the visible edge"
 			);
 			let (x, y) = project(c, p);
-			let from_middle = ((x - c.centre_x).powi(2) + (y - c.centre_y).powi(2)).sqrt();
-			assert!(
-				(from_middle - c.screen_radius()).abs() < 0.01,
-				"{from_middle}"
-			);
+			let share = from_globe(c, x, y);
+			assert!((share - 1.0).abs() < 0.01 / c.screen_radius(), "{share}");
 		}
 	}
 
@@ -2992,13 +3680,19 @@ mod tests {
 	fn hidden_points_slide_onto_the_edge() {
 		let c = camera_at(0.0);
 		let behind = surface(2.5, -0.4);
-		assert!(dot(behind, c.eye) < horizon());
+		assert!(dot(behind, c.round.eye) < c.round.horizon);
 		let slid = limb_point(c, behind);
-		assert!((dot(slid, c.eye) - horizon()).abs() < 1e-5);
+		assert!((dot(slid, c.round.eye) - c.round.horizon).abs() < 1e-5);
 		assert!((length(slid) - 1.0).abs() < 1e-5);
 		// Straight behind the middle still gives a point on the edge.
-		let opposite = scaled(c.eye, -1.0);
-		assert!((dot(limb_point(c, opposite), c.eye) - horizon()).abs() < 1e-5);
+		let opposite = scaled(c.round.eye, -1.0);
+		let slid = limb_point(c, opposite);
+		assert!((dot(slid, c.round.eye) - c.round.horizon).abs() < 1e-5);
+	}
+
+	/// How `camera` sees the flat outline `lon_lat`: `None` if it encloses nothing or is hidden.
+	fn seen(camera: Camera, lon_lat: &[i16]) -> Option<Vec<Vec<Point<Pixels>>>> {
+		outline_points(camera, &Outline::new(lon_lat)?)
 	}
 
 	#[test]
@@ -3007,14 +3701,14 @@ mod tests {
 			let c = camera_at(longitude);
 			let mut drawn = 0;
 			for outline in LAND {
-				let Some(points) = outline_points(c, outline) else {
+				let Some(points) = seen(c, outline) else {
 					continue;
 				};
 				drawn += 1;
 				for p in points.into_iter().flatten() {
 					let (x, y) = (f32::from(p.x), f32::from(p.y));
-					let from_middle = ((x - c.centre_x).powi(2) + (y - c.centre_y).powi(2)).sqrt();
-					assert!(from_middle <= c.screen_radius() + 0.01, "{from_middle}");
+					let share = from_globe(c, x, y);
+					assert!(share <= 1.0 + 0.01 / c.screen_radius(), "{share}");
 				}
 			}
 			assert!(drawn > 0, "something is visible from {longitude}");
@@ -3048,17 +3742,14 @@ mod tests {
 		// where the map's straight edges and the drawing's straight edges differ slightly).
 		for turn in 0..180 {
 			let c = camera_at(turn as f32 * TAU / 180.0);
-			let outlines: Vec<Vec<Point<Pixels>>> = LAND
-				.iter()
-				.filter_map(|o| outline_points(c, o))
-				.flatten()
-				.collect();
+			let outlines: Vec<Vec<Point<Pixels>>> =
+				LAND.iter().filter_map(|o| seen(c, o)).flatten().collect();
 			let (mut checked, mut wrong) = (0, 0);
 			for lat in (-80..=80).step_by(8) {
 				for lon in (-180..180).step_by(8) {
 					let (lon, lat) = (lon as f32, lat as f32);
-					let place = surface(lon.to_radians(), lat.to_radians());
-					if dot(place, c.eye) < horizon() + 0.15
+					let place = map_place(lon.to_radians(), lat.to_radians());
+					if dot(place, c.round.eye) < c.round.horizon + 0.15
 						|| WATER.iter().any(|w| inside(w, lon, lat))
 					{
 						continue;
@@ -3077,6 +3768,46 @@ mod tests {
 	}
 
 	#[test]
+	fn the_kept_map_is_exactly_the_flat_map() {
+		let map = globe_map();
+		let layers = [
+			(&map.land, LAND),
+			(&map.water, WATER),
+			(&map.ice, ICE),
+			(&map.dry_land[0], DRY_GRASSLAND),
+			(&map.dry_land[1], NEAR_DESERT),
+			(&map.dry_land[2], SAND),
+			(&map.snow, SNOW),
+			(&map.shelf, SHELF),
+			(&map.sea_depths[0], DEEP_SEA),
+			(&map.sea_depths[1], DEEPEST_SEA),
+			(&map.relief[0], HILLS),
+			(&map.relief[1], HIGHLANDS),
+			(&map.relief[2], HIGH_MOUNTAINS),
+		];
+		for (kept, flat) in layers {
+			// Outlines that enclose nothing are left out; the rest keep their order.
+			let flat: Vec<&[[i16; 2]]> = flat
+				.iter()
+				.map(|o| o.as_chunks::<2>().0)
+				.filter(|pairs| signed_area(pairs) != 0.0)
+				.collect();
+			assert_eq!(kept.len(), flat.len());
+			for (outline, pairs) in kept.iter().zip(flat) {
+				assert_eq!(outline.anticlockwise, goes_anticlockwise(pairs));
+				let places: Vec<Vector> = pairs
+					.iter()
+					.map(|&[lon, lat]| {
+						map_place(degrees(lon).to_radians(), degrees(lat).to_radians())
+					})
+					.collect();
+				// Exactly equal, not just close: keeping the points loses no precision.
+				assert_eq!(outline.points, places);
+			}
+		}
+	}
+
+	#[test]
 	fn outlines_know_which_way_round_they_go() {
 		// A square walked east, north, west, south is anticlockwise; backwards, clockwise.
 		let square = [[0, 0], [1000, 0], [1000, 1000], [0, 1000]];
@@ -3089,8 +3820,8 @@ mod tests {
 	fn an_outline_entirely_behind_is_skipped() {
 		// A small square around longitude 180 on the equator, seen from longitude 0.
 		let square = [17900, -100, 17900, 100, -17900, 100, -17900, -100];
-		assert!(outline_points(camera_at(0.0), &square).is_none());
-		assert!(outline_points(camera_at(TAU / 2.0), &square).is_some());
+		assert!(seen(camera_at(0.0), &square).is_none());
+		assert!(seen(camera_at(TAU / 2.0), &square).is_some());
 	}
 
 	#[test]
@@ -3107,7 +3838,7 @@ mod tests {
 		for &lon in longitudes.iter().rev() {
 			band.extend([lon, -500]);
 		}
-		let shapes = outline_points(c, &band).expect("half of it faces the camera");
+		let shapes = seen(c, &band).expect("half of it faces the camera");
 		assert_eq!(shapes.len(), 1, "one visible stretch makes one shape");
 		let longest = shapes[0]
 			.windows(2)
@@ -3198,6 +3929,44 @@ mod tests {
 				);
 			}
 		}
+	}
+
+	#[test]
+	fn grouped_layers_are_as_dark_as_the_layers_one_by_one() {
+		let layers = shade_layers(NIGHT);
+		let one_by_one: f32 = layers.iter().map(|(_, alpha)| 1.0 - alpha).product();
+		let grouped: f32 = layers
+			.chunks(SHADE_GROUP)
+			.map(|group| 1.0 - group_opacity(group)[group.len() - 1])
+			.product();
+		assert!(
+			(one_by_one - grouped).abs() < 1e-5,
+			"{one_by_one} vs {grouped}"
+		);
+	}
+
+	#[test]
+	fn haze_rings_never_cross() {
+		let layers = haze_layers();
+		for k in 1..layers.len() {
+			let (a, b) = (layers[k - 1].0, layers[k].0);
+			let reach = (haze_wobble(&layers, k - 1) + haze_wobble(&layers, k)) / 2.0;
+			assert!(a + reach <= b + 1e-6, "rings {} and {k}", k - 1);
+		}
+	}
+
+	#[test]
+	fn turning_tells_clockwise_from_anticlockwise() {
+		let mut square = vec![
+			point(px(0.0), px(0.0)),
+			point(px(2.0), px(0.0)),
+			point(px(2.0), px(2.0)),
+			point(px(0.0), px(2.0)),
+		];
+		// On screen, y grows downwards: right, down, left is clockwise.
+		assert_eq!(turning(&square), 8.0);
+		square.reverse();
+		assert_eq!(turning(&square), -8.0);
 	}
 
 	#[test]
@@ -3320,8 +4089,8 @@ mod tests {
 				};
 				for p in outline {
 					let (x, y) = (f32::from(p.x), f32::from(p.y));
-					let from_middle = ((x - c.centre_x).powi(2) + (y - c.centre_y).powi(2)).sqrt();
-					assert!(from_middle <= c.screen_radius() + 0.05, "{from_middle}");
+					let share = from_globe(c, x, y);
+					assert!(share <= 1.0 + 0.05 / c.screen_radius(), "{share}");
 				}
 			}
 		}
@@ -3334,6 +4103,79 @@ mod tests {
 		let full = 1_713_916_140.0;
 		assert!(dot(moon_direction(new), sun_direction(new)) > 0.99);
 		assert!(dot(moon_direction(full), sun_direction(full)) < -0.98);
+	}
+
+	/// The brightness of the cell of [`MOON_FACE`] where the Moon's `longitude` and `latitude`
+	/// (degrees) are, on its near side.
+	fn moon_cell_at(longitude: f32, latitude: f32) -> u8 {
+		let (lon, lat) = (longitude.to_radians(), latitude.to_radians());
+		let (east, north) = (lat.cos() * lon.sin(), lat.sin());
+		let cells = MOON_FACE_CELLS as f32;
+		let column = ((east + 1.0) / 2.0 * cells) as usize;
+		let row = ((1.0 - north) / 2.0 * cells) as usize;
+		MOON_FACE[row][column]
+	}
+
+	#[test]
+	fn the_moon_face_data_is_a_round_disc() {
+		let cells = MOON_FACE_CELLS;
+		let on_moon = MOON_FACE.iter().flatten().filter(|&&b| b > 0).count();
+		// About a quarter of pi of the square grid is inside the circle.
+		let expected = std::f32::consts::FRAC_PI_4 * (cells * cells) as f32;
+		assert!(
+			(on_moon as f32 - expected).abs() < 0.03 * expected,
+			"{on_moon} cells"
+		);
+		// Every cell whose middle is inside the disc has a brightness, and no other does.
+		for (row, values) in MOON_FACE.iter().enumerate() {
+			for (column, &value) in values.iter().enumerate() {
+				let (e, n) = moon_cell_middle(row, column);
+				assert_eq!(value > 0, e * e + n * n <= 1.0, "cell {row}, {column}");
+			}
+		}
+	}
+
+	#[test]
+	fn the_moon_seas_are_dark_and_where_they_belong() {
+		// West and east: Mare Nubium is dark, the highlands mirrored east of it are bright.
+		assert!(moon_cell_at(-17.0, -21.0) + 40 < moon_cell_at(17.0, -21.0));
+		// North and south: Mare Imbrium is dark, the highlands mirrored south of it bright.
+		assert!(moon_cell_at(-16.0, 33.0) + 40 < moon_cell_at(-16.0, -33.0));
+		// Mare Tranquillitatis, where Apollo 11 landed, is one of the darkest seas.
+		assert!(moon_cell_at(31.0, 8.5) < 110);
+	}
+
+	#[test]
+	fn the_moon_face_is_square_to_our_line_of_sight() {
+		let now = 1_766_300_000.0;
+		let moon = moon_direction(now);
+		let face = moon_face(moon, star_turn(now));
+		for axis in [face.east, face.north, face.toward_earth] {
+			assert!((length(axis) - 1.0).abs() < 1e-4);
+		}
+		assert!(dot(face.east, face.north).abs() < 1e-4);
+		assert!(dot(face.east, moon).abs() < 1e-4);
+		assert!(dot(face.north, moon).abs() < 1e-4);
+		assert!(close(face.toward_earth, scaled(moon, -1.0)));
+		// The Moon's north is roughly the sky's north.
+		assert!(face.north.1 > 0.85);
+		// Its east (Mare Crisium's side) faces the sky's west, as seen from the Earth: the
+		// sky's east at the Moon is `cross(north pole, moon)`.
+		assert!(dot(face.east, normalised(cross((0.0, 1.0, 0.0), moon))) < -0.85);
+	}
+
+	#[test]
+	fn the_moon_is_flat_when_full_and_dark_past_its_shadow_line() {
+		// Full: the sun behind us lights every patch evenly, from the middle to the edge.
+		for facing in [1.0, 0.5, 0.1] {
+			assert!((moon_shade(facing, facing) - 1.0).abs() < 1e-6);
+		}
+		// Facing away from the sun: dark.
+		assert_eq!(moon_shade(-0.2, 1.0), 0.0);
+		assert_eq!(moon_shade(0.0, 1.0), 0.0);
+		// Half: the middle of the face is lit at a slant, dimmer near the shadow line.
+		assert!(moon_shade(0.2, 0.98) < moon_shade(0.7, 0.7));
+		assert!(moon_shade(0.2, 0.98) > 0.0);
 	}
 
 	#[test]
@@ -3423,6 +4265,26 @@ mod tests {
 				let actual = dot(limb_at(c, angle), sun);
 				assert!((light.facing(angle) - actual).abs() < 1e-4);
 			}
+		}
+	}
+
+	#[test]
+	fn the_rim_changes_color_in_small_steps() {
+		let c = camera_at(0.4);
+		for sun in [surface(1.2, 0.3), surface(-2.0, -0.5), surface(3.0, 0.1)] {
+			let light = EdgeLight::new(c, sun);
+			let angles = rim_angles(light);
+			assert_eq!(angles[0], 0.0);
+			assert!((angles[angles.len() - 1] - TAU).abs() < 1e-4);
+			let middles: Vec<f32> = angles.windows(2).map(|p| (p[0] + p[1]) / 2.0).collect();
+			for pair in middles.windows(2) {
+				assert!(pair[0] < pair[1]);
+				let (a, b) = (rim_look(light, pair[0]), rim_look(light, pair[1]));
+				assert!((a.0 - b.0).abs() <= 0.04, "color jumps at {}", pair[0]);
+				assert!((a.1 - b.1).abs() <= 0.04, "brightness jumps at {}", pair[0]);
+			}
+			// Where nothing changes the rim stays in big pieces, so it stays cheap to draw.
+			assert!(angles.len() < RIM_PIECES * 4, "{} pieces", angles.len());
 		}
 	}
 
@@ -3687,7 +4549,7 @@ mod tests {
 
 	#[test]
 	fn only_clouds_right_at_the_twilight_turn_orange() {
-		assert!((sunset_tint(0.0) - SUNSET_TINT).abs() < 1e-6);
+		assert!((sunset_tint(SUNSET) - SUNSET_TINT).abs() < 1e-6);
 		assert!(sunset_tint(0.15) < 0.01 && sunset_tint(-0.15) < 0.01);
 	}
 
@@ -3827,7 +4689,7 @@ mod tests {
 		);
 		for &(p, strength) in &sparkles {
 			assert!((length(p) - 1.0).abs() < 1e-4);
-			assert!(dot(p, c.eye) > horizon());
+			assert!(dot(p, c.round.eye) > c.round.horizon);
 			assert!((FAINTEST_SPARKLE..=1.0).contains(&strength));
 		}
 		// The same moment always glitters the same way.
@@ -3948,10 +4810,14 @@ mod tests {
 	}
 
 	#[test]
-	fn the_sun_burns_white_in_a_warmer_halo_with_a_long_tail() {
-		let warm = hsla(45.0 / 360.0, 1.0, 0.93, 1.0);
+	fn the_sun_is_a_pale_warm_disc_in_an_orange_halo_with_a_long_tail() {
+		let warm = EarthColors::Natural.sun_glow();
 		let (disc, halo) = (sun_disc_color(warm).to_rgb(), warm.to_rgb());
-		assert!(disc.b > halo.b && disc.b > 0.95);
+		// The halo is a warm orange: more red than green, more green than blue.
+		assert!(halo.r > 0.95 && halo.r > halo.g && halo.g > halo.b && halo.b < 0.6);
+		// The disc is paler than the halo but still warm, not white.
+		assert!(disc.b > halo.b && disc.g > halo.g);
+		assert!(disc.r > disc.g && disc.g > disc.b);
 		for pair in SUN_HALO.windows(2) {
 			let ((size, alpha), (next_size, next_alpha)) = (pair[0], pair[1]);
 			assert!(next_size > size && next_alpha < alpha);
@@ -4021,7 +4887,7 @@ mod tests {
 			assert!((-1.0..=1.0).contains(&dot.tone));
 			assert!((DOT_SIZE.0..=DOT_SIZE.1).contains(&dot.size));
 		}
-		assert!(dots.iter().any(|dot| dot.sand) && dots.iter().any(|dot| !dot.sand));
+		assert!(dots.iter().any(|dot| dot.dry > 0.7) && dots.iter().any(|dot| dot.dry == 0.0));
 	}
 
 	#[test]
@@ -4061,12 +4927,6 @@ mod tests {
 		}
 		// Inland, everything counts as shallow (the land is drawn over it).
 		assert!(shallow(20.0, 50.0) && shallow(-100.0, 40.0));
-	}
-
-	/// Whether the place is inside `outlines` drawn as one shape (an outline inside another
-	/// cuts a hole, as [`paint_layer`] draws them).
-	fn in_layer(outlines: &[&[i16]], lon: f32, lat: f32) -> bool {
-		outlines.iter().filter(|o| inside(o, lon, lat)).count() % 2 == 1
 	}
 
 	#[test]
@@ -4141,10 +5001,10 @@ mod tests {
 			400.0,
 		);
 		assert!(sliver.as_chunks::<2>().0.iter().any(|&[lon, lat]| {
-			let p = surface(degrees(lon).to_radians(), degrees(lat).to_radians());
-			dot(p, c.eye) >= horizon()
+			let p = map_place(degrees(lon).to_radians(), degrees(lat).to_radians());
+			dot(p, c.round.eye) >= c.round.horizon
 		}));
-		assert_eq!(outline_points(c, sliver), None);
+		assert_eq!(seen(c, sliver), None);
 	}
 
 	#[test]
@@ -4180,8 +5040,8 @@ mod tests {
 	}
 
 	#[test]
-	fn the_ice_and_desert_data_is_well_formed() {
-		for outline in ICE.iter().chain(DESERTS) {
+	fn the_ice_and_dry_land_data_is_well_formed() {
+		for outline in ICE.iter().chain(DRY_LAND.into_iter().flatten()) {
 			assert!(outline.len() >= 6 && outline.len().is_multiple_of(2));
 			for &[lon, lat] in outline.as_chunks::<2>().0 {
 				assert!((-18000..=18000).contains(&lon) && (-9000..=9000).contains(&lat));
@@ -4190,25 +5050,159 @@ mod tests {
 		let in_any =
 			|outlines: &[&[i16]], lon: f32, lat: f32| outlines.iter().any(|o| inside(o, lon, lat));
 		// Inland Greenland is ice; the Sahara, Arabia's Empty Quarter and Australia's Great
-		// Sandy Desert are sand; the Amazon, the Congo and Western Europe are neither.
+		// Sandy and Simpson deserts are sand; the Amazon, the Congo and Western Europe are
+		// neither.
 		assert!(in_any(ICE, -40.0, 72.0));
-		for (lon, lat) in [(10.0, 23.0), (50.0, 20.0), (124.0, -21.0)] {
-			assert!(in_any(DESERTS, lon, lat), "({lon}, {lat}) is desert");
+		for (lon, lat) in [(10.0, 23.0), (50.0, 20.0), (124.0, -21.0), (137.0, -25.0)] {
+			assert!(in_layer(SAND, lon, lat), "({lon}, {lat}) is desert");
 		}
 		for (lon, lat) in [(-60.0, -5.0), (22.0, 0.0), (5.0, 48.0)] {
 			assert!(
-				!in_any(DESERTS, lon, lat) && !in_any(ICE, lon, lat),
+				dryness(lon, lat) == 0.0 && !in_any(ICE, lon, lat),
 				"({lon}, {lat})"
 			);
 		}
 	}
 
 	#[test]
-	fn the_city_data_is_well_formed() {
-		assert!(CITIES.len().is_multiple_of(3) && CITIES.len() / 3 > 1000);
-		for &[lon, lat, size] in CITIES.as_chunks::<3>().0 {
+	fn land_dries_in_steps_from_green_to_sand() {
+		// Iowa, the Great Plains, Iran and the Sahara, each drier than the last.
+		let places = [(-94.0, 42.0), (-103.0, 38.0), (56.0, 33.0), (10.0, 23.0)];
+		let dry = places.map(|(lon, lat)| dryness(lon, lat));
+		assert_eq!(dry[0], 0.0);
+		assert!(dry.windows(2).all(|w| w[0] < w[1]), "{dry:?}");
+		assert!(dry[3] < 1.0, "hills must show through the sand");
+	}
+
+	#[test]
+	fn dry_land_stops_at_the_coast() {
+		// Every half degree of the globe, off the grid the land was traced on.
+		for row in 0..360 {
+			for column in 0..720 {
+				let (lon, lat) = (column as f32 / 2.0 - 179.87, row as f32 / 2.0 - 89.87);
+				if dryness(lon, lat) > 0.0 {
+					let on_land = LAND.iter().any(|o| inside(o, lon, lat));
+					assert!(on_land, "({lon}, {lat}) is dry but in the sea");
+				}
+			}
+		}
+	}
+
+	#[test]
+	fn the_night_light_data_is_well_formed() {
+		assert!(TOWNS.len() > 1000);
+		for &[lon, lat, brightness] in TOWNS {
 			assert!((-18000..=18000).contains(&lon) && (-9000..=9000).contains(&lat));
-			assert!((0..=100).contains(&size));
+			assert!((0..=100).contains(&brightness));
+		}
+		assert_eq!(town_places().len(), TOWNS.len());
+		let (threads, rest) = THREADS.as_chunks::<3>();
+		assert!(threads.len() > 1000 && rest.is_empty());
+		for &[a, b, lit] in threads {
+			assert!(a != b && usize::from(a.max(b)) < TOWNS.len());
+			assert!(lit <= 100);
+		}
+	}
+
+	#[test]
+	fn threads_only_join_neighbouring_towns() {
+		let places = town_places();
+		for &[a, b, _] in THREADS.as_chunks::<3>().0 {
+			let apart = plus(places[usize::from(a)], scaled(places[usize::from(b)], -1.0));
+			// A thread is at most 1 degree long; a little more for rounding.
+			assert!(length(apart) < 1.1f32.to_radians(), "{a} to {b}");
+		}
+	}
+
+	#[test]
+	fn only_towns_well_outside_the_picture_are_skipped() {
+		// Close in, so much of the globe is outside the picture, with Europe at midnight.
+		let picture = |width: f32, height: f32| {
+			Bounds::new(point(px(0.0), px(0.0)), size(px(width), px(height)))
+		};
+		let bounds = picture(800.0, 400.0);
+		let longitude = 22f32.to_radians();
+		let camera = Camera::new(VIEWS[5], longitude, 2.0, 0.0, 0.0, 800.0, 400.0);
+		let midnight = surface(longitude + TAU / 2.0, -0.4);
+		let huge = bounds.dilate(px(1e6));
+		let all = seen_towns(camera, midnight, huge);
+		let kept = seen_towns(camera, midnight, bounds);
+		let margin = TOWN_MARGIN * degree_pixels(camera);
+		let mut skipped = 0;
+		for (town, kept) in all.iter().zip(&kept) {
+			let Some(town) = town else {
+				assert!(kept.is_none());
+				continue;
+			};
+			let outside = (-town.x)
+				.max(town.x - 800.0)
+				.max(-town.y)
+				.max(town.y - 400.0);
+			if kept.is_none() {
+				skipped += 1;
+				assert!(
+					outside >= margin - 0.01,
+					"skipped only {outside} pixels out"
+				);
+			}
+		}
+		assert!(skipped > 0, "some towns are far outside the picture");
+	}
+
+	#[test]
+	fn every_thread_follows_real_light() {
+		// The generator only joins towns where every step between them is at least a fifth
+		// lit, so no thread can be less lit than that.
+		for &[a, b, lit] in THREADS.as_chunks::<3>().0 {
+			assert!(lit >= 20, "{a} to {b} is only {lit}% lit");
+		}
+	}
+
+	#[test]
+	fn thread_shades_are_close_to_the_opacity_asked_for() {
+		assert_eq!(thread_shade(0.0), None);
+		assert_eq!(thread_shade(THREAD_ALPHA.1), Some(THREAD_SHADES - 1));
+		assert!(
+			thread_shade(thread_opacity(0.0)).is_some(),
+			"faint ways show"
+		);
+		let half_step = THREAD_ALPHA.1 / THREAD_SHADES as f32 / 2.0;
+		for lit in [0.0, 0.3, 0.7, 1.0] {
+			let alpha = thread_opacity(lit);
+			let shade = thread_shade(alpha).expect("bright enough to see");
+			assert!((shade_opacity(shade) - alpha).abs() <= half_step + 1e-6);
+		}
+	}
+
+	#[test]
+	fn faint_towns_are_much_fainter_than_bright_ones() {
+		assert_eq!(town_opacity(1.0), 1.0);
+		assert!((town_opacity(0.0) - TOWN_FAINTEST).abs() < 1e-6);
+		// A town at a fifth of the brightest shows at under a fifth of the opacity, so
+		// crowded regions of small lights don't hide the land.
+		assert!(town_opacity(0.2) < 0.2);
+		assert!(town_opacity(0.5) < town_opacity(0.8));
+	}
+
+	#[test]
+	fn the_night_lights_are_where_the_big_cities_are() {
+		// Paris, Tokyo, New York and Cairo shine; the middle of the Sahara and the
+		// middle of the Pacific stay dark.
+		let lit = |lon: f32, lat: f32| {
+			TOWNS
+				.iter()
+				.any(|&[l, b, _]| (degrees(l) - lon).abs() < 0.5 && (degrees(b) - lat).abs() < 0.5)
+		};
+		for (lon, lat) in [
+			(2.35, 48.86),
+			(139.69, 35.69),
+			(-74.0, 40.71),
+			(31.24, 30.04),
+		] {
+			assert!(lit(lon, lat), "({lon}, {lat}) should be lit");
+		}
+		for (lon, lat) in [(10.0, 23.0), (-150.0, 0.0)] {
+			assert!(!lit(lon, lat), "({lon}, {lat}) should be dark");
 		}
 	}
 

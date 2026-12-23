@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
-use audious_core::equalizer::BAND_COUNT;
+use audious_core::equalizer::{BAND_COUNT, auto_preamp_db};
 use audious_core::{
 	Command, EqualizerSettings, Event, ExclusiveInfo, ExtraStereoSettings, OutputFormat, Player,
 	PlayingIndex, RepeatMode, ReplayGainMode, ReplayGainSettings, ReplayGainTags, Scope,
@@ -20,7 +20,7 @@ use audious_library::history::History;
 use audious_library::settings::{Repeat, ReplayGain};
 use audious_library::{
 	Index, LastPlayed, Playlist, ScanPhase, ScanProgress, SearchHit, Searcher, Session, Settings,
-	Track,
+	Track, is_one_release,
 };
 
 /// A ReplayGain scan in progress (see `bridge::start_replaygain_scan`).
@@ -111,6 +111,8 @@ pub struct AppState {
 	/// ReplayGain values measured by the ReplayGain scan, as last sent to the engine. Kept so a
 	/// new engine (after switching output device) gets them too.
 	measured_gains: Arc<HashMap<PathBuf, ReplayGainTags>>,
+	/// The ReplayGain settings the engine is using (see [`AppState::update_replay_gain`]).
+	replay_gain: ReplayGainSettings,
 
 	pub now: Option<NowPlaying>,
 	pub transport: Transport,
@@ -155,8 +157,8 @@ pub struct AppState {
 	/// Recently closed playlist tabs, most recent last, each with the tab position it had.
 	/// Ctrl+Shift+T reopens them. Kept only while the app runs.
 	closed_playlists: Vec<(usize, Playlist)>,
-	/// Removals, pastes, deleted playlists and moved playlists that Ctrl+Z can undo, most
-	/// recent last. Kept only while the app runs.
+	/// Removals, pastes and moved playlists that Ctrl+Z can undo, most recent last. Closed
+	/// playlists aren't among them: only Ctrl+Shift+T brings those back. Kept only while the app runs.
 	undo_edits: Vec<UndoStep>,
 	/// Steps that were undone and Ctrl+Shift+Z can repeat. Emptied by any new step.
 	redo_edits: Vec<UndoStep>,
@@ -185,8 +187,6 @@ struct RowEdit {
 enum UndoStep {
 	/// Tracks taken out of, or pasted into, a playlist.
 	Rows(RowEdit),
-	/// A playlist was deleted from tab position `position`.
-	PlaylistDeleted { position: usize, playlist: Playlist },
 	/// A playlist tab was moved from position `from` to position `to`.
 	PlaylistMoved { from: usize, to: usize },
 }
@@ -425,6 +425,8 @@ impl AppState {
 	/// Create the app state from saved settings and session, with an empty library and no
 	/// audio engine yet (call [`AppState::set_player`] to install one).
 	pub fn new(settings: Settings, session: Session, theme_name: String) -> Self {
+		// Nothing is queued yet, so there is no single release.
+		let replay_gain = engine_replay_gain(&settings, false);
 		Self {
 			settings,
 			session,
@@ -443,6 +445,7 @@ impl AppState {
 			replaygain_scan: None,
 			last_replaygain_scan: None,
 			measured_gains: Arc::default(),
+			replay_gain,
 			now: None,
 			transport: Transport::Stopped,
 			position: Duration::ZERO,
@@ -508,6 +511,14 @@ impl AppState {
 		self.track_lookup = library.lookup;
 		self.searcher = library.searcher;
 		self.edits += 1;
+		// The new tags may change whether the queue is a single release. A library scan ends by
+		// itself, so without an engine this isn't an error to show: the next engine starts with
+		// these settings.
+		if let Some(command) = self.replay_gain_change()
+			&& self.player.is_some()
+		{
+			self.send(command);
+		}
 	}
 
 	/// Ctrl+F track search: the best `limit` matches for `query`, each with the text it was
@@ -749,6 +760,8 @@ impl AppState {
 		let paths = self.queue_paths(playlist);
 		self.playing_playlist = Some(playlist);
 		self.starting_row = Some(row);
+		// Before the queue, so its first track starts at the right gain.
+		self.update_replay_gain();
 		if paused {
 			// Pause first so the stream comes up silent.
 			self.send(Command::Pause);
@@ -828,6 +841,7 @@ impl AppState {
 			return;
 		};
 		self.queue = queue;
+		self.update_replay_gain();
 		let paths = self.queue_paths(playlist);
 		self.send(Command::UpdateQueue { paths, playing });
 		// Keep the highlighted row in step until the next TrackStarted.
@@ -849,6 +863,48 @@ impl AppState {
 			self.remove_rows(playlist, &rows);
 		}
 		removed
+	}
+
+	/// The ReplayGain settings the engine is using, with Automatic already decided.
+	pub fn replay_gain(&self) -> ReplayGainSettings {
+		self.replay_gain
+	}
+
+	/// Work out the engine's ReplayGain settings again, and tell it if they changed. Call this
+	/// after changing anything they depend on: the settings, shuffle or the queue.
+	fn update_replay_gain(&mut self) {
+		if let Some(command) = self.replay_gain_change() {
+			self.send(command);
+		}
+	}
+
+	/// Work out the engine's ReplayGain settings again and remember them. Returns the command
+	/// that tells the engine, or `None` if nothing changed.
+	fn replay_gain_change(&mut self) -> Option<Command> {
+		let now = engine_replay_gain(&self.settings, self.queue_is_one_release());
+		if now == self.replay_gain {
+			return None;
+		}
+		self.replay_gain = now;
+		Some(Command::SetReplayGain(now))
+	}
+
+	/// Whether every track in the play queue belongs to the same release. Tracks that aren't in
+	/// the library have unknown tags, so a queue with any of those doesn't count.
+	fn queue_is_one_release(&self) -> bool {
+		let Some(playlist) = self
+			.playing_playlist
+			.and_then(|p| self.session.playlists.get(p))
+		else {
+			return false;
+		};
+		// Collecting `Option`s into an `Option<Vec>` gives `None` as soon as one is missing.
+		let tracks: Option<Vec<&Track>> = self
+			.queue
+			.iter()
+			.map(|&row| self.track(playlist.tracks.get(row)?))
+			.collect();
+		tracks.is_some_and(is_one_release)
 	}
 
 	/// The playlist's files in engine queue order.
@@ -877,11 +933,9 @@ impl AppState {
 
 	pub fn set_shuffle(&mut self, on: bool) {
 		self.settings.shuffle = on;
-		// Automatic ReplayGain follows shuffle: tell the engine before the early return below,
-		// so it is up to date even when nothing is playing.
-		if self.settings.replay_gain == ReplayGain::Automatic {
-			self.send(Command::SetReplayGain(engine_replay_gain(&self.settings)));
-		}
+		// Automatic ReplayGain follows shuffle: do this before the early return below, so it is
+		// up to date even when nothing is playing.
+		self.update_replay_gain();
 		// Re-order the rest of the queue around the playing track, without interrupting it.
 		let (Some(playlist), Some(row)) = (self.playing_playlist, self.current_row()) else {
 			return;
@@ -989,9 +1043,6 @@ impl AppState {
 		if before.repeat != now.repeat {
 			commands.push(Command::SetRepeat(engine_repeat(now.repeat)));
 		}
-		if engine_replay_gain(before) != engine_replay_gain(now) {
-			commands.push(Command::SetReplayGain(engine_replay_gain(now)));
-		}
 		if before.skip_silence != now.skip_silence {
 			commands.push(Command::SetSkipSilence(now.skip_silence));
 		}
@@ -1001,8 +1052,8 @@ impl AppState {
 		if before.background_music != now.background_music {
 			commands.push(Command::SetBackgroundMusic(now.background_music));
 		}
-		if before.soft_clipping != now.soft_clipping {
-			commands.push(Command::SetSoftClipping(now.soft_clipping));
+		if before.limiter != now.limiter {
+			commands.push(Command::SetLimiter(now.limiter));
 		}
 		if engine_extra_stereo(before) != engine_extra_stereo(now) {
 			commands.push(Command::SetExtraStereo(engine_extra_stereo(now)));
@@ -1016,14 +1067,28 @@ impl AppState {
 		for command in commands {
 			self.send(command);
 		}
+		self.update_replay_gain();
 	}
 
-	/// Set the equalizer preamp (dB) and tell the engine. Moving a slider turns the equalizer
-	/// on, so the change is heard.
+	/// Set the equalizer preamp (dB) by hand, so it is no longer automatic, and tell the engine.
+	/// Moving a slider turns the equalizer on, so the change is heard.
 	pub fn set_equalizer_preamp(&mut self, db: f32) {
 		self.update_settings(|settings| {
 			settings.equalizer_preamp_db = db;
+			settings.equalizer_preamp_auto = Some(false);
 			settings.equalizer = true;
+		});
+	}
+
+	/// Make the equalizer preamp follow the bands by itself (`on`), or leave it to the user. It
+	/// then starts from where it was, so the sound doesn't change.
+	pub fn set_equalizer_auto_preamp(&mut self, on: bool) {
+		let preamp_db = engine_equalizer(&self.settings).preamp_db;
+		self.update_settings(|settings| {
+			if !on {
+				settings.equalizer_preamp_db = preamp_db;
+			}
+			settings.equalizer_preamp_auto = Some(on);
 		});
 	}
 
@@ -1052,11 +1117,12 @@ impl AppState {
 		});
 	}
 
-	/// Put the equalizer preamp and every band back to 0 dB and tell the engine. Leaves it on
-	/// or off as it was.
+	/// Put every equalizer band back to 0 dB, make the preamp automatic again (which is 0 dB
+	/// too, with nothing boosted) and tell the engine. Leaves it on or off as it was.
 	pub fn reset_equalizer(&mut self) {
 		self.update_settings(|settings| {
 			settings.equalizer_preamp_db = 0.0;
+			settings.equalizer_preamp_auto = Some(true);
 			settings.equalizer_gains_db = vec![0.0; BAND_COUNT];
 		});
 	}
@@ -1335,6 +1401,7 @@ impl AppState {
 			Some(r) == playing_row || !self.row_unavailable(playlist, r)
 		});
 		self.queue = new_queue;
+		self.update_replay_gain();
 		let paths = self.queue_paths(playlist);
 		if let Some(playing) = playing {
 			self.send(Command::UpdateQueue { paths, playing });
@@ -1445,10 +1512,10 @@ impl AppState {
 		}
 	}
 
-	/// Ctrl+Z: undo the latest removal, paste, deleted playlist or moved playlist. Removed
-	/// tracks return to the rows they had (or the end of the list if it has shrunk since);
-	/// pasted tracks are taken out again; a deleted playlist comes back at its old tab
-	/// position; a moved one goes back where it was. Playback is not resumed. Returns what
+	/// Ctrl+Z: undo the latest removal, paste or moved playlist. Removed tracks return to the
+	/// rows they had (or the end of the list if it has shrunk since); pasted tracks are taken
+	/// out again; a moved playlist goes back where it was. Closed playlists are left to
+	/// Ctrl+Shift+T. Playback is not resumed. Returns what
 	/// changed, or `None` if there is nothing to undo.
 	pub fn undo_edit(&mut self) -> Option<RowsChanged> {
 		let step = self.undo_edits.pop()?;
@@ -1457,9 +1524,6 @@ impl AppState {
 				EditKind::Removed => self.put_rows_back(edit),
 				EditKind::Pasted => self.take_rows_out(edit),
 			},
-			UndoStep::PlaylistDeleted { position, playlist } => {
-				Some(self.undelete_playlist(*position, playlist))
-			}
 			UndoStep::PlaylistMoved { from, to } => self.move_playlist_untracked(*to, *from),
 		}?;
 		self.redo_edits.push(step);
@@ -1475,41 +1539,10 @@ impl AppState {
 				EditKind::Removed => self.take_rows_out(edit),
 				EditKind::Pasted => self.put_rows_back(edit),
 			},
-			UndoStep::PlaylistDeleted { position, playlist } => {
-				self.redelete_playlist(*position, playlist)
-			}
 			UndoStep::PlaylistMoved { from, to } => self.move_playlist_untracked(*from, *to),
 		}?;
 		self.undo_edits.push(step);
 		Some(changed)
-	}
-
-	/// Undo a deleted playlist: put it back at tab `position` (or last, if there are fewer
-	/// tabs now) and show it. It also leaves the Ctrl+Shift+T list, so it can't come back twice.
-	fn undelete_playlist(&mut self, position: usize, playlist: &Playlist) -> RowsChanged {
-		let reopenable = self
-			.closed_playlists
-			.iter()
-			.rposition(|(at, closed)| *at == position && same_playlist(closed, playlist));
-		if let Some(i) = reopenable {
-			self.closed_playlists.remove(i);
-		}
-		// Cloned because the undo step keeps its copy for a redo.
-		let shown = self.insert_playlist(position, playlist.clone());
-		RowsChanged::Tabs { shown }
-	}
-
-	/// Redo a deleted playlist: delete it again, but only if tab `position` still holds it
-	/// (so a redo never deletes the wrong playlist).
-	fn redelete_playlist(&mut self, position: usize, playlist: &Playlist) -> Option<RowsChanged> {
-		let there = self.session.playlists.get(position)?;
-		if !same_playlist(there, playlist) {
-			return None;
-		}
-		self.close_playlist_untracked(position)?;
-		Some(RowsChanged::Tabs {
-			shown: self.session.active,
-		})
 	}
 
 	/// Insert the tracks of `edit` at their rows (or the end, if the list is shorter now).
@@ -1549,7 +1582,7 @@ impl AppState {
 	}
 
 	/// Forget the undo history. Called when tab positions change without an undo step of their
-	/// own (reopening a closed tab), because the history refers to playlists by position.
+	/// own (closing or reopening a tab), because the history refers to playlists by position.
 	fn clear_edit_history(&mut self) {
 		self.undo_edits.clear();
 		self.redo_edits.clear();
@@ -1753,21 +1786,10 @@ impl AppState {
 	}
 
 	/// Close (delete) a playlist tab. Closing the playing tab stops playback; closing any
-	/// other tab leaves it alone. Ctrl+Z brings it back, as does Ctrl+Shift+T.
+	/// other tab leaves it alone. Ctrl+Shift+T brings it back; Ctrl+Z doesn't.
 	pub fn close_playlist(&mut self, playlist: usize) {
-		if let Some(closed) = self.close_playlist_untracked(playlist) {
-			self.remember_step(UndoStep::PlaylistDeleted {
-				position: playlist,
-				playlist: closed,
-			});
-		}
-	}
-
-	/// The closing itself, without adding an undo step. Returns a copy of the closed playlist,
-	/// or `None` if there is no tab `playlist`.
-	fn close_playlist_untracked(&mut self, playlist: usize) -> Option<Playlist> {
 		if playlist >= self.session.playlists.len() {
-			return None;
+			return;
 		}
 		if self.playing_playlist == Some(playlist) {
 			// The engine answers with `Event::Stopped`, which clears the now-playing display.
@@ -1775,9 +1797,10 @@ impl AppState {
 			self.queue.clear();
 		}
 		let closed = self.session.playlists.remove(playlist);
-		// Two copies: one for Ctrl+Shift+T and one for Ctrl+Z. Each list can drop or use its
-		// copy on its own, so they can't share one.
-		self.remember_closed(playlist, closed.clone());
+		self.remember_closed(playlist, closed);
+		// The undo history refers to tabs by position, and closing shifts the tabs after this
+		// one, so the history no longer fits.
+		self.clear_edit_history();
 		self.edits += 1;
 		self.playing_playlist = match self.playing_playlist {
 			Some(p) if p == playlist => None,
@@ -1791,7 +1814,6 @@ impl AppState {
 			.session
 			.active
 			.min(self.session.playlists.len().saturating_sub(1));
-		Some(closed)
 	}
 
 	/// Move the playlist tab at `from` so it ends up at position `to` (both 0 = first), e.g.
@@ -2034,12 +2056,6 @@ pub fn index_after_move(index: usize, from: usize, to: usize) -> usize {
 	}
 }
 
-/// Whether two playlists are the same one, going by name and tracks. Other details (where it
-/// was last playing) may have changed in between without making it a different playlist.
-fn same_playlist(a: &Playlist, b: &Playlist) -> bool {
-	a.name == b.name && a.tracks == b.tracks
-}
-
 /// The tab next to `index` among `count` tabs: the one on the right if `forward`, otherwise the
 /// one on the left. `None` at either end (it doesn't wrap round).
 pub fn neighbour_tab(index: usize, count: usize, forward: bool) -> Option<usize> {
@@ -2172,15 +2188,15 @@ fn engine_repeat(repeat: Repeat) -> RepeatMode {
 /// The engine's form of the saved ReplayGain settings.
 ///
 /// The engine only knows Track and Album, so Automatic is decided here, where shuffle is
-/// known: album gain for in-order listening, track gain while shuffling. Call this again
-/// whenever shuffle changes.
-pub fn engine_replay_gain(settings: &Settings) -> ReplayGainSettings {
+/// known: album gain for in-order listening, track gain while shuffling. If the queue is all
+/// `one_release`, shuffling keeps the album gain, as nothing from elsewhere plays in between.
+pub fn engine_replay_gain(settings: &Settings, one_release: bool) -> ReplayGainSettings {
 	ReplayGainSettings {
 		mode: match settings.replay_gain {
 			ReplayGain::Off => ReplayGainMode::Off,
 			ReplayGain::Track => ReplayGainMode::Track,
 			ReplayGain::Album => ReplayGainMode::Album,
-			ReplayGain::Automatic if settings.shuffle => ReplayGainMode::Track,
+			ReplayGain::Automatic if settings.shuffle && !one_release => ReplayGainMode::Track,
 			ReplayGain::Automatic => ReplayGainMode::Album,
 		},
 		prevent_clipping: settings.replay_gain_prevent_clipping,
@@ -2197,7 +2213,8 @@ pub fn engine_crossfade(settings: &Settings) -> Option<Duration> {
 }
 
 /// The engine's form of the saved equalizer settings. Bands missing from the saved list are
-/// 0 dB; extra ones are ignored.
+/// 0 dB; extra ones are ignored. An automatic preamp is worked out from the bands here, so
+/// everything that shows or plays the settings agrees on it.
 pub fn engine_equalizer(settings: &Settings) -> EqualizerSettings {
 	let mut gains_db = [0.0; BAND_COUNT];
 	for (gain, &saved) in gains_db.iter_mut().zip(&settings.equalizer_gains_db) {
@@ -2205,7 +2222,11 @@ pub fn engine_equalizer(settings: &Settings) -> EqualizerSettings {
 	}
 	EqualizerSettings {
 		enabled: settings.equalizer,
-		preamp_db: settings.equalizer_preamp_db,
+		preamp_db: if settings.equalizer_auto_preamp() {
+			auto_preamp_db(&gains_db)
+		} else {
+			settings.equalizer_preamp_db
+		},
 		gains_db,
 	}
 }
@@ -2512,6 +2533,36 @@ mod tests {
 	}
 
 	#[test]
+	fn the_automatic_preamp_follows_the_bands_until_set_by_hand() {
+		let mut state = AppState::new(Settings::default(), Session::default(), "x".into());
+		let preamp = |state: &AppState| engine_equalizer(&state.settings).preamp_db;
+		state.set_equalizer_band(5, 6.0);
+		assert_eq!(preamp(&state), -6.0);
+		state.set_equalizer_band(5, -6.0);
+		assert_eq!(preamp(&state), 0.0, "a cut needs no room");
+
+		// Moving the preamp takes over from the automatic one.
+		state.set_equalizer_band(5, 6.0);
+		state.set_equalizer_preamp(-2.0);
+		assert_eq!(preamp(&state), -2.0);
+		state.set_equalizer_band(5, 9.0);
+		assert_eq!(preamp(&state), -2.0);
+
+		state.set_equalizer_auto_preamp(true);
+		assert_eq!(preamp(&state), -9.0);
+		state.set_equalizer_auto_preamp(false);
+		assert_eq!(
+			preamp(&state),
+			-9.0,
+			"switching it off changes nothing by itself"
+		);
+
+		state.reset_equalizer();
+		assert!(state.settings.equalizer_auto_preamp());
+		assert_eq!(preamp(&state), 0.0);
+	}
+
+	#[test]
 	fn update_settings_sends_only_what_changed() {
 		let mut state = AppState::new(Settings::default(), Session::default(), "x".into());
 		// With no engine installed, every command sent is reported as one "audio engine"
@@ -2529,12 +2580,12 @@ mod tests {
 		assert_eq!(sent(&state), 1);
 
 		state.update_settings(|settings| {
-			settings.soft_clipping = true;
+			settings.limiter = true;
 			settings.extra_stereo = true;
 		});
 		assert_eq!(sent(&state), 3, "one command per changed effect");
 
-		state.update_settings(|settings| settings.soft_clipping = true);
+		state.update_settings(|settings| settings.limiter = true);
 		assert_eq!(
 			sent(&state),
 			3,
@@ -2601,9 +2652,64 @@ mod tests {
 			shuffle: false,
 			..Default::default()
 		};
-		assert_eq!(engine_replay_gain(&settings).mode, ReplayGainMode::Album);
+		let mode =
+			|settings: &Settings, one_release| engine_replay_gain(settings, one_release).mode;
+		assert_eq!(mode(&settings, false), ReplayGainMode::Album);
+		assert_eq!(mode(&settings, true), ReplayGainMode::Album);
 		settings.shuffle = true;
-		assert_eq!(engine_replay_gain(&settings).mode, ReplayGainMode::Track);
+		assert_eq!(mode(&settings, false), ReplayGainMode::Track);
+		assert_eq!(mode(&settings, true), ReplayGainMode::Album);
+	}
+
+	/// Shuffling one release keeps its album gain, and the choice follows playlist edits,
+	/// playlist switches, shuffle and the library.
+	#[test]
+	fn automatic_replay_gain_keeps_album_gain_when_shuffling_one_release() {
+		let track = |path: &str, album: &str| Track {
+			path: path.into(),
+			artist: Some("Artist".into()),
+			album: Some(album.into()),
+			..Default::default()
+		};
+		let library = Index::new(
+			vec!["/m".into()],
+			vec![
+				track("/m/a1.flac", "A"),
+				track("/m/a2.flac", "A"),
+				track("/m/b1.flac", "B"),
+			],
+		);
+		let settings = Settings {
+			replay_gain: ReplayGain::Automatic,
+			shuffle: true,
+			..Default::default()
+		};
+		let mut s = AppState::new(settings, Session::default(), "x".into());
+		let one = s.new_playlist("One", vec!["/m/a1.flac".into(), "/m/a2.flac".into()]);
+		let mixed = s.new_playlist("Mixed", vec!["/m/a1.flac".into(), "/m/b1.flac".into()]);
+
+		s.play_playlist(one, 0);
+		assert_eq!(s.replay_gain().mode, ReplayGainMode::Track, "tags unknown");
+		s.set_library(LoadedLibrary::new(Arc::new(library)));
+		assert_eq!(s.replay_gain().mode, ReplayGainMode::Album, "library read");
+
+		s.play_playlist(mixed, 0);
+		assert_eq!(s.replay_gain().mode, ReplayGainMode::Track, "two releases");
+		s.set_shuffle(false);
+		assert_eq!(s.replay_gain().mode, ReplayGainMode::Album, "in order");
+		s.set_shuffle(true);
+		assert_eq!(s.replay_gain().mode, ReplayGainMode::Track, "shuffling");
+		s.remove_rows(mixed, &[1]);
+		assert_eq!(s.replay_gain().mode, ReplayGainMode::Album, "one left");
+
+		s.play_playlist(one, 0);
+		assert_eq!(s.replay_gain().mode, ReplayGainMode::Album);
+		s.update_settings(|settings| settings.replay_gain = ReplayGain::Track);
+		assert_eq!(
+			s.replay_gain().mode,
+			ReplayGainMode::Track,
+			"Track is Track"
+		);
 	}
 
 	#[test]
@@ -2615,7 +2721,9 @@ mod tests {
 					shuffle,
 					..Default::default()
 				};
-				engine_replay_gain(&settings).mode
+				let mode = engine_replay_gain(&settings, false).mode;
+				assert_eq!(engine_replay_gain(&settings, true).mode, mode);
+				mode
 			};
 			assert_eq!(mode(ReplayGain::Off), ReplayGainMode::Off);
 			assert_eq!(mode(ReplayGain::Track), ReplayGainMode::Track);
@@ -4012,7 +4120,7 @@ mod tests {
 	}
 
 	#[test]
-	fn undo_brings_a_deleted_playlist_back_and_redo_deletes_it_again() {
+	fn undo_does_not_bring_a_closed_playlist_back() {
 		let mut s = AppState::new(Settings::default(), Session::default(), "x".into());
 		s.new_playlist("A", vec![]);
 		let b = s.new_playlist("B", vec![PathBuf::from("/b")]);
@@ -4020,15 +4128,20 @@ mod tests {
 		s.close_playlist(b);
 		assert_eq!(tab_names(&s), ["A", "C"]);
 
-		assert_eq!(s.undo_edit(), Some(RowsChanged::Tabs { shown: 1 }));
-		assert_eq!(tab_names(&s), ["A", "B", "C"]);
-		assert_eq!(s.session.playlists[1].tracks, [PathBuf::from("/b")]);
-		assert_eq!(s.session.active, 1, "the restored playlist is shown");
-		// It is back, so Ctrl+Shift+T has nothing left to reopen.
-		assert_eq!(s.reopen_closed_playlist(), None);
-
-		assert!(s.redo_edit().is_some());
+		// Only Ctrl+Shift+T reopens a closed playlist; Ctrl+Z leaves it closed.
+		assert_eq!(s.undo_edit(), None);
 		assert_eq!(tab_names(&s), ["A", "C"]);
+		assert_eq!(s.reopen_closed_playlist(), Some(1));
+		assert_eq!(tab_names(&s), ["A", "B", "C"]);
+	}
+
+	#[test]
+	fn closing_a_tab_clears_the_undo_history() {
+		let (mut s, p) = five_track_state();
+		let q = s.new_playlist("B", vec![PathBuf::from("/z")]);
+		s.remove_rows(p, &[0]);
+		s.close_playlist(q);
+		assert_eq!(s.undo_edit(), None);
 	}
 
 	#[test]
@@ -4053,9 +4166,7 @@ mod tests {
 		// Moving B in front of the first playlist changes both their positions.
 		s.move_playlist(q, 0);
 		s.remove_rows(1, &[0]);
-		s.close_playlist(0);
 
-		s.undo_edit(); // B comes back, in front
 		s.undo_edit(); // the first playlist's track comes back
 		assert_eq!(s.session.playlists[1].tracks.len(), 5);
 		s.undo_edit(); // B moves back behind it
@@ -4064,19 +4175,6 @@ mod tests {
 		s.undo_edit(); // B's track comes back
 		assert_eq!(s.session.playlists[q].tracks, [PathBuf::from("/z")]);
 		assert_eq!(s.undo_edit(), None);
-	}
-
-	#[test]
-	fn redo_never_deletes_a_different_playlist() {
-		let mut s = AppState::new(Settings::default(), Session::default(), "x".into());
-		s.new_playlist("A", vec![]);
-		let b = s.new_playlist("B", vec![]);
-		s.close_playlist(b);
-		s.undo_edit();
-		// B is renamed in place, so tab 1 no longer holds the playlist that was deleted.
-		s.session.playlists[b].name = "Renamed".into();
-		assert_eq!(s.redo_edit(), None);
-		assert_eq!(tab_names(&s), ["A", "Renamed"]);
 	}
 
 	#[test]

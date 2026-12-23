@@ -24,6 +24,11 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: 0
+  # Smaller, slightly faster programs that take longer to compile: optimise across crates (thin
+  # LTO) and compile each crate in one piece. Set here rather than in Cargo.toml so everyday
+  # `cargo build --release` stays quick.
+  CARGO_PROFILE_RELEASE_LTO: thin
+  CARGO_PROFILE_RELEASE_CODEGEN_UNITS: 1
 
 jobs:
   version:
@@ -73,7 +78,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             pkg-config libasound2-dev libopus-dev \
-            libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev \
+            libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev libfontconfig1-dev \
             file dpkg-dev
 
       - name: Install Rust stable

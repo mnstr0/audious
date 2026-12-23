@@ -150,6 +150,20 @@ impl Index {
 	}
 }
 
+/// Whether `tracks` all belong to one release: the same artist and title, compared the way
+/// [`Index::tree`] groups them. `false` if there are none, or if any has no release title.
+pub fn is_one_release<'a>(tracks: impl IntoIterator<Item = &'a Track>) -> bool {
+	let release = |t: &Track| {
+		let title = t.album.as_ref()?.to_lowercase();
+		Some((sort_key(t.library_artist()), title))
+	};
+	let mut tracks = tracks.into_iter();
+	let Some(first) = tracks.next().and_then(release) else {
+		return false;
+	};
+	tracks.all(|t| release(t).as_ref() == Some(&first))
+}
+
 /// Case-insensitive sort key that ignores a leading "The ".
 fn sort_key(name: &str) -> String {
 	let lower = name.trim().to_lowercase();
@@ -183,6 +197,30 @@ pub(crate) mod tests {
 			channels: Some(2),
 			..Default::default()
 		}
+	}
+
+	#[test]
+	fn one_release_needs_the_same_artist_and_title() {
+		let come = track("/m/1.flac", "The Beatles", "Abbey Road", "Come Together");
+		let sun = track("/m/2.flac", "Beatles", "abbey road", "Here Comes the Sun");
+		let taxman = track("/m/3.flac", "The Beatles", "Revolver", "Taxman");
+		let cover = track("/m/4.flac", "Someone Else", "Abbey Road", "Something");
+		assert!(is_one_release([&come]));
+		assert!(is_one_release([&come, &sun]), "spelled differently");
+		assert!(!is_one_release([&come, &sun, &taxman]), "another title");
+		assert!(!is_one_release([&come, &cover]), "another artist");
+		assert!(!is_one_release([]), "no tracks");
+
+		let mut untitled = come.clone();
+		untitled.album = None;
+		assert!(!is_one_release([&untitled, &untitled]), "no release title");
+
+		// A compilation: different artists, one album artist.
+		let mut a = track("/m/5.flac", "One", "Hits", "Song");
+		let mut b = track("/m/6.flac", "Two", "Hits", "Tune");
+		a.album_artist = Some("Various Artists".into());
+		b.album_artist = Some("Various Artists".into());
+		assert!(is_one_release([&a, &b]), "compilation");
 	}
 
 	#[test]

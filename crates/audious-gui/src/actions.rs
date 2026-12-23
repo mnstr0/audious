@@ -1,5 +1,6 @@
 //! Actions (everything the keyboard, menus and command palette can do) and default keys.
 
+use crate::ui::keys::bind;
 use gpui::{App, KeyBinding, actions};
 
 use crate::native_menus::native_menu_bar;
@@ -47,6 +48,10 @@ actions!(
 		FocusLibrary,
 		/// Move keyboard focus to the playlist.
 		FocusPlaylist,
+		/// Move keyboard focus to the playlist tabs, if they are shown.
+		FocusPlaylistTabs,
+		/// Go from the playlist tabs back to the tracks.
+		LeavePlaylistTabs,
 		/// Open the menu bar's first menu, so the menus can be used from the keyboard.
 		OpenMenuBar,
 		/// Show the focus line again on the panel that has the keyboard (it fades after a moment).
@@ -64,6 +69,8 @@ actions!(
 		ToggleFullScreen,
 		/// Show only the visualizer, filling the whole screen, or go back to the normal window.
 		ToggleVisualizerFullScreen,
+		/// Shrink the window to a small square of album art with the controls over it, or go back.
+		ToggleMiniPlayer,
 		/// Show the playing track's lyrics in place of the now-playing cover, or the cover again.
 		ToggleLyrics,
 		/// Leave the full-screen visualizer (Esc).
@@ -166,7 +173,8 @@ pub const CONTEXT: &str = "Workspace";
 /// not fall through to the player (A seeking, X removing tracks out of sight).
 const NOT_TYPING: &str = "Workspace && !AudiousInput && !AudiousDialog && !AudiousMenu";
 /// Letter keys, with or without Shift, are also off in the library, which binds its own
-/// W/A/S/D (`LIBRARY_LIST`) and leaves the other letters alone. The history view has its own
+/// W/A/S/D (`LIBRARY_LIST`) and leaves the other letters alone (except C, which leads back to
+/// the playlist). The history view has its own
 /// context (`LibraryHistory`, not `Library`), so the letters work there as everywhere else.
 const NOT_TYPING_OR_LIBRARY: &str =
 	"Workspace && !AudiousInput && !AudiousDialog && !AudiousMenu && !Library";
@@ -181,12 +189,14 @@ pub const LIBRARY_CONTEXT: &str = "Library";
 /// The library panel's key context while the history view is shown instead of the library.
 pub const HISTORY_CONTEXT: &str = "LibraryHistory";
 /// The playlists panel's key context, active while it has keyboard focus. The usual track
-/// keys (W/S, Alt+W/S, F, X) act on its rows there.
+/// keys (W/S, Alt+Shift+W/S, F, X) act on its rows there.
 pub const PLAYLISTS_CONTEXT: &str = "Playlists";
 /// Either of the two: for keys that work in the library and in the history view.
 const LIBRARY_OR_HISTORY: &str = "Library || LibraryHistory";
 /// The full-screen visualizer's key context, active while it is shown.
 pub const FULL_VISUALIZER: &str = "VisualizerFullScreen";
+/// The miniplayer's key context, active while it is shown.
+pub const MINI_PLAYER: &str = "MiniPlayer";
 
 /// Binds the app-wide keys. The layout is built around the left hand resting on W A S D:
 ///
@@ -194,9 +204,9 @@ pub const FULL_VISUALIZER: &str = "VisualizerFullScreen";
 ///   W = ↑, A = ←, S = ↓, D = →.
 /// - On their own they move: W/S select up and down, A/D seek (or open and close rows in the
 ///   library). Shift makes them player controls: Shift+W/S volume, Shift+A/D previous/next
-///   track. Alt moves things: Alt+W/S move the selected tracks (in the library, Alt+W moves
-///   the keyboard up to the search box), Alt+A/D move the keyboard to the library or the
-///   playlist.
+///   track. Alt moves the keyboard: Alt+W/S to the playlist tabs and back (in the library,
+///   Alt+W goes up to the search box), Alt+A/D to the library or the playlist. Alt+Shift+W/S
+///   move the selected tracks.
 /// - Q/E step through tabs, F (or Enter) activates, Space plays and pauses.
 /// - Ctrl+Shift+letter opens a popup.
 ///
@@ -209,14 +219,14 @@ pub fn bind_keys(cx: &mut App) {
 	// macOS, Option+F types "ƒ", so it mustn't be taken there.
 	if !native_menu_bar() {
 		cx.bind_keys([
-			KeyBinding::new("f10", OpenMenuBar, Some(CONTEXT)),
-			KeyBinding::new("alt-f", OpenMenuBar, Some(CONTEXT)),
+			bind("f10", OpenMenuBar, Some(CONTEXT)),
+			bind("alt-f", OpenMenuBar, Some(CONTEXT)),
 		]);
 	}
 	if exclusive_output_supported() {
 		cx.bind_keys([
-			KeyBinding::new("secondary-shift-d", ChooseExclusiveCard, Some(CONTEXT)),
-			KeyBinding::new("secondary-shift-x", ToggleExclusive, Some(CONTEXT)),
+			bind("secondary-shift-d", ChooseExclusiveCard, Some(CONTEXT)),
+			bind("secondary-shift-x", ToggleExclusive, Some(CONTEXT)),
 		]);
 	}
 }
@@ -226,108 +236,115 @@ pub fn bind_keys(cx: &mut App) {
 fn app_bindings() -> Vec<KeyBinding> {
 	vec![
 		// Playback
-		KeyBinding::new("space", PlayPause, Some(NOT_TYPING)),
-		KeyBinding::new("shift-space", Stop, Some(NOT_TYPING)),
-		KeyBinding::new("a", SeekBackward, Some(NOT_TYPING_OR_LIBRARY)),
-		KeyBinding::new("left", SeekBackward, Some(NOT_TYPING)),
-		KeyBinding::new("d", SeekForward, Some(NOT_TYPING_OR_LIBRARY)),
-		KeyBinding::new("right", SeekForward, Some(NOT_TYPING)),
-		KeyBinding::new("shift-a", PreviousTrack, Some(NOT_TYPING_OR_LIBRARY)),
-		KeyBinding::new("shift-left", PreviousTrack, Some(NOT_TYPING)),
-		KeyBinding::new("shift-d", NextTrack, Some(NOT_TYPING_OR_LIBRARY)),
-		KeyBinding::new("shift-right", NextTrack, Some(NOT_TYPING)),
-		KeyBinding::new("shift-w", VolumeUp, Some(NOT_TYPING_OR_LIBRARY)),
-		KeyBinding::new("shift-up", VolumeUp, Some(NOT_TYPING)),
-		KeyBinding::new("shift-s", VolumeDown, Some(NOT_TYPING_OR_LIBRARY)),
-		KeyBinding::new("shift-down", VolumeDown, Some(NOT_TYPING)),
-		KeyBinding::new("v", ToggleMute, Some(NOT_TYPING_OR_LIBRARY)),
-		KeyBinding::new("r", CycleRepeat, Some(NOT_TYPING_OR_LIBRARY)),
-		KeyBinding::new("shift-r", ToggleShuffle, Some(NOT_TYPING_OR_LIBRARY)),
+		bind("space", PlayPause, Some(NOT_TYPING)),
+		bind("shift-space", Stop, Some(NOT_TYPING)),
+		bind("a", SeekBackward, Some(NOT_TYPING_OR_LIBRARY)),
+		bind("left", SeekBackward, Some(NOT_TYPING)),
+		bind("d", SeekForward, Some(NOT_TYPING_OR_LIBRARY)),
+		bind("right", SeekForward, Some(NOT_TYPING)),
+		bind("shift-a", PreviousTrack, Some(NOT_TYPING_OR_LIBRARY)),
+		bind("shift-left", PreviousTrack, Some(NOT_TYPING)),
+		bind("shift-d", NextTrack, Some(NOT_TYPING_OR_LIBRARY)),
+		bind("shift-right", NextTrack, Some(NOT_TYPING)),
+		bind("shift-w", VolumeUp, Some(NOT_TYPING_OR_LIBRARY)),
+		bind("shift-up", VolumeUp, Some(NOT_TYPING)),
+		bind("shift-s", VolumeDown, Some(NOT_TYPING_OR_LIBRARY)),
+		bind("shift-down", VolumeDown, Some(NOT_TYPING)),
+		bind("v", ToggleMute, Some(NOT_TYPING_OR_LIBRARY)),
+		bind("r", CycleRepeat, Some(NOT_TYPING_OR_LIBRARY)),
+		bind("shift-r", ToggleShuffle, Some(NOT_TYPING_OR_LIBRARY)),
 		// Tracks
-		KeyBinding::new("w", SelectUp, Some(NOT_TYPING_OR_LIBRARY)),
-		KeyBinding::new("up", SelectUp, Some(NOT_TYPING)),
-		KeyBinding::new("s", SelectDown, Some(NOT_TYPING_OR_LIBRARY)),
-		KeyBinding::new("down", SelectDown, Some(NOT_TYPING)),
-		KeyBinding::new("alt-w", MoveSelectionUp, Some(NOT_TYPING)),
-		KeyBinding::new("alt-up", MoveSelectionUp, Some(NOT_TYPING)),
-		KeyBinding::new("alt-s", MoveSelectionDown, Some(NOT_TYPING)),
-		KeyBinding::new("alt-down", MoveSelectionDown, Some(NOT_TYPING)),
-		KeyBinding::new("f", PlaySelected, Some(NOT_TYPING_OR_LIBRARY)),
-		KeyBinding::new("shift-f", PlayShownPlaylist, Some(NOT_TYPING_OR_LIBRARY)),
-		KeyBinding::new("enter", PlaySelected, Some(NOT_TYPING)),
-		KeyBinding::new("x", RemoveSelected, Some(NOT_TYPING_OR_LIBRARY)),
-		KeyBinding::new("delete", RemoveSelected, Some(NOT_TYPING)),
-		KeyBinding::new("secondary-z", UndoRemove, Some(NOT_TYPING)),
-		KeyBinding::new("secondary-shift-z", RedoRemove, Some(NOT_TYPING)),
-		KeyBinding::new("secondary-c", CopyTracks, Some(NOT_TYPING)),
-		KeyBinding::new("secondary-v", PasteTracks, Some(NOT_TYPING)),
-		KeyBinding::new("secondary-a", SelectAll, Some(NOT_TYPING)),
-		KeyBinding::new("c", ScrollToPlaying, Some(NOT_TYPING_OR_LIBRARY)),
-		KeyBinding::new("secondary-f", FindTrack, Some(CONTEXT)),
-		KeyBinding::new("secondary-shift-f", FindRelease, Some(CONTEXT)),
+		bind("w", SelectUp, Some(NOT_TYPING_OR_LIBRARY)),
+		bind("up", SelectUp, Some(NOT_TYPING)),
+		bind("s", SelectDown, Some(NOT_TYPING_OR_LIBRARY)),
+		bind("down", SelectDown, Some(NOT_TYPING)),
+		bind("alt-shift-w", MoveSelectionUp, Some(NOT_TYPING)),
+		bind("alt-shift-up", MoveSelectionUp, Some(NOT_TYPING)),
+		bind("alt-shift-s", MoveSelectionDown, Some(NOT_TYPING)),
+		bind("alt-shift-down", MoveSelectionDown, Some(NOT_TYPING)),
+		bind("f", PlaySelected, Some(NOT_TYPING_OR_LIBRARY)),
+		bind("shift-f", PlayShownPlaylist, Some(NOT_TYPING_OR_LIBRARY)),
+		bind("enter", PlaySelected, Some(NOT_TYPING)),
+		bind("x", RemoveSelected, Some(NOT_TYPING_OR_LIBRARY)),
+		bind("delete", RemoveSelected, Some(NOT_TYPING)),
+		bind("secondary-z", UndoRemove, Some(NOT_TYPING)),
+		bind("secondary-shift-z", RedoRemove, Some(NOT_TYPING)),
+		bind("secondary-c", CopyTracks, Some(NOT_TYPING)),
+		bind("secondary-v", PasteTracks, Some(NOT_TYPING)),
+		bind("secondary-a", SelectAll, Some(NOT_TYPING)),
+		// Unlike the other letters, C works in the library too: it is the way back from there.
+		bind("c", ScrollToPlaying, Some(NOT_TYPING)),
+		bind("secondary-f", FindTrack, Some(CONTEXT)),
+		bind("secondary-shift-f", FindRelease, Some(CONTEXT)),
 		// Library. ←/→ (and A/D) open and close rows instead of seeking (the more specific
 		// context wins, so the playlist still seeks).
-		KeyBinding::new("w", SelectUp, Some(LIBRARY_LIST)),
-		KeyBinding::new("s", SelectDown, Some(LIBRARY_LIST)),
-		KeyBinding::new("d", ExpandSelected, Some(LIBRARY_LIST)),
-		KeyBinding::new("a", CollapseSelected, Some(LIBRARY_LIST)),
-		KeyBinding::new("f", PlaySelected, Some(LIBRARY_LIST)),
-		KeyBinding::new("alt-w", FocusLibrarySearch, Some(LIBRARY_LIST)),
-		KeyBinding::new("alt-s", LeaveLibrarySearch, Some(LIBRARY_SEARCH)),
-		KeyBinding::new("right", ExpandSelected, Some(LIBRARY_CONTEXT)),
-		KeyBinding::new("left", CollapseSelected, Some(LIBRARY_CONTEXT)),
-		KeyBinding::new("secondary-right", ExpandAll, Some(LIBRARY_CONTEXT)),
-		KeyBinding::new("secondary-left", CollapseAll, Some(LIBRARY_CONTEXT)),
-		KeyBinding::new("secondary-down", FocusSelectionBar, Some(LIBRARY_CONTEXT)),
-		KeyBinding::new("alt-e", AppendSelected, Some(LIBRARY_OR_HISTORY)),
-		KeyBinding::new("secondary-enter", AppendSelected, Some(LIBRARY_OR_HISTORY)),
-		KeyBinding::new("alt-1", ShowAlbums, Some(LIBRARY_CONTEXT)),
-		KeyBinding::new("alt-2", ShowArtists, Some(LIBRARY_CONTEXT)),
-		KeyBinding::new("alt-3", ShowTracks, Some(LIBRARY_CONTEXT)),
+		bind("w", SelectUp, Some(LIBRARY_LIST)),
+		bind("s", SelectDown, Some(LIBRARY_LIST)),
+		bind("d", ExpandSelected, Some(LIBRARY_LIST)),
+		bind("a", CollapseSelected, Some(LIBRARY_LIST)),
+		bind("f", PlaySelected, Some(LIBRARY_LIST)),
+		bind("alt-w", FocusLibrarySearch, Some(LIBRARY_LIST)),
+		bind("alt-s", LeaveLibrarySearch, Some(LIBRARY_SEARCH)),
+		bind("right", ExpandSelected, Some(LIBRARY_CONTEXT)),
+		bind("left", CollapseSelected, Some(LIBRARY_CONTEXT)),
+		bind("secondary-right", ExpandAll, Some(LIBRARY_CONTEXT)),
+		bind("secondary-left", CollapseAll, Some(LIBRARY_CONTEXT)),
+		bind("secondary-down", FocusSelectionBar, Some(LIBRARY_CONTEXT)),
+		bind("alt-e", AppendSelected, Some(LIBRARY_OR_HISTORY)),
+		bind("secondary-enter", AppendSelected, Some(LIBRARY_OR_HISTORY)),
+		bind("alt-1", ShowAlbums, Some(LIBRARY_CONTEXT)),
+		bind("alt-2", ShowArtists, Some(LIBRARY_CONTEXT)),
+		bind("alt-3", ShowTracks, Some(LIBRARY_CONTEXT)),
 		// Playlists
-		KeyBinding::new("q", PreviousPlaylist, Some(NOT_TYPING_OR_LIBRARY)),
-		KeyBinding::new("e", NextPlaylist, Some(NOT_TYPING_OR_LIBRARY)),
-		KeyBinding::new("secondary-pageup", PreviousPlaylist, Some(CONTEXT)),
-		KeyBinding::new("secondary-pagedown", NextPlaylist, Some(CONTEXT)),
-		KeyBinding::new("shift-q", MovePlaylistLeft, Some(NOT_TYPING_OR_LIBRARY)),
-		KeyBinding::new("shift-e", MovePlaylistRight, Some(NOT_TYPING_OR_LIBRARY)),
-		KeyBinding::new("secondary-shift-pageup", MovePlaylistLeft, Some(CONTEXT)),
-		KeyBinding::new("secondary-shift-pagedown", MovePlaylistRight, Some(CONTEXT)),
-		KeyBinding::new("alt-q", MoveToPreviousPlaylist, Some(NOT_TYPING_OR_LIBRARY)),
-		KeyBinding::new("alt-e", MoveToNextPlaylist, Some(NOT_TYPING_OR_LIBRARY)),
-		KeyBinding::new("alt-o", SortMenu, Some(CONTEXT)),
-		KeyBinding::new("secondary-t", NewPlaylist, Some(CONTEXT)),
-		KeyBinding::new("secondary-w", ClosePlaylist, Some(CONTEXT)),
-		KeyBinding::new("secondary-shift-t", ReopenClosedPlaylist, Some(CONTEXT)),
-		KeyBinding::new("f2", RenamePlaylist, Some(CONTEXT)),
-		KeyBinding::new("secondary-e", FindPlaylist, Some(CONTEXT)),
-		KeyBinding::new("secondary-shift-p", FindPlaylist, Some(CONTEXT)),
+		bind("q", PreviousPlaylist, Some(NOT_TYPING_OR_LIBRARY)),
+		bind("e", NextPlaylist, Some(NOT_TYPING_OR_LIBRARY)),
+		bind("secondary-pageup", PreviousPlaylist, Some(CONTEXT)),
+		bind("secondary-pagedown", NextPlaylist, Some(CONTEXT)),
+		bind("shift-q", MovePlaylistLeft, Some(NOT_TYPING_OR_LIBRARY)),
+		bind("shift-e", MovePlaylistRight, Some(NOT_TYPING_OR_LIBRARY)),
+		bind("secondary-shift-pageup", MovePlaylistLeft, Some(CONTEXT)),
+		bind("secondary-shift-pagedown", MovePlaylistRight, Some(CONTEXT)),
+		bind("alt-q", MoveToPreviousPlaylist, Some(NOT_TYPING_OR_LIBRARY)),
+		bind("alt-e", MoveToNextPlaylist, Some(NOT_TYPING_OR_LIBRARY)),
+		bind("alt-o", SortMenu, Some(CONTEXT)),
+		bind("secondary-t", NewPlaylist, Some(CONTEXT)),
+		bind("secondary-w", ClosePlaylist, Some(CONTEXT)),
+		bind("secondary-shift-t", ReopenClosedPlaylist, Some(CONTEXT)),
+		bind("f2", RenamePlaylist, Some(CONTEXT)),
+		bind("secondary-e", FindPlaylist, Some(CONTEXT)),
+		bind("secondary-shift-p", FindPlaylist, Some(CONTEXT)),
 		// Focus and view
-		KeyBinding::new("alt-a", FocusLibrary, Some(CONTEXT)),
-		KeyBinding::new("alt-left", FocusLibrary, Some(CONTEXT)),
-		KeyBinding::new("alt-d", FocusPlaylist, Some(CONTEXT)),
-		KeyBinding::new("alt-right", FocusPlaylist, Some(CONTEXT)),
-		KeyBinding::new("tab", SwitchPanelFocus, Some(CONTEXT)),
-		KeyBinding::new("shift-tab", ShowFocus, Some(CONTEXT)),
-		KeyBinding::new("f1", CommandPalette, Some(CONTEXT)),
-		KeyBinding::new("shift-f1", OpenKeybinds, Some(CONTEXT)),
-		KeyBinding::new("secondary-b", ToggleLibrary, Some(CONTEXT)),
-		KeyBinding::new("secondary-p", TogglePlaylists, Some(CONTEXT)),
-		KeyBinding::new("secondary-shift-b", ToggleNowPlaying, Some(CONTEXT)),
-		KeyBinding::new("secondary-shift-v", ToggleVisualizer, Some(CONTEXT)),
-		KeyBinding::new("shift-v", ChangeVisualizer, Some(NOT_TYPING_OR_LIBRARY)),
-		KeyBinding::new("shift-t", SelectTheme, Some(NOT_TYPING_OR_LIBRARY)),
-		KeyBinding::new("f11", ToggleFullScreen, Some(CONTEXT)),
-		KeyBinding::new("shift-f11", ToggleVisualizerFullScreen, Some(CONTEXT)),
-		KeyBinding::new("escape", LeaveVisualizerFullScreen, Some(FULL_VISUALIZER)),
-		KeyBinding::new("l", ToggleLyrics, Some(NOT_TYPING_OR_LIBRARY)),
+		bind("alt-a", FocusLibrary, Some(CONTEXT)),
+		bind("alt-left", FocusLibrary, Some(CONTEXT)),
+		bind("alt-d", FocusPlaylist, Some(CONTEXT)),
+		bind("alt-right", FocusPlaylist, Some(CONTEXT)),
+		bind("alt-w", FocusPlaylistTabs, Some(NOT_TYPING)),
+		bind("alt-up", FocusPlaylistTabs, Some(NOT_TYPING)),
+		bind("alt-s", LeavePlaylistTabs, Some(NOT_TYPING)),
+		bind("alt-down", LeavePlaylistTabs, Some(NOT_TYPING)),
+		bind("tab", SwitchPanelFocus, Some(CONTEXT)),
+		bind("shift-tab", ShowFocus, Some(CONTEXT)),
+		bind("f1", CommandPalette, Some(CONTEXT)),
+		bind("shift-f1", OpenKeybinds, Some(CONTEXT)),
+		bind("secondary-b", ToggleLibrary, Some(CONTEXT)),
+		bind("secondary-p", TogglePlaylists, Some(CONTEXT)),
+		bind("secondary-shift-b", ToggleNowPlaying, Some(CONTEXT)),
+		bind("secondary-shift-v", ToggleVisualizer, Some(CONTEXT)),
+		bind("shift-v", ChangeVisualizer, Some(NOT_TYPING_OR_LIBRARY)),
+		bind("shift-t", SelectTheme, Some(NOT_TYPING_OR_LIBRARY)),
+		bind("f11", ToggleFullScreen, Some(CONTEXT)),
+		bind("shift-f11", ToggleVisualizerFullScreen, Some(CONTEXT)),
+		bind("escape", LeaveVisualizerFullScreen, Some(FULL_VISUALIZER)),
+		bind("secondary-shift-m", ToggleMiniPlayer, Some(CONTEXT)),
+		bind("escape", ToggleMiniPlayer, Some(MINI_PLAYER)),
+		bind("l", ToggleLyrics, Some(NOT_TYPING_OR_LIBRARY)),
 		// Popups and app
-		KeyBinding::new("secondary-o", OpenFiles, Some(CONTEXT)),
-		KeyBinding::new("secondary-shift-s", OpenSettings, Some(CONTEXT)),
-		KeyBinding::new("secondary-shift-e", OpenEffects, Some(CONTEXT)),
-		KeyBinding::new("secondary-shift-q", OpenEqualizer, Some(CONTEXT)),
-		KeyBinding::new("secondary-shift-g", OpenReplayGain, Some(CONTEXT)),
-		KeyBinding::new("secondary-q", Quit, None),
+		bind("secondary-o", OpenFiles, Some(CONTEXT)),
+		bind("secondary-shift-s", OpenSettings, Some(CONTEXT)),
+		bind("secondary-shift-e", OpenEffects, Some(CONTEXT)),
+		bind("secondary-shift-q", OpenEqualizer, Some(CONTEXT)),
+		bind("secondary-shift-g", OpenReplayGain, Some(CONTEXT)),
+		bind("secondary-q", Quit, None),
 	]
 }
 
@@ -408,6 +425,7 @@ fn all_palette_commands() -> Vec<(&'static str, Box<dyn gpui::Action>)> {
 			"Switch Focus: Playlist / Side Panel",
 			Box::new(SwitchPanelFocus),
 		),
+		("Focus Playlist Tabs", Box::new(FocusPlaylistTabs)),
 		("Toggle Now Playing Panel", Box::new(ToggleNowPlaying)),
 		(
 			"Move Seek Bar Top / Bottom",
@@ -424,6 +442,7 @@ fn all_palette_commands() -> Vec<(&'static str, Box<dyn gpui::Action>)> {
 			"Toggle Full-Screen Visualizer",
 			Box::new(ToggleVisualizerFullScreen),
 		),
+		("Toggle Miniplayer", Box::new(ToggleMiniPlayer)),
 		("Show / Hide Lyrics", Box::new(ToggleLyrics)),
 		("Toggle Mute", Box::new(ToggleMute)),
 		("Rescan Library", Box::new(RescanLibrary)),
@@ -480,7 +499,7 @@ mod tests {
 	/// app-wide bindings as GPUI picks between them (the most specific context wins).
 	fn key_runs(key: &str, stack: &[&str], action: &dyn gpui::Action) -> bool {
 		let keymap = gpui::Keymap::new(app_bindings());
-		let keystroke = gpui::Keystroke::parse(key).expect("valid key");
+		let keystroke = crate::ui::keys::parse_key(key).expect("valid key");
 		let stack: Vec<KeyContext> = stack
 			.iter()
 			.map(|context| KeyContext::parse(context).expect("valid context"))
@@ -523,12 +542,58 @@ mod tests {
 	}
 
 	#[test]
+	fn alt_w_reaches_the_playlist_tabs_and_alt_shift_w_moves_tracks() {
+		let playlist = [CONTEXT, "Playlist"];
+		assert!(key_runs("alt-w", &playlist, &FocusPlaylistTabs));
+		assert!(key_runs("alt-s", &playlist, &LeavePlaylistTabs));
+		assert!(key_runs("alt-shift-w", &playlist, &MoveSelectionUp));
+		assert!(key_runs("alt-shift-s", &playlist, &MoveSelectionDown));
+		assert!(key_runs("shift-w", &playlist, &VolumeUp));
+		// In the library's list Alt+W goes to the search box instead; Alt+↑ still reaches the
+		// tabs, but not while typing in the search box.
+		let list = [CONTEXT, LIBRARY_CONTEXT];
+		assert!(key_runs("alt-w", &list, &FocusLibrarySearch));
+		assert!(key_runs("alt-up", &list, &FocusPlaylistTabs));
+		let search = [
+			CONTEXT,
+			LIBRARY_CONTEXT,
+			crate::ui::text_input::INPUT_CONTEXT,
+		];
+		assert!(!key_runs("alt-up", &search, &FocusPlaylistTabs));
+	}
+
+	#[test]
+	fn c_goes_back_to_the_playlist_except_in_popups_menus_and_text_boxes() {
+		for panel in [
+			"Playlist",
+			LIBRARY_CONTEXT,
+			HISTORY_CONTEXT,
+			PLAYLISTS_CONTEXT,
+		] {
+			assert!(key_runs("c", &[CONTEXT, panel], &ScrollToPlaying));
+		}
+		for popup in [
+			crate::ui::text_input::INPUT_CONTEXT,
+			"AudiousDialog",
+			"AudiousMenu",
+		] {
+			assert!(!key_runs("c", &[CONTEXT, popup], &ScrollToPlaying));
+		}
+		let search = [
+			CONTEXT,
+			LIBRARY_CONTEXT,
+			crate::ui::text_input::INPUT_CONTEXT,
+		];
+		assert!(!key_runs("c", &search, &ScrollToPlaying));
+	}
+
+	#[test]
 	fn the_track_keys_act_on_the_playlists_panel() {
 		let panel = [CONTEXT, PLAYLISTS_CONTEXT];
 		assert!(key_runs("w", &panel, &SelectUp));
 		assert!(key_runs("s", &panel, &SelectDown));
-		assert!(key_runs("alt-w", &panel, &MoveSelectionUp));
-		assert!(key_runs("alt-s", &panel, &MoveSelectionDown));
+		assert!(key_runs("alt-shift-w", &panel, &MoveSelectionUp));
+		assert!(key_runs("alt-shift-s", &panel, &MoveSelectionDown));
 		assert!(key_runs("f", &panel, &PlaySelected));
 		assert!(key_runs("enter", &panel, &PlaySelected));
 		assert!(key_runs("shift-f", &panel, &PlayShownPlaylist));
@@ -569,6 +634,16 @@ mod tests {
 		));
 	}
 
+	#[test]
+	fn escape_leaves_the_miniplayer_but_not_from_the_normal_window() {
+		assert!(key_runs("secondary-shift-m", &[CONTEXT], &ToggleMiniPlayer));
+		let mini = [CONTEXT, MINI_PLAYER];
+		assert!(key_runs("secondary-shift-m", &mini, &ToggleMiniPlayer));
+		assert!(key_runs("escape", &mini, &ToggleMiniPlayer));
+		assert!(!key_runs("escape", &[CONTEXT], &ToggleMiniPlayer));
+		assert!(key_runs("space", &mini, &PlayPause));
+	}
+
 	/// Whether the Alt+S "leave the search box" rule matches for this stack of key contexts.
 	fn leave_search_works_in(stack: &[&str]) -> bool {
 		let rule = KeyBindingContextPredicate::parse(LIBRARY_SEARCH).expect("valid rule");
@@ -583,7 +658,7 @@ mod tests {
 	fn alt_s_leaves_only_the_library_search_box() {
 		let input = crate::ui::text_input::INPUT_CONTEXT;
 		assert!(leave_search_works_in(&[CONTEXT, LIBRARY_CONTEXT, input]));
-		// The list itself (Alt+S moves playlist tracks) and other text boxes are left alone.
+		// The list itself (Alt+S leaves the playlist tabs) and other text boxes are left alone.
 		assert!(!leave_search_works_in(&[CONTEXT, LIBRARY_CONTEXT]));
 		assert!(!leave_search_works_in(&[CONTEXT, input]));
 	}

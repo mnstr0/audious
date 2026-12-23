@@ -15,6 +15,9 @@
 //!   pre-amp), so they can be brought down to sit alongside tagged files.
 //! - With clipping prevention on, the gain is lowered when it would push the loudest sample
 //!   (the "peak") above full scale, which would otherwise be heard as distortion.
+//! - Opus files have their own tags, `R128_TRACK_GAIN` and `R128_ALBUM_GAIN`. They are converted
+//!   to ReplayGain values (see [`parse_r128_gain`]) and win over ordinary gain tags in the same
+//!   file, because they are what the Opus standard asks for.
 
 /// Which ReplayGain value to apply.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -238,6 +241,17 @@ pub fn parse_gain(text: &str) -> Option<f32> {
 	parse_finite(number)
 }
 
+/// How much louder ReplayGain 2.0 aims (-18 LUFS) than the Opus R128 tags do (-23 LUFS), in dB.
+const R128_TO_REPLAY_GAIN_DB: f32 = 5.0;
+
+/// Read an Opus `R128_TRACK_GAIN` or `R128_ALBUM_GAIN` tag as a ReplayGain value in dB. The tag
+/// is a whole number of 1/256 dB, so `-2560` is -10 dB, which is -5 dB as ReplayGain. `None` if
+/// it isn't a whole number in the range the standard (RFC 7845) allows, that of an `i16`.
+pub fn parse_r128_gain(text: &str) -> Option<f32> {
+	let steps: i16 = text.trim().parse().ok()?;
+	Some(f32::from(steps) / 256.0 + R128_TO_REPLAY_GAIN_DB)
+}
+
 /// Read a peak tag such as `0.988547`. `None` if it isn't a positive number.
 pub fn parse_peak(text: &str) -> Option<f32> {
 	parse_finite(text).filter(|&p| p > 0.0)
@@ -286,6 +300,17 @@ mod tests {
 		assert_eq!(parse_gain("loud"), None);
 		assert_eq!(parse_gain("inf dB"), None);
 		assert_eq!(parse_gain(""), None);
+	}
+
+	#[test]
+	fn reads_opus_r128_gain_tags() {
+		assert_eq!(parse_r128_gain("0"), Some(5.0));
+		assert_eq!(parse_r128_gain("-2560"), Some(-5.0));
+		assert_eq!(parse_r128_gain(" +128 "), Some(5.5));
+		assert_eq!(parse_r128_gain("-32768"), Some(-123.0));
+		assert_eq!(parse_r128_gain("32768"), None, "out of range");
+		assert_eq!(parse_r128_gain("-6.54 dB"), None, "not a whole number");
+		assert_eq!(parse_r128_gain(""), None);
 	}
 
 	#[test]

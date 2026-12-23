@@ -21,7 +21,8 @@ use crate::equalizer::{Equalizer, EqualizerSettings};
 use crate::error::{Error, Result};
 use crate::extra_stereo::{ExtraStereo, ExtraStereoSettings};
 use crate::format::{StreamSpec, remap_channels};
-use crate::mono;
+use crate::glide::Glide;
+use crate::limiter::Limiter;
 use crate::output::{self, DeviceCheck, Output, OutputFormat, Shared};
 use crate::pass_timer::SlowestPass;
 use crate::preload::Preload;
@@ -30,6 +31,53 @@ use crate::resample::Resampler;
 use crate::scope::Scope;
 use crate::signal::SignalPath;
 use crate::silence::SilenceSkipper;
+
+/// Taking a sound card for ourselves, on the systems that have it. Both modules offer the same
+/// functions and types, so the engine doesn't care which one it uses.
+#[cfg(target_os = "macos")]
+use crate::coreaudio_exclusive as card_api;
+#[cfg(target_os = "linux")]
+use crate::exclusive as card_api;
+
+/// The sound card used in exclusive mode.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+type Card = card_api::Card;
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+type Card = ();
+
+/// Keeps other programs off the [`Card`] until it is dropped.
+#[cfg(target_os = "linux")]
+type CardHold = card_api::Reservation;
+#[cfg(target_os = "macos")]
+type CardHold = card_api::Hog;
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+type CardHold = ();
+
+/// Take `card` for ourselves, if exclusive mode uses one. Reports a refusal to the UI and
+/// returns `None`; playback then goes on without it.
+fn hold_card(card: Option<&Card>, events: &Sender<Event>) -> Option<CardHold> {
+	#[cfg(any(target_os = "linux", target_os = "macos"))]
+	{
+		let then = if cfg!(target_os = "macos") {
+			"playing without exclusive access"
+		} else {
+			"trying to open the card anyway"
+		};
+		CardHold::acquire(card?)
+			.map_err(|e| {
+				let _ = events.send(Event::Error {
+					path: None,
+					message: format!("{e}; {then}"),
+				});
+			})
+			.ok()
+	}
+	#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+	{
+		let _ = (card, events);
+		None
+	}
+}
 
 /// Requests sent to the engine.
 #[derive(Debug, Clone)]
@@ -65,7 +113,8 @@ pub enum Command {
 	/// the track. Both repeats are gapless.
 	SetRepeat(RepeatMode),
 	/// Change how ReplayGain is applied. Takes effect from the next decoded audio, so the
-	/// change is heard after the half second or so already buffered has played.
+	/// change is heard after the half second or so already buffered has played; it then glides
+	/// in, so it doesn't click.
 	SetReplayGain(ReplayGainSettings),
 	/// ReplayGain values measured by the library's ReplayGain scan, by file. When a file is
 	/// opened, any values its tags lack are taken from here; tags always win. Takes effect from
@@ -82,25 +131,25 @@ pub enum Command {
 	/// converted to the new format and mixed in, with a short silence while the device reopens.
 	SetCrossfade(Option<Duration>),
 	/// Change the equalizer. Like ReplayGain, the change is heard once the half second or so
-	/// already buffered has played. While it is off or completely flat the samples are left
-	/// untouched, so bit-perfect output is kept.
+	/// already buffered has played; it then glides in, so it doesn't click. While it is off or
+	/// completely flat the samples are left untouched, so bit-perfect output is kept.
 	SetEqualizer(EqualizerSettings),
-	/// Change the extra stereo effect (a wider or narrower stereo image). Heard once the half
-	/// second or so already buffered has played. While it is off, at intensity 1, or the music
+	/// Change the extra stereo effect (a wider or narrower stereo image). Glides in once the
+	/// half second or so already buffered has played. While it is off, at intensity 1, or the music
 	/// isn't stereo, the samples are left untouched, so bit-perfect output is kept.
 	SetExtraStereo(ExtraStereoSettings),
-	/// Turn mono on or off: both channels play the average of left and right. Heard once the
-	/// half second or so already buffered has played. While it is off, or the music isn't
+	/// Turn mono on or off: both channels play the average of left and right. Glides in once
+	/// the half second or so already buffered has played. While it is off, or the music isn't
 	/// stereo, the samples are left untouched, so bit-perfect output is kept.
 	SetMono(bool),
 	/// Turn background music on or off: the volume is kept even, within each track and from
 	/// one track to the next. Heard once the half second or so already buffered has played.
 	/// Switching it off hands over the audio it was holding back, so nothing is skipped.
 	SetBackgroundMusic(bool),
-	/// Turn soft clipping on or off: samples near and above full scale are rounded off instead
-	/// of being cut off flat. Applied as the audio reaches the device, after the volume, so it
-	/// is heard at once.
-	SetSoftClipping(bool),
+	/// Turn the limiter on or off: the volume is turned down for a moment when a peak is too
+	/// loud to fit, instead of the peak being cut off flat. Heard once the half second or so
+	/// already buffered has played. Switching it off hands over the audio it was holding back.
+	SetLimiter(bool),
 }
 
 /// Repeat behavior (see [`Command::SetRepeat`]).
@@ -174,8 +223,9 @@ pub struct PlayerConfig {
 	pub volume: f32,
 	/// Ring buffer length in milliseconds.
 	pub buffer_ms: u32,
-	/// Play exclusively to this ALSA card (index, id or name substring), bypassing the sound
-	/// server. Overrides `device`. Linux only.
+	/// Play exclusively to this sound card, bypassing the sound server (Linux: an ALSA card's
+	/// index, id or name substring) or keeping other apps off it (macOS: a Core Audio device's
+	/// UID or name substring). Overrides `device`.
 	pub exclusive: Option<String>,
 	/// ReplayGain settings to start with (see [`Command::SetReplayGain`]).
 	pub replay_gain: ReplayGainSettings,
@@ -191,8 +241,8 @@ pub struct PlayerConfig {
 	pub mono: bool,
 	/// Whether background music starts on (see [`Command::SetBackgroundMusic`]).
 	pub background_music: bool,
-	/// Whether soft clipping starts on (see [`Command::SetSoftClipping`]).
-	pub soft_clipping: bool,
+	/// Whether the limiter starts on (see [`Command::SetLimiter`]).
+	pub limiter: bool,
 }
 
 impl Default for PlayerConfig {
@@ -209,7 +259,7 @@ impl Default for PlayerConfig {
 			extra_stereo: ExtraStereoSettings::default(),
 			mono: false,
 			background_music: false,
-			soft_clipping: false,
+			limiter: false,
 		}
 	}
 }
@@ -248,27 +298,31 @@ impl Player {
 
 		// Only work out which card is meant here; taking it from the sound server can block, so
 		// that happens on the engine thread. Exclusive mode points `config.device` at the card,
-		// so only Linux needs `config` to be changeable.
-		#[cfg(target_os = "linux")]
+		// so only the systems that have it need `config` to be changeable.
+		#[cfg(any(target_os = "linux", target_os = "macos"))]
 		let mut config = config;
-		#[cfg(target_os = "linux")]
+		#[cfg(any(target_os = "linux", target_os = "macos"))]
 		let (exclusive, card) = match config.exclusive.as_deref() {
 			Some(sel) => {
-				let card = crate::exclusive::resolve_card(sel)?;
-				config.device = Some(card.hw_device_id());
+				let card = card_api::resolve_card(sel)?;
+				config.device = Some(card.device_id());
 				let info = ExclusiveInfo {
 					card: card.to_string(),
 					name: card.name.clone(),
-					hardware_volume: crate::hw_volume::control_name(card.index),
+					hardware_volume: card.volume_control(),
 				};
 				(Some(info), Some(card))
 			}
 			None => (None, None),
 		};
-		#[cfg(not(target_os = "linux"))]
-		let exclusive = match config.exclusive {
-			Some(_) => return Err(Error::Unsupported("exclusive mode is Linux-only".into())),
-			None => None,
+		#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+		let (exclusive, card) = match config.exclusive {
+			Some(_) => {
+				return Err(Error::Unsupported(
+					"exclusive mode needs Linux or macOS".into(),
+				));
+			}
+			None => (None, None),
 		};
 
 		// Resolve the device up front so a bad selector is reported to the caller.
@@ -278,21 +332,8 @@ impl Player {
 			.spawn(move || {
 				// Decoding is playback's own work, so it runs before ordinary work (drawing).
 				crate::priority::raise_current_thread("audious-engine");
-				// Exclusive mode: take the card from the sound server before touching it. The
-				// reservation is declared before the engine, so it is dropped after the engine
-				// has closed its stream, and the server only gets the card back once we're done.
-				#[cfg(target_os = "linux")]
-				let _reservation = match card.as_ref().map(crate::exclusive::Reservation::acquire) {
-					Some(Ok(reservation)) => Some(reservation),
-					Some(Err(e)) => {
-						let _ = evt_tx.send(Event::Error {
-							path: None,
-							message: format!("{e}; trying to open the card anyway"),
-						});
-						None
-					}
-					None => None,
-				};
+				// Exclusive mode: take the card from the sound server before touching it.
+				let card_hold = hold_card(card.as_ref(), &evt_tx);
 				// cpal devices/streams aren't Send on every platform, so they live on this thread.
 				let device = match output::find_device(config.device.as_deref()) {
 					Ok(d) => d,
@@ -304,7 +345,7 @@ impl Player {
 						return;
 					}
 				};
-				Engine::new(device, config, evt_tx, engine_scope).run(cmd_rx);
+				Engine::new(device, config, card, card_hold, evt_tx, engine_scope).run(cmd_rx);
 			})
 			.map_err(|e| Error::Device(format!("failed to spawn engine thread: {e}")))?;
 		Ok(Self {
@@ -364,11 +405,24 @@ struct Sink {
 	resampler: Option<Resampler>,
 	/// Runs on the output stream, after the resampler (see [`Engine::apply_output_effects`]).
 	equalizer: Equalizer,
-	/// Runs on the output stream, after the equalizer and before background music.
+	/// Extra stereo and mono. Runs on the output stream, after the equalizer and before
+	/// background music.
 	extra_stereo: ExtraStereo,
 	/// Runs on the output stream, after extra stereo. Holds back a little audio while it
-	/// measures ahead (see [`Engine::background_music_backlog`]).
+	/// measures ahead (see [`Engine::effects_backlog`]).
 	background_music: BackgroundMusic,
+	/// Runs last, so it catches what every other effect turned up. Holds back a little audio
+	/// too.
+	limiter: Limiter,
+}
+
+impl Sink {
+	/// Run the limiter on the samples of `pending` from index `start` on. It may hold some of
+	/// them back, so `pending` can end up shorter.
+	fn limit(&mut self, pending: &mut Vec<f32>, start: usize) {
+		let ready = self.limiter.process(&mut pending[start..]);
+		pending.truncate(start + ready);
+	}
 }
 
 /// A track instance being decoded. `id` distinguishes instances even when the same file is
@@ -377,6 +431,9 @@ struct Decoding {
 	id: u64,
 	index: Option<usize>,
 	dec: Decoder,
+	/// The ReplayGain factor its samples are multiplied by. It starts at the track's own gain and
+	/// only glides when the ReplayGain settings change while the track plays.
+	gain: Glide,
 	/// Trims this track's leading and trailing silence (passes everything when skip silence
 	/// is off).
 	silence: SilenceSkipper,
@@ -411,6 +468,13 @@ struct Audible {
 struct Engine {
 	device: cpal::Device,
 	config: PlayerConfig,
+	/// Whether we really have the sound card to ourselves, which `config.exclusive` only asks
+	/// for (see [`has_exclusive_access`]).
+	exclusive_access: bool,
+	/// In shared mode, the rate the sound server runs the sound card at, if we can tell, and
+	/// when we last looked (see [`Engine::watch_server_rate`]).
+	server_rate: Option<u32>,
+	server_rate_checked: Instant,
 	shared: Arc<Shared>,
 	events: Sender<Event>,
 	/// In exclusive mode, the sound card's own volume control, if it has one. The volume
@@ -418,6 +482,9 @@ struct Engine {
 	/// puts the control back to how it was found.
 	#[cfg(target_os = "linux")]
 	hw_volume: Option<crate::hw_volume::HardwareVolume>,
+	/// The same on macOS (see [`crate::coreaudio_exclusive::DeviceVolume`]).
+	#[cfg(target_os = "macos")]
+	hw_volume: Option<crate::coreaudio_exclusive::DeviceVolume>,
 
 	queue: Vec<PathBuf>,
 	sink: Option<Sink>,
@@ -459,37 +526,43 @@ struct Engine {
 	/// The previous track's tail, kept while the output is reopened for a next track with
 	/// another sample rate or channel count, then faded into it (see [`Engine::place_held_tail`]).
 	held_tail: Option<HeldTail>,
+	/// The volume last asked for, whether the card or software applies it.
+	volume: f32,
+	/// The sound card stopped working (it was unplugged, say), so it must be looked up again
+	/// before the output can be opened. Playback stays paused until that works.
+	output_lost: bool,
+	/// Where the current track continues once a lost output is back (see
+	/// [`Engine::lose_output`]). `None` while the output is fine.
+	resume_at: Option<Duration>,
+	/// In exclusive mode, the card we play on.
+	card: Option<Card>,
+	/// Keeps others off that card. Rust drops fields in the order they are declared, so this
+	/// must stay last: the stream (in `sink`) closes before the card is handed back.
+	card_hold: Option<CardHold>,
 }
 
 impl Engine {
 	fn new(
 		device: cpal::Device,
 		config: PlayerConfig,
+		card: Option<Card>,
+		card_hold: Option<CardHold>,
 		events: Sender<Event>,
 		scope: Arc<Scope>,
 	) -> Self {
 		let mut shared = Shared::new(config.volume);
 		shared.scope = scope;
-		shared
-			.soft_clip
-			.store(config.soft_clipping, Ordering::Relaxed);
-		#[cfg(target_os = "linux")]
-		let hw_volume = if config.exclusive.is_some() {
-			config
-				.device
-				.as_deref()
-				.and_then(output::raw_card_index)
-				.and_then(crate::hw_volume::HardwareVolume::open)
-		} else {
-			None
-		};
-		let engine = Self {
+		let volume = config.volume;
+		let mut engine = Self {
 			device,
 			shared: Arc::new(shared),
 			config,
+			exclusive_access: false,
+			server_rate: None,
+			server_rate_checked: Instant::now(),
 			events,
-			#[cfg(target_os = "linux")]
-			hw_volume,
+			#[cfg(any(target_os = "linux", target_os = "macos"))]
+			hw_volume: None,
 			queue: Vec::new(),
 			sink: None,
 			decoding: None,
@@ -513,21 +586,148 @@ impl Engine {
 			preloads: Vec::new(),
 			fade: None,
 			held_tail: None,
+			volume,
+			output_lost: false,
+			resume_at: None,
+			card,
+			card_hold,
 		};
+		engine.set_up_card();
 		engine.adopt_card_volume();
 		engine
+	}
+
+	/// After taking a card (or not): note whether we have it to ourselves, and open its own
+	/// volume control if it has one.
+	fn set_up_card(&mut self) {
+		self.exclusive_access = has_exclusive_access(
+			self.config.exclusive.is_some(),
+			self.card_hold.is_some(),
+			cfg!(target_os = "macos"),
+		);
+		let raw_device = self
+			.config
+			.device
+			.as_deref()
+			.filter(|_| self.config.exclusive.is_some());
+		#[cfg(target_os = "linux")]
+		{
+			self.hw_volume = raw_device
+				.and_then(output::raw_output)
+				.filter(|&(_, device)| crate::exclusive::has_card_volume(device))
+				.and_then(|(card, _)| crate::hw_volume::HardwareVolume::open(card));
+		}
+		#[cfg(target_os = "macos")]
+		{
+			self.hw_volume = raw_device.and_then(crate::coreaudio_exclusive::DeviceVolume::open);
+		}
+		#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+		let _ = raw_device;
+	}
+
+	/// Let go of the exclusive card, so other programs can use it.
+	fn release_card(&mut self) {
+		#[cfg(any(target_os = "linux", target_os = "macos"))]
+		{
+			self.hw_volume = None;
+		}
+		self.card_hold = None;
+	}
+
+	/// If the output ended by itself (the sound card was unplugged, the sound server quit), say
+	/// so and pause. Playback isn't moved to another device: music suddenly coming out of other
+	/// speakers would be an unpleasant surprise. Pressing play tries again.
+	fn check_output(&mut self) {
+		if self.sink.as_ref().is_some_and(|s| s.output.has_failed()) {
+			self.lose_output();
+		}
+	}
+
+	/// Close the broken output and keep only what is needed to continue the current track later:
+	/// which one it is and where it was.
+	fn lose_output(&mut self) {
+		let current = self.current_id();
+		// A track not heard yet has its start position in its boundary.
+		let position = self
+			.position()
+			.or_else(|| self.boundaries.front().map(|b| b.base_pos))
+			.unwrap_or_default();
+		if self.current_index().is_none() {
+			// The current track was removed from the queue: remember what follows it, which the
+			// tracks lined up (dropped below) would otherwise tell.
+			self.follow = self.next_index();
+		}
+		// Closed before `flush`, which would wait for an answer that never comes.
+		self.sink = None;
+		self.flush();
+		self.waiting = None;
+		self.held_tail = None;
+		if self.decoding.as_ref().map(|d| d.id) != current {
+			self.decoding = None;
+		}
+		self.output_lost = true;
+		self.resume_at = current.map(|_| position);
+		self.release_card();
+		self.emit_error(None, lost_output_message(self.card_name()));
+		self.set_paused(true);
+	}
+
+	/// The name of the card used in exclusive mode.
+	fn card_name(&self) -> Option<&str> {
+		#[cfg(any(target_os = "linux", target_os = "macos"))]
+		return self.card.as_ref().map(|c| c.name.as_str());
+		#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+		None
+	}
+
+	/// Look up the output device again after it was lost, and in exclusive mode take the card
+	/// again.
+	fn find_output_again(&mut self) -> Result<()> {
+		#[cfg(any(target_os = "linux", target_os = "macos"))]
+		if let Some(card) = &self.card {
+			let card = card.find_again()?;
+			self.config.device = Some(card.device_id());
+			self.card = Some(card);
+			self.card_hold = hold_card(self.card.as_ref(), &self.events);
+		}
+		self.device = output::find_device(self.config.device.as_deref())?;
+		self.set_up_card();
+		// A replugged card may have gone back to full volume: set the level that was in use.
+		self.set_volume(self.volume);
+		Ok(())
+	}
+
+	/// Continue the current track where a lost output left it. Returns false if the output still
+	/// can't be opened (the user has been told why); playback then stays paused.
+	fn resume_output(&mut self) -> bool {
+		let Some(position) = self.resume_at else {
+			return true;
+		};
+		self.restart_current_at(position);
+		if let Some(path) = self.audible_path() {
+			self.emit(Event::PathChanged(path));
+		}
+		self.sink.is_some()
+	}
+
+	/// The output is lost and can't be opened yet: keep `dec` as the current track, to start at
+	/// `position` when the user presses play.
+	fn wait_for_output(&mut self, id: u64, index: Option<usize>, dec: Decoder, position: Duration) {
+		self.decoding = Some(self.new_decoding(id, index, dec, position));
+		self.resume_at = Some(position);
 	}
 
 	/// In exclusive mode on a card with its own volume control, take the card's current level
 	/// as the volume (and tell the UI), instead of setting the card to the slider's level: a
 	/// slider left at 100% would otherwise send the card to full volume without warning.
-	fn adopt_card_volume(&self) {
-		#[cfg(target_os = "linux")]
+	fn adopt_card_volume(&mut self) {
+		#[cfg(any(target_os = "linux", target_os = "macos"))]
 		if let Some(level) = self.hw_volume.as_ref().and_then(|hw| hw.level()) {
 			// The card covers the whole level by itself: the samples are untouched.
 			self.shared
 				.volume
 				.store(1.0f32.to_bits(), Ordering::Relaxed);
+			self.volume = level;
 			self.emit(Event::VolumeChanged(level));
 		}
 	}
@@ -536,6 +736,7 @@ impl Engine {
 	/// (see [`crate::hw_volume`]), otherwise by scaling the samples.
 	fn set_volume(&mut self, volume: f32) {
 		let volume = volume.clamp(0.0, 1.0);
+		self.volume = volume;
 		let was_full = self.shared.volume() == 1.0;
 		let software = self.card_volume(volume);
 		self.shared
@@ -552,7 +753,7 @@ impl Engine {
 	/// Move the card's own volume control to `volume`, if there is one, and return the gain
 	/// software still has to apply (all of `volume` without a control).
 	fn card_volume(&self, volume: f32) -> f32 {
-		#[cfg(target_os = "linux")]
+		#[cfg(any(target_os = "linux", target_os = "macos"))]
 		if let Some(hw) = &self.hw_volume {
 			return hw.set(volume);
 		}
@@ -565,6 +766,7 @@ impl Engine {
 			let received = commands.recv_timeout(timeout);
 			// The pass starts once the wait is over: waiting for a command isn't work.
 			self.pass_started = Instant::now();
+			self.check_output();
 			match received {
 				Ok(cmd) => {
 					// Take everything already waiting, so a burst of seeks (an arrow key held
@@ -727,14 +929,23 @@ impl Engine {
 			}
 			Command::UpdateQueue { paths, playing } => self.update_queue(paths, playing),
 			Command::Play => {
+				if !self.resume_output() {
+					return;
+				}
 				if self.is_idle() && !self.queue.is_empty() {
 					self.play_from(0, None);
+					if self.resume_at.is_some() {
+						return; // the output is still missing
+					}
 				}
 				self.set_paused(false);
 			}
 			Command::Pause => self.set_paused(true),
 			Command::TogglePause => {
 				let paused = self.shared.paused.load(Ordering::Relaxed);
+				if paused && !self.resume_output() {
+					return;
+				}
 				self.set_paused(!paused);
 			}
 			Command::Stop => {
@@ -770,20 +981,29 @@ impl Engine {
 			Command::SetExtraStereo(settings) => self.changing_path(|e| {
 				e.config.extra_stereo = settings;
 				if let Some(sink) = e.sink.as_mut() {
-					sink.extra_stereo.set(settings);
+					sink.extra_stereo.set(settings, e.config.mono);
 				}
 			}),
-			Command::SetMono(on) => self.changing_path(|e| e.config.mono = on),
+			Command::SetMono(on) => self.changing_path(|e| {
+				e.config.mono = on;
+				if let Some(sink) = e.sink.as_mut() {
+					sink.extra_stereo.set(e.config.extra_stereo, on);
+				}
+			}),
 			Command::SetBackgroundMusic(on) => self.changing_path(|e| {
 				e.config.background_music = on;
 				if let Some(sink) = e.sink.as_mut() {
 					// Turning it off hands back the audio it held, queued after what is pending.
+					let start = e.pending.len();
 					sink.background_music.set_enabled(on, &mut e.pending);
+					sink.limit(&mut e.pending, start);
 				}
 			}),
-			Command::SetSoftClipping(on) => self.changing_path(|e| {
-				e.config.soft_clipping = on;
-				e.shared.soft_clip.store(on, Ordering::Relaxed);
+			Command::SetLimiter(on) => self.changing_path(|e| {
+				e.config.limiter = on;
+				if let Some(sink) = e.sink.as_mut() {
+					sink.limiter.set_enabled(on, &mut e.pending);
+				}
 			}),
 			Command::SetRepeat(mode) => {
 				if mode == self.repeat {
@@ -928,7 +1148,7 @@ impl Engine {
 			info.lossless,
 			&sink.output.format,
 			self.shared.volume(),
-			self.config.exclusive.is_some(),
+			self.exclusive_access,
 		);
 		path.replay_gain = self.replay_gain_factor(info) != 1.0;
 		path.equalizer = self.config.equalizer.alters_audio();
@@ -938,7 +1158,12 @@ impl Engine {
 			&& self.config.extra_stereo.alters_audio()
 			&& sink.output.format.channels == 2;
 		path.background_music = sink.background_music.is_enabled();
-		path.soft_clipping = self.config.soft_clipping;
+		path.limiter = self.config.limiter;
+		let sent = sink.output.format.sample_rate;
+		path.server_resampling = self
+			.server_rate
+			.filter(|&rate| rate != sent)
+			.map(|rate| (sent, rate));
 		Some(path)
 	}
 
@@ -975,7 +1200,10 @@ impl Engine {
 
 	fn position(&self) -> Option<Duration> {
 		let a = self.audible.as_ref()?;
-		let rate = self.sink.as_ref()?.output.format.sample_rate as f64;
+		let Some(sink) = self.sink.as_ref() else {
+			return self.resume_at;
+		};
+		let rate = sink.output.format.sample_rate as f64;
 		let frames = self.frames_played().saturating_sub(a.start_frame);
 		Some(a.base_pos + Duration::from_secs_f64(frames as f64 / rate))
 	}
@@ -1007,6 +1235,7 @@ impl Engine {
 		sink.equalizer.reset();
 		sink.extra_stereo.reset();
 		sink.background_music.reset();
+		sink.limiter.reset();
 		// Set before the request, so the output never sees a flushed, un-primed queue. `fill`
 		// clears it once the new audio has a head start.
 		self.shared.priming.store(true, Ordering::Release);
@@ -1030,6 +1259,7 @@ impl Engine {
 		self.held_tail = None;
 		self.follow = None;
 		self.audible = None;
+		self.resume_at = None;
 	}
 
 	fn stop(&mut self) {
@@ -1067,18 +1297,21 @@ impl Engine {
 	/// Begin decoding `dec` as a new track instance, reconfiguring the output if its format
 	/// differs. It becomes audible (and is announced) when playback reaches its first sample.
 	fn start_track(&mut self, index: Option<usize>, dec: Decoder, base_pos: Duration) {
-		if !self.ensure_sink(dec.info()) {
-			return;
-		}
 		self.next_id += 1;
 		let id = self.next_id;
+		if !self.ensure_sink(dec.info()) {
+			if self.output_lost {
+				self.wait_for_output(id, index, dec, base_pos);
+			}
+			return;
+		}
 		self.boundaries.push_back(Boundary {
 			id,
 			// Audio of the previous track still inside the resampler plays first.
 			frame: self.frames_pushed
 				+ self.pending_frames()
 				+ self.resampler_backlog()
-				+ self.background_music_backlog(),
+				+ self.effects_backlog(),
 			index,
 			info: dec.info().clone(),
 			base_pos,
@@ -1099,6 +1332,10 @@ impl Engine {
 		Decoding {
 			id,
 			index,
+			gain: Glide::new(
+				self.replay_gain_factor(dec.info()),
+				dec.info().spec.sample_rate,
+			),
 			silence: self.silence_skipper(dec.info(), start),
 			tail: self.tail_hold(dec.info(), start),
 			dec,
@@ -1142,16 +1379,40 @@ impl Engine {
 		// The new stream's background music carries on from what the old one measured.
 		let loudness = self.sink.as_ref().and_then(|s| s.background_music.memory());
 		self.sink = None;
+		if self.output_lost
+			&& let Err(e) = self.find_output_again()
+		{
+			self.release_card();
+			self.emit_error(None, e);
+			return false;
+		}
 		match self.open_sink(spec) {
 			Ok(mut sink) => {
 				if let Some(memory) = loudness {
 					sink.background_music.carry_on_from(memory);
 				}
 				self.sink = Some(sink);
+				self.output_lost = false;
 				true
 			}
 			Err(e) => {
-				self.emit_error(Some(info.path.clone()), e);
+				let device_gone = output::is_unknown_device(&e);
+				if device_gone {
+					// The same as losing it while playing: the caller remembers the track, and
+					// pressing play looks for the device again.
+					self.output_lost = true;
+				}
+				if self.output_lost {
+					// Don't keep a card we can't play on from other programs.
+					self.release_card();
+				}
+				if device_gone {
+					log::warn!("opening the output failed: {e}");
+					self.emit_error(None, lost_output_message(self.card_name()));
+					self.set_paused(true);
+				} else {
+					self.emit_error(Some(info.path.clone()), e);
+				}
 				false
 			}
 		}
@@ -1183,8 +1444,12 @@ impl Engine {
 				}
 			};
 		if !self.ensure_sink(dec.info()) {
+			if self.output_lost {
+				self.wait_for_output(id, index, dec, actual);
+			}
 			return;
 		}
+		self.resume_at = None;
 		self.decoding = Some(self.new_decoding(id, index, dec, actual));
 		self.continue_after_jump(actual);
 	}
@@ -1241,24 +1506,18 @@ impl Engine {
 		}
 	}
 
-	/// Run the output effects (the equalizer, mono, extra stereo, then background music) on the samples added to
-	/// `pending` from index `start` on. Called wherever audio enters `pending`, so every sample
-	/// goes through them exactly once, at the output's sample rate. Background music may hold
-	/// some of the new samples back, so `pending` can end up shorter.
+	/// Run the output effects (the equalizer, extra stereo or mono, background music, then the
+	/// limiter) on the samples added to `pending` from index `start` on. Called wherever audio
+	/// enters `pending`, so every sample goes through them exactly once, at the output's sample
+	/// rate. Background music and the limiter may hold some of the new samples back, so
+	/// `pending` can end up shorter.
 	fn apply_output_effects(&mut self, start: usize) {
 		if let Some(sink) = self.sink.as_mut() {
 			sink.equalizer.process(&mut self.pending[start..]);
-			if self.config.mono {
-				mono::downmix(
-					&mut self.pending[start..],
-					sink.output.format.channels as usize,
-				);
-			}
-			if !self.config.mono {
-				sink.extra_stereo.process(&mut self.pending[start..]);
-			}
+			sink.extra_stereo.process(&mut self.pending[start..]);
 			let ready = sink.background_music.process(&mut self.pending[start..]);
 			self.pending.truncate(start + ready);
+			sink.limit(&mut self.pending, start);
 		}
 	}
 
@@ -1322,8 +1581,27 @@ impl Engine {
 		}
 	}
 
+	/// Open the output for `spec`. If the system no longer knows the device we looked up
+	/// earlier, look it up again and retry for up to [`DEVICE_SETTLE_WAIT`].
+	///
+	/// macOS rearranges its devices for a moment when exclusive access to one ends, so a device
+	/// looked up right after that may be gone by the time it is opened.
 	fn open_sink(&mut self, spec: StreamSpec) -> Result<Sink> {
-		self.try_open_sink(spec).map_err(|e| self.explain_busy(e))
+		let mut opened = self.try_open_sink(spec);
+		let deadline = Instant::now() + DEVICE_SETTLE_WAIT;
+		// The first retry comes straight away: often only our device was out of date.
+		let mut pause = Duration::ZERO;
+		while matches!(&opened, Err(e) if output::is_unknown_device(e)) && Instant::now() < deadline
+		{
+			std::thread::sleep(pause);
+			pause = DEVICE_RETRY_PAUSE;
+			if let Ok(device) = output::find_device(self.config.device.as_deref()) {
+				log::info!("the output device changed; opening it again");
+				self.device = device;
+				opened = self.try_open_sink(spec);
+			}
+		}
+		opened.map_err(|e| self.explain_busy(e))
 	}
 
 	/// If the exclusive card is held by another process, say who instead of a generic error.
@@ -1334,7 +1612,7 @@ impl Engine {
 			.exclusive
 			.as_deref()
 			.and_then(|sel| crate::exclusive::resolve_card(sel).ok())
-			&& let Some(h) = crate::exclusive::holder(card.index)
+			&& let Some(h) = crate::exclusive::holder(card.index, card.device)
 			&& h.pid != std::process::id()
 		{
 			return Error::DeviceBusy {
@@ -1342,20 +1620,33 @@ impl Engine {
 				holder: Some(h.to_string()),
 			};
 		}
+		// On macOS: another app holds the device in hog mode.
+		#[cfg(target_os = "macos")]
+		if self.config.exclusive.is_some()
+			&& let Some(id) = self.config.device.as_deref()
+			&& let Some(pid) = crate::coreaudio_exclusive::other_hog_owner(id)
+		{
+			let device =
+				cpal::traits::DeviceTrait::description(&self.device).map(|d| d.to_string());
+			return Error::DeviceBusy {
+				device: device.unwrap_or_else(|_| id.to_string()),
+				holder: Some(format!("process {pid}")),
+			};
+		}
 		err
 	}
 
-	/// In exclusive mode, ask the kernel what the sound card was really set to and compare that
+	/// In exclusive mode, ask the system what the sound card was really set to and compare that
 	/// with what we asked for. The stream must already be open.
-	fn verify_device(&self, format: &OutputFormat) -> DeviceCheck {
+	///
+	/// Takes the format to change because on macOS the card's own sample format may hold fewer
+	/// bits than the float samples we hand macOS; `format` then shows the card's, so the signal
+	/// path judges bit-perfect by what really reaches the DAC.
+	fn verify_device(&self, format: &mut OutputFormat) -> DeviceCheck {
 		#[cfg(target_os = "linux")]
 		if self.config.exclusive.is_some()
-			&& let Some(card) = self
-				.config
-				.device
-				.as_deref()
-				.and_then(output::raw_card_index)
-			&& let Some(actual) = crate::exclusive::hw_params(card)
+			&& let Some((card, device)) = self.config.device.as_deref().and_then(output::raw_output)
+			&& let Some(actual) = crate::exclusive::hw_params(card, device)
 		{
 			if actual.matches(format) {
 				log::info!("ALSA confirms the sound card is running at {actual}");
@@ -1370,10 +1661,68 @@ impl Engine {
 			);
 			return DeviceCheck::Mismatch;
 		}
-		// Only Linux has a kernel report to read.
-		#[cfg(not(target_os = "linux"))]
+		#[cfg(target_os = "macos")]
+		if self.config.exclusive.is_some()
+			&& let Some(id) = self.config.device.as_deref()
+			&& let Some((rate, actual)) = crate::coreaudio_exclusive::running_format(id)
+		{
+			use crate::physical_format::{narrower, runs_at};
+			let card_format = actual.sample_format();
+			if runs_at(rate, &actual, format.sample_rate, format.channels)
+				&& let Some(card_format) = card_format
+			{
+				format.sample_format = narrower(format.sample_format, card_format);
+				log::info!(
+					"Core Audio confirms the sound card is running at {rate} Hz / {} ch / \
+					 {card_format}",
+					actual.channels
+				);
+				return DeviceCheck::Confirmed;
+			}
+			self.emit_error(
+				None,
+				format!(
+					"the sound card is running at {rate} Hz / {} ch / {} bits, not the requested \
+					 {format}; playback is not bit-perfect",
+					actual.channels, actual.bits
+				),
+			);
+			return DeviceCheck::Mismatch;
+		}
+		// Only Linux and macOS have a report to read.
+		#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 		let _ = format;
 		DeviceCheck::Unverified
+	}
+
+	/// Look now and then at the rate the sound server runs the sound card at, and tell the UI if
+	/// that changes the signal path. It can change at any time: the server opens the card a
+	/// moment after we start, and the user can switch to another output.
+	fn watch_server_rate(&mut self) {
+		if self.server_rate_checked.elapsed() < SERVER_RATE_INTERVAL {
+			return;
+		}
+		self.server_rate_checked = Instant::now();
+		let rate = self.read_server_rate();
+		if rate != self.server_rate {
+			let before = self.audible_path();
+			self.server_rate = rate;
+			self.emit_if_path_changed(before);
+		}
+	}
+
+	/// The rate the sound server runs the sound card at. `None` if we can't tell or play past
+	/// it. Always `None` on macOS, where opening a stream sets the device to the track's rate.
+	fn read_server_rate(&self) -> Option<u32> {
+		#[cfg(target_os = "linux")]
+		{
+			let raw_card = self.config.device.as_deref().and_then(output::raw_output);
+			(!self.exclusive_access && raw_card.is_none())
+				.then(crate::exclusive::server_rate)
+				.flatten()
+		}
+		#[cfg(not(target_os = "linux"))]
+		None
 	}
 
 	fn try_open_sink(&mut self, spec: StreamSpec) -> Result<Sink> {
@@ -1384,9 +1733,11 @@ impl Engine {
 		self.shared.priming.store(false, Ordering::Release);
 		self.underruns_logged = 0;
 		self.frames_pushed = 0;
+		// The server may pick another rate for the new stream.
+		self.server_rate = None;
 		let (mut output, producer) = self.open_output(&spec)?;
 		let format = output.format;
-		output.format.check = self.verify_device(&output.format);
+		output.format.check = self.verify_device(&mut output.format);
 		let resampler = if format.sample_rate != spec.sample_rate {
 			log::warn!(
 				"device can't run at {} Hz; resampling to {} Hz (not bit-perfect)",
@@ -1408,11 +1759,17 @@ impl Engine {
 		);
 		let extra_stereo = ExtraStereo::new(
 			self.config.extra_stereo,
+			self.config.mono,
 			format.sample_rate,
 			format.channels as usize,
 		);
 		let background_music = BackgroundMusic::new(
 			self.config.background_music,
+			format.sample_rate,
+			format.channels as usize,
+		);
+		let limiter = Limiter::new(
+			self.config.limiter,
 			format.sample_rate,
 			format.channels as usize,
 		);
@@ -1424,6 +1781,7 @@ impl Engine {
 			equalizer,
 			extra_stereo,
 			background_music,
+			limiter,
 		})
 	}
 
@@ -1440,6 +1798,18 @@ impl Engine {
 		let format = output::choose_format(&self.device, spec)?;
 		let (producer, consumer) = self.ring_buffer(&format);
 		let output = Output::open(&self.device, format, consumer, self.shared.clone())?;
+		// On macOS, cpal has switched the device to the track's rate; now pick the DAC's own
+		// sample format with the most bits at that rate.
+		#[cfg(target_os = "macos")]
+		if self.config.exclusive.is_some()
+			&& let Some(id) = self.config.device.as_deref()
+		{
+			crate::coreaudio_exclusive::use_best_physical_format(
+				id,
+				format.sample_rate,
+				format.channels,
+			);
+		}
 		Ok((output, producer))
 	}
 
@@ -1451,7 +1821,7 @@ impl Engine {
 		rtrb::RingBuffer::new(capacity)
 	}
 
-	/// In exclusive mode, the ALSA name of the raw card (`hw:CARD=<n>,DEV=0`): the device id set
+	/// In exclusive mode, the ALSA name of the raw card (`hw:CARD=<n>,DEV=<n>`): the device id set
 	/// by `Player::new`, without its `alsa:` prefix.
 	#[cfg(target_os = "linux")]
 	fn exclusive_pcm_name(&self) -> Option<&str> {
@@ -1464,6 +1834,16 @@ impl Engine {
 		let Some(current) = self.current_id() else {
 			return;
 		};
+		if self.resume_at.is_some() {
+			// No output to play on yet: just move the place to continue from.
+			self.resume_at = Some(pos);
+			self.emit(Event::Position {
+				position: pos,
+				duration: self.audible.as_ref().and_then(|a| a.info.duration),
+				underruns: 0,
+			});
+			return;
+		}
 		let decoding_current = self.decoding.as_ref().is_some_and(|d| d.id == current);
 		if !decoding_current {
 			// The decoder already moved on to the next track (gapless pre-roll), or finished.
@@ -1523,6 +1903,12 @@ impl Engine {
 		}
 		for b in self.boundaries.iter_mut().filter(|b| b.id == current) {
 			b.index = new_index;
+		}
+
+		if self.resume_at.is_some() {
+			// The output is lost, so nothing is lined up; that happens once it is back.
+			self.follow = new_index.is_none().then_some(next);
+			return;
 		}
 
 		let expected_next = self.queue.get(next).cloned();
@@ -1589,6 +1975,7 @@ impl Engine {
 	fn prepare_next(&mut self) {
 		if self.decoding.is_none()
 			&& self.waiting.is_none()
+			&& self.resume_at.is_none()
 			&& self.audible.is_some()
 			&& let Some(next) = self.next_index()
 		{
@@ -1638,11 +2025,11 @@ impl Engine {
 			.map_or(0, |r| r.pending_output_frames())
 	}
 
-	/// Output frames background music is holding back while it measures ahead.
-	fn background_music_backlog(&self) -> u64 {
-		self.sink
-			.as_ref()
-			.map_or(0, |s| s.background_music.held_frames())
+	/// Output frames background music and the limiter are holding back while they look ahead.
+	fn effects_backlog(&self) -> u64 {
+		self.sink.as_ref().map_or(0, |s| {
+			s.background_music.held_frames() + s.limiter.held_frames()
+		})
 	}
 
 	fn pending_frames(&self) -> u64 {
@@ -1715,7 +2102,8 @@ impl Engine {
 			let src_ch = d.dec.info().spec.channels as usize;
 			// Worked out per track, before resampling, so at a gapless join each track gets
 			// its own gain from its first sample.
-			let gain = d.dec.info().replay_gain.factor(self.config.replay_gain);
+			d.gain
+				.set(d.dec.info().replay_gain.factor(self.config.replay_gain));
 			match d.dec.next_chunk() {
 				Ok(Some(chunk)) => {
 					self.stage.clear();
@@ -1723,7 +2111,7 @@ impl Engine {
 					d.silence.apply(&mut self.stage);
 					let (id, skipped) = (d.id, d.silence.take_leading_skipped());
 					let rate = d.dec.info().spec.sample_rate;
-					apply_gain(&mut self.stage, gain);
+					apply_gain(&mut self.stage, ch, &mut d.gain);
 					// Mix in the previous track's tail, then hold back this track's own.
 					if let Some(fade) = self.fade.as_mut() {
 						fade.mix(&mut self.stage);
@@ -1813,10 +2201,14 @@ impl Engine {
 				self.emit_error(None, e);
 			}
 		}
-		// Background music holds back its last few milliseconds the same way; hand them over
-		// after everything else (including what the resampler just flushed through it).
+		// Background music and the limiter hold back their last few milliseconds the same way;
+		// hand them over after everything else (including what the resampler just flushed
+		// through them).
 		if !continued && let Some(sink) = self.sink.as_mut() {
+			let start = self.pending.len();
 			sink.background_music.drain(&mut self.pending);
+			sink.limit(&mut self.pending, start);
+			sink.limiter.drain(&mut self.pending);
 		}
 	}
 
@@ -1885,6 +2277,8 @@ impl Engine {
 			return;
 		}
 
+		self.watch_server_rate();
+
 		if self.last_position.elapsed() >= POSITION_INTERVAL
 			&& let Some(position) = self.position()
 			&& (!self.shared.paused.load(Ordering::Relaxed)
@@ -1902,6 +2296,14 @@ impl Engine {
 		}
 	}
 }
+
+/// How long to keep looking for an output device the system no longer knows (see
+/// [`Engine::open_sink`]), and how long to wait between two tries.
+const DEVICE_SETTLE_WAIT: Duration = Duration::from_secs(2);
+const DEVICE_RETRY_PAUSE: Duration = Duration::from_millis(50);
+
+/// How often the engine checks the sound server's rate (see [`Engine::watch_server_rate`]).
+const SERVER_RATE_INTERVAL: Duration = Duration::from_millis(500);
 
 /// How much audio the engine queues after a flush (skip, seek) before the output starts playing
 /// again. Without it the new track plays straight out of an empty buffer, and one slow read
@@ -1938,14 +2340,36 @@ fn log_slow_flush(waited: Duration, confirmed: bool) {
 	}
 }
 
-/// Multiply every sample by `gain`. A gain of exactly 1.0 leaves the samples untouched, so
-/// bit-perfect playback is kept when ReplayGain is off or a file has no ReplayGain tags.
-fn apply_gain(samples: &mut [f32], gain: f32) {
-	if gain == 1.0 {
-		return;
-	}
-	for s in samples {
-		*s *= gain;
+/// What the user is told when the output stops working. `card` is the exclusive card's name.
+fn lost_output_message(card: Option<&str>) -> String {
+	format!(
+		"{} was disconnected or stopped working. Playback is paused; press play to continue.",
+		card.unwrap_or("The sound output")
+	)
+}
+
+/// Whether nothing else can mix into what we play. `asked`: exclusive mode is on. `card_taken`:
+/// the card was handed to us (the D-Bus reservation on Linux, hog mode on macOS).
+///
+/// If macOS refuses hog mode, playback carries on through Core Audio's mixer, so it isn't
+/// exclusive. On Linux a refused reservation doesn't matter: we only ever open the raw card,
+/// which either fails or bypasses the sound server.
+fn has_exclusive_access(asked: bool, card_taken: bool, macos: bool) -> bool {
+	asked && (card_taken || !macos)
+}
+
+/// Multiply every sample of `channels` interleaved channels by `gain`. A gain resting at exactly
+/// 1.0 leaves the samples untouched, so bit-perfect playback is kept when ReplayGain is off or a
+/// file has no ReplayGain tags.
+fn apply_gain(samples: &mut [f32], channels: usize, gain: &mut Glide) {
+	for frame in samples.chunks_mut(channels.max(1)) {
+		if !gain.is_moving() && gain.target() == 1.0 {
+			return;
+		}
+		let factor = gain.next_frame();
+		for s in frame {
+			*s *= factor;
+		}
 	}
 }
 
@@ -2111,6 +2535,307 @@ mod tests {
 			.collect()
 	}
 
+	// The helpers below serve only tests that play on a real output or need an ALSA card, and so
+	// run on Linux only. Anywhere else they would be unused code.
+
+	/// Run the engine's loop by hand until `done` says so.
+	#[cfg(target_os = "linux")]
+	fn run_until(engine: &mut Engine, what: &str, done: impl Fn(&Engine) -> bool) {
+		let deadline = Instant::now() + Duration::from_secs(5);
+		while !done(engine) {
+			assert!(Instant::now() < deadline, "timed out: {what}");
+			engine.check_output();
+			engine.tell_output_if_bit_perfect();
+			engine.pump();
+			engine.tick();
+			std::thread::sleep(Duration::from_millis(5));
+		}
+	}
+
+	/// An engine on the default output, silent, playing test files, and its events.
+	#[cfg(target_os = "linux")]
+	fn silent_engine() -> (Engine, Receiver<Event>) {
+		let (events, received) = crossbeam_channel::unbounded();
+		let config = PlayerConfig {
+			volume: 0.0,
+			..Default::default()
+		};
+		let device = output::find_device(None).expect("an output device");
+		let engine = Engine::new(device, config, None, None, events, Arc::default());
+		(engine, received)
+	}
+
+	#[cfg(target_os = "linux")]
+	fn test_file(name: &str) -> PathBuf {
+		let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+			.join("../../test-audio")
+			.join(name);
+		assert!(path.exists(), "run scripts/gen-test-audio.sh first");
+		path
+	}
+
+	#[cfg(target_os = "linux")]
+	fn errors(events: &Receiver<Event>) -> Vec<String> {
+		events
+			.try_iter()
+			.filter_map(|e| match e {
+				Event::Error { message, .. } => Some(message),
+				_ => None,
+			})
+			.collect()
+	}
+
+	/// Background music and the limiter hold audio back. Switching them at any time must not
+	/// lose or add a sample, nor move the point where the next track starts.
+	#[test]
+	#[cfg(target_os = "linux")] // uses the helpers above
+	#[ignore = "needs an audio output device"]
+	fn effects_that_hold_audio_back_keep_every_sample() {
+		// Play the end of one track into another; returns where the second started and ended.
+		let play = |switches: Vec<Command>| {
+			let (mut engine, _events) = silent_engine();
+			engine.handle(Command::SetQueue {
+				paths: vec![test_file("wav_16_44k.wav"), test_file("flac_16_44k.flac")],
+				start: 0,
+				position: Some(Duration::from_secs(4)),
+			});
+			for command in switches {
+				let until = engine.frames_pushed + 20_000;
+				run_until(&mut engine, "a switch", |e| e.frames_pushed >= until);
+				engine.handle(command);
+			}
+			run_until(&mut engine, "the second track", |e| {
+				e.audible.as_ref().is_some_and(|a| a.index == Some(1))
+			});
+			let start = engine.audible.as_ref().expect("checked").start_frame;
+			for _ in 0..3 {
+				// The track is longer than `run_until` waits, so go in steps.
+				let until = engine.frames_pushed + 80_000;
+				run_until(&mut engine, "the end", |e| {
+					e.frames_pushed >= until || (e.decoding.is_none() && e.pending_frames() == 0)
+				});
+			}
+			assert!(engine.decoding.is_none(), "played to the end");
+			(start, engine.frames_pushed)
+		};
+		let plain = play(Vec::new());
+		let switched = play(vec![
+			Command::SetLimiter(true),
+			Command::SetBackgroundMusic(true),
+			Command::SetBackgroundMusic(false),
+			Command::SetLimiter(false),
+			Command::SetBackgroundMusic(true),
+			Command::SetLimiter(true),
+		]);
+		assert_eq!(switched, plain);
+	}
+
+	/// A chained Ogg file plays on past its first recording, and a surround file plays at all.
+	#[test]
+	#[cfg(target_os = "linux")] // uses the helpers above
+	#[ignore = "needs an audio output device"]
+	fn chained_and_surround_opus_play_through_the_engine() {
+		let (mut engine, events) = silent_engine();
+		engine.handle(Command::SetQueue {
+			paths: vec![
+				test_file("chained_48k.opus"),
+				test_file("opus_5_1_48k.opus"),
+			],
+			start: 0,
+			position: Some(Duration::from_millis(4_500)),
+		});
+		run_until(&mut engine, "the second recording", |e| {
+			e.position().is_some_and(|p| p.as_secs_f64() > 5.5)
+		});
+		assert_eq!(engine.current_index(), Some(0), "still the same track");
+		engine.handle(Command::Seek(Duration::from_secs(9)));
+		run_until(&mut engine, "the surround file", |e| {
+			e.audible.as_ref().is_some_and(|a| a.index == Some(1))
+		});
+		assert_eq!(errors(&events), Vec::<String>::new());
+	}
+
+	/// A card that isn't there, for a lost output that can't be found again.
+	#[cfg(target_os = "linux")]
+	fn missing_card() -> Card {
+		Card {
+			index: 250,
+			id: "Gone".into(),
+			name: "Unplugged DAC".into(),
+			device: 0,
+		}
+	}
+
+	#[test]
+	#[cfg(target_os = "linux")] // builds an ALSA card by hand
+	#[ignore = "needs an audio output device"]
+	fn a_lost_output_pauses_and_continues_where_it_was() {
+		let (mut engine, events) = silent_engine();
+		engine.handle(Command::SetQueue {
+			paths: vec![test_file("wav_16_44k.wav"), test_file("flac_24_96k.flac")],
+			start: 0,
+			position: Some(Duration::from_secs(1)),
+		});
+		let past =
+			|secs: f64| move |e: &Engine| e.position().is_some_and(|p| p.as_secs_f64() > secs);
+		run_until(&mut engine, "playing", past(1.3));
+
+		let before = engine.position().expect("playing");
+		engine
+			.sink
+			.as_ref()
+			.expect("open")
+			.output
+			.simulate_failure();
+		engine.check_output();
+		assert!(engine.sink.is_none() && engine.shared.paused.load(Ordering::Relaxed));
+		let at = engine.position().expect("remembered");
+		assert!(at >= before && at < before + Duration::from_millis(200));
+		assert_eq!(errors(&events), [lost_output_message(None)], "said once");
+
+		// Still unplugged: pressing play explains, and stays paused at the same place.
+		engine.card = Some(missing_card());
+		engine.handle(Command::TogglePause);
+		assert!(engine.sink.is_none() && engine.shared.paused.load(Ordering::Relaxed));
+		let told = errors(&events);
+		assert!(
+			told.len() == 1 && told[0].contains("Unplugged DAC isn't connected"),
+			"{told:?}"
+		);
+		assert_eq!(engine.position(), Some(at));
+
+		// Seeking needs no output.
+		engine.handle(Command::Seek(Duration::from_secs(2)));
+		assert_eq!(engine.position(), Some(Duration::from_secs(2)));
+
+		// Plugged back in.
+		engine.card = None;
+		engine.handle(Command::TogglePause);
+		assert!(!engine.shared.paused.load(Ordering::Relaxed));
+		run_until(&mut engine, "playing again", past(2.3));
+		assert_eq!(engine.current_index(), Some(0));
+		assert!(engine.position().is_some_and(|p| p.as_secs_f64() < 3.0));
+		assert_eq!(errors(&events), Vec::<String>::new());
+	}
+
+	/// Plays silence on a real card in exclusive mode, so name the card to use:
+	/// `AUDIOUS_TEST_CARD=USB cargo test -p audious-core --lib -- --ignored exclusive_card`
+	#[test]
+	#[cfg(target_os = "linux")] // uses the ALSA card directly
+	#[ignore = "needs a sound card, named in AUDIOUS_TEST_CARD"]
+	fn a_lost_exclusive_card_is_released_and_taken_again() {
+		let Ok(selector) = std::env::var("AUDIOUS_TEST_CARD") else {
+			eprintln!("skipping: set AUDIOUS_TEST_CARD");
+			return;
+		};
+		let (events, received) = crossbeam_channel::unbounded();
+		let card = card_api::resolve_card(&selector).expect("the card");
+		let config = PlayerConfig {
+			device: Some(card.device_id()),
+			exclusive: Some(selector),
+			..Default::default()
+		};
+		let hold = hold_card(Some(&card), &events);
+		let device = output::find_device(config.device.as_deref()).expect("its device");
+		let mut engine = Engine::new(device, config, Some(card), hold, events, Arc::default());
+		// Silence, but at full volume, so that playback counts as bit-perfect.
+		let silence = std::env::temp_dir().join("audious-test-silence.wav");
+		write_silence(&silence, 3);
+		engine.handle(Command::SetQueue {
+			paths: vec![silence.clone()],
+			start: 0,
+			position: None,
+		});
+		let bit_perfect = |e: &Engine| {
+			e.position().is_some_and(|p| p > Duration::from_millis(300))
+				&& e.audible_path().is_some_and(|p| p.is_bit_perfect())
+		};
+		run_until(&mut engine, "playing", bit_perfect);
+
+		engine
+			.sink
+			.as_ref()
+			.expect("open")
+			.output
+			.simulate_failure();
+		engine.check_output();
+		assert!(engine.card_hold.is_none(), "others may use the card now");
+
+		engine.handle(Command::Play);
+		assert!(engine.card_hold.is_some(), "taken again");
+		run_until(&mut engine, "playing again", bit_perfect);
+		assert_eq!(errors(&received).len(), 1, "only the loss was reported");
+		let _ = std::fs::remove_file(silence);
+	}
+
+	/// Write a 16-bit 44.1 kHz stereo WAV file of `seconds` of silence.
+	#[cfg(target_os = "linux")]
+	fn write_silence(path: &Path, seconds: u32) {
+		let data = seconds * 44_100 * 4;
+		let mut wav = Vec::new();
+		wav.extend_from_slice(b"RIFF");
+		wav.extend_from_slice(&(36 + data).to_le_bytes());
+		wav.extend_from_slice(b"WAVEfmt ");
+		wav.extend_from_slice(&16u32.to_le_bytes());
+		wav.extend_from_slice(&1u16.to_le_bytes()); // PCM
+		wav.extend_from_slice(&2u16.to_le_bytes()); // channels
+		wav.extend_from_slice(&44_100u32.to_le_bytes());
+		wav.extend_from_slice(&(44_100u32 * 4).to_le_bytes()); // bytes per second
+		wav.extend_from_slice(&4u16.to_le_bytes()); // bytes per frame
+		wav.extend_from_slice(&16u16.to_le_bytes()); // bits
+		wav.extend_from_slice(b"data");
+		wav.extend_from_slice(&data.to_le_bytes());
+		wav.resize(wav.len() + data as usize, 0);
+		std::fs::write(path, wav).expect("write the test file");
+	}
+
+	#[test]
+	#[cfg(target_os = "linux")] // builds an ALSA card by hand
+	#[ignore = "needs an audio output device"]
+	fn a_track_picked_while_the_output_is_lost_plays_once_it_is_back() {
+		let (mut engine, events) = silent_engine();
+		engine.handle(Command::SetQueue {
+			paths: vec![test_file("wav_16_44k.wav"), test_file("flac_24_96k.flac")],
+			start: 0,
+			position: None,
+		});
+		run_until(&mut engine, "playing", |e| e.audible.is_some());
+		engine
+			.sink
+			.as_ref()
+			.expect("open")
+			.output
+			.simulate_failure();
+		engine.check_output();
+
+		engine.card = Some(missing_card());
+		engine.handle(Command::Next);
+		engine.handle(Command::Play);
+		assert!(engine.shared.paused.load(Ordering::Relaxed));
+
+		engine.card = None;
+		engine.handle(Command::Play);
+		run_until(&mut engine, "second track", |e| {
+			e.audible.as_ref().is_some_and(|a| a.index == Some(1))
+		});
+		assert!(events.try_iter().any(
+			|e| matches!(e, Event::TrackStarted { index: 1, output, .. } if output.sample_rate == 96_000)
+		));
+	}
+
+	#[test]
+	fn exclusive_access_on_macos_needs_the_card_to_be_taken() {
+		let (linux, macos) = (false, true);
+		assert!(has_exclusive_access(true, true, macos));
+		assert!(!has_exclusive_access(true, false, macos));
+		// The raw ALSA card is exclusive by itself.
+		assert!(has_exclusive_access(true, true, linux));
+		assert!(has_exclusive_access(true, false, linux));
+		// Shared mode never is.
+		assert!(!has_exclusive_access(false, false, macos));
+		assert!(!has_exclusive_access(false, false, linux));
+	}
+
 	#[test]
 	fn starting_a_track_releases_the_copies_of_other_tracks() {
 		let wait = Duration::from_secs(60);
@@ -2139,10 +2864,38 @@ mod tests {
 	#[test]
 	fn gain_scales_samples_and_unity_leaves_them_alone() {
 		let mut samples = [0.5, -0.25, 1.0];
-		apply_gain(&mut samples, 1.0);
+		apply_gain(&mut samples, 1, &mut Glide::new(1.0, 48_000));
 		assert_eq!(samples, [0.5, -0.25, 1.0]);
-		apply_gain(&mut samples, 0.5);
+		apply_gain(&mut samples, 1, &mut Glide::new(0.5, 48_000));
 		assert_eq!(samples, [0.25, -0.125, 0.5]);
+	}
+
+	#[test]
+	fn a_changed_gain_glides_in_and_out_without_a_jump() {
+		let mut gain = Glide::new(1.0, 48_000);
+		// Steady stereo, so any change between frames comes from the gain.
+		let mut samples = vec![0.5; 2 * 4_800];
+		// Change it part way, so the step from the old gain to the new one is in view.
+		let (before, after) = samples.split_at_mut(2 * 100);
+		apply_gain(before, 2, &mut gain);
+		gain.set(0.4);
+		apply_gain(after, 2, &mut gain);
+		assert_eq!(samples.last(), Some(&0.2));
+		let biggest_step = |samples: &[f32]| {
+			let steps = samples.windows(3).map(|w| (w[2] - w[0]).abs());
+			steps.fold(0.0, f32::max)
+		};
+		assert!(biggest_step(&samples) < 0.001);
+		assert!(samples.as_chunks::<2>().0.iter().all(|[l, r]| l == r));
+
+		// Back to 1.0, the samples end up untouched again.
+		samples.fill(0.5);
+		let (before, after) = samples.split_at_mut(2 * 100);
+		apply_gain(before, 2, &mut gain);
+		gain.set(1.0);
+		apply_gain(after, 2, &mut gain);
+		assert!(biggest_step(&samples) < 0.001);
+		assert!(samples[2 * 2_100..].iter().all(|&s| s == 0.5));
 	}
 
 	#[test]
