@@ -29,8 +29,8 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use gpui::{
-	Bounds, BoxShadow, ContentMask, Corners, FillOptions, FillRule, Hsla, PathBuilder, PathStyle,
-	Pixels, Point, Window, fill, hsla, point, px,
+	Background, Bounds, BoxShadow, ContentMask, Corners, FillOptions, FillRule, Hsla, PathBuilder,
+	PathStyle, Pixels, Point, Window, fill, hsla, linear_color_stop, linear_gradient, point, px,
 };
 
 use crate::canyon::smoothstep;
@@ -141,21 +141,19 @@ const LIGHT_TOLERANCE: Tolerance = Tolerance {
 
 /// The rim of air round the globe's edge: how many pieces it is drawn in, and the bands that lie
 /// over each other to make it, widest first. For each band: how far it reaches in over the globe
-/// and out into space (shares of the globe's radius), and how visible it is. The wide ones
-/// melt into the haze and the glow either side; the last is a fine, clear line right on the edge.
-const RIM_PIECES: usize = 96;
-const RIM_BANDS: [(f32, f32, f32); 10] = [
-	(0.034, 0.0135, 0.05),
-	(0.0285, 0.011, 0.07),
-	(0.0235, 0.009, 0.09),
-	(0.019, 0.0073, 0.11),
-	(0.015, 0.0058, 0.13),
-	(0.0115, 0.0045, 0.15),
-	(0.0085, 0.0034, 0.17),
-	(0.0058, 0.0026, 0.19),
+/// and out into space (shares of the globe's radius), and how visible it is. Each fades in from
+/// nothing at its ends to its full strength where the next one starts, or the bands' ends would
+/// show as lines.
+const RIM_PIECES: usize = 192;
+const RIM_BANDS: [(f32, f32, f32); 5] = [
+	(0.034, 0.0135, 0.16),
+	(0.0235, 0.009, 0.25),
+	(0.015, 0.0058, 0.27),
+	(0.0085, 0.0034, 0.3),
 	(0.0034, 0.0019, 0.22),
-	(0.0014, 0.0014, 0.6),
 ];
+/// The fine, clear line right on the edge: how far it reaches either way, and how visible it is.
+const RIM_LINE: (f32, f32) = (0.0014, 0.6);
 /// How many pieces the strip that tidies the globe's edge is made of, and how far from the Moon
 /// it stays (an angle, radians; see [`tidy_edge`]).
 const EDGE_PIECES: usize = 288;
@@ -879,8 +877,9 @@ fn tidy_edge(light: &Light, sky: Sky, colors: EarthColors, window: &mut Window) 
 
 /// Paint the rim of air round the globe's edge, in pieces each lit by where the sun is for that
 /// stretch of the edge: blue by day, orange where the edge crosses from day into night, fading
-/// out on the night side, and glowing white where the sun is just coming up. Each piece is one flat color, so where the color changes quickly the
-/// pieces are cut finer (see [`rim_angles`]), or the steps between them would show.
+/// out on the night side, and glowing white where the sun is just coming up. Along the edge each
+/// piece has one color, so where the color changes quickly the pieces are cut finer (see
+/// [`rim_angles`]), or the steps between them would show.
 fn paint_rim(light: &Light, sun: Vector, colors: EarthColors, window: &mut Window) {
 	let camera = light.camera();
 	let (air, sunset) = (colors.air(), colors.sunset());
@@ -915,23 +914,110 @@ fn paint_rim(light: &Light, sun: Vector, colors: EarthColors, window: &mut Windo
 		}
 		let color = mix(air, sunset, sunset_share);
 		let color = mix(color, sunrise_color(colors, sunrise), sunrise);
-		for (inwards, outwards, alpha) in RIM_BANDS {
-			let (inner, outer) = (1.0 - inwards.max(hairline), 1.0 + outwards.max(hairline));
-			let band = [
-				at(start, inner),
-				at(middle, inner),
-				at(end, inner),
-				at(end, outer),
-				at(middle, outer),
-				at(start, outer),
+		// The part of the rim from one reach to another.
+		let strip = |from: f32, to: f32| {
+			let corners = [
+				at(start, from),
+				at(middle, from),
+				at(end, from),
+				at(end, to),
+				at(middle, to),
+				at(start, to),
 			];
-			if reaches_into(&band, picture)
-				&& let Some(path) = fill_path(&[&band])
-			{
-				window.paint_path(path, color.opacity(alpha * shown));
+			let path = reaches_into(&corners, picture).then(|| fill_path(&[&corners]))??;
+			Some((path, smallest_box(&corners)))
+		};
+		for (band, (inwards, outwards, alpha)) in RIM_BANDS.into_iter().enumerate() {
+			let (next_in, next_out) = RIM_BANDS
+				.get(band + 1)
+				.map_or((RIM_LINE.0, RIM_LINE.0), |next| (next.0, next.1));
+			let full = color.opacity(alpha * shown);
+			// How far this end of the band is from the edge, and where it is at full strength:
+			// at least a pixel further on, so that it is soft on a small globe as well.
+			for (far, near) in [(-inwards, -next_in), (outwards, next_out)] {
+				let far = far.signum() * far.abs().max(hairline);
+				let near = far - far.signum() * (far - near).abs().max(pixel);
+				if let Some((path, bounds)) = strip(1.0, 1.0 + far) {
+					// Straight across the edge, which isn't quite towards the globe's middle: seen
+					// off to one side, the globe's outline is a little oval.
+					let along = at(end, 1.0) - at(start, 1.0);
+					let clear = at(middle, 1.0 + far);
+					let ends = (clear, straight_across(clear, at(middle, 1.0 + near), along));
+					let fade = fade_between(bounds, ends, full);
+					window.paint_path(path, fade);
+				}
 			}
 		}
+		let (reach, alpha) = RIM_LINE;
+		let reach = reach.max(hairline);
+		if let Some((path, _)) = strip(1.0 - reach, 1.0 + reach) {
+			window.paint_path(path, color.opacity(alpha * shown));
+		}
 	}
+}
+
+/// The smallest upright box round `places`.
+fn smallest_box(places: &[Point<Pixels>]) -> Bounds<Pixels> {
+	let Some((first, rest)) = places.split_first() else {
+		return Bounds::default();
+	};
+	let (from, to) = rest.iter().fold((*first, *first), |(from, to), place| {
+		(from.min(place), to.max(place))
+	});
+	Bounds::from_corners(from, to)
+}
+
+/// The place `to`, moved in the direction `along` until it is straight across from `from`.
+fn straight_across(from: Point<Pixels>, to: Point<Pixels>, along: Point<Pixels>) -> Point<Pixels> {
+	let (x, y) = (f32::from(along.x), f32::from(along.y));
+	let apart = to - from;
+	let aside = f32::from(apart.x) * x + f32::from(apart.y) * y;
+	let share = aside / (x * x + y * y).max(1e-6);
+	point(to.x - along.x * share, to.y - along.y * share)
+}
+
+/// A gradient for a shape filling `bounds`: clear at the first of the `ends` and before it, and
+/// `color` at the second and beyond.
+fn fade_between(
+	bounds: Bounds<Pixels>,
+	(clear, full): (Point<Pixels>, Point<Pixels>),
+	color: Hsla,
+) -> Background {
+	let (angle, [from, to]) = gradient_between(bounds, clear, full);
+	linear_gradient(
+		angle,
+		linear_color_stop(color.opacity(0.0), from),
+		linear_color_stop(color, to),
+	)
+}
+
+/// The angle (degrees) and the two stops of a gradient that runs straight from the place `start`
+/// to the place `end`, for a shape filling `bounds`. GPUI squeezes a gradient's direction along
+/// with the shape, and counts its stops as shares of the shape's size, so both are undone here.
+fn gradient_between(
+	bounds: Bounds<Pixels>,
+	start: Point<Pixels>,
+	end: Point<Pixels>,
+) -> (f32, [f32; 2]) {
+	let wide = f32::from(bounds.size.width).max(1e-3);
+	let high = f32::from(bounds.size.height).max(1e-3);
+	let (x, y) = (f32::from(end.x - start.x), f32::from(end.y - start.y));
+	let long = x.hypot(y).max(1e-6);
+	let (x, y) = (x / long, y / long);
+	let squeezed = if wide > high {
+		(x, y * wide / high)
+	} else {
+		(x * high / wide, y)
+	};
+	let extent = if x.abs() > y.abs() { wide } else { high };
+	let middle = bounds.center();
+	let share = |place: Point<Pixels>| {
+		let (right, down) = (f32::from(place.x - middle.x), f32::from(place.y - middle.y));
+		0.5 + (right * x + down * y) / extent
+	};
+	// GPUI counts the angle from straight up, clockwise.
+	let angle = squeezed.1.atan2(squeezed.0).to_degrees() + 90.0;
+	(angle, [share(start), share(end)])
 }
 
 /// How the rim looks where the sun is `facing` its air (the sine of the sun's angle above the
@@ -1394,6 +1480,45 @@ mod tests {
 		};
 		for other in [next_visit, resized, without_maps, new_clouds] {
 			assert_eq!(kept.age(other), f32::INFINITY);
+		}
+	}
+
+	#[test]
+	fn a_place_is_moved_along_until_it_is_straight_across() {
+		let place = |x: f32, y: f32| point(px(x), px(y));
+		let moved = straight_across(place(1.0, 1.0), place(4.0, 6.0), place(10.0, 0.0));
+		assert_eq!(moved, place(1.0, 6.0));
+		let slanting = straight_across(place(0.0, 0.0), place(2.0, 0.0), place(3.0, 3.0));
+		assert_eq!(slanting, place(1.0, -1.0));
+	}
+
+	#[test]
+	fn a_gradient_runs_from_place_to_place_in_a_shape_of_any_size() {
+		// Works out what GPUI's shaders do with a gradient: how far along it a place is.
+		let shown = |bounds: Bounds<Pixels>, (angle, [from, to]): (f32, [f32; 2]), place| {
+			let (wide, high) = (f32::from(bounds.size.width), f32::from(bounds.size.height));
+			let (sin, cos) = (angle - 90.0).to_radians().sin_cos();
+			let (x, y) = if wide > high {
+				(cos, sin * high / wide)
+			} else {
+				(cos * wide / high, sin)
+			};
+			let extent = if x.abs() > y.abs() { wide } else { high };
+			let place: Point<Pixels> = place;
+			let (middle, long) = (bounds.center(), x.hypot(y));
+			let right = f32::from(place.x - middle.x);
+			let down = f32::from(place.y - middle.y);
+			((right * x + down * y) / (long * extent) + 0.5 - from) / (to - from)
+		};
+		let (start, end) = (point(px(12.0), px(9.0)), point(px(18.0), px(1.0)));
+		for (wide, high) in [(80.0, 10.0), (10.0, 80.0), (30.0, 30.0)] {
+			let bounds = picture(wide, high);
+			let gradient = gradient_between(bounds, start, end);
+			assert!(shown(bounds, gradient, start).abs() < 1e-3);
+			assert!((shown(bounds, gradient, end) - 1.0).abs() < 1e-3);
+			// Straight across it, nothing changes.
+			let aside = point(start.x + px(8.0), start.y + px(6.0));
+			assert!(shown(bounds, gradient, aside).abs() < 1e-3);
 		}
 	}
 
