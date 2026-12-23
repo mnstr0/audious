@@ -5,7 +5,7 @@
 //! Drag a row up or down to move the playlist, which moves its tab too. The ✕ at the left of a
 //! row deletes the playlist; Ctrl+Shift+T brings it back, and Ctrl+Z undoes a move.
 //!
-//! Keys: W/S (↑/↓) move the highlight, Alt+W/Alt+S (Alt+↑/↓) move the highlighted playlist,
+//! Keys: W/S (↑/↓) move the highlight, Alt+Shift+W/S (or ↑/↓) move the highlighted playlist,
 //! X or Delete deletes it. Ctrl+P (⌘P on macOS) shows or hides the panel.
 
 use std::cell::Cell;
@@ -328,7 +328,7 @@ impl PlaylistsPanel {
 		cx.notify();
 	}
 
-	/// Move the playlist at `from` to row `to` (a drop, or Alt+W/S). Its tab moves with it,
+	/// Move the playlist at `from` to row `to` (a drop, or Alt+Shift+W/S). Its tab moves with it,
 	/// and the highlight follows it.
 	fn move_playlist(&mut self, from: usize, to: usize, cx: &mut Context<Self>) {
 		update_state(&self.state, cx, |s| s.move_playlist(from, to));
@@ -338,7 +338,7 @@ impl PlaylistsPanel {
 		cx.notify();
 	}
 
-	/// Alt+W / Alt+S: move the highlighted playlist one place up (`-1`) or down (`1`).
+	/// Alt+Shift+W / Alt+Shift+S: move the highlighted playlist one place up (`-1`) or down (`1`).
 	fn move_highlighted(&mut self, delta: isize, cx: &mut Context<Self>) {
 		let len = self.playlist_count(cx);
 		let Some(row) = self.highlight(cx) else {

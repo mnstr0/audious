@@ -2838,6 +2838,23 @@ impl Workspace {
 		}
 	}
 
+	/// Alt+W: move keyboard focus to the playlist tabs. Does nothing while a popup has
+	/// the keyboard.
+	fn focus_playlist_tabs(
+		&mut self,
+		_: &FocusPlaylistTabs,
+		window: &mut Window,
+		cx: &mut Context<Self>,
+	) {
+		if self.panels_have_keyboard(window, cx) && self.state.read(cx).settings.show_playlist_tabs
+		{
+			window.focus(&self.playlist.focus_handle(cx), cx);
+			self.playlist
+				.update(cx, |playlist, cx| playlist.focus_tabs(cx));
+			cx.notify();
+		}
+	}
+
 	/// F10 / Alt+F: open the menu bar's first menu, or close the open one. Does nothing while
 	/// another popup has the keyboard.
 	fn open_menu_bar(&mut self, _: &OpenMenuBar, window: &mut Window, cx: &mut Context<Self>) {
@@ -3344,6 +3361,7 @@ impl Render for Workspace {
 			.on_action(cx.listener(Self::switch_panel_focus))
 			.on_action(cx.listener(Self::focus_library))
 			.on_action(cx.listener(Self::focus_playlist))
+			.on_action(cx.listener(Self::focus_playlist_tabs))
 			.on_action(cx.listener(Self::open_menu_bar))
 			.on_action(cx.listener(Self::toggle_now_playing))
 			.on_action(cx.listener(Self::toggle_seek_bar_position))

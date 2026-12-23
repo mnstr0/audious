@@ -117,7 +117,7 @@ pub struct PlaylistView {
 	/// Counts Tab presses; a new number restarts the focus line's fade.
 	focus_flash: usize,
 	/// True while the keyboard is on the playlist tabs instead of the rows: ←/→ then switch
-	/// tab. Up from the first row enters it; Down or a click on a row leaves it.
+	/// tab. Alt+W enters it; Down, Alt+S or a click on a row leaves it.
 	tabs_focused: bool,
 	/// The track row under the mouse, and when the mouse entered it; long titles, artists and
 	/// albums in that row slide from this moment.
@@ -1392,36 +1392,17 @@ impl PlaylistView {
 	// ----- Keyboard -----
 
 	fn move_cursor(&mut self, delta: isize, extend: bool, cx: &mut Context<Self>) {
-		let len = self.len(cx);
-		// Up from the first row (or from an empty list) moves to the tabs, if they're shown;
-		// the selection is cleared so Enter and Delete can't act on a row while the tabs have
-		// the keyboard.
-		let tabs_shown = self.state.read(cx).settings.show_playlist_tabs;
-		if delta < 0
-			&& !extend
-			&& tabs_shown
-			&& !self.tabs_focused
-			&& matches!(self.cursor, None | Some(0))
-		{
-			self.clear_selection();
-			self.tabs_focused = true;
-			cx.notify();
-			return;
-		}
 		// Up on the tabs stays there; Down goes back to the first row.
 		if self.tabs_focused {
-			if delta > 0 {
-				self.tabs_focused = false;
-			} else {
+			if delta < 0 {
 				return;
 			}
+			self.tabs_focused = false;
+			cx.notify();
 		}
-		if len == 0 {
+		let previous = self.cursor;
+		let Some(row) = step_row(previous, delta, self.len(cx)) else {
 			return;
-		}
-		let row = match self.cursor {
-			Some(c) => (c as isize + delta).clamp(0, len as isize - 1) as usize,
-			None => 0,
 		};
 		if extend {
 			let anchor = *self.anchor.get_or_insert(row);
@@ -1435,8 +1416,29 @@ impl PlaylistView {
 		}
 		self.cursor = Some(row);
 		self.keyboard_nav = true;
-		self.scroll.scroll_to_item(row, follow_strategy(delta < 0));
+		// Looping round scrolls the other way from the key pressed, so compare the rows.
+		let moving_up = previous.is_some_and(|before| row < before);
+		self.scroll.scroll_to_item(row, follow_strategy(moving_up));
 		cx.notify();
+	}
+
+	/// Alt+W: put the keyboard on the playlist tabs, if they're shown. The selection is
+	/// cleared so Enter and Delete can't act on a row while the tabs have the keyboard.
+	pub fn focus_tabs(&mut self, cx: &mut Context<Self>) {
+		let s = self.state.read(cx);
+		if !s.settings.show_playlist_tabs || s.session.playlists.is_empty() || self.tabs_focused {
+			return;
+		}
+		self.clear_selection();
+		self.tabs_focused = true;
+		cx.notify();
+	}
+
+	/// Alt+S: go from the tabs back to the first track. Does nothing on the tracks.
+	fn leave_tabs(&mut self, cx: &mut Context<Self>) {
+		if self.tabs_focused {
+			self.move_cursor(1, false, cx);
+		}
 	}
 
 	/// ←/→ while the tabs have the keyboard: open the previous or next playlist (both loop round
@@ -2411,6 +2413,7 @@ impl Render for PlaylistView {
 			.on_action(cx.listener(Self::select_all))
 			.on_action(cx.listener(|this, _: &SelectUp, _, cx| this.move_cursor(-1, false, cx)))
 			.on_action(cx.listener(|this, _: &SelectDown, _, cx| this.move_cursor(1, false, cx)))
+			.on_action(cx.listener(|this, _: &LeavePlaylistTabs, _, cx| this.leave_tabs(cx)))
 			.on_action(
 				cx.listener(|this, _: &MoveSelectionUp, _, cx| this.move_selection(true, cx)),
 			)
@@ -2478,6 +2481,21 @@ fn follow_mouse(view: &Entity<PlaylistView>, window: &mut Window) {
 	});
 }
 
+/// The row `delta` rows away from `current` among `len` rows, looping round past either end.
+/// With no row selected yet, the first row (or the last, going up).
+fn step_row(current: Option<usize>, delta: isize, len: usize) -> Option<usize> {
+	if len == 0 {
+		return None;
+	}
+	let row = match current {
+		// `rem_euclid` is a remainder that is never negative: -1 becomes the last row.
+		Some(row) => (row.min(len - 1) as isize + delta).rem_euclid(len as isize) as usize,
+		None if delta < 0 => len - 1,
+		None => 0,
+	};
+	Some(row)
+}
+
 /// How to scroll so a row the keyboard moved to stays in view. GPUI only scrolls when the row
 /// is off screen; then moving up puts it at the top edge and moving down at the bottom edge,
 /// so the list moves one row at a time instead of jumping.
@@ -2503,6 +2521,21 @@ mod tests {
 	use super::*;
 	use audious_library::{Index, Session, Settings, Track};
 	use std::sync::Arc;
+
+	#[test]
+	fn stepping_past_either_end_loops_round() {
+		assert_eq!(step_row(Some(1), 1, 3), Some(2));
+		assert_eq!(step_row(Some(2), 1, 3), Some(0));
+		assert_eq!(step_row(Some(1), -1, 3), Some(0));
+		assert_eq!(step_row(Some(0), -1, 3), Some(2));
+		// Nothing selected yet: start at the end the key comes from.
+		assert_eq!(step_row(None, 1, 3), Some(0));
+		assert_eq!(step_row(None, -1, 3), Some(2));
+		// One track stays put, and an empty playlist has no row to go to.
+		assert_eq!(step_row(Some(0), 1, 1), Some(0));
+		assert_eq!(step_row(Some(0), -1, 1), Some(0));
+		assert_eq!(step_row(None, 1, 0), None);
+	}
 
 	#[test]
 	fn copied_note_counts_the_tracks() {

@@ -133,13 +133,14 @@ The macOS version is **early and experimental**. Apple Silicon Macs can use the 
 
 ## Keyboard shortcuts
 
-The player is built for the left hand resting on `W A S D`: every arrow key has a WASD twin, `Shift` turns a move into a player control and `Alt` moves things around.
+The player is built for the left hand resting on `W A S D`: every arrow key has a WASD twin, `Shift` turns a move into a player control, `Alt` moves the keyboard around the window and `Alt + Shift` moves tracks.
 
 | | `W` / `S` (`↑` / `↓`) | `A` / `D` (`←` / `→`) |
 |---|---|---|
 | **On its own** | Select the track above / below | Seek backward / forward 5 s |
 | **`Shift`** | Volume up / down | Previous / next track |
-| **`Alt`** | Move the selected tracks up / down | Focus the side panel (library or playlists) / the playlist |
+| **`Alt`** | Focus the playlist tabs / back to the tracks | Focus the side panel (library or playlists) / the playlist |
+| **`Alt + Shift`** | Move the selected tracks up / down | |
 
 `Space` plays and pauses, `F1` opens the command palette, and `Shift + F1` lists every shortcut inside the app. The full list is also in [docs/SHORTCUTS.md](docs/SHORTCUTS.md).
 

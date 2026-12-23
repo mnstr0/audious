@@ -118,10 +118,16 @@ const PLAYLISTS: Group = Group {
 const TRACKS: Group = Group {
 	title: "Tracks",
 	keybinds: &[
-		kb(&["w", "up"], "Select the track above"),
-		kb(&["s", "down"], "Select the track below"),
-		kb(&["alt-w", "alt-up"], "Move selection up"),
-		kb(&["alt-s", "alt-down"], "Move selection down"),
+		kb(
+			&["w", "up"],
+			"Select the track above (from the top, the last)",
+		),
+		kb(
+			&["s", "down"],
+			"Select the track below (from the bottom, the first)",
+		),
+		kb(&["alt-shift-w", "alt-shift-up"], "Move selection up"),
+		kb(&["alt-shift-s", "alt-shift-down"], "Move selection down"),
 		kb(&["alt-q"], "Move to previous playlist"),
 		kb(&["alt-e"], "Move to next playlist"),
 		kb(&["f", "enter"], "Play the selected track"),
@@ -188,11 +194,11 @@ const PLAYLISTS_PANEL: Group = Group {
 		kb(&["w", "up"], "Move the highlight up"),
 		kb(&["s", "down"], "Move the highlight down"),
 		kb(
-			&["alt-w", "alt-up"],
+			&["alt-shift-w", "alt-shift-up"],
 			"Move the playlist up (tab to the left)",
 		),
 		kb(
-			&["alt-s", "alt-down"],
+			&["alt-shift-s", "alt-shift-down"],
 			"Move the playlist down (tab to the right)",
 		),
 		kb(
@@ -211,6 +217,8 @@ const VIEW: Group = Group {
 			"Focus the library / playlists panel",
 		),
 		kb(&["alt-d", "alt-right"], "Focus the playlist"),
+		kb(&["alt-w", "alt-up"], "Focus the playlist tabs"),
+		kb(&["alt-s", "alt-down"], "Back from the tabs to the tracks"),
 		kb(&["tab"], "Focus playlist / side panel"),
 		kb(&["shift-tab"], "Show which panel has focus"),
 		kb(&["alt-o"], "Sort menu (playlist columns / library order)"),

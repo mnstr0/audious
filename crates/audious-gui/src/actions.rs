@@ -48,6 +48,10 @@ actions!(
 		FocusLibrary,
 		/// Move keyboard focus to the playlist.
 		FocusPlaylist,
+		/// Move keyboard focus to the playlist tabs, if they are shown.
+		FocusPlaylistTabs,
+		/// Go from the playlist tabs back to the tracks.
+		LeavePlaylistTabs,
 		/// Open the menu bar's first menu, so the menus can be used from the keyboard.
 		OpenMenuBar,
 		/// Show the focus line again on the panel that has the keyboard (it fades after a moment).
@@ -184,7 +188,7 @@ pub const LIBRARY_CONTEXT: &str = "Library";
 /// The library panel's key context while the history view is shown instead of the library.
 pub const HISTORY_CONTEXT: &str = "LibraryHistory";
 /// The playlists panel's key context, active while it has keyboard focus. The usual track
-/// keys (W/S, Alt+W/S, F, X) act on its rows there.
+/// keys (W/S, Alt+Shift+W/S, F, X) act on its rows there.
 pub const PLAYLISTS_CONTEXT: &str = "Playlists";
 /// Either of the two: for keys that work in the library and in the history view.
 const LIBRARY_OR_HISTORY: &str = "Library || LibraryHistory";
@@ -199,9 +203,9 @@ pub const MINI_PLAYER: &str = "MiniPlayer";
 ///   W = ↑, A = ←, S = ↓, D = →.
 /// - On their own they move: W/S select up and down, A/D seek (or open and close rows in the
 ///   library). Shift makes them player controls: Shift+W/S volume, Shift+A/D previous/next
-///   track. Alt moves things: Alt+W/S move the selected tracks (in the library, Alt+W moves
-///   the keyboard up to the search box), Alt+A/D move the keyboard to the library or the
-///   playlist.
+///   track. Alt moves the keyboard: Alt+W/S to the playlist tabs and back (in the library,
+///   Alt+W goes up to the search box), Alt+A/D to the library or the playlist. Alt+Shift+W/S
+///   move the selected tracks.
 /// - Q/E step through tabs, F (or Enter) activates, Space plays and pauses.
 /// - Ctrl+Shift+letter opens a popup.
 ///
@@ -253,10 +257,10 @@ fn app_bindings() -> Vec<KeyBinding> {
 		bind("up", SelectUp, Some(NOT_TYPING)),
 		bind("s", SelectDown, Some(NOT_TYPING_OR_LIBRARY)),
 		bind("down", SelectDown, Some(NOT_TYPING)),
-		bind("alt-w", MoveSelectionUp, Some(NOT_TYPING)),
-		bind("alt-up", MoveSelectionUp, Some(NOT_TYPING)),
-		bind("alt-s", MoveSelectionDown, Some(NOT_TYPING)),
-		bind("alt-down", MoveSelectionDown, Some(NOT_TYPING)),
+		bind("alt-shift-w", MoveSelectionUp, Some(NOT_TYPING)),
+		bind("alt-shift-up", MoveSelectionUp, Some(NOT_TYPING)),
+		bind("alt-shift-s", MoveSelectionDown, Some(NOT_TYPING)),
+		bind("alt-shift-down", MoveSelectionDown, Some(NOT_TYPING)),
 		bind("f", PlaySelected, Some(NOT_TYPING_OR_LIBRARY)),
 		bind("shift-f", PlayShownPlaylist, Some(NOT_TYPING_OR_LIBRARY)),
 		bind("enter", PlaySelected, Some(NOT_TYPING)),
@@ -312,6 +316,10 @@ fn app_bindings() -> Vec<KeyBinding> {
 		bind("alt-left", FocusLibrary, Some(CONTEXT)),
 		bind("alt-d", FocusPlaylist, Some(CONTEXT)),
 		bind("alt-right", FocusPlaylist, Some(CONTEXT)),
+		bind("alt-w", FocusPlaylistTabs, Some(NOT_TYPING)),
+		bind("alt-up", FocusPlaylistTabs, Some(NOT_TYPING)),
+		bind("alt-s", LeavePlaylistTabs, Some(NOT_TYPING)),
+		bind("alt-down", LeavePlaylistTabs, Some(NOT_TYPING)),
 		bind("tab", SwitchPanelFocus, Some(CONTEXT)),
 		bind("shift-tab", ShowFocus, Some(CONTEXT)),
 		bind("f1", CommandPalette, Some(CONTEXT)),
@@ -415,6 +423,7 @@ fn all_palette_commands() -> Vec<(&'static str, Box<dyn gpui::Action>)> {
 			"Switch Focus: Playlist / Side Panel",
 			Box::new(SwitchPanelFocus),
 		),
+		("Focus Playlist Tabs", Box::new(FocusPlaylistTabs)),
 		("Toggle Now Playing Panel", Box::new(ToggleNowPlaying)),
 		(
 			"Move Seek Bar Top / Bottom",
@@ -531,12 +540,33 @@ mod tests {
 	}
 
 	#[test]
+	fn alt_w_reaches_the_playlist_tabs_and_alt_shift_w_moves_tracks() {
+		let playlist = [CONTEXT, "Playlist"];
+		assert!(key_runs("alt-w", &playlist, &FocusPlaylistTabs));
+		assert!(key_runs("alt-s", &playlist, &LeavePlaylistTabs));
+		assert!(key_runs("alt-shift-w", &playlist, &MoveSelectionUp));
+		assert!(key_runs("alt-shift-s", &playlist, &MoveSelectionDown));
+		assert!(key_runs("shift-w", &playlist, &VolumeUp));
+		// In the library's list Alt+W goes to the search box instead; Alt+↑ still reaches the
+		// tabs, but not while typing in the search box.
+		let list = [CONTEXT, LIBRARY_CONTEXT];
+		assert!(key_runs("alt-w", &list, &FocusLibrarySearch));
+		assert!(key_runs("alt-up", &list, &FocusPlaylistTabs));
+		let search = [
+			CONTEXT,
+			LIBRARY_CONTEXT,
+			crate::ui::text_input::INPUT_CONTEXT,
+		];
+		assert!(!key_runs("alt-up", &search, &FocusPlaylistTabs));
+	}
+
+	#[test]
 	fn the_track_keys_act_on_the_playlists_panel() {
 		let panel = [CONTEXT, PLAYLISTS_CONTEXT];
 		assert!(key_runs("w", &panel, &SelectUp));
 		assert!(key_runs("s", &panel, &SelectDown));
-		assert!(key_runs("alt-w", &panel, &MoveSelectionUp));
-		assert!(key_runs("alt-s", &panel, &MoveSelectionDown));
+		assert!(key_runs("alt-shift-w", &panel, &MoveSelectionUp));
+		assert!(key_runs("alt-shift-s", &panel, &MoveSelectionDown));
 		assert!(key_runs("f", &panel, &PlaySelected));
 		assert!(key_runs("enter", &panel, &PlaySelected));
 		assert!(key_runs("shift-f", &panel, &PlayShownPlaylist));
@@ -601,7 +631,7 @@ mod tests {
 	fn alt_s_leaves_only_the_library_search_box() {
 		let input = crate::ui::text_input::INPUT_CONTEXT;
 		assert!(leave_search_works_in(&[CONTEXT, LIBRARY_CONTEXT, input]));
-		// The list itself (Alt+S moves playlist tracks) and other text boxes are left alone.
+		// The list itself (Alt+S leaves the playlist tabs) and other text boxes are left alone.
 		assert!(!leave_search_works_in(&[CONTEXT, LIBRARY_CONTEXT]));
 		assert!(!leave_search_works_in(&[CONTEXT, input]));
 	}
