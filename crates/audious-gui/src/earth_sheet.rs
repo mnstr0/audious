@@ -6,9 +6,14 @@
 //! down to a few pixels where there is fine detail (the edge of the air, a wisp of cloud).
 //! Empty space costs next to nothing, and no two squares overlap, so see-through colors come
 //! out exactly as asked.
+//!
+//! **In motion.** Working out a sheet is too slow to do for every frame, and one kept for a few
+//! frames would stand still and then jump. So a sheet is worked out for a short stretch of time:
+//! every square has its colors at the start and at the end of it, and each frame mixes the two.
+//! What a sheet shows moves less than a square in that time, so the mix glides along with it.
 
 use std::cell::Cell;
-use std::thread;
+use std::{mem, thread};
 
 use gpui::{
 	Background, Bounds, Hsla, Pixels, Rgba, Window, fill, linear_color_stop, linear_gradient,
@@ -46,20 +51,94 @@ impl Tolerance {
 /// be kept and painted again.
 #[derive(Default)]
 pub struct Sheet {
-	squares: Vec<(Bounds<Pixels>, Background)>,
+	bands: Vec<Band>,
+}
+
+/// A band of a sheet, worked out on a thread of its own. It keeps the lists that takes, to fill
+/// them again next time: asking for that much memory many times a second, on several threads,
+/// makes the program's memory grow.
+#[derive(Default)]
+struct Band {
+	squares: Vec<(Bounds<Pixels>, Moving)>,
+	/// The grid as first cut into squares.
+	cuts: Vec<Square>,
+	/// The colors at the grid's corners half way through the sheet's time, as far as known.
+	known: Vec<Cell<Option<Ink>>>,
+	/// The colors there at the start and at the end.
+	known_ends: Vec<Cell<Option<[Ink; 2]>>>,
+}
+
+/// A square's gradient at the start and at the end of its sheet's stretch of time. Both run the
+/// same way, so that a mix of them is a gradient as well.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Moving {
+	start: Blend,
+	end: Blend,
+}
+
+impl Moving {
+	/// The gradients for a square whose corners have the colors `start`, and later `end`.
+	fn new([start, end]: [[Ink; 4]; 2]) -> Self {
+		let mean = |k: usize| mixed_ink(start[k], end[k], 0.5);
+		let angle = Blend::new([mean(0), mean(1), mean(2), mean(3)]).angle;
+		Moving {
+			start: Blend::along(angle, start),
+			end: Blend::along(angle, end),
+		}
+	}
+
+	/// The gradient `share` (0 to 1) of the way from the start to the end.
+	fn at(self, share: f32) -> Blend {
+		Blend {
+			angle: self.start.angle,
+			from: mixed_ink(self.start.from, self.end.from, share),
+			to: mixed_ink(self.start.to, self.end.to, share),
+		}
+	}
+}
+
+/// The color `share` (0 to 1) of the way from `a` to `b`.
+fn mixed_ink(a: Ink, b: Ink, share: f32) -> Ink {
+	std::array::from_fn(|k| a[k] + (b[k] - a[k]) * share)
+}
+
+/// What a sheet shows over its stretch of time: the color at a place in the window (pixels) at
+/// the start, half way (which decides how it is cut into squares) and at the end.
+pub struct Inks<F> {
+	start: F,
+	middle: F,
+	end: F,
+}
+
+impl<F: Fn(f32, f32) -> Ink> Inks<F> {
+	/// The colors at the start, half way and at the end, in that order.
+	pub fn over_time([start, middle, end]: [F; 3]) -> Self {
+		Inks { start, middle, end }
+	}
+
+	/// The colors at `(x, y)` at the start and at the end.
+	fn ends(&self, x: f32, y: f32) -> [Ink; 2] {
+		[(self.start)(x, y), (self.end)(x, y)]
+	}
+}
+
+/// The `corners` of a square, each at the start and at the end, sorted by time instead.
+fn by_time(corners: [[Ink; 2]; 4]) -> [[Ink; 4]; 2] {
+	[0, 1].map(|time| corners.map(|corner| corner[time]))
 }
 
 impl Sheet {
-	/// The sheet `ink` over `bounds`: `ink` gives the color at a place in the window (pixels).
+	/// The sheet over `bounds` that shows `inks`.
 	/// The smallest squares are about `finest` pixels wide, on a screen with `scale` screen
 	/// pixels to each of ours. `tolerance` says how exact it has to be.
-	pub fn new(
+	pub fn work_out(
+		&mut self,
 		bounds: Bounds<Pixels>,
 		finest: f32,
 		scale: f32,
 		tolerance: Tolerance,
-		ink: impl Fn(f32, f32) -> Ink + Sync,
-	) -> Self {
+		inks: Inks<impl Fn(f32, f32) -> Ink + Sync>,
+	) {
 		// Squares start and end on whole pixels of the screen, so no gaps show between them.
 		let step = (finest * scale).round().max(1.0) / scale;
 		let left = (f32::from(bounds.origin.x) * scale).floor() / scale;
@@ -73,45 +152,133 @@ impl Sheet {
 		let blocks = rows / LARGEST;
 		let threads = thread::available_parallelism().map_or(1, |cores| cores.get() / 2);
 		let band = blocks.div_ceil(threads.clamp(1, MOST_THREADS)).max(1);
-		let ink = &ink;
-		let work = |first: usize| {
-			let last = (first + band).min(blocks);
-			let grid = Grid {
-				left,
-				top: top + (first * LARGEST) as f32 * step,
-				step,
-				columns,
-				rows: (last - first) * LARGEST + 1,
-			};
-			grid.squares(tolerance, scale, ink)
-		};
-		let work = &work;
-		// Threads in a scope all end before it does, so they may borrow `ink`.
-		let squares = thread::scope(|scope| {
-			let bands: Vec<_> = (0..blocks)
-				.step_by(band)
-				.map(|first| scope.spawn(move || work(first)))
-				.collect();
-			bands
-				.into_iter()
-				.flat_map(|band| {
-					band.join()
-						.expect("working out a sheet never fails")
-						.squares
-				})
-				.collect()
+		let inks = &inks;
+		let firsts = (0..blocks).step_by(band);
+		self.bands.resize_with(firsts.len(), Band::default);
+		// Threads in a scope all end before it does, so they may borrow `inks` and the bands.
+		thread::scope(|scope| {
+			for (first, kept) in firsts.zip(&mut self.bands) {
+				let last = (first + band).min(blocks);
+				let grid = Grid {
+					left,
+					top: top + (first * LARGEST) as f32 * step,
+					step,
+					columns,
+					rows: (last - first) * LARGEST + 1,
+				};
+				scope.spawn(move || kept.work_out(grid, tolerance, scale, inks));
+			}
 		});
-		Sheet { squares }
 	}
 
-	fn add(&mut self, area: Area, blend: Blend) {
+	/// Paint it as it is `share` (0 to 1) of the way through its stretch of time, in a layer of
+	/// its own, which tells GPUI that no two squares overlap.
+	pub fn paint(&self, share: f32, window: &mut Window) {
+		window.paint_layer(|window| {
+			for (area, moving) in self.bands.iter().flat_map(|band| &band.squares) {
+				window.paint_quad(fill(*area, moving.at(share).background()));
+			}
+		});
+	}
+}
+
+impl Band {
+	/// Make it the part of the sheet over `grid`.
+	fn work_out(
+		&mut self,
+		grid: Grid,
+		tolerance: Tolerance,
+		scale: f32,
+		inks: &Inks<impl Fn(f32, f32) -> Ink>,
+	) {
+		let ink = &inks.middle;
+		let ends = |x: f32, y: f32| inks.ends(x, y);
+		let Grid {
+			left,
+			top,
+			step,
+			columns,
+			rows,
+		} = grid;
+		// Neighboring squares share corners, so each corner's color is kept once worked out.
+		// The lists are taken out while they are in use, and put back at the end.
+		let mut known = mem::take(&mut self.known);
+		known.clear();
+		known.resize(columns * rows, Cell::new(None));
+		let at = |column: usize, row: usize| -> Ink {
+			let cell = &known[row * columns + column];
+			cell.get().unwrap_or_else(|| {
+				let color = ink(left + column as f32 * step, top + row as f32 * step);
+				cell.set(Some(color));
+				color
+			})
+		};
+		let mut known_ends = mem::take(&mut self.known_ends);
+		known_ends.clear();
+		known_ends.resize(columns * rows, Cell::new(None));
+		let ends_at = |column: usize, row: usize| -> [Ink; 2] {
+			let cell = &known_ends[row * columns + column];
+			cell.get().unwrap_or_else(|| {
+				let colors = ends(left + column as f32 * step, top + row as f32 * step);
+				cell.set(Some(colors));
+				colors
+			})
+		};
+		let mut cuts = mem::take(&mut self.cuts);
+		cuts.clear();
+		for row in (0..rows - 1).step_by(LARGEST) {
+			for column in (0..columns - 1).step_by(LARGEST) {
+				cut(column, row, LARGEST, tolerance, &at, &mut cuts);
+			}
+		}
+		self.squares.clear();
+		for square in &cuts {
+			let area = Area {
+				left: left + square.column as f32 * step,
+				top: top + square.row as f32 * step,
+				wide: square.size as f32 * step,
+				high: square.size as f32 * step,
+			};
+			let (corners, blend) = (square.corners, square.blend);
+			if square.size == 1 && area.crossed(corners, blend, EDGE, ink) {
+				self.cut_finely(area, EDGE_CUTS, scale, EDGE, ink, &ends);
+				continue;
+			}
+			let (column, row, size) = (square.column, square.row, square.size);
+			let [start, end] = by_time([
+				ends_at(column, row),
+				ends_at(column + size, row),
+				ends_at(column, row + size),
+				ends_at(column + size, row + size),
+			]);
+			let between = |x: f32, y: f32| area.between(corners, x, y);
+			let light = corners.iter().flat_map(|ink| &ink[..3]).sum::<f32>() / 12.0;
+			let allowed = tolerance.at(light).max(BENT);
+			if area.crossed(corners, blend, allowed, &between) {
+				let ends = |x: f32, y: f32| [area.between(start, x, y), area.between(end, x, y)];
+				self.cut_finely(area, BENT_CUTS, scale, allowed, &between, &ends);
+			} else {
+				self.add(area, [start, end]);
+			}
+		}
+		self.known = known;
+		self.known_ends = known_ends;
+		self.cuts = cuts;
+	}
+
+	/// Add `area`, whose corners have the colors `ends` at the start and at the end.
+	fn add(&mut self, area: Area, ends: [[Ink; 4]; 2]) {
+		if !ends.into_iter().any(shows) {
+			return;
+		}
 		let place = point(px(area.left), px(area.top));
 		let bounds = Bounds::new(place, size(px(area.wide), px(area.high)));
-		self.squares.push((bounds, blend.background()));
+		self.squares.push((bounds, Moving::new(ends)));
 	}
 
 	/// Add `area` in four pieces, `cuts` times over where one gradient is still more than
-	/// `allowed` off, cut along whole pixels of the screen.
+	/// `allowed` off, cut along whole pixels of the screen. `ink` gives the colors half way through
+	/// the sheet's time, and `ends` those at the start and at the end.
 	fn cut_finely(
 		&mut self,
 		area: Area,
@@ -119,6 +286,7 @@ impl Sheet {
 		scale: f32,
 		allowed: f32,
 		ink: &impl Fn(f32, f32) -> Ink,
+		ends: &impl Fn(f32, f32) -> [Ink; 2],
 	) {
 		let half = |length: f32| (length * scale / 2.0).round() / scale;
 		let (wide, high) = (half(area.wide), half(area.high));
@@ -128,12 +296,13 @@ impl Sheet {
 					continue;
 				}
 				let (left, top) = (area.left + left, area.top + top);
-				let corners = [
-					ink(left, top),
-					ink(left + wide, top),
-					ink(left, top + high),
-					ink(left + wide, top + high),
+				let places = [
+					(left, top),
+					(left + wide, top),
+					(left, top + high),
+					(left + wide, top + high),
 				];
+				let corners = places.map(|(x, y)| ink(x, y));
 				let piece = Area {
 					left,
 					top,
@@ -142,21 +311,12 @@ impl Sheet {
 				};
 				let blend = Blend::new(corners);
 				if cuts > 1 && piece.crossed(corners, blend, allowed, ink) {
-					self.cut_finely(piece, cuts - 1, scale, allowed, ink);
-				} else if shows(corners) {
-					self.add(piece, blend);
+					self.cut_finely(piece, cuts - 1, scale, allowed, ink, ends);
+				} else {
+					self.add(piece, by_time(places.map(|(x, y)| ends(x, y))));
 				}
 			}
 		}
-	}
-
-	/// Paint it, in a layer of its own, which tells GPUI that no two squares overlap.
-	pub fn paint(&self, window: &mut Window) {
-		window.paint_layer(|window| {
-			for (area, color) in &self.squares {
-				window.paint_quad(fill(*area, *color));
-			}
-		});
 	}
 }
 
@@ -173,58 +333,6 @@ struct Grid {
 	/// How many corners there are across and down.
 	columns: usize,
 	rows: usize,
-}
-
-impl Grid {
-	/// This band's share of the sheet (see [`Sheet::new`]).
-	fn squares(self, tolerance: Tolerance, scale: f32, ink: &impl Fn(f32, f32) -> Ink) -> Sheet {
-		let Grid {
-			left,
-			top,
-			step,
-			columns,
-			rows,
-		} = self;
-		// Neighboring squares share corners, so each corner's color is kept once worked out.
-		let known: Vec<Cell<Option<Ink>>> = vec![Cell::new(None); columns * rows];
-		let at = |column: usize, row: usize| -> Ink {
-			let cell = &known[row * columns + column];
-			cell.get().unwrap_or_else(|| {
-				let color = ink(left + column as f32 * step, top + row as f32 * step);
-				cell.set(Some(color));
-				color
-			})
-		};
-		let mut squares = Vec::new();
-		for row in (0..rows - 1).step_by(LARGEST) {
-			for column in (0..columns - 1).step_by(LARGEST) {
-				cut(column, row, LARGEST, tolerance, &at, &mut squares);
-			}
-		}
-		let mut sheet = Sheet::default();
-		for square in squares {
-			let area = Area {
-				left: left + square.column as f32 * step,
-				top: top + square.row as f32 * step,
-				wide: square.size as f32 * step,
-				high: square.size as f32 * step,
-			};
-			let (corners, blend) = (square.corners, square.blend);
-			if square.size == 1 && area.crossed(corners, blend, EDGE, ink) {
-				sheet.cut_finely(area, EDGE_CUTS, scale, EDGE, ink);
-				continue;
-			}
-			let between = |x: f32, y: f32| area.between(corners, x, y);
-			let light = corners.iter().flat_map(|ink| &ink[..3]).sum::<f32>() / 12.0;
-			let allowed = tolerance.at(light).max(BENT);
-			if area.crossed(corners, blend, allowed, &between) {
-				sheet.cut_finely(area, BENT_CUTS, scale, allowed, &between);
-			} else {
-				sheet.add(area, blend);
-			}
-		}
-		sheet
-	}
 }
 
 /// Where even the smallest square is this far off, a sharp edge crosses it (the night side
@@ -340,15 +448,13 @@ fn cut(
 		!places().any(|y| places().any(|x| off(x, y)))
 	};
 	if whole {
-		if shows(corners) {
-			squares.push(Square {
-				column,
-				row,
-				size,
-				corners,
-				blend,
-			});
-		}
+		squares.push(Square {
+			column,
+			row,
+			size,
+			corners,
+			blend,
+		});
 		return;
 	}
 	for (across, down) in [(0, 0), (half, 0), (0, half), (half, half)] {
@@ -377,6 +483,14 @@ impl Blend {
 		// The direction in which the channels together change most.
 		let angle = 0.5
 			* (2.0 * product(across, down)).atan2(product(across, across) - product(down, down));
+		Blend::along(angle, corners)
+	}
+
+	/// The gradient that runs in direction `angle` and is closest to the colors at the `corners`.
+	fn along(angle: f32, corners: [Ink; 4]) -> Self {
+		let [a, b, c, d] = corners;
+		let across: Ink = std::array::from_fn(|k| (b[k] + d[k] - a[k] - c[k]) / 2.0);
+		let down: Ink = std::array::from_fn(|k| (c[k] + d[k] - a[k] - b[k]) / 2.0);
 		let (sin, cos) = angle.sin_cos();
 		let mean: Ink = std::array::from_fn(|k| (a[k] + b[k] + c[k] + d[k]) / 4.0);
 		let half: Ink = std::array::from_fn(|k| (across[k] * cos + down[k] * sin) / 2.0);
@@ -482,6 +596,35 @@ mod tests {
 		Bounds::new(point(px(3.0), px(5.0)), size(px(200.0), px(120.0)))
 	}
 
+	/// A sheet that shows `ink` and doesn't change.
+	fn still(
+		finest: f32,
+		scale: f32,
+		tolerance: Tolerance,
+		ink: impl Fn(f32, f32) -> Ink + Sync,
+	) -> Vec<(Bounds<Pixels>, Moving)> {
+		let mut sheet = Sheet::default();
+		// Over another picture first, of which nothing may be left.
+		let bright = |_: f32, _: f32| [0.9; 4];
+		sheet.work_out(picture(), 2.0, 1.0, FINE, Inks::over_time([bright; 3]));
+		sheet.work_out(
+			picture(),
+			finest,
+			scale,
+			tolerance,
+			Inks::over_time([&ink; 3]),
+		);
+		squares(sheet)
+	}
+
+	fn squares(sheet: Sheet) -> Vec<(Bounds<Pixels>, Moving)> {
+		sheet
+			.bands
+			.into_iter()
+			.flat_map(|band| band.squares)
+			.collect()
+	}
+
 	fn area(bounds: &Bounds<Pixels>) -> f32 {
 		f32::from(bounds.size.width) * f32::from(bounds.size.height)
 	}
@@ -494,10 +637,10 @@ mod tests {
 
 	#[test]
 	fn an_even_color_needs_few_squares_and_a_clear_one_none() {
-		let even = Sheet::new(picture(), 4.0, 1.0, FINE, |_, _| [0.2, 0.3, 0.4, 1.0]);
-		assert!(even.squares.len() <= 12, "{}", even.squares.len());
-		let clear = Sheet::new(picture(), 4.0, 1.0, FINE, |_, _| [0.0; 4]);
-		assert!(clear.squares.is_empty());
+		let even = still(4.0, 1.0, FINE, |_, _| [0.2, 0.3, 0.4, 1.0]);
+		assert!(even.len() <= 12, "{}", even.len());
+		let clear = still(4.0, 1.0, FINE, |_, _| [0.0; 4]);
+		assert!(clear.is_empty());
 	}
 
 	#[test]
@@ -508,13 +651,12 @@ mod tests {
 			[light, light, light, 1.0]
 		};
 		for scale in [1.0, 1.25, 2.0] {
-			let sheet = Sheet::new(picture(), 4.0, scale, FINE, ink);
-			for (i, (a, _)) in sheet.squares.iter().enumerate() {
-				let rest = &sheet.squares[i + 1..];
+			let sheet = still(4.0, scale, FINE, ink);
+			for (i, (a, _)) in sheet.iter().enumerate() {
+				let rest = &sheet[i + 1..];
 				assert!(!rest.iter().any(|(b, _)| overlap(a, b)), "{a:?} at {scale}");
 			}
 			let inside: f32 = sheet
-				.squares
 				.iter()
 				.map(|(square, _)| area(&square.intersect(&picture())))
 				.sum();
@@ -531,12 +673,12 @@ mod tests {
 			let light = if x > edge { 0.9 } else { 0.1 };
 			[light, light, light, 1.0]
 		};
-		let sheet = Sheet::new(picture(), 4.0, 2.0, FINE, ink);
+		let sheet = still(4.0, 2.0, FINE, ink);
 		let across = |square: &Bounds<Pixels>| {
 			let left = f32::from(square.origin.x);
 			left < edge && edge < left + f32::from(square.size.width)
 		};
-		let mut crossed = sheet.squares.iter().filter(|(square, _)| across(square));
+		let mut crossed = sheet.iter().filter(|(square, _)| across(square));
 		assert!(crossed.all(|(square, _)| f32::from(square.size.width) <= 1.0));
 	}
 
@@ -551,12 +693,35 @@ mod tests {
 			}
 		};
 		for step in 0..40 {
-			let sheet = Sheet::new(picture(), 4.0, 1.0, FINE, cloud_at(80.0 + step as f32));
+			let sheet = still(4.0, 1.0, FINE, cloud_at(80.0 + step as f32));
 			let small = sheet
-				.squares
 				.iter()
 				.filter(|(square, _)| f32::from(square.size.width) <= 4.0);
 			assert!(small.count() >= 4, "the cloud is missing at step {step}");
+		}
+	}
+
+	#[test]
+	fn a_drifting_cloud_glides_from_the_start_to_the_end() {
+		// A soft cloud that moves two pixels, half a square, to the right.
+		let cloud = |middle: f32| {
+			move |x: f32, _: f32| {
+				let light = 0.2 + 0.6 * (-((x - middle) / 30.0).powi(2)).exp();
+				[light, light, light, 1.0]
+			}
+		};
+		let inks = Inks::over_time([100.0, 101.0, 102.0].map(cloud));
+		let mut sheet = Sheet::default();
+		sheet.work_out(picture(), 4.0, 1.0, FINE, inks);
+		let sheet = squares(sheet);
+		for share in [0.0, 0.25, 0.5, 0.75, 1.0] {
+			let there = cloud(100.0 + 2.0 * share);
+			for (square, moving) in &sheet {
+				let middle = square.center();
+				let wanted = there(middle.x.into(), middle.y.into());
+				let off = moving.at(share).off_by((0.0, 0.0), wanted);
+				assert!(off < 0.02, "{off} off at {share}");
+			}
 		}
 	}
 
@@ -575,9 +740,10 @@ mod tests {
 		let between = |x: f32, y: f32| area.between(corners, x, y);
 		assert_eq!(between(0.0, 0.0), corners[0]);
 		assert_eq!(between(4.0, 4.0), corners[3]);
-		let mut sheet = Sheet::default();
-		sheet.cut_finely(area, BENT_CUTS, 1.0, FINE.bright, &between);
-		assert!(sheet.squares.len() > 1);
+		let mut band = Band::default();
+		let ends = |x: f32, y: f32| [between(x, y); 2];
+		band.cut_finely(area, BENT_CUTS, 1.0, FINE.bright, &between, &ends);
+		assert!(band.squares.len() > 1);
 	}
 
 	#[test]

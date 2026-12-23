@@ -304,7 +304,7 @@ pub struct VisualizerPanel {
 	earth_sheets: Rc<RefCell<EarthSheets>>,
 	/// For Earth: the maps that are ready, with the clouds showing now and those coming next (see
 	/// [`Self::current_earth_maps`]). Shared with its canvas.
-	earth_maps: Vec<Rc<Maps>>,
+	earth_maps: Vec<Arc<Maps>>,
 	/// For Earth: whether maps are being worked out (see [`Self::current_earth_maps`]).
 	earth_maps_asked: bool,
 	/// For Earth: when this visit was first drawn with its maps ready, for fading it in (see
@@ -806,12 +806,13 @@ impl VisualizerPanel {
 		&mut self,
 		scene: EarthScene,
 		cx: &mut Context<Self>,
-	) -> Option<Rc<Maps>> {
+	) -> Option<Arc<Maps>> {
 		let weathers = scene.weathers();
 		let maps = &mut self.earth_maps;
 		maps.retain(|maps| weathers.contains(&maps.weather()));
 		let ready = |weather: u32| maps.iter().find(|maps| maps.weather() == weather);
-		// Another pointer to the same maps, not a copy of them (`Rc` counts its pointers).
+		// Another pointer to the same maps, not a copy of them (`Arc` counts its pointers, and
+		// works across threads).
 		let now = ready(weathers[0]).cloned();
 		let missing = weathers.into_iter().find(|&w| ready(w).is_none());
 		if let Some(weather) = missing.filter(|_| !self.earth_maps_asked) {
@@ -823,7 +824,7 @@ impl VisualizerPanel {
 				let maps = maps.await;
 				// This only fails if the window has closed meanwhile.
 				this.update(cx, |this, cx| {
-					this.earth_maps.push(Rc::new(maps));
+					this.earth_maps.push(Arc::new(maps));
 					this.earth_maps_asked = false;
 					cx.notify();
 				})

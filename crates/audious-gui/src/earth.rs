@@ -24,7 +24,8 @@
 //! places on the screen from [`crate::earth_globe`].
 
 use std::f32::consts::TAU;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
+use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use gpui::{
@@ -44,7 +45,7 @@ use crate::earth_land::{
 use crate::earth_light::{Light, SUNSET, sunrise_color};
 use crate::earth_lights::{THREADS, TOWNS};
 use crate::earth_maps::{Maps, Rgb};
-use crate::earth_sheet::{Ink, Sheet, Tolerance};
+use crate::earth_sheet::{Ink, Inks, Sheet, Tolerance};
 use crate::earth_shots::{rounds, shot_at, showing};
 use crate::earth_sky::{
 	DOT_POINTS, Sky, circle, dot_outline, paint_flash, paint_moon, paint_stars, paint_sun,
@@ -117,10 +118,10 @@ const CLOUD_DRIFT: f32 = 0.0004;
 /// picture is, and they are never smaller than this (pixels).
 const FINEST_SQUARES: f32 = 100_000.0;
 const FINEST: f32 = 2.0;
-/// The sheets are worked out afresh when they are this old (seconds of scene time), one at a
-/// time. In that time the picture moves by about half a pixel, so it can't be seen, and it
-/// saves most of the work on fast screens.
-const REFRESH: f32 = 1.0 / 20.0;
+/// How long a stretch of scene time (seconds) the sheets are worked out for. They glide from
+/// its start to its end (see [`crate::earth_sheet`]), and the next stretch follows on. The picture
+/// moves by a pixel or two in that time, less than one of their squares.
+const STRETCH: f32 = 1.0 / 15.0;
 /// The land's smallest squares are this much bigger than the light's, as its map is coarser than
 /// the clouds look. Its sheet has to be exact, though: its soft mottling looks like shadows, and
 /// any jump in it like shadows flickering.
@@ -414,23 +415,28 @@ impl EarthScene {
 	}
 }
 
-/// The sheets of land, ice and light last painted (see [`crate::earth_sheet`]), kept to paint again
-/// for a frame or two.
+/// The sheets of land, ice and light for one stretch of time (see [`STRETCH`]).
 #[derive(Default)]
-pub struct EarthSheets {
-	land: Kept,
-	ice: Kept,
-	light: Kept,
+struct Sheets {
+	land: Sheet,
+	ice: Sheet,
+	light: Sheet,
 }
 
-/// A sheet, and what it was worked out for.
+/// The sheets being shown, and those for the stretch of time after it, which are worked out in
+/// the background while the first are shown, so that no frame has to wait for them.
 #[derive(Default)]
-struct Kept {
-	sheet: Sheet,
+pub struct EarthSheets {
+	shown: Sheets,
+	/// The thread working out the next ones, whose result is picked up when they are needed.
+	next: Option<JoinHandle<Sheets>>,
+	/// Those shown last, whose memory the next ones are written into.
+	spare: Sheets,
+	/// What the sheets are for. Its scene time is the start of the stretch being shown.
 	seen: Option<Seen>,
 }
 
-/// Everything a sheet depends on.
+/// Everything the sheets depend on.
 #[derive(Clone, Copy, PartialEq)]
 struct Seen {
 	scene: EarthScene,
@@ -441,8 +447,14 @@ struct Seen {
 	weather: Option<u32>,
 }
 
-impl Kept {
-	/// How many seconds of scene time old it is for a frame showing `now`: endlessly old if
+impl EarthSheets {
+	/// How far through the stretch of time being shown `scene` is (0 to 1).
+	fn share(&self, scene: EarthScene) -> f32 {
+		let start = self.seen.map_or(0.0, |seen| seen.scene.time);
+		((scene.time - start) / STRETCH).clamp(0.0, 1.0)
+	}
+
+	/// How many seconds of scene time old they are for a frame showing `now`: endlessly old if
 	/// anything but the time has changed.
 	fn age(&self, now: Seen) -> f32 {
 		let Some(seen) = self.seen else {
@@ -517,7 +529,7 @@ pub fn paint_earth(
 	scene: EarthScene,
 	sky: Sky,
 	colors: EarthColors,
-	maps: Option<&Maps>,
+	maps: Option<&Arc<Maps>>,
 	sheets: &mut EarthSheets,
 	window: &mut Window,
 ) {
@@ -531,28 +543,20 @@ pub fn paint_earth(
 	// A scene that came to rest in the middle of a fade isn't left dark.
 	let dark = dark * scene.speed;
 	let camera = Camera::new(aim, left, top, width, height);
-	let mut light = Light::new(
-		camera,
-		sky.sun,
-		sky.moon,
-		scene.time * CLOUD_DRIFT,
-		maps,
-		colors,
-	);
-	light.expose(left, top, left + width, top + height);
-	light.look_every(finest_square(bounds));
-	refresh(bounds, scene, &light, colors, maps, sheets, window);
+	let light = light_at(scene, camera, bounds, sky, colors, maps.map(Arc::as_ref));
+	refresh(bounds, scene, sky, colors, maps, sheets, window);
+	let share = sheets.share(scene);
 	let exposure = light.exposure();
 	window.with_content_mask(Some(ContentMask { bounds }), |window| {
 		paint_stars(bounds, camera, sky.stars, exposure.max(1.0), colors, window);
 		paint_moon(camera, sky, colors, window);
 		window.paint_layer(|window| paint_sun(camera, sky.sun, colors, window));
 		paint_plain_land(camera, colors, window);
-		sheets.land.sheet.paint(window);
+		sheets.shown.land.paint(share, window);
 		paint_land_layers(camera, sky.sun, colors, window);
-		sheets.ice.sheet.paint(window);
+		sheets.shown.ice.paint(share, window);
 		paint_sea(camera, colors, window);
-		sheets.light.sheet.paint(window);
+		sheets.shown.light.paint(share, window);
 		let towns = seen_towns(camera, &light, stretched_unit(sky.sun), bounds);
 		paint_threads(&towns, exposure, colors, window);
 		window.paint_layer(|window| paint_city_glows(&towns, exposure, colors, window));
@@ -566,63 +570,128 @@ pub fn paint_earth(
 	});
 }
 
+/// The light on `scene` as `camera` sees it, for a picture filling `bounds`.
+fn light_at(
+	scene: EarthScene,
+	camera: Camera,
+	bounds: Bounds<Pixels>,
+	sky: Sky,
+	colors: EarthColors,
+	maps: Option<&Maps>,
+) -> Light<'_> {
+	let drift = scene.time * CLOUD_DRIFT;
+	let mut light = Light::new(camera, sky.sun, sky.moon, drift, maps, colors);
+	let (left, top) = (f32::from(bounds.origin.x), f32::from(bounds.origin.y));
+	light.expose(left, top, bounds.right().into(), bounds.bottom().into());
+	light.look_every(finest_square(bounds));
+	light
+}
+
 /// How wide the light's smallest squares are (pixels) for a picture filling `bounds`.
 fn finest_square(bounds: Bounds<Pixels>) -> f32 {
 	let area = f32::from(bounds.size.width) * f32::from(bounds.size.height);
 	(area / FINEST_SQUARES).sqrt().max(FINEST)
 }
 
-/// Work out whichever of the `sheets` is more than [`REFRESH`] old: only the older one, unless
-/// neither is any use for this picture.
+/// Get the `sheets` ready for a frame showing `scene`: move on to the next stretch of time once
+/// the last is over, and have the one after it worked out in the background.
 fn refresh(
 	bounds: Bounds<Pixels>,
 	scene: EarthScene,
-	light: &Light,
+	sky: Sky,
 	colors: EarthColors,
-	maps: Option<&Maps>,
+	maps: Option<&Arc<Maps>>,
 	sheets: &mut EarthSheets,
 	window: &Window,
 ) {
-	let scale = window.scale_factor();
 	let now = Seen {
+		scene,
+		bounds,
+		scale: window.scale_factor(),
+		colors,
+		weather: maps.map(|maps| maps.weather()),
+	};
+	let age = sheets.age(now);
+	if age >= STRETCH {
+		let next = sheets.next.take();
+		let mut starts = now;
+		let shown = match (sheets.seen, next) {
+			(Some(seen), Some(next)) if age < 2.0 * STRETCH => {
+				// It carries on exactly where the last stretch ended.
+				starts.scene.time = seen.scene.time + STRETCH;
+				next.join().expect("working out the sheets never fails")
+			}
+			// Nothing for this picture yet.
+			_ => {
+				let old = std::mem::take(&mut sheets.shown);
+				work_out(old, now, sky, maps.map(Arc::as_ref))
+			}
+		};
+		sheets.spare = std::mem::replace(&mut sheets.shown, shown);
+		sheets.seen = Some(starts);
+	}
+	// Not before the picture has moved on: while the window is being resized, every frame is a
+	// new picture and the next stretch would never be used.
+	if let Some(mut after) = sheets.seen.filter(|seen| scene.time > seen.scene.time)
+		&& sheets.next.is_none()
+	{
+		after.scene.time += STRETCH;
+		// The thread may outlive this frame, so it gets the maps for itself. Cloning an `Arc`
+		// only counts one more owner; the maps aren't copied.
+		let maps = maps.cloned();
+		let spare = std::mem::take(&mut sheets.spare);
+		let work = move || work_out(spare, after, sky, maps.as_deref());
+		sheets.next = Some(thread::spawn(work));
+	}
+}
+
+/// Turn `sheets` into those for the stretch of time that starts with the picture `seen`.
+fn work_out(mut sheets: Sheets, seen: Seen, sky: Sky, maps: Option<&Maps>) -> Sheets {
+	let Seen {
 		scene,
 		bounds,
 		scale,
 		colors,
-		weather: maps.map(Maps::weather),
-	};
+		..
+	} = seen;
+	// The light at the start, half way through and at the end. The camera follows a fixed path,
+	// so where it will be is known.
+	let (left, top) = (f32::from(bounds.origin.x), f32::from(bounds.origin.y));
+	let (width, height) = (f32::from(bounds.size.width), f32::from(bounds.size.height));
+	let lights = [0.0, 0.5, 1.0].map(|share| {
+		let scene = EarthScene {
+			time: scene.time + share * STRETCH,
+			..scene
+		};
+		let (aim, _) = shot_at(scene.time, scene.film, sky.sun);
+		let camera = Camera::new(aim, left, top, width, height);
+		light_at(scene, camera, bounds, sky, colors, maps)
+	});
+	let lights = lights.each_ref();
 	let finest = finest_square(bounds);
-	let ages = [&sheets.land, &sheets.ice, &sheets.light].map(|kept| kept.age(now));
-	let oldest = ages.into_iter().fold(0.0, f32::max);
-	// Only one at a time, so as not to hold up the picture, unless they are no use at all.
-	let stale = |age: f32| age.is_infinite() || (age > REFRESH && age >= oldest);
-	let [land_age, ice_age, light_age] = ages;
-	if stale(light_age) {
-		let ink = |x: f32, y: f32| -> Ink {
+	let inks = Inks::over_time(lights.map(|light| {
+		move |x: f32, y: f32| -> Ink {
 			let veil = light.veil(x, y);
 			let [r, g, b] = veil.added;
 			[r, g, b, veil.hides]
-		};
-		sheets.light = Kept {
-			sheet: Sheet::new(bounds, finest, scale, LIGHT_TOLERANCE, ink),
-			seen: Some(now),
-		};
-	}
+		}
+	}));
+	sheets
+		.light
+		.work_out(bounds, finest, scale, LIGHT_TOLERANCE, inks);
 	let finest = LAND_ROUGHER * finest;
-	if stale(land_age) {
-		let ink = |x: f32, y: f32| land_ink(x, y, finest, light, colors, maps);
-		sheets.land = Kept {
-			sheet: Sheet::new(bounds, finest, scale, LAND_TOLERANCE, ink),
-			seen: Some(now),
-		};
-	}
-	if stale(ice_age) {
-		let ink = |x: f32, y: f32| ice_ink(x, y, finest, light, colors, maps);
-		sheets.ice = Kept {
-			sheet: Sheet::new(bounds, finest, scale, ICE_TOLERANCE, ink),
-			seen: Some(now),
-		};
-	}
+	let inks = Inks::over_time(
+		lights.map(|light| move |x, y| land_ink(x, y, finest, light, colors, maps)),
+	);
+	sheets
+		.land
+		.work_out(bounds, finest, scale, LAND_TOLERANCE, inks);
+	let inks =
+		Inks::over_time(lights.map(|light| move |x, y| ice_ink(x, y, finest, light, colors, maps)));
+	sheets
+		.ice
+		.work_out(bounds, finest, scale, ICE_TOLERANCE, inks);
+	sheets
 }
 
 /// Paint the whole globe as plain land. It shows only right at the globe's edge, where the sheet
@@ -1285,7 +1354,7 @@ mod tests {
 	}
 
 	#[test]
-	fn a_kept_sheet_is_used_again_only_for_the_same_picture() {
+	fn kept_sheets_are_used_again_only_for_the_same_picture() {
 		let seen = Seen {
 			scene: EarthScene::default(),
 			bounds: picture(800.0, 400.0),
@@ -1293,10 +1362,14 @@ mod tests {
 			colors: EarthColors::Natural,
 			weather: Some(1),
 		};
-		assert_eq!(Kept::default().age(seen), f32::INFINITY, "nothing kept yet");
-		let kept = Kept {
+		assert_eq!(
+			EarthSheets::default().age(seen),
+			f32::INFINITY,
+			"nothing kept yet"
+		);
+		let kept = EarthSheets {
 			seen: Some(seen),
-			..Kept::default()
+			..EarthSheets::default()
 		};
 		assert_eq!(kept.age(seen), 0.0);
 		let mut later = seen;
