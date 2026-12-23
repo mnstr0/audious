@@ -44,6 +44,7 @@ mod playlists_panel;
 mod pointer;
 mod script_fonts;
 mod settings_dialog;
+mod silk;
 mod sound_server;
 mod spectrum;
 mod state;

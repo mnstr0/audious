@@ -335,9 +335,9 @@ pub enum VisualizerPreset {
 	/// the bottom of the band and cooling towards the top. Tracks without art use the Theme
 	/// Spectrum colors.
 	DynamicSpectrum,
-	/// One wide, springy ribbon of thin, glowing lines sweeping through 3D space on an S-shaped
-	/// path, seen through a perspective camera, over a sky in its own colors, which change
-	/// with the month and the time of day. Inspired by the PS3's menu wave, drawn from scratch.
+	/// A broad silk of fine, glowing threads sweeping through 3D space, each part of it plucked by
+	/// its own part of the music, over a sky in its own colors, which change with the month and
+	/// the time of day. Inspired by the PS3's menu wave, drawn from scratch.
 	Lines,
 	/// Lines in two colors from the theme: its band color for the gradient and its accent
 	/// color for the ribbons.
@@ -347,8 +347,8 @@ pub enum VisualizerPreset {
 	/// sheen and glow a third color from the cover where it has one. Tracks without art use
 	/// the Theme Lines colors.
 	DynamicLines,
-	/// Like Lines, but three narrower ribbons waving at different depths instead of one
-	/// sweeping ribbon. Same sky, particles and glow.
+	/// Like Lines, but three narrower ribbons, moved by the bass, the middle and the treble of
+	/// the music, instead of one broad one. Same sky, particles and glow.
 	Ribbons,
 	/// Ribbons in the Theme Lines colors.
 	ThemeRibbons,
@@ -446,10 +446,10 @@ impl VisualizerPreset {
 			VisualizerPreset::Spectrum => "Classic green-to-red bars with falling caps.",
 			VisualizerPreset::ThemeSpectrum => "Spectrum in the theme's colors.",
 			VisualizerPreset::DynamicSpectrum => "Spectrum in colors from the release art.",
-			VisualizerPreset::Lines => "One glowing ribbon sweeping through 3D space.",
+			VisualizerPreset::Lines => "A silk of glowing threads, plucked by the music.",
 			VisualizerPreset::ThemeLines => "Lines in the theme's colors.",
 			VisualizerPreset::DynamicLines => "Lines in colors from the release art.",
-			VisualizerPreset::Ribbons => "Three ribbons waving at different depths.",
+			VisualizerPreset::Ribbons => "Three silk ribbons: bass, middle and treble.",
 			VisualizerPreset::ThemeRibbons => "Ribbons in the theme's colors.",
 			VisualizerPreset::DynamicRibbons => "Ribbons in colors from the release art.",
 			VisualizerPreset::Canyon => "A flight down a canyon shaped by the music.",
@@ -492,7 +492,7 @@ impl Settings {
 pub struct LinesOptions {
 	/// Draw the floating, flashing glitter particles.
 	pub glitter: bool,
-	/// Let the ribbons swell, speed up and ripple with how loud the music is.
+	/// Let the music pluck the ribbons, and speed them up when it is loud.
 	pub music_pulse: bool,
 }
 

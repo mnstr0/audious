@@ -29,8 +29,8 @@
 //!   lamp's background behind, and bars that glow hottest (the lamp's core) at the bottom of
 //!   the band, the wax color halfway up, and cool at the top. Tracks without a cover use the
 //!   Theme Spectrum colors.
-//! - **Lines**: one wide, springy ribbon of thin, glowing lines sweeping through 3D space over
-//!   a sky in the month's color that follows the time of day, seen through a perspective
+//! - **Lines**: a broad silk of fine, glowing threads sweeping through 3D space, plucked by
+//!   each part of the music, over a sky in the month's color that follows the time of day, seen through a perspective
 //!   camera (see [`crate::lines`]). The idea comes from the PS3's menu wave; the drawing is our
 //!   own.
 //! - **Theme Lines**: Lines in the theme's band color (behind) and accent color (the lines).
@@ -38,7 +38,7 @@
 //!   Scope's (a background, a line color made to stand out against it, and a third color for
 //!   the ribbons' sheen and glow). Tracks without a cover use the Theme Lines colors.
 //! - **Ribbons**, **Theme Ribbons** and **Dynamic Ribbons**: the same, in the same colors, but
-//!   with three narrower ribbons waving at different depths instead of one.
+//!   with three narrower ribbons instead of one, moved by the bass, the middle and the treble.
 //! - **Canyon**: a flight over a dreamlike land built from the music, past a glowing line that
 //!   follows it (bass in the middle, treble to the sides) and sends a pulse of light down the
 //!   land with each beat. Canyons and valleys roll by as scenes, each with its own colors (see
@@ -85,6 +85,7 @@ use crate::lines::{
 	loudness, paint_lines,
 };
 use crate::now_playing::NowPlayingPanel;
+use crate::silk::SILK_BANDS;
 use crate::spectrum::{Spectrum, SpectrumColors, bar_count, measure, paint_spectrum, window_len};
 use crate::state::{AppState, Transport};
 
@@ -668,38 +669,52 @@ impl VisualizerPanel {
 		.into_any_element()
 	}
 
-	/// For Lines: move the ribbons on by the time since the last frame, swelling with how loud
-	/// the newest audio is (see [`LinesScene::advance`]), unless `music_pulse` is off. Returns
-	/// whether to keep animating.
+	/// For Lines and Ribbons: move the scene on by the time since the last frame, with the sound
+	/// being heard now plucking the silk (see [`LinesScene::advance`]), unless `music_pulse` is
+	/// off. Returns whether to keep animating.
 	fn update_lines(&mut self, music_pulse: bool, cx: &Context<Self>) -> bool {
 		let now = Instant::now();
 		let elapsed = self.last_lines.map_or(Duration::ZERO, |last| now - last);
-		let (transport, level) = self.music_level(cx);
+		// What is coming out of the speakers now, so the silk moves with the beat.
+		let heard = |scope: &Scope, out: &mut [f32]| scope.snapshot_heard(out, PICTURE_LEAD);
 		// With the pulse off the ribbons hear silence, so they keep their calm idle motion.
-		let music = if music_pulse { level } else { 0.0 };
-		let moving = self.lines.advance(elapsed, transport, music);
+		let (level, bands) = if music_pulse {
+			(
+				self.music_level(heard, cx),
+				self.band_levels(heard, SILK_BANDS, cx),
+			)
+		} else {
+			(0.0, Vec::new())
+		};
+		let transport = self.state.read(cx).transport;
+		let moving = self.lines.advance(elapsed, transport, level, &bands);
 		self.last_lines = moving.then_some(now);
 		moving
 	}
 
-	/// For Lines and Canyon: whether music is playing, and how loud the newest audio is, as a
-	/// level from 0 to 1 (see [`level`]). Paused, stopped or without an audio device it is 0.
-	fn music_level(&self, cx: &Context<Self>) -> (Transport, f32) {
+	/// For Lines and Canyon: how loud the music is, as a level from 0 to 1 (see [`level`]).
+	/// Paused, stopped or without an audio device it is 0. `snapshot` picks which audio is
+	/// measured.
+	fn music_level(&self, snapshot: fn(&Scope, &mut [f32]), cx: &Context<Self>) -> f32 {
 		let state = self.state.read(cx);
-		let music = match (state.transport, state.scope()) {
+		match (state.transport, state.scope()) {
 			(Transport::Playing, Some(scope)) => {
 				let mut samples = vec![0.0; LOUDNESS_SAMPLES];
-				scope.snapshot_smoothed(&mut samples);
+				snapshot(&scope, &mut samples);
 				level(loudness(&samples))
 			}
 			_ => 0.0,
-		};
-		(state.transport, music)
+		}
 	}
 
-	/// For both Canyons: how loud each of their frequency bands is (decibels, bass first, see
+	/// For Lines and Canyon: how loud each of `count` frequency bands is (decibels, bass first, see
 	/// [`measure`]), or nothing when no music is playing. `snapshot` picks which audio is measured.
-	fn canyon_bands(&self, snapshot: fn(&Scope, &mut [f32]), cx: &Context<Self>) -> Vec<f32> {
+	fn band_levels(
+		&self,
+		snapshot: fn(&Scope, &mut [f32]),
+		count: usize,
+		cx: &Context<Self>,
+	) -> Vec<f32> {
 		let state = self.state.read(cx);
 		match (state.transport, state.scope()) {
 			(Transport::Playing, Some(scope)) => {
@@ -710,7 +725,7 @@ impl VisualizerPanel {
 					.map_or(48_000, |now| now.output.sample_rate);
 				let mut samples = vec![0.0; window_len(rate)];
 				snapshot(&scope, &mut samples);
-				measure(&samples, rate, CANYON_BANDS)
+				measure(&samples, rate, count)
 			}
 			_ => Vec::new(),
 		}
@@ -722,10 +737,11 @@ impl VisualizerPanel {
 	fn update_canyon(&mut self, cx: &Context<Self>) -> bool {
 		let now = Instant::now();
 		let elapsed = self.last_canyon.map_or(Duration::ZERO, |last| now - last);
-		let (transport, music) = self.music_level(cx);
+		let transport = self.state.read(cx).transport;
+		let music = self.music_level(Scope::snapshot_smoothed, cx);
 		// What is coming out of the speakers now, so the line jumps with the beat.
 		let heard = |scope: &Scope, out: &mut [f32]| scope.snapshot_heard(out, PICTURE_LEAD);
-		let bands = self.canyon_bands(heard, cx);
+		let bands = self.band_levels(heard, CANYON_BANDS, cx);
 		let moving = self.canyon.advance(elapsed, transport, music, &bands);
 		self.last_canyon = moving.then_some(now);
 		moving
@@ -737,8 +753,9 @@ impl VisualizerPanel {
 		let elapsed = self
 			.last_classic_canyon
 			.map_or(Duration::ZERO, |last| now - last);
-		let (transport, music) = self.music_level(cx);
-		let bands = self.canyon_bands(Scope::snapshot_smoothed, cx);
+		let transport = self.state.read(cx).transport;
+		let music = self.music_level(Scope::snapshot_smoothed, cx);
+		let bands = self.band_levels(Scope::snapshot_smoothed, CANYON_BANDS, cx);
 		let moving = self
 			.classic_canyon
 			.advance(elapsed, transport, music, &bands);
@@ -844,7 +861,7 @@ impl VisualizerPanel {
 		let glitter = options.glitter;
 		canvas(
 			|_, _, _| {},
-			move |bounds, _, window, _| paint_lines(bounds, scene, shape, colors, glitter, window),
+			move |bounds, _, window, _| paint_lines(bounds, &scene, shape, colors, glitter, window),
 		)
 		.size_full()
 		.into_any_element()

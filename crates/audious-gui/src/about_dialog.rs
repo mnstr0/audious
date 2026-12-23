@@ -166,7 +166,7 @@ const PS3_TITLE: &str = "PlayStation 3 system software by Sony (music visualizer
 /// Audious includes. The link goes to an encyclopaedia page about the software, not to Sony.
 const PS3_TEXT: &str = "The Lines, Ribbons, Canyon and Earth visualizers (with their Theme and \
 	Dynamic versions) and Classic Canyon are inspired by the music visualizers and the menu's background wave on \
-	the PlayStation 3: a ribbon of glowing lines over a sky that follows the time of day, a \
+	the PlayStation 3: a silk of glowing threads over a sky that follows the time of day, a \
 	flight through canyons and valleys shaped by the music, and the Earth seen from orbit. Only the ideas are \
 	borrowed; no code, shaders, settings or images were copied. PlayStation is a trademark of \
 	Sony Interactive Entertainment; Audious is not affiliated with or endorsed by Sony.";
