@@ -268,13 +268,16 @@ fn apply_raw_tags(track: &mut Track, tags: &[(String, String)]) {
 ///
 /// A file can carry more than one tag block (an MP3 often has both ID3v2 and APE), and the
 /// scanner that wrote ReplayGain may have used one that isn't the primary block, so each value
-/// is taken from the first block that has it.
+/// is taken from the first block that has it. Opus's own R128 gain tags win over ordinary ones,
+/// as they do when the file is played.
 fn read_replay_gain(tags: &[Tag]) -> TrackReplayGain {
 	let value = |key: ItemKey| tags.iter().find_map(|tag| tag.get_string(key));
+	let r128 = |key: ItemKey| value(key).and_then(replay_gain::parse_r128_gain);
+	let gain = |key: ItemKey| value(key).and_then(replay_gain::parse_gain);
 	TrackReplayGain {
-		track_gain_db: value(ItemKey::ReplayGainTrackGain).and_then(replay_gain::parse_gain),
+		track_gain_db: r128(ItemKey::R128TrackGain).or(gain(ItemKey::ReplayGainTrackGain)),
 		track_peak: value(ItemKey::ReplayGainTrackPeak).and_then(replay_gain::parse_peak),
-		album_gain_db: value(ItemKey::ReplayGainAlbumGain).and_then(replay_gain::parse_gain),
+		album_gain_db: r128(ItemKey::R128AlbumGain).or(gain(ItemKey::ReplayGainAlbumGain)),
 		album_peak: value(ItemKey::ReplayGainAlbumPeak).and_then(replay_gain::parse_peak),
 	}
 }
@@ -524,6 +527,39 @@ mod tests {
 		assert_eq!(track.replay_gain.track_gain_db, Some(-7.25));
 		assert_eq!(track.replay_gain.album_peak, Some(0.5));
 		assert_eq!(track.replay_gain.track_peak, None);
+	}
+
+	/// The library and the player read tags with different crates, so check that both understand
+	/// Opus's own gain tags, and let them win over an ordinary gain tag in the same file.
+	#[test]
+	fn opus_r128_gain_is_read_by_the_library_and_the_player() {
+		use lofty::config::WriteOptions;
+		use lofty::tag::TagExt;
+		let Some(source) = test_file("opus_48k.opus") else {
+			eprintln!("skipping: run scripts/gen-test-audio.sh");
+			return;
+		};
+		let dir = tempfile::tempdir().expect("create temp dir");
+		let path = dir.path().join("tagged.opus");
+		std::fs::copy(&source, &path).expect("copy test file");
+
+		let mut tag = Tag::new(lofty::tag::TagType::VorbisComments);
+		tag.insert_text(ItemKey::R128TrackGain, "-2560".into());
+		tag.insert_text(ItemKey::R128AlbumGain, "-1280".into());
+		tag.insert_text(ItemKey::ReplayGainTrackGain, "-1.00 dB".into());
+		tag.save_to_path(&path, WriteOptions::default())
+			.expect("write tags");
+
+		let expected = TrackReplayGain {
+			track_gain_db: Some(-5.0),
+			album_gain_db: Some(0.0),
+			..Default::default()
+		};
+		let track = read_track(&path).expect("read tagged file");
+		assert_eq!(track.replay_gain, expected, "library");
+		let player = audious_core::Decoder::open(&path).expect("open tagged file");
+		let played: TrackReplayGain = player.info().replay_gain.into();
+		assert_eq!(played, expected, "player");
 	}
 
 	#[test]

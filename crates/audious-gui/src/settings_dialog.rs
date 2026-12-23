@@ -990,7 +990,7 @@ fn replay_gain_mode_item(ctx: &Ctx) -> SettingItem {
 	.description(
 		"Track: every song plays at about the same loudness. Release: whole releases match, \
 		 and songs within a release keep their intended differences. Automatic: Release \
-		 normally, Track while shuffling.",
+		 normally, Track while shuffling a playlist with more than one release.",
 	)
 }
 

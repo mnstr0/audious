@@ -6,7 +6,8 @@ use std::time::Duration;
 use audious_core::equalizer::{self, BAND_FREQUENCIES};
 use audious_core::signal::SHARED_OUTPUT;
 use audious_core::{
-	AppliedGain, ExclusiveInfo, GainSource, MeasuredParts, ReplayGainTags, SignalPath, TrackInfo,
+	AppliedGain, ExclusiveInfo, GainSource, MeasuredParts, ReplayGainSettings, ReplayGainTags,
+	SignalPath, TrackInfo,
 };
 use audious_library::Settings;
 use audious_library::settings::ReplayGain;
@@ -260,11 +261,13 @@ fn resampling_text(path: &SignalPath) -> String {
 }
 
 /// One row per sound effect that is changing this track, with its settings, as `(label, value)`
-/// rows. The engine decides which effects are active (`path`); `settings` supplies the details.
+/// rows. The engine decides which effects are active (`path`); `settings` supplies the details,
+/// and `gain` is what the engine was told about ReplayGain (see `AppState::replay_gain`).
 /// Empty when no effect is active.
 pub fn effect_rows(
 	path: &SignalPath,
 	settings: &Settings,
+	gain: ReplayGainSettings,
 	tags: &ReplayGainTags,
 ) -> Vec<(&'static str, String)> {
 	let mut rows = Vec::new();
@@ -273,7 +276,7 @@ pub fn effect_rows(
 			ReplayGain::Off => "off",
 			ReplayGain::Track => "track gain",
 			ReplayGain::Album => "release gain",
-			ReplayGain::Automatic => "automatic (release, track when shuffling)",
+			ReplayGain::Automatic => "automatic (release, track when shuffling several)",
 		};
 		let mut text = format!(
 			"{mode} · pre-amp {:+.1} dB · untagged {:+.1} dB",
@@ -283,8 +286,7 @@ pub fn effect_rows(
 			text.push_str(" · prevents clipping");
 		}
 		rows.push(("Gain mode", text));
-		let engine_settings = crate::state::engine_replay_gain(settings);
-		if let Some(applied) = tags.applied(engine_settings) {
+		if let Some(applied) = tags.applied(gain) {
 			rows.push(("Gain applied", applied_gain_text(&applied)));
 		}
 	}
@@ -535,6 +537,7 @@ fn stamp_for(t: crate::clock::LocalDateTime, order: DateOrder) -> String {
 #[cfg(test)]
 mod tests {
 	use super::*;
+	use crate::state::engine_replay_gain;
 
 	#[test]
 	fn history_stamp_follows_the_date_order() {
@@ -1014,6 +1017,7 @@ mod tests {
 		let rows = effect_rows(
 			&clean_path(true),
 			&Settings::default(),
+			ReplayGainSettings::default(),
 			&ReplayGainTags::default(),
 		);
 		assert!(rows.is_empty());
@@ -1034,7 +1038,12 @@ mod tests {
 			crossfade: true,
 			..clean_path(true)
 		};
-		let rows = effect_rows(&path, &settings, &ReplayGainTags::default());
+		let rows = effect_rows(
+			&path,
+			&settings,
+			engine_replay_gain(&settings, false),
+			&ReplayGainTags::default(),
+		);
 		let eq = row(&rows, "Equalizer").expect("equalizer row");
 		assert!(eq.starts_with("custom · preamp -3.0 dB · 31 Hz +6.0 · 62 Hz +0.0"));
 		assert!(eq.contains("16 kHz +0.0"));
@@ -1042,10 +1051,20 @@ mod tests {
 			equalizer_preamp_auto: Some(true),
 			..settings.clone()
 		};
-		let rows = effect_rows(&path, &automatic, &ReplayGainTags::default());
+		let rows = effect_rows(
+			&path,
+			&automatic,
+			engine_replay_gain(&automatic, false),
+			&ReplayGainTags::default(),
+		);
 		let eq = row(&rows, "Equalizer").expect("equalizer row");
 		assert!(eq.starts_with("custom · automatic preamp -6.0 dB · 31 Hz +6.0"));
-		let rows = effect_rows(&path, &settings, &ReplayGainTags::default());
+		let rows = effect_rows(
+			&path,
+			&settings,
+			engine_replay_gain(&settings, false),
+			&ReplayGainTags::default(),
+		);
 		assert_eq!(row(&rows, "Extra stereo"), Some("intensity 3.5"));
 		assert_eq!(row(&rows, "Crossfade"), Some("8 s"));
 		assert_eq!(row(&rows, "Limiter"), None, "inactive effects stay out");
@@ -1068,7 +1087,12 @@ mod tests {
 			album_gain: Some(-7.29),
 			album_peak: Some(0.5),
 		};
-		let rows = effect_rows(&path, &settings, &tags);
+		let rows = effect_rows(
+			&path,
+			&settings,
+			engine_replay_gain(&settings, false),
+			&tags,
+		);
 		assert_eq!(
 			row(&rows, "Gain applied"),
 			Some("release gain -7.29 dB + pre-amp +0.0 dB = -7.29 dB")
@@ -1092,7 +1116,12 @@ mod tests {
 			track_peak: Some(0.8),
 			..Default::default()
 		};
-		let rows = effect_rows(&path, &settings, &tags);
+		let rows = effect_rows(
+			&path,
+			&settings,
+			engine_replay_gain(&settings, false),
+			&tags,
+		);
 		assert_eq!(
 			row(&rows, "Gain applied"),
 			Some(
@@ -1113,7 +1142,12 @@ mod tests {
 			replay_gain: true,
 			..clean_path(true)
 		};
-		let rows = effect_rows(&path, &settings, &ReplayGainTags::default());
+		let rows = effect_rows(
+			&path,
+			&settings,
+			engine_replay_gain(&settings, false),
+			&ReplayGainTags::default(),
+		);
 		assert_eq!(
 			row(&rows, "Gain applied"),
 			Some("untagged gain -8.00 dB + pre-amp +0.0 dB = -8.00 dB")

@@ -19,8 +19,8 @@ use gpui::{App, Context, Entity, EventEmitter};
 
 use crate::state::{
 	AppState, LoadedLibrary, ReplayGainScan, ReplayGainSummary, can_start_replaygain_scan,
-	engine_crossfade, engine_equalizer, engine_extra_stereo, engine_replay_gain,
-	replaygain_scan_blocked, rescan_blocked,
+	engine_crossfade, engine_equalizer, engine_extra_stereo, replaygain_scan_blocked,
+	rescan_blocked,
 };
 use crate::state_update::update_state;
 
@@ -52,7 +52,7 @@ pub fn start_player(state: &Entity<AppState>, cx: &mut App) {
 			.then(|| settings.exclusive_card.clone())
 			.flatten(),
 		volume: settings.volume,
-		replay_gain: engine_replay_gain(&settings),
+		replay_gain: state.read(cx).replay_gain(),
 		skip_silence: settings.skip_silence,
 		crossfade: engine_crossfade(&settings),
 		equalizer: engine_equalizer(&settings),

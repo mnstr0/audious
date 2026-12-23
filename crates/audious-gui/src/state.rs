@@ -20,7 +20,7 @@ use audious_library::history::History;
 use audious_library::settings::{Repeat, ReplayGain};
 use audious_library::{
 	Index, LastPlayed, Playlist, ScanPhase, ScanProgress, SearchHit, Searcher, Session, Settings,
-	Track,
+	Track, is_one_release,
 };
 
 /// A ReplayGain scan in progress (see `bridge::start_replaygain_scan`).
@@ -111,6 +111,8 @@ pub struct AppState {
 	/// ReplayGain values measured by the ReplayGain scan, as last sent to the engine. Kept so a
 	/// new engine (after switching output device) gets them too.
 	measured_gains: Arc<HashMap<PathBuf, ReplayGainTags>>,
+	/// The ReplayGain settings the engine is using (see [`AppState::update_replay_gain`]).
+	replay_gain: ReplayGainSettings,
 
 	pub now: Option<NowPlaying>,
 	pub transport: Transport,
@@ -423,6 +425,8 @@ impl AppState {
 	/// Create the app state from saved settings and session, with an empty library and no
 	/// audio engine yet (call [`AppState::set_player`] to install one).
 	pub fn new(settings: Settings, session: Session, theme_name: String) -> Self {
+		// Nothing is queued yet, so there is no single release.
+		let replay_gain = engine_replay_gain(&settings, false);
 		Self {
 			settings,
 			session,
@@ -441,6 +445,7 @@ impl AppState {
 			replaygain_scan: None,
 			last_replaygain_scan: None,
 			measured_gains: Arc::default(),
+			replay_gain,
 			now: None,
 			transport: Transport::Stopped,
 			position: Duration::ZERO,
@@ -506,6 +511,14 @@ impl AppState {
 		self.track_lookup = library.lookup;
 		self.searcher = library.searcher;
 		self.edits += 1;
+		// The new tags may change whether the queue is a single release. A library scan ends by
+		// itself, so without an engine this isn't an error to show: the next engine starts with
+		// these settings.
+		if let Some(command) = self.replay_gain_change()
+			&& self.player.is_some()
+		{
+			self.send(command);
+		}
 	}
 
 	/// Ctrl+F track search: the best `limit` matches for `query`, each with the text it was
@@ -747,6 +760,8 @@ impl AppState {
 		let paths = self.queue_paths(playlist);
 		self.playing_playlist = Some(playlist);
 		self.starting_row = Some(row);
+		// Before the queue, so its first track starts at the right gain.
+		self.update_replay_gain();
 		if paused {
 			// Pause first so the stream comes up silent.
 			self.send(Command::Pause);
@@ -826,6 +841,7 @@ impl AppState {
 			return;
 		};
 		self.queue = queue;
+		self.update_replay_gain();
 		let paths = self.queue_paths(playlist);
 		self.send(Command::UpdateQueue { paths, playing });
 		// Keep the highlighted row in step until the next TrackStarted.
@@ -847,6 +863,48 @@ impl AppState {
 			self.remove_rows(playlist, &rows);
 		}
 		removed
+	}
+
+	/// The ReplayGain settings the engine is using, with Automatic already decided.
+	pub fn replay_gain(&self) -> ReplayGainSettings {
+		self.replay_gain
+	}
+
+	/// Work out the engine's ReplayGain settings again, and tell it if they changed. Call this
+	/// after changing anything they depend on: the settings, shuffle or the queue.
+	fn update_replay_gain(&mut self) {
+		if let Some(command) = self.replay_gain_change() {
+			self.send(command);
+		}
+	}
+
+	/// Work out the engine's ReplayGain settings again and remember them. Returns the command
+	/// that tells the engine, or `None` if nothing changed.
+	fn replay_gain_change(&mut self) -> Option<Command> {
+		let now = engine_replay_gain(&self.settings, self.queue_is_one_release());
+		if now == self.replay_gain {
+			return None;
+		}
+		self.replay_gain = now;
+		Some(Command::SetReplayGain(now))
+	}
+
+	/// Whether every track in the play queue belongs to the same release. Tracks that aren't in
+	/// the library have unknown tags, so a queue with any of those doesn't count.
+	fn queue_is_one_release(&self) -> bool {
+		let Some(playlist) = self
+			.playing_playlist
+			.and_then(|p| self.session.playlists.get(p))
+		else {
+			return false;
+		};
+		// Collecting `Option`s into an `Option<Vec>` gives `None` as soon as one is missing.
+		let tracks: Option<Vec<&Track>> = self
+			.queue
+			.iter()
+			.map(|&row| self.track(playlist.tracks.get(row)?))
+			.collect();
+		tracks.is_some_and(is_one_release)
 	}
 
 	/// The playlist's files in engine queue order.
@@ -875,11 +933,9 @@ impl AppState {
 
 	pub fn set_shuffle(&mut self, on: bool) {
 		self.settings.shuffle = on;
-		// Automatic ReplayGain follows shuffle: tell the engine before the early return below,
-		// so it is up to date even when nothing is playing.
-		if self.settings.replay_gain == ReplayGain::Automatic {
-			self.send(Command::SetReplayGain(engine_replay_gain(&self.settings)));
-		}
+		// Automatic ReplayGain follows shuffle: do this before the early return below, so it is
+		// up to date even when nothing is playing.
+		self.update_replay_gain();
 		// Re-order the rest of the queue around the playing track, without interrupting it.
 		let (Some(playlist), Some(row)) = (self.playing_playlist, self.current_row()) else {
 			return;
@@ -987,9 +1043,6 @@ impl AppState {
 		if before.repeat != now.repeat {
 			commands.push(Command::SetRepeat(engine_repeat(now.repeat)));
 		}
-		if engine_replay_gain(before) != engine_replay_gain(now) {
-			commands.push(Command::SetReplayGain(engine_replay_gain(now)));
-		}
 		if before.skip_silence != now.skip_silence {
 			commands.push(Command::SetSkipSilence(now.skip_silence));
 		}
@@ -1014,6 +1067,7 @@ impl AppState {
 		for command in commands {
 			self.send(command);
 		}
+		self.update_replay_gain();
 	}
 
 	/// Set the equalizer preamp (dB) by hand, so it is no longer automatic, and tell the engine.
@@ -1347,6 +1401,7 @@ impl AppState {
 			Some(r) == playing_row || !self.row_unavailable(playlist, r)
 		});
 		self.queue = new_queue;
+		self.update_replay_gain();
 		let paths = self.queue_paths(playlist);
 		if let Some(playing) = playing {
 			self.send(Command::UpdateQueue { paths, playing });
@@ -2133,15 +2188,15 @@ fn engine_repeat(repeat: Repeat) -> RepeatMode {
 /// The engine's form of the saved ReplayGain settings.
 ///
 /// The engine only knows Track and Album, so Automatic is decided here, where shuffle is
-/// known: album gain for in-order listening, track gain while shuffling. Call this again
-/// whenever shuffle changes.
-pub fn engine_replay_gain(settings: &Settings) -> ReplayGainSettings {
+/// known: album gain for in-order listening, track gain while shuffling. If the queue is all
+/// `one_release`, shuffling keeps the album gain, as nothing from elsewhere plays in between.
+pub fn engine_replay_gain(settings: &Settings, one_release: bool) -> ReplayGainSettings {
 	ReplayGainSettings {
 		mode: match settings.replay_gain {
 			ReplayGain::Off => ReplayGainMode::Off,
 			ReplayGain::Track => ReplayGainMode::Track,
 			ReplayGain::Album => ReplayGainMode::Album,
-			ReplayGain::Automatic if settings.shuffle => ReplayGainMode::Track,
+			ReplayGain::Automatic if settings.shuffle && !one_release => ReplayGainMode::Track,
 			ReplayGain::Automatic => ReplayGainMode::Album,
 		},
 		prevent_clipping: settings.replay_gain_prevent_clipping,
@@ -2597,9 +2652,64 @@ mod tests {
 			shuffle: false,
 			..Default::default()
 		};
-		assert_eq!(engine_replay_gain(&settings).mode, ReplayGainMode::Album);
+		let mode =
+			|settings: &Settings, one_release| engine_replay_gain(settings, one_release).mode;
+		assert_eq!(mode(&settings, false), ReplayGainMode::Album);
+		assert_eq!(mode(&settings, true), ReplayGainMode::Album);
 		settings.shuffle = true;
-		assert_eq!(engine_replay_gain(&settings).mode, ReplayGainMode::Track);
+		assert_eq!(mode(&settings, false), ReplayGainMode::Track);
+		assert_eq!(mode(&settings, true), ReplayGainMode::Album);
+	}
+
+	/// Shuffling one release keeps its album gain, and the choice follows playlist edits,
+	/// playlist switches, shuffle and the library.
+	#[test]
+	fn automatic_replay_gain_keeps_album_gain_when_shuffling_one_release() {
+		let track = |path: &str, album: &str| Track {
+			path: path.into(),
+			artist: Some("Artist".into()),
+			album: Some(album.into()),
+			..Default::default()
+		};
+		let library = Index::new(
+			vec!["/m".into()],
+			vec![
+				track("/m/a1.flac", "A"),
+				track("/m/a2.flac", "A"),
+				track("/m/b1.flac", "B"),
+			],
+		);
+		let settings = Settings {
+			replay_gain: ReplayGain::Automatic,
+			shuffle: true,
+			..Default::default()
+		};
+		let mut s = AppState::new(settings, Session::default(), "x".into());
+		let one = s.new_playlist("One", vec!["/m/a1.flac".into(), "/m/a2.flac".into()]);
+		let mixed = s.new_playlist("Mixed", vec!["/m/a1.flac".into(), "/m/b1.flac".into()]);
+
+		s.play_playlist(one, 0);
+		assert_eq!(s.replay_gain().mode, ReplayGainMode::Track, "tags unknown");
+		s.set_library(LoadedLibrary::new(Arc::new(library)));
+		assert_eq!(s.replay_gain().mode, ReplayGainMode::Album, "library read");
+
+		s.play_playlist(mixed, 0);
+		assert_eq!(s.replay_gain().mode, ReplayGainMode::Track, "two releases");
+		s.set_shuffle(false);
+		assert_eq!(s.replay_gain().mode, ReplayGainMode::Album, "in order");
+		s.set_shuffle(true);
+		assert_eq!(s.replay_gain().mode, ReplayGainMode::Track, "shuffling");
+		s.remove_rows(mixed, &[1]);
+		assert_eq!(s.replay_gain().mode, ReplayGainMode::Album, "one left");
+
+		s.play_playlist(one, 0);
+		assert_eq!(s.replay_gain().mode, ReplayGainMode::Album);
+		s.update_settings(|settings| settings.replay_gain = ReplayGain::Track);
+		assert_eq!(
+			s.replay_gain().mode,
+			ReplayGainMode::Track,
+			"Track is Track"
+		);
 	}
 
 	#[test]
@@ -2611,7 +2721,9 @@ mod tests {
 					shuffle,
 					..Default::default()
 				};
-				engine_replay_gain(&settings).mode
+				let mode = engine_replay_gain(&settings, false).mode;
+				assert_eq!(engine_replay_gain(&settings, true).mode, mode);
+				mode
 			};
 			assert_eq!(mode(ReplayGain::Off), ReplayGainMode::Off);
 			assert_eq!(mode(ReplayGain::Track), ReplayGainMode::Track);

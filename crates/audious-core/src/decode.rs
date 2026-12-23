@@ -712,6 +712,16 @@ fn read_tags(reader: &mut dyn FormatReader) -> Tags {
 		}
 		tags.push((tag.raw.key.clone(), tag.raw.value.to_string()));
 	}
+	// Symphonia has no standard name for Opus's own gain tags, so find them by their raw names.
+	// Done last because they win over ordinary gain tags, whichever comes first in the file.
+	let r128 = |name: &str| {
+		let (_, value) = tags
+			.iter()
+			.find(|(key, _)| key.eq_ignore_ascii_case(name))?;
+		replay_gain::parse_r128_gain(value)
+	};
+	gain.track_gain = r128("R128_TRACK_GAIN").or(gain.track_gain);
+	gain.album_gain = r128("R128_ALBUM_GAIN").or(gain.album_gain);
 	(title, artist, album, tags, gain)
 }
 

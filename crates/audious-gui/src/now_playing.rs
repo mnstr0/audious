@@ -550,7 +550,7 @@ pub fn signal_path_tooltip(state: &Entity<AppState>, window: &mut Window, cx: &m
 			);
 			format::add_effect_rows(
 				&mut rows,
-				format::effect_rows(&now.path, settings, &now.info.replay_gain),
+				format::effect_rows(&now.path, settings, s.replay_gain(), &now.info.replay_gain),
 			);
 			rows
 		}

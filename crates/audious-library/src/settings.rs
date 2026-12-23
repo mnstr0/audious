@@ -196,8 +196,8 @@ pub enum ReplayGain {
 	Track,
 	/// The album's gain: albums match each other, songs within one keep their differences.
 	Album,
-	/// Album gain normally, track gain while shuffling (when songs from different albums
-	/// play next to each other). Same idea as Audacious's "Based on shuffle".
+	/// Album gain normally, track gain while shuffling songs from different albums. Shuffling
+	/// a single album keeps the album gain. Same idea as Audacious's "Based on shuffle".
 	Automatic,
 }
 
