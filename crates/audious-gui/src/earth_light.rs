@@ -30,10 +30,10 @@ use gpui::{Hsla, hsla};
 use crate::canyon::smoothstep;
 use crate::earth::EarthColors;
 use crate::earth_globe::{
-	Camera, Vector, dot, length, limb_point, normalised, plus, scaled, stretched_unit,
+	Camera, Vector, dot, length, limb_point, normalised, plus, scaled, squashed, stretched_unit,
 };
 use crate::earth_maps::{Maps, Rgb};
-use crate::earth_sky::sun_shows;
+use crate::earth_sky::{sun_flash, sun_shows};
 use crate::lava_lamp::mix;
 
 /// How high the glow round the globe reaches (Earth radii), how solid it is right at the ground
@@ -115,6 +115,15 @@ const GLARE_GLOWS: [(f32, f32); 2] = [(0.8, 0.026), (0.16, 0.16)];
 /// The glare's color, and how far from the sun it reaches (radians).
 const GLARE_COLOR: Rgb = [1.0, 0.76, 0.5];
 const GLARE_REACH: f32 = 1.1;
+/// What the flash adds to that as the sun crosses the globe's edge (see [`sun_flash`]): a broad
+/// bloom, as for [`GLARE_GLOWS`], and a streak along the edge, as a film camera's lens draws. For
+/// the streak: how strong it is, and how far away it has halved along the edge and across it.
+const FLASH_BLOOMS: [(f32, f32); 2] = [(1.0, 0.075), (0.2, 0.32)];
+const FLASH_STREAK: (f32, f32, f32) = (0.45, 0.3, 0.012);
+/// How bright it all is, next to what turns a screen white.
+const FLASH_POWER: f32 = 3.2;
+/// How much further along the edge the sunrise in the air reaches at the height of the flash.
+const FLASH_ALONG: f32 = 1.2;
 /// How quickly bright light whitens on film (see [`film`]), and the brightest light that counts
 /// for the exposure, so the sun's glare alone doesn't darken a picture.
 const FILM_SPEED: f32 = 1.4;
@@ -192,6 +201,9 @@ pub struct Light<'a> {
 	/// Where the sun really is, and how strong its glare is (0 to 1).
 	true_sun: Vector,
 	glare: f32,
+	/// How strong the flash of the sun crossing the globe's edge is (0 to 1), where on the edge
+	/// it is seen, and which way is up from the edge there (directions from the camera).
+	flash: (f32, Vector, Vector),
 	/// Where on the globe's edge the sun rises or sets, and how strongly (0 to 1).
 	rise: (Vector, f32),
 	/// How full the Moon is (0 to 1).
@@ -227,13 +239,17 @@ impl<'a> Light<'a> {
 		} else {
 			0.0
 		};
+		let edge = limb_point(camera, round_sun);
+		let on_edge = normalised(plus(squashed(edge), scaled(camera.at, -1.0)));
+		let up = normalised(plus(edge, scaled(on_edge, -dot(edge, on_edge))));
 		Light {
 			camera,
 			sun: round_sun,
 			moon: stretched_unit(moon),
 			true_sun: sun,
 			glare: sun_shows(camera, sun),
-			rise: (normalised(limb_point(camera, round_sun)), rise),
+			flash: (sun_flash(camera, sun), on_edge, up),
+			rise: (normalised(edge), rise),
 			full_moon: (1.0 - dot(sun, moon)) / 2.0,
 			maps,
 			drift: drift.sin_cos(),
@@ -328,22 +344,42 @@ impl<'a> Light<'a> {
 		}
 	}
 
-	/// How strong the sun's glare is at `(x, y)` on screen (0 to 1).
-	fn glare(&self, x: f32, y: f32) -> f32 {
-		if self.glare <= 0.0 {
+	/// How strong the sun's glare is at `(x, y)` on screen (0 to 1), its flash on the globe's edge
+	/// included.
+	pub fn glare(&self, x: f32, y: f32) -> f32 {
+		let (flash, on_edge, up) = self.flash;
+		if self.glare <= 0.0 && flash <= 0.0 {
 			return 0.0;
 		}
 		// The angle from the sun, or near enough: the straight distance between directions.
-		let away = plus(
-			normalised(self.camera.true_ray(x, y)),
-			scaled(self.true_sun, -1.0),
-		);
+		let ray = normalised(self.camera.true_ray(x, y));
+		let away = plus(ray, scaled(self.true_sun, -1.0));
 		let angle = length(away);
 		let sum: f32 = GLARE_GLOWS
 			.iter()
 			.map(|(strength, half)| strength / (1.0 + (angle / half).powi(2)))
 			.sum();
-		self.glare * sum.min(1.0) * smoothstep(GLARE_REACH, 0.0, angle)
+		let glare = self.glare * sum.min(1.0) * smoothstep(GLARE_REACH, 0.0, angle);
+		if flash <= 0.0 {
+			return glare;
+		}
+		let away = plus(ray, scaled(on_edge, -1.0));
+		let angle = length(away);
+		let bloom: f32 = FLASH_BLOOMS
+			.iter()
+			.map(|(strength, half)| strength / (1.0 + (angle / half).powi(2)))
+			.sum();
+		let across = dot(away, up);
+		let along = (angle * angle - across * across).max(0.0).sqrt();
+		let (strength, half_along, half_across) = FLASH_STREAK;
+		let streak =
+			strength / (1.0 + (along / half_along).powi(2) + (across / half_across).powi(2));
+		// Like film, it nears full white ever more slowly, so the white has no hard edge. As the
+		// flash goes, the white shrinks towards the sun instead of turning grey.
+		let light = FLASH_POWER * flash * (bloom + streak);
+		let bright = (1.0 - (-light).exp()) * smoothstep(1.3 * GLARE_REACH, 0.0, angle);
+		// Two lights together, never more than white.
+		1.0 - (1.0 - glare) * (1.0 - bright)
 	}
 
 	/// How much of a small light on the ground at `p` (a town) gets through the clouds.
@@ -427,7 +463,8 @@ impl<'a> Light<'a> {
 			return 0.0;
 		}
 		let away = length(plus(place, scaled(under_sun, -1.0)));
-		strength / (1.0 + (away / RISE_ALONG).powi(2))
+		let along = RISE_ALONG * (1.0 + FLASH_ALONG * self.flash.0);
+		strength / (1.0 + (away / along).powi(2))
 	}
 
 	/// The glow round the globe or the haze over it, as a screen shows it: its color and how

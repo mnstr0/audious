@@ -77,11 +77,12 @@ const SUN_DISC: f32 = 0.022;
 const SUN_CORE: f32 = 0.05;
 /// How far the disc's color is paled from the halo's orange towards white.
 const SUN_DISC_WHITE: f32 = 0.8;
-/// How far above the Earth's edge the sun has to be for all of its glow to show (Earth
-/// radii): as it rises, it swells from a spark on the edge.
-const SUNRISE: f32 = 0.05;
-/// The glows of that spark: how wide each is (an angle, radians) and how strong.
-const SPARK: [(f32, f32); 2] = [(0.1, 0.45), (0.22, 0.2)];
+/// The flash as the sun crosses the Earth's edge: how far above the edge the sun is (an angle,
+/// radians) as it starts to swell, and how far below as the last of it goes. It is far bigger and
+/// longer than the real one, for the show.
+const FLASH: (f32, f32) = (0.13, -0.035);
+/// How wide the white-hot spot on the edge is at the height of the flash (an angle, radians).
+const FLASH_CORE: f32 = 0.12;
 
 /// The direction from the Earth's middle to the sun (one unit long, in the same frame as
 /// [`surface`]) at `unix_seconds` after 1 January 1970, UTC.
@@ -492,39 +493,45 @@ pub fn paint_sun(camera: Camera, sun: Vector, colors: EarthColors, window: &mut 
 	window.paint_quad(fill(circle(x, y, disc), color).corner_radii(px(disc / 2.0)));
 }
 
-/// How much of the sun is in sight (0 to 1): none behind the globe, growing as it climbs clear
-/// of the edge and the air on it.
-pub fn sun_shows(camera: Camera, sun: Vector) -> f32 {
+/// How far the middle of the sun is above the globe's edge, as the camera sees it (an angle,
+/// radians; below zero behind the globe), or `None` if it is behind the camera.
+fn sun_above(camera: Camera, sun: Vector) -> Option<f32> {
 	if dot(sun, camera.forward) <= 0.0 {
-		return 0.0;
+		return None;
 	}
-	smoothstep(-0.004, SUNRISE, camera.clearance(sun) - 1.0)
+	let away = length(camera.round_at);
+	let angle = |clearance: f32| (clearance / away).min(1.0).asin();
+	Some(angle(camera.clearance(sun)) - angle(1.0))
 }
 
-/// Paint the first and last spark of a sun that just touches the Earth's edge, sitting on the
-/// edge itself. It is drawn over the globe, like glare in a lens.
-pub fn paint_spark(camera: Camera, sun: Vector, colors: EarthColors, window: &mut Window) {
-	if project_far(camera, sun).is_none() {
-		return;
-	}
-	let above = camera.clearance(sun) - 1.0;
-	let spark = smoothstep(-0.006, 0.004, above) * smoothstep(SUNRISE, 0.004, above);
-	if spark <= 0.01 {
+/// How much of the sun's light is in sight (0 to 1): all of it until the globe's edge reaches the
+/// middle of its disc, then less and less until the disc is wholly behind.
+pub fn sun_shows(camera: Camera, sun: Vector) -> f32 {
+	sun_above(camera, sun).map_or(0.0, |above| smoothstep(-0.5 * SUN_DISC, 0.0, above))
+}
+
+/// How strong the flash of the sun crossing the globe's edge is (0 to 1): it swells as the sun
+/// comes near the edge, is strongest as the sun is cut in half by it, and lingers a moment once
+/// the sun is behind (see [`FLASH`]).
+pub fn sun_flash(camera: Camera, sun: Vector) -> f32 {
+	let (start, end) = FLASH;
+	sun_above(camera, sun).map_or(0.0, |above| {
+		// Squared, so most of it comes in the last moments.
+		smoothstep(start, 0.0, above).powi(2) * smoothstep(end, 0.0, above)
+	})
+}
+
+/// Paint the white-hot heart of the flash as the sun crosses the globe's edge (see
+/// [`sun_flash`]), sitting on the edge itself. It is drawn over the globe, like glare in a lens.
+/// The wide glow round it belongs to the light's sheet (see [`crate::earth_light`]).
+pub fn paint_flash(camera: Camera, sun: Vector, colors: EarthColors, window: &mut Window) {
+	let flash = sun_flash(camera, sun);
+	if flash <= 0.01 || project_far(camera, sun).is_none() {
 		return;
 	}
 	let (x, y) = project(camera, limb_point(camera, stretched_unit(sun)));
-	let color = colors.sun_glow();
-	for (width, alpha) in SPARK {
-		glow(
-			window,
-			x,
-			y,
-			width * camera.focal,
-			color.opacity(alpha * spark),
-		);
-	}
-	let hot = sun_disc_color(color).opacity(spark);
-	glow(window, x, y, SUN_CORE * camera.focal, hot);
+	let hot = mix(colors.sun_glow(), hsla(0.0, 0.0, 1.0, 1.0), 0.95).opacity(flash);
+	glow(window, x, y, FLASH_CORE * flash * camera.focal, hot);
 }
 
 /// Paint a soft round glow `diameter` pixels across centred on `(x, y)`.
@@ -907,7 +914,23 @@ mod tests {
 		assert_eq!(sun_shows(c, scaled(c.forward, -1.0)), 0.0);
 		assert_eq!(sun_shows(c, beside_edge(c, -0.05)), 0.0);
 		assert_eq!(sun_shows(c, beside_edge(c, 0.2)), 1.0);
-		let rising = sun_shows(c, beside_edge(c, 0.005));
+		let rising = sun_shows(c, beside_edge(c, -0.005));
 		assert!(rising > 0.0 && rising < 1.0, "{rising}");
+	}
+
+	#[test]
+	fn the_sun_stays_bright_down_to_the_edge_and_flashes_there() {
+		let c = camera_at(0.0);
+		for above in [0.3, 0.1, 0.03, 0.01, 0.001] {
+			assert_eq!(sun_shows(c, beside_edge(c, above)), 1.0, "{above}");
+		}
+		let flash = |above: f32| sun_flash(c, beside_edge(c, above));
+		// It swells all the way down to the edge, then goes out behind it.
+		assert_eq!(flash(0.2), 0.0);
+		assert!(flash(0.1) < flash(0.05) && flash(0.05) < flash(0.02));
+		assert!(flash(0.0) > 0.98, "{}", flash(0.0));
+		assert!(flash(-0.015) > 0.2 && flash(-0.015) < 0.9);
+		assert_eq!(flash(-0.05), 0.0);
+		assert_eq!(sun_flash(c, scaled(c.forward, -1.0)), 0.0);
 	}
 }

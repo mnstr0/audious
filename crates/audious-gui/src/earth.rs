@@ -47,7 +47,7 @@ use crate::earth_maps::{Maps, Rgb};
 use crate::earth_sheet::{Ink, Sheet, Tolerance};
 use crate::earth_shots::{rounds, shot_at, showing};
 use crate::earth_sky::{
-	DOT_POINTS, Sky, circle, dot_outline, paint_moon, paint_spark, paint_stars, paint_sun,
+	DOT_POINTS, Sky, circle, dot_outline, paint_flash, paint_moon, paint_stars, paint_sun,
 };
 use crate::earth_snow::{SNOW, THICK_SNOW};
 use crate::lava_lamp::mix;
@@ -538,7 +538,7 @@ pub fn paint_earth(
 		window.paint_layer(|window| paint_city_glows(&towns, exposure, colors, window));
 		paint_towns(&towns, exposure, colors, window);
 		paint_rim(&light, stretched_unit(sky.sun), colors, window);
-		window.paint_layer(|window| paint_spark(camera, sky.sun, colors, window));
+		window.paint_layer(|window| paint_flash(camera, sky.sun, colors, window));
 		if dark > 0.0 {
 			window.paint_quad(fill(bounds, colors.space().opacity(dark)));
 		}
@@ -767,13 +767,19 @@ fn paint_rim(light: &Light, sun: Vector, colors: EarthColors, window: &mut Windo
 	let look = |angle: f32| {
 		let place = limb_at(camera, angle);
 		let (sunset_share, lit) = rim_look(dot(place, sun));
-		[sunset_share, lit, light.sunrise(normalised(place))]
+		let sunrise = light.sunrise(normalised(place));
+		// The rim is drawn over the light's sheet, so it has to whiten in the sun's glare itself.
+		let (x, y) = project(camera, place);
+		[
+			sunset_share,
+			lit.max(sunrise),
+			sunrise.max(light.glare(x, y)),
+		]
 	};
 	for pair in rim_angles(look).windows(2) {
 		let (start, end) = (pair[0], pair[1]);
 		let middle = (start + end) / 2.0;
-		let [sunset_share, lit, sunrise] = look(middle);
-		let shown = lit.max(sunrise);
+		let [sunset_share, shown, sunrise] = look(middle);
 		if shown <= 0.0 {
 			continue;
 		}
@@ -912,7 +918,8 @@ fn seen_towns(
 					x,
 					y,
 					degree,
-					shows: shows * light.through_clouds(place),
+					// Drowned out by the sun's glare, like the ground.
+					shows: shows * light.through_clouds(place) * (1.0 - light.glare(x, y)).powi(2),
 				})
 		})
 		.collect()
