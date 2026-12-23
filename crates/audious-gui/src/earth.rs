@@ -10,7 +10,8 @@
 //! How a frame is put together, from the back to the front (see [`paint_earth`]):
 //! 1. **The sky** ([`crate::earth_sky`]): the real stars, Moon and sun, where they are right now.
 //! 2. **The land**: its climate's soft colors ([`crate::earth_maps`]), then sharp shapes for the
-//!    mountains, dry land, snow and ice (see [`paint_land_layers`]).
+//!    mountains, dry land and ice sheets (see [`paint_land_layers`]), and over them the snow and
+//!    the ice's own look ([`crate::earth_ice`]).
 //! 3. **The sea** over it, cut out sharply along the real coastlines, with its shallows and
 //!    deeps (see [`paint_sea`]).
 //! 4. **The light** ([`crate::earth_light`]): one see-through sheet holding day and night, the
@@ -38,7 +39,7 @@ use crate::earth_globe::{
 };
 use crate::earth_land::{
 	DEEP_SEA, DEEPEST_SEA, DRY_GRASSLAND, HIGH_MOUNTAINS, HIGHLANDS, HILLS, ICE, LAND, NEAR_DESERT,
-	SAND, SHELF, SNOW, WATER,
+	SAND, SHELF, WATER,
 };
 use crate::earth_light::{Light, SUNSET, sunrise_color};
 use crate::earth_lights::{THREADS, TOWNS};
@@ -48,6 +49,7 @@ use crate::earth_shots::{rounds, shot_at, showing};
 use crate::earth_sky::{
 	DOT_POINTS, Sky, circle, dot_outline, paint_moon, paint_spark, paint_stars, paint_sun,
 };
+use crate::earth_snow::{SNOW, THICK_SNOW};
 use crate::lava_lamp::mix;
 use crate::lines::eased;
 use crate::state::Transport;
@@ -110,7 +112,7 @@ const CLOUD_DRIFT: f32 = 0.0004;
 /// picture is, and they are never smaller than this (pixels).
 const FINEST_SQUARES: f32 = 100_000.0;
 const FINEST: f32 = 2.0;
-/// The two sheets are worked out afresh when they are this old (seconds of scene time), one at a
+/// The sheets are worked out afresh when they are this old (seconds of scene time), one at a
 /// time. In that time the picture moves by about half a pixel, so it can't be seen, and it
 /// saves most of the work on fast screens.
 const REFRESH: f32 = 1.0 / 20.0;
@@ -121,6 +123,10 @@ const LAND_ROUGHER: f32 = 2.0;
 const LAND_TOLERANCE: Tolerance = Tolerance {
 	dark: 0.005,
 	bright: 0.012,
+};
+const ICE_TOLERANCE: Tolerance = Tolerance {
+	dark: 0.004,
+	bright: 0.008,
 };
 const LIGHT_TOLERANCE: Tolerance = Tolerance {
 	dark: 0.006,
@@ -171,8 +177,12 @@ const HEIGHTS: [(Rgb, f32); 3] = [
 const SLOPE: f32 = 0.0022;
 const SLOPE_SHADOW: f32 = 0.17;
 const SLOPE_LIGHT: f32 = 0.06;
-/// Snow on the peaks, and the ice sheets.
-const SNOWY: Rgb = [0.90, 0.93, 0.97];
+/// The colors of the snow on the mountains, and how strongly each is painted: thin snow, with the
+/// rock showing through, then thick.
+const SNOWS: [(Rgb, f32); 2] = [([0.80, 0.84, 0.89], 0.66), ([0.90, 0.92, 0.95], 0.9)];
+/// The ice sheets, under the look they get from [`crate::earth_ice`]: it shows only at the globe's
+/// edge.
+const PLAIN_ICE: Rgb = [0.71, 0.77, 0.84];
 /// Land with no map to say what it is like (red, green and blue, see [`crate::earth_maps`]).
 const PLAIN_LAND: Rgb = [0.36, 0.36, 0.2];
 const BLACK: Hsla = Hsla {
@@ -382,11 +392,12 @@ impl EarthScene {
 	}
 }
 
-/// The sheets of land and light last painted (see [`crate::earth_sheet`]), kept to paint again
+/// The sheets of land, ice and light last painted (see [`crate::earth_sheet`]), kept to paint again
 /// for a frame or two.
 #[derive(Default)]
 pub struct EarthSheets {
 	land: Kept,
+	ice: Kept,
 	light: Kept,
 }
 
@@ -440,8 +451,9 @@ struct GlobeMap {
 	dry: [Vec<Outline>; 3],
 	/// Hills, highlands and high mountains (see [`HEIGHTS`]).
 	heights: [Vec<Outline>; 3],
-	snow: Vec<Outline>,
 	ice: Vec<Outline>,
+	/// All the snow, then where it lies thick (see [`SNOWS`]).
+	snow: [Vec<Outline>; 2],
 	/// The deep sea, then its deepest parts.
 	sea_depths: [Vec<Outline>; 2],
 }
@@ -460,8 +472,8 @@ fn globe_map() -> &'static GlobeMap {
 			shelf: place(SHELF),
 			dry: [DRY_GRASSLAND, NEAR_DESERT, SAND].map(place),
 			heights: [HILLS, HIGHLANDS, HIGH_MOUNTAINS].map(place),
-			snow: place(SNOW),
 			ice: place(ICE),
+			snow: [SNOW, THICK_SNOW].map(place),
 			sea_depths: [DEEP_SEA, DEEPEST_SEA].map(place),
 		}
 	})
@@ -516,6 +528,7 @@ pub fn paint_earth(
 		paint_plain_land(camera, colors, window);
 		sheets.land.sheet.paint(window);
 		paint_land_layers(camera, sky.sun, colors, window);
+		sheets.ice.sheet.paint(window);
 		paint_sea(camera, colors, window);
 		sheets.light.sheet.paint(window);
 		let towns = seen_towns(camera, &light, stretched_unit(sky.sun), bounds);
@@ -556,8 +569,12 @@ fn refresh(
 		weather: maps.map(Maps::weather),
 	};
 	let finest = finest_square(bounds);
-	let (land_age, light_age) = (sheets.land.age(now), sheets.light.age(now));
-	if light_age.is_infinite() || (light_age > REFRESH && light_age >= land_age) {
+	let ages = [&sheets.land, &sheets.ice, &sheets.light].map(|kept| kept.age(now));
+	let oldest = ages.into_iter().fold(0.0, f32::max);
+	// Only one at a time, so as not to hold up the picture, unless they are no use at all.
+	let stale = |age: f32| age.is_infinite() || (age > REFRESH && age >= oldest);
+	let [land_age, ice_age, light_age] = ages;
+	if stale(light_age) {
 		let ink = |x: f32, y: f32| -> Ink {
 			let veil = light.veil(x, y);
 			let [r, g, b] = veil.added;
@@ -568,11 +585,18 @@ fn refresh(
 			seen: Some(now),
 		};
 	}
-	if land_age.is_infinite() || (land_age > REFRESH && land_age > light_age) {
-		let finest = LAND_ROUGHER * finest;
+	let finest = LAND_ROUGHER * finest;
+	if stale(land_age) {
 		let ink = |x: f32, y: f32| land_ink(x, y, finest, light, colors, maps);
 		sheets.land = Kept {
 			sheet: Sheet::new(bounds, finest, scale, LAND_TOLERANCE, ink),
+			seen: Some(now),
+		};
+	}
+	if stale(ice_age) {
+		let ink = |x: f32, y: f32| ice_ink(x, y, finest, light, colors, maps);
+		sheets.ice = Kept {
+			sheet: Sheet::new(bounds, finest, scale, ICE_TOLERANCE, ink),
 			seen: Some(now),
 		};
 	}
@@ -610,9 +634,34 @@ fn land_ink(
 	[r, g, b, shows]
 }
 
+/// The ice sheets at `(x, y)` on screen (see [`crate::earth_ice`]). It fades out towards the
+/// globe's edge like [`land_ink`].
+fn ice_ink(
+	x: f32,
+	y: f32,
+	finest: f32,
+	light: &Light,
+	colors: EarthColors,
+	maps: Option<&Maps>,
+) -> Ink {
+	let camera = light.camera();
+	let seen = maps.and_then(|maps| Some((maps, place_seen(camera, x, y, 2.0 * finest)?)));
+	let Some((maps, place)) = seen else {
+		return [0.0; 4];
+	};
+	let across = 1.5 * finest / camera.ground_scale(place);
+	let (color, solid) = maps.ice(place, across, light.sun());
+	if solid <= 0.0 {
+		return [0.0; 4];
+	}
+	let shows = solid * smoothstep(0.05, 0.3, camera.facing(place));
+	let [r, g, b] = colors.ground(color).map(|c| c * shows);
+	[r, g, b, shows]
+}
+
 /// Paint what the maps know about the land as sharp shapes: the heights, lowest first, each
 /// with a shadowed edge peeking out on its far side from the sun and a lit one on its near side;
-/// then the dry land, the snow and the ice.
+/// then the dry land, the snow on the mountains and the ice.
 fn paint_land_layers(camera: Camera, sun: Vector, colors: EarthColors, window: &mut Window) {
 	let map = globe_map();
 	let painted = |color: Rgb, alpha: f32| {
@@ -620,22 +669,34 @@ fn paint_land_layers(camera: Camera, sun: Vector, colors: EarthColors, window: &
 		Hsla::from(gpui::Rgba { r, g, b, a: alpha })
 	};
 	let shift = slope_shift(camera, sun);
-	for (outlines, (color, alpha)) in map.heights.iter().zip(HEIGHTS) {
-		let shapes = layer_shapes(camera, outlines);
+	// Shapes standing out from the ground, with a lit and a shadowed edge.
+	let slopes = |shapes: &[Vec<Point<Pixels>>], color: Hsla, window: &mut Window| {
 		if let Some((x, y)) = shift {
-			paint_shapes(&shapes, (-x, -y), BLACK.opacity(SLOPE_SHADOW), window);
-			paint_shapes(&shapes, (x, y), WHITE.opacity(SLOPE_LIGHT), window);
+			paint_shapes(shapes, (-x, -y), BLACK.opacity(SLOPE_SHADOW), window);
+			paint_shapes(shapes, (x, y), WHITE.opacity(SLOPE_LIGHT), window);
 		}
-		paint_shapes(&shapes, (0.0, 0.0), painted(color, alpha), window);
+		paint_shapes(shapes, (0.0, 0.0), color, window);
+	};
+	for (outlines, (color, alpha)) in map.heights.iter().zip(HEIGHTS) {
+		slopes(
+			&layer_shapes(camera, outlines),
+			painted(color, alpha),
+			window,
+		);
 	}
 	for (outlines, (color, alpha)) in map.dry.iter().zip(DRY) {
 		let shapes = layer_shapes(camera, outlines);
 		paint_shapes(&shapes, (0.0, 0.0), painted(color, alpha), window);
 	}
-	for outlines in [&map.snow, &map.ice] {
-		let shapes = layer_shapes(camera, outlines);
-		paint_shapes(&shapes, (0.0, 0.0), painted(SNOWY, 0.94), window);
+	for (outlines, (color, alpha)) in map.snow.iter().zip(SNOWS) {
+		slopes(
+			&layer_shapes(camera, outlines),
+			painted(color, alpha),
+			window,
+		);
 	}
+	let shapes = layer_shapes(camera, &map.ice);
+	paint_shapes(&shapes, (0.0, 0.0), painted(PLAIN_ICE, 0.94), window);
 }
 
 /// Which way, and how far (pixels), a height's lit edge reaches out towards the sun on screen;

@@ -344,7 +344,7 @@ are thinned out and stored as whole hundredths of a degree.
 
 ## ETOPO 2022 relief data (NOAA)
 
-The Earth visualizers' heights and depths (`HILLS`, `HIGHLANDS`, `HIGH_MOUNTAINS`, `SNOW`,
+The Earth visualizers' heights and depths (`HILLS`, `HIGHLANDS`, `HIGH_MOUNTAINS`,
 `DEEP_SEA` and `DEEPEST_SEA` in `earth_land.rs`) are traced by `scripts/gen-earth-land.py`
 from NOAA's ETOPO 2022 global relief model, fetching one point every quarter degree from
 NOAA's [CoastWatch ERDDAP server](https://coastwatch.pfeg.noaa.gov/erddap/griddap/ETOPO_2022_v1_15s.html):
@@ -362,10 +362,14 @@ NOAA's terms for the data:
 > assumes any legal liability for the accuracy, completeness, or usefulness, of this
 > information.
 
-Audious is not affiliated with or endorsed by NOAA. Only the traced outlines are included
-(land above 500, 1,500 and 3,000 metres; snow above a snowline falling from about 5,000
-metres in the tropics to 1,000 metres near the poles; sea deeper than 3,000 and 5,500 metres),
-not the data itself.
+The snow on the mountains (`earth_snow.rs`) and the heights of the ice sheets
+(`crates/audious-gui/assets/earth/ice-heights.png`) come from the same data through
+`scripts/gen-earth-ice.py`, fetching a point every twelfth of a degree. The snow is traced into
+outlines where the land rises near and above a snowline of our own; the picture holds the average
+height of each quarter-degree square on and round the ice sheets.
+
+Audious is not affiliated with or endorsed by NOAA. Of the rest of the data only traced outlines
+are included (land above 500, 1,500 and 3,000 metres; sea deeper than 3,000 and 5,500 metres).
 
 ## Blue Marble dry land (NASA)
 

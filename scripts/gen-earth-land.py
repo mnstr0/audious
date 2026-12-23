@@ -11,8 +11,7 @@ ETOPO 2022 (NOAA National Centers for Environmental Information, 2022: ETOPO 202
 Arc-Second Global Relief Model, https://doi.org/10.25921/fd45-gt74) gives the height of the
 land and the depth of the sea. It may be used and redistributed for free. This script asks
 NOAA's ERDDAP server for every 60th of its points (one every quarter degree), as text, and
-traces where the land rises above a few heights, where snow lies, and where the sea is
-deepest.
+traces where the land rises above a few heights, and where the sea is deepest.
 
 Blue Marble: Next Generation (NASA Earth Observatory, by Reto Stöckli, NASA's Goddard Space
 Flight Center) is NASA's cloud-free picture of the Earth by day, here for August 2004. NASA's
@@ -21,8 +20,8 @@ works out from its colors how dry the land looks (see `dryness`), and traces the
 three steps, from dry grassland to bare sand. No part of the picture itself is kept.
 
 It writes them all as Rust constants for the Earth visualizer: the land to draw, its ice,
-deserts, heights and snow, and the shallow and deep seas round it. (The lights at night come
-from NASA's Black Marble instead, see `gen-earth-lights.py`.)
+deserts and heights, and the shallow and deep seas round it. (The snow and the ice's own
+heights come from `gen-earth-ice.py`, and the lights at night from `gen-earth-lights.py`.)
 
 Needs Pillow (`pacman -S python-pillow`, or `pip install pillow`) to read the picture.
 
@@ -77,18 +76,12 @@ SMALLEST_SHELF = 1.0
 # plateaus and ranges, and the highest mountains. Each is traced from the average height of
 # each grid square, leaving out Antarctica (all ice) and land under the ice outlines.
 HEIGHTS = [500, 1500, 3000]
-# Where snow lies all year: above this height (metres) in the tropics, falling steadily to
-# `SNOWLINE_POLAR` at `SNOWLINE_FALLS[1]` degrees from the equator. Traced from the highest
-# point in each grid square, so single peaks keep their snow.
-SNOWLINE_TROPICS = 5000
-SNOWLINE_POLAR = 1000
-SNOWLINE_FALLS = (25, 70)
 # The depths the sea is traced at (metres): the deep ocean floor, and the deepest basins and
 # trenches. Its outlines are smooth, so they are straightened more.
 DEPTHS = [3000, 5500]
 # How far an outline may stray from a straight line (degrees) and the smallest kept (square
-# degrees): for the land's heights and snow, and for the sea's depths.
-RELIEF_STRAIGHTEN, SMALLEST_RELIEF, SMALLEST_SNOW = 0.25, 1.0, 0.5
+# degrees): for the land's heights, and for the sea's depths.
+RELIEF_STRAIGHTEN, SMALLEST_RELIEF = 0.25, 1.0
 DEPTH_STRAIGHTEN, SMALLEST_DEPTH = 0.4, 2.0
 # How dry the land must look (see `dryness`) for each step: dry grassland, near-desert and
 # bare sand. The Congo scores about 0, France 35, the Great Plains 105, Iran 170 and the
@@ -274,14 +267,13 @@ def within(edges, lon, lat):
 	return found
 
 
-def relief_grids(text):
-	"""Two grids (like `deep_grid`'s) from ETOPO's quarter-degree points (`latitude,
-	longitude, z` lines after two header lines): each square's average height and its
-	highest point (metres, the sea's depth below zero)."""
+def average_heights(text):
+	"""A grid (like `deep_grid`'s) from ETOPO's quarter-degree points (`latitude,
+	longitude, z` lines after two header lines): each square's average height (metres, the
+	sea's depth below zero)."""
 	columns, rows = round(360 / GRID_STEP), round(180 / GRID_STEP)
 	total = [[0.0] * columns for _ in range(rows)]
 	count = [[0] * columns for _ in range(rows)]
-	highest = [[-math.inf] * columns for _ in range(rows)]
 	lines = csv.reader(io.StringIO(text))
 	next(lines)
 	next(lines)
@@ -291,11 +283,7 @@ def relief_grids(text):
 		column = min(columns - 1, int((float(lon) + 180) / GRID_STEP))
 		total[row][column] += height
 		count[row][column] += 1
-		highest[row][column] = max(highest[row][column], height)
-	average = [
-		[t / n if n else 0.0 for t, n in zip(ts, ns)] for ts, ns in zip(total, count)
-	]
-	return average, highest
+	return [[t / n if n else 0.0 for t, n in zip(ts, ns)] for ts, ns in zip(total, count)]
 
 
 def inside(ring, lon, lat):
@@ -325,25 +313,15 @@ def under_ice(ice):
 	return test
 
 
-def snowline(lat):
-	"""How high (metres) the land must be for snow to lie all year at latitude `lat`."""
-	near, far = SNOWLINE_FALLS
-	share = min(1.0, max(0.0, (abs(lat) - near) / (far - near)))
-	return SNOWLINE_TROPICS + (SNOWLINE_POLAR - SNOWLINE_TROPICS) * share
-
-
-def relief(average, highest, ice):
-	"""The land's height bands (one list of outlines per height in `HEIGHTS`) and its snow:
-	land left out of them where it is Antarctica or already under the ice."""
+def relief(average, ice):
+	"""The land's height bands (one list of outlines per height in `HEIGHTS`), leaving out
+	Antarctica and land under the ice."""
 	iced = under_ice(ice)
 	rows, columns = len(average), len(average[0])
 	lat = lambda row: -90 + (row + 0.5) * GRID_STEP
-	# Only squares above the lowest height (or with a peak above the lowest snowline) can be
-	# in a band or snowy, so only those are tested for Antarctica and ice.
-	open_land = [
-		[average[r][c] > HEIGHTS[0] or highest[r][c] > SNOWLINE_POLAR for c in range(columns)]
-		for r in range(rows)
-	]
+	# Only squares above the lowest height can be in a band, so only those are tested for
+	# Antarctica and ice.
+	open_land = [[average[r][c] > HEIGHTS[0] for c in range(columns)] for r in range(rows)]
 	for r in range(rows):
 		for c in range(columns):
 			if open_land[r][c] and (lat(r) <= -60 or iced(r, c)):
@@ -355,11 +333,7 @@ def relief(average, highest, ice):
 			for r in range(rows)
 		]
 		bands.append(traced_outlines(grid, RELIEF_STRAIGHTEN, SMALLEST_RELIEF))
-	snow = [
-		[open_land[r][c] and highest[r][c] > snowline(lat(r)) for c in range(columns)]
-		for r in range(rows)
-	]
-	return bands, traced_outlines(snow, RELIEF_STRAIGHTEN, SMALLEST_SNOW)
+	return bands
 
 
 def depths(average):
@@ -568,8 +542,8 @@ def main():
 	ice = [r for r in (thinned(outer) for outer, _ in rings(load(ice_path, ICE_SOURCE))) if r]
 	dry_grassland, near_desert, sand = dry_land(blue_marble_path, [r for r, _ in rings(data)])
 	shelf = shelves(load(deep_path, DEEP_SOURCE))
-	average, highest = relief_grids(load_text(etopo_path, ETOPO_SOURCE))
-	(hills, highlands, high_mountains), snow = relief(average, highest, ice)
+	average = average_heights(load_text(etopo_path, ETOPO_SOURCE))
+	hills, highlands, high_mountains = relief(average, ice)
 	deep_sea, deepest_sea = depths(average)
 	land, water = [], []
 	for outer, holes in rings(data):
@@ -579,7 +553,7 @@ def main():
 		"//! The world's land, ice, dry land and shallow seas. The land, ice and shallow seas are\n"
 		"//! from Natural Earth's 1:110m land polygons and glaciated areas and 1:10m bathymetry\n"
 		"//! (<https://www.naturalearthdata.com>), which are in\n"
-		"//! the public domain; and the land's heights, its snow and the deep seas, from NOAA's\n"
+		"//! the public domain; and the land's heights and the deep seas, from NOAA's\n"
 		"//! ETOPO 2022 (NOAA National Centers for Environmental Information, 2022: ETOPO 2022\n"
 		"//! 15 Arc-Second Global Relief Model, <https://doi.org/10.25921/fd45-gt74>), which may\n"
 		"//! be used and redistributed for free. The dry land is traced from the colors of NASA's\n"
@@ -634,13 +608,6 @@ def main():
 		)
 		+ "\n\n"
 		+ rust_list(
-			"SNOW",
-			"/// Where snow lies all year: land with a peak above the snowline, about 5,000 metres\n"
-			"/// in the tropics, falling to 1,000 metres towards the poles.",
-			snow,
-		)
-		+ "\n\n"
-		+ rust_list(
 			"SHELF",
 			"/// The shallow seas (no deeper than 200 metres) with the land they surround, and the\n"
 			"/// deep holes in them. Drawn together as one shape, where an outline inside another\n"
@@ -669,7 +636,6 @@ def main():
 		f"{len(ice)} ice ({sum(map(len, ice))} points), "
 		f"dry land {[sum(map(len, b)) for b in (dry_grassland, near_desert, sand)]} points, "
 		f"heights {[sum(map(len, b)) for b in (hills, highlands, high_mountains)]} points, "
-		f"snow {sum(map(len, snow))} points, "
 		f"depths {[sum(map(len, b)) for b in (deep_sea, deepest_sea)]} points, "
 		f"{len(shelf)} shelf outlines ({sum(map(len, shelf))} points)"
 	)

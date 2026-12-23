@@ -193,12 +193,12 @@ const ETOPO_TITLE: &str = "ETOPO 2022 (heights and depths for the Earth visualiz
 /// NOAA's terms let the data be used and redistributed for free, so no licence text has to come
 /// along; NOAA asks for this citation.
 const ETOPO_TEXT: &str = "The Earth visualizers' hills, highlands and high mountains, the snow \
-	on the highest peaks and the deep ocean floor come from NOAA's global relief model: NOAA \
+	on the highest peaks, the slopes of the ice sheets and the deep ocean floor come from NOAA's global relief model: NOAA \
 	National Centers for Environmental Information, 2022: ETOPO 2022 15 Arc-Second Global \
-	Relief Model. It may be used and redistributed for free and comes with no warranty. A \
-	point every quarter degree was fetched from NOAA's CoastWatch ERDDAP server and traced \
-	into outlines by scripts/gen-earth-land.py. Audious is not affiliated with or endorsed by \
-	NOAA.";
+	Relief Model. It may be used and redistributed for free and comes with no warranty. It was \
+	fetched from NOAA's CoastWatch ERDDAP server, traced into outlines by \
+	scripts/gen-earth-land.py and averaged into squares by scripts/gen-earth-ice.py. Audious \
+	is not affiliated with or endorsed by NOAA.";
 
 const BLUE_MARBLE_URL: &str =
 	"https://science.nasa.gov/earth/earth-observatory/blue-marble-next-generation/";
@@ -1049,7 +1049,7 @@ mod tests {
 	fn credits_noaa_etopo_for_the_heights_and_depths() {
 		assert_eq!(ETOPO_URL, "https://doi.org/10.25921/fd45-gt74");
 		assert!(ETOPO_TITLE.contains("ETOPO 2022"));
-		for data in ["hills", "mountains", "snow", "deep ocean"] {
+		for data in ["hills", "mountains", "snow", "ice sheets", "deep ocean"] {
 			assert!(ETOPO_TEXT.contains(data), "{data} is not credited");
 		}
 		// NOAA's citation, its terms, and that NOAA doesn't stand behind Audious.

@@ -278,6 +278,11 @@ impl<'a> Light<'a> {
 		self.camera
 	}
 
+	/// Where the sun is, as the round globe sees it.
+	pub fn sun(&self) -> Vector {
+		self.sun
+	}
+
 	/// The exposure (see [`Light::expose`]): 1 as it comes, more is brighter.
 	pub fn exposure(&self) -> f32 {
 		self.exposure

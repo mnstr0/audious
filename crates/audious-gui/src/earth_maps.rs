@@ -3,8 +3,9 @@
 //!
 //! The PS3's Earth wraps three pictures round its globe: the ground's color, how shiny it is
 //! and the clouds. These are our own versions of that idea. The ground's
-//! color follows the climate at each latitude; dry land, mountains, snow and ice are painted
-//! over it as sharp shapes (see [`crate::earth`]), as a grid would blur them. The clouds are made up, from smooth random patterns stretched
+//! color follows the climate at each latitude; dry land and mountains are painted
+//! over it as sharp shapes (see [`crate::earth`]), then the snow and ice (see
+//! [`crate::earth_ice`] for the ice sheets), as a grid would blur them. The clouds are made up, from smooth random patterns stretched
 //! and curled the way weather is.
 //!
 //! Each map is a grid of [`COLUMNS`] by [`ROWS`] squares, a quarter of a degree each. Working
@@ -17,7 +18,8 @@ use std::thread;
 
 use crate::canyon::smoothstep;
 use crate::earth_globe::Vector;
-use crate::earth_land::{LAND, WATER};
+use crate::earth_ice::IceSheets;
+use crate::earth_land::{ICE, LAND, WATER};
 use crate::lines::unit;
 
 /// How many squares the maps are across and down.
@@ -26,7 +28,7 @@ pub const ROWS: usize = 720;
 /// How many maps of the clouds there are, each half as wide and high as the last.
 const CLOUD_MAPS: usize = 5;
 /// How many squares a degree is.
-const PER_DEGREE: f32 = COLUMNS as f32 / 360.0;
+pub const PER_DEGREE: f32 = COLUMNS as f32 / 360.0;
 /// The ground's colors (red, green and blue as a screen shows them, 0 to 1), by its climate
 /// from the equator outwards: latitude (degrees), then the color there.
 const CLIMATE: [(f32, Rgb); 6] = [
@@ -59,6 +61,7 @@ struct Ground {
 	color: Vec<[u8; 3]>,
 	/// How much of the square is sea (0 to 255).
 	sea: Vec<u8>,
+	ice: IceSheets,
 }
 
 /// A place on the maps: the four squares round it, and how much each counts.
@@ -160,6 +163,7 @@ impl Ground {
 		Ground {
 			color,
 			sea: blurred(&sea).iter().map(|s| (s * 255.0) as u8).collect(),
+			ice: IceSheets::new(ICE, &sea),
 		}
 	}
 }
@@ -193,6 +197,12 @@ impl Maps {
 		})
 	}
 
+	/// The color of the ice sheets in direction `p`, with the sun in direction `sun`, and how
+	/// solid they are (0 to 1), on average over a patch `across` wide (an angle, radians).
+	pub fn ice(&self, p: Vector, across: f32, sun: Vector) -> (Rgb, f32) {
+		self.ground.ice.look(p, across, sun)
+	}
+
 	/// How much of the ground in direction `p` is sea (0 to 1).
 	pub fn sea(&self, p: Vector) -> f32 {
 		Spot::new(p).mixed(|square| f32::from(self.ground.sea[square])) / 255.0
@@ -202,24 +212,30 @@ impl Maps {
 	/// wide (an angle, radians). Looking at one spot instead would miss or catch thin wisps by
 	/// chance, so they would flicker as they move.
 	pub fn clouds(&self, p: Vector, across: f32) -> f32 {
-		// The map whose squares are about that wide, blended with the next so no change shows.
-		let level = (across.to_degrees() * PER_DEGREE)
-			.max(1.0)
-			.log2()
-			.min((CLOUD_MAPS - 1) as f32);
-		let (finer, share) = (level as usize, level.fract());
-		let at = |level: usize| {
-			Spot::on_map(p, level).mixed(|square| f32::from(self.clouds[level][square])) / 255.0
-		};
-		if share < 0.01 {
-			return at(finer);
-		}
-		at(finer) * (1.0 - share) + at(finer + 1) * share
+		over_patch(&self.clouds, p, across)
 	}
 }
 
+/// The value (0 to 1) of a map in direction `p`, on average over a patch `across` wide (an angle,
+/// radians). `maps` are the map and its smaller versions (see [`smaller_and_smaller`]).
+pub fn over_patch(maps: &[Vec<u8>], p: Vector, across: f32) -> f32 {
+	// The map whose squares are about that wide, blended with the next so no change shows.
+	let level = (across.to_degrees() * PER_DEGREE)
+		.max(1.0)
+		.log2()
+		.min((maps.len() - 1) as f32);
+	let (finer, share) = (level as usize, level.fract());
+	let at = |level: usize| {
+		Spot::on_map(p, level).mixed(|square| f32::from(maps[level][square])) / 255.0
+	};
+	if share < 0.01 {
+		return at(finer);
+	}
+	at(finer) * (1.0 - share) + at(finer + 1) * share
+}
+
 /// `map`, then the same halved again and again (see [`halved`]): [`CLOUD_MAPS`] in all.
-fn smaller_and_smaller(map: Vec<u8>) -> Vec<Vec<u8>> {
+pub fn smaller_and_smaller(map: Vec<u8>) -> Vec<Vec<u8>> {
 	let mut maps = vec![map];
 	for level in 1..CLOUD_MAPS {
 		let next = halved(&maps[level - 1], COLUMNS >> (level - 1));
@@ -247,7 +263,7 @@ fn halved(map: &[u8], columns: usize) -> Vec<u8> {
 /// `value` of every square of a map, in order. The map is shared out between several threads, as
 /// some values take a while to work out. They take half the processor's cores at most, which
 /// leaves room for the music and the window.
-fn every_square<T: Send>(value: impl Fn(usize) -> T + Sync) -> Vec<T> {
+pub fn every_square<T: Send>(value: impl Fn(usize) -> T + Sync) -> Vec<T> {
 	const SQUARES: usize = COLUMNS * ROWS;
 	let threads = thread::available_parallelism().map_or(1, |cores| (cores.get() / 2).max(1));
 	let share = SQUARES.div_ceil(threads);
@@ -268,7 +284,7 @@ fn every_square<T: Send>(value: impl Fn(usize) -> T + Sync) -> Vec<T> {
 }
 
 /// The middle of a square, as longitude and latitude (degrees).
-fn middle(square: usize) -> (f32, f32) {
+pub fn middle(square: usize) -> (f32, f32) {
 	let (row, column) = (square / COLUMNS, square % COLUMNS);
 	(
 		(column as f32 + 0.5) / PER_DEGREE - 180.0,
@@ -277,7 +293,7 @@ fn middle(square: usize) -> (f32, f32) {
 }
 
 /// The direction of a place (degrees) from the Earth's middle.
-fn on_globe(longitude: f32, latitude: f32) -> Vector {
+pub fn on_globe(longitude: f32, latitude: f32) -> Vector {
 	crate::earth_globe::surface(longitude.to_radians(), latitude.to_radians())
 }
 
@@ -286,7 +302,7 @@ fn on_globe(longitude: f32, latitude: f32) -> Vector {
 ///
 /// Along the middle of each row, it finds where the outlines cross it, sorts the crossings,
 /// and fills between the first and second, the third and fourth, and so on.
-fn filled(outlines: &[&[i16]]) -> Vec<f32> {
+pub fn filled(outlines: &[&[i16]]) -> Vec<f32> {
 	let mut crossings: Vec<Vec<f32>> = vec![Vec::new(); ROWS];
 	let row_at = |latitude: f32| (90.0 - latitude) * PER_DEGREE - 0.5;
 	for outline in outlines {
@@ -319,7 +335,7 @@ fn filled(outlines: &[&[i16]]) -> Vec<f32> {
 }
 
 /// `map` softened: each square the average of the nine round it, twice over.
-fn blurred(map: &[f32]) -> Vec<f32> {
+pub fn blurred(map: &[f32]) -> Vec<f32> {
 	let once = |map: &[f32]| -> Vec<f32> {
 		(0..COLUMNS * ROWS)
 			.map(|square| {
@@ -373,7 +389,7 @@ fn carried_out_to_sea(colors: &[Rgb], sea: &[f32]) -> Vec<Rgb> {
 }
 
 /// `share` of the way from `a` to `b`.
-fn blend(a: Rgb, b: Rgb, share: f32) -> Rgb {
+pub fn blend(a: Rgb, b: Rgb, share: f32) -> Rgb {
 	std::array::from_fn(|k| a[k] + (b[k] - a[k]) * share)
 }
 
@@ -430,7 +446,7 @@ fn cloud_cover(longitude: f32, latitude: f32, weather: u32) -> f32 {
 
 /// Smooth random patterns of `octaves` sizes added up, each half the size and strength of the
 /// last, starting with lumps about 1 / `scale` across. Between 0 and 1, mostly near a half.
-fn cloudy_noise(p: Vector, scale: f32, seed: u32, octaves: u32) -> f32 {
+pub fn cloudy_noise(p: Vector, scale: f32, seed: u32, octaves: u32) -> f32 {
 	let (mut sum, mut most, mut strength, mut scale) = (0.0, 0.0, 1.0, scale);
 	for octave in 0..octaves {
 		let at = (p.0 * scale, p.1 * scale, p.2 * scale);
@@ -471,8 +487,9 @@ mod tests {
 	use crate::earth_globe::degrees;
 	use crate::earth_land::{
 		DEEP_SEA, DEEPEST_SEA, DRY_GRASSLAND, HIGH_MOUNTAINS, HIGHLANDS, HILLS, ICE, NEAR_DESERT,
-		SAND, SHELF, SNOW,
+		SAND, SHELF,
 	};
+	use crate::earth_snow::{SNOW, THICK_SNOW};
 
 	const DRY_LAND: [&[&[i16]]; 3] = [DRY_GRASSLAND, NEAR_DESERT, SAND];
 
@@ -521,13 +538,14 @@ mod tests {
 			DRY_GRASSLAND,
 			NEAR_DESERT,
 			SAND,
-			SNOW,
 			SHELF,
 			HILLS,
 			HIGHLANDS,
 			HIGH_MOUNTAINS,
 			DEEP_SEA,
 			DEEPEST_SEA,
+			SNOW,
+			THICK_SNOW,
 		];
 		for outline in layers.into_iter().flatten() {
 			assert!(outline.len() >= 6 && outline.len() % 2 == 0);
@@ -596,12 +614,14 @@ mod tests {
 
 	#[test]
 	fn snow_lies_on_the_highest_peaks_and_lower_towards_the_poles() {
-		// The Himalaya round Everest, and Alaska's St. Elias Mountains (lower, but far north).
-		for (lon, lat) in [(86.9, 27.9), (-140.5, 60.4)] {
+		// The Himalaya round Everest, Alaska's St. Elias Mountains (lower, but far north),
+		// Huascaran in the Andes, and the Alps.
+		for (lon, lat) in [(86.9, 27.9), (-140.5, 60.4), (-77.6, -9.1), (7.9, 46.0)] {
 			assert!(in_layer(SNOW, lon, lat), "({lon}, {lat}) is snowy");
 		}
-		// The Ethiopian Highlands are high, but too near the equator; the Sahara isn't high.
-		for (lon, lat) in [(39.0, 9.0), (10.0, 23.0)] {
+		// The Ethiopian Highlands are high, but too near the equator; the Sahara isn't high; and
+		// the middle of Tibet is high but dry.
+		for (lon, lat) in [(39.0, 9.0), (10.0, 23.0), (88.0, 32.0)] {
 			assert!(!in_layer(SNOW, lon, lat), "({lon}, {lat}) has no snow");
 		}
 	}
@@ -717,14 +737,10 @@ mod tests {
 				pair[0] = 200;
 			}
 		}
-		static NO_GROUND: Ground = Ground {
-			color: Vec::new(),
-			sea: Vec::new(),
-		};
+		let clouds = smaller_and_smaller(map);
 		let maps = Maps {
-			ground: &NO_GROUND,
-			weather: 0,
-			clouds: smaller_and_smaller(map),
+			clouds,
+			..Maps::new(0)
 		};
 		let square = (1.0 / PER_DEGREE).to_radians();
 		for longitude in [0.0, 0.1, 0.3, -179.95] {
