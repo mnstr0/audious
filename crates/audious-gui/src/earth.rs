@@ -176,9 +176,9 @@ const HEIGHTS: [(Rgb, f32); 3] = [
 ];
 /// The slopes round each height band: how far its lit and shadowed edges reach out from it (a
 /// share of the globe's radius), and how strong the shadow and the light are.
-const SLOPE: f32 = 0.0022;
-const SLOPE_SHADOW: f32 = 0.17;
-const SLOPE_LIGHT: f32 = 0.06;
+const SLOPE: f32 = 0.0012;
+const SLOPE_SHADOW: f32 = 0.13;
+const SLOPE_LIGHT: f32 = 0.03;
 /// The colors of the snow on the mountains, and how strongly each is painted: thin snow, with the
 /// rock showing through, then thick.
 const SNOWS: [(Rgb, f32); 2] = [([0.80, 0.84, 0.89], 0.66), ([0.90, 0.92, 0.95], 0.9)];

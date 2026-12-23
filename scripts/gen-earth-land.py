@@ -149,6 +149,7 @@ def dry_land(path, land):
 		dryness(red, green, blue) if red >= blue and red + green + blue > 40 else None
 		for red, green, blue in zip(pixels[0::3], pixels[1::3], pixels[2::3])
 	]
+	without_shores(scores)
 	spread(scores)
 	# Nothing is dry near the poles.
 	for row in range(FINE_ROWS):
@@ -161,16 +162,32 @@ def dry_land(path, land):
 	]
 
 
+def neighbours(square):
+	"""The squares of the fine grid round `square`, and itself."""
+	row, column = divmod(square, FINE_COLUMNS)
+	for y in range(max(0, row - 1), min(FINE_ROWS, row + 2)):
+		for x in range(column - 1, column + 2):
+			yield y * FINE_COLUMNS + x % FINE_COLUMNS
+
+
+def without_shores(grid):
+	"""Make the squares of `grid` on a shore (next to a `None` one) `None` too, where there is
+	land further in to take their place (see `spread`). They are part sea, which is dark, so they
+	look greener than they are and would put a false green border round every dry coast."""
+	shores = {
+		square
+		for square, score in enumerate(grid)
+		if score is not None and any(grid[near] is None for near in neighbours(square))
+	}
+	inland = lambda square: grid[square] is not None and square not in shores
+	doubtful = [square for square in shores if any(inland(near) for near in neighbours(square))]
+	for square in doubtful:
+		grid[square] = None
+
+
 def spread(grid):
 	"""Give the `None` squares of `grid` within `OVER_SEA` squares of a filled one the average of
 	their filled neighbours, working outwards a square at a time."""
-
-	def neighbours(square):
-		row, column = divmod(square, FINE_COLUMNS)
-		for y in range(max(0, row - 1), min(FINE_ROWS, row + 2)):
-			for x in range(column - 1, column + 2):
-				yield y * FINE_COLUMNS + x % FINE_COLUMNS
-
 	edge = [square for square, score in enumerate(grid) if score is not None]
 	for _ in range(OVER_SEA):
 		empty = {near for square in edge for near in neighbours(square) if grid[near] is None}
