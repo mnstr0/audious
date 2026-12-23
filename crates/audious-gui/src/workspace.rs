@@ -1373,7 +1373,9 @@ impl Workspace {
 		let portrait = self.layout == LayoutClass::Portrait;
 		let output = s.now.as_ref().map(|n| {
 			let mut t = format!("● {}", n.path);
-			if portrait {
+			if n.path.crossfade {
+				// For the few seconds of a fade, "crossfading" stands alone.
+			} else if portrait {
 				// Portrait hides the stream format column, so show the track's bitrate here
 				// instead (nothing if the length is unknown). It skips the card name; the
 				// "Exclusive: <card>" button already shows it.

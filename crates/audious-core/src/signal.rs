@@ -129,128 +129,90 @@ impl SignalPath {
 }
 
 impl fmt::Display for SignalPath {
-	/// The most important thing to know about the path, biggest change first.
+	/// Every effect that is changing the sound, plus the state of the path without them, e.g.
+	/// `ReplayGain · resampling 44.1 kHz → 48 kHz · equalizer · limiter`.
 	///
-	/// The limiter only touches the loudest peaks, so it is named only when the path would
-	/// otherwise be bit-perfect or a plain lossy source: then it goes last, like the other
-	/// effects that are often left on. Anywhere else another reason (resampling, ...) is
-	/// already what the label names, and the limiter is left out of it.
+	/// ReplayGain goes first, then the rest of the path (see [`SignalPath::base_label`]), then
+	/// the other effects in the order they are applied. The exception is a path that would be
+	/// bit-perfect without the effects: that isn't a change, so it goes last, as "otherwise
+	/// bit-perfect".
 	///
-	/// When "otherwise bit-perfect" is shown it is always the last item, after the effects
-	/// that stop it being bit-perfect.
+	/// During a crossfade the label is only "crossfading", for the few seconds the fade lasts.
 	fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-		if self.limiter {
-			let without = Self {
-				limiter: false,
-				..*self
-			};
-			// The path with every effect that is named in an "otherwise" label switched off.
-			let base = Self {
-				replay_gain: false,
-				extra_stereo: false,
-				mono: false,
-				background_music: false,
-				..without
-			};
-			if base.is_unaltered() && base.lossy_source {
-				return write!(f, "{without} · limiter");
-			}
-			if !base.is_bit_perfect() {
-				return without.fmt(f);
-			}
-			let mut parts = Vec::new();
-			if self.replay_gain {
-				parts.push("ReplayGain");
-			}
-			if self.extra_stereo {
-				parts.push("extra stereo");
-			}
-			if self.mono {
-				parts.push("mono");
-			}
-			if self.background_music {
-				parts.push("background music");
-			}
-			parts.push("limiter");
-			parts.push("otherwise bit-perfect");
-			return f.write_str(&parts.join(" · "));
+		if self.crossfade {
+			return f.write_str("crossfading");
 		}
-		if self.device == DeviceCheck::Mismatch {
-			f.write_str("device mismatch")
-		} else if self.crossfade {
-			// Only for the few seconds of a fade, so it goes before the lasting reasons.
-			f.write_str("crossfading")
-		} else if let Some((from, to)) = self.resampling {
-			write!(f, "resampling {} → {}", rate(from), rate(to))
-		} else if self.reduced_precision.is_some() {
-			f.write_str("reduced precision")
-		} else if let Some((from, to)) = self.dropped_channels {
-			if downmixes_to_stereo(usize::from(from), usize::from(to)) {
-				f.write_str("downmixed to stereo")
+		let effects = self.effect_names();
+		let base = self.without_effects();
+		let mut parts = Vec::new();
+		if self.replay_gain {
+			parts.push("ReplayGain");
+		}
+		let base_label = base.base_label();
+		if !base.is_bit_perfect() {
+			parts.push(&base_label);
+		}
+		parts.extend(&effects);
+		if base.is_bit_perfect() {
+			parts.push(if parts.is_empty() {
+				"bit-perfect"
 			} else {
-				f.write_str("channels dropped")
-			}
-		} else if self.equalizer {
-			f.write_str("equalizer")
-		} else if self.extra_stereo || self.mono || self.background_music {
-			// Like ReplayGain, these effects are often left on for good. So the label reads in
-			// the order things happen to the samples: ReplayGain if it is on, extra stereo,
-			// mono, then background music. What else is true of the path (lossy source, volume
-			// scaled, ...) goes between ReplayGain and the others, except "otherwise
-			// bit-perfect": that is not a change, so it goes last.
-			let rest = Self {
-				replay_gain: false,
-				extra_stereo: false,
-				mono: false,
-				background_music: false,
-				..*self
-			};
-			let rest_label = format!("{}{rest}", rest.otherwise());
-			let mut parts = Vec::new();
-			if self.replay_gain {
-				parts.push("ReplayGain");
-			}
-			if !rest.is_bit_perfect() {
-				parts.push(&rest_label);
-			}
-			if self.extra_stereo {
-				parts.push("extra stereo");
-			}
-			if self.mono {
-				parts.push("mono");
-			}
-			if self.background_music {
-				parts.push("background music");
-			}
-			if rest.is_bit_perfect() {
-				parts.push(&rest_label);
-			}
-			f.write_str(&parts.join(" · "))
-		} else if self.volume_scaled {
-			f.write_str("volume scaled")
-		} else if self.replay_gain {
-			// ReplayGain is often left on for good, so keep saying what the path would be
-			// without it: lossy, lossless to PipeWire, or bit-perfect.
-			// "otherwise", because with the gain applied it is no longer bit-perfect.
-			let rest = Self {
-				replay_gain: false,
-				..*self
-			};
-			write!(f, "ReplayGain · {}{}", rest.otherwise(), self.quality())
-		} else {
-			f.write_str(&self.quality())
+				"otherwise bit-perfect"
+			});
 		}
+		f.write_str(&parts.join(" · "))
 	}
 }
 
 impl SignalPath {
-	/// `"otherwise "` if this path (the one with an effect such as ReplayGain switched off) is
-	/// bit-perfect, so the label says the effect is what stops it being bit-perfect.
-	fn otherwise(&self) -> &'static str {
-		if self.is_bit_perfect() {
-			"otherwise "
+	/// The names of the effects changing the sound, apart from ReplayGain, in the order they are
+	/// applied. The crossfade isn't among them: while it lasts, it is the whole label.
+	fn effect_names(&self) -> Vec<&'static str> {
+		[
+			(self.equalizer, "equalizer"),
+			(self.extra_stereo, "extra stereo"),
+			(self.mono, "mono"),
+			(self.background_music, "background music"),
+			(self.limiter, "limiter"),
+		]
+		.into_iter()
+		.filter_map(|(active, name)| active.then_some(name))
+		.collect()
+	}
+
+	/// This path as it would be with ReplayGain and every effect switched off.
+	fn without_effects(&self) -> Self {
+		Self {
+			replay_gain: false,
+			equalizer: false,
+			extra_stereo: false,
+			mono: false,
+			background_music: false,
+			limiter: false,
+			crossfade: false,
+			..*self
+		}
+	}
+
+	/// The most important thing to know about the path apart from the effects, biggest change
+	/// first.
+	fn base_label(&self) -> String {
+		if self.device == DeviceCheck::Mismatch {
+			"device mismatch".into()
+		} else if let Some((from, to)) = self.resampling {
+			format!("resampling {} → {}", rate(from), rate(to))
+		} else if self.reduced_precision.is_some() {
+			"reduced precision".into()
+		} else if let Some((from, to)) = self.dropped_channels {
+			if downmixes_to_stereo(usize::from(from), usize::from(to)) {
+				"downmixed to stereo".into()
+			} else {
+				"channels dropped".into()
+			}
+		} else if self.volume_scaled {
+			"volume scaled".into()
 		} else {
-			""
+			self.quality()
 		}
 	}
 
@@ -425,8 +387,7 @@ mod tests {
 		path.equalizer = true;
 		assert!(!path.is_unaltered());
 		assert!(!path.is_bit_perfect());
-		// Changing the sound matters more than a volume change, so it is named first.
-		assert_eq!(path.to_string(), "equalizer");
+		assert_eq!(path.to_string(), "volume scaled · equalizer");
 	}
 
 	#[test]
@@ -514,7 +475,7 @@ mod tests {
 			);
 		}
 
-		// The limiter goes last on a lossy file too; shared mode leaves it out.
+		// The limiter goes last on a lossy file and in shared mode too.
 		let mut lossy = lossy;
 		lossy.replay_gain = true;
 		lossy.background_music = true;
@@ -529,7 +490,7 @@ mod tests {
 		shared.limiter = true;
 		assert_eq!(
 			shared.to_string(),
-			format!("ReplayGain · {LOSSLESS_TO_SHARED} · background music")
+			format!("ReplayGain · {LOSSLESS_TO_SHARED} · background music · limiter")
 		);
 	}
 
@@ -552,10 +513,13 @@ mod tests {
 			"ReplayGain · limiter · otherwise bit-perfect"
 		);
 
-		// Shared mode was never bit-perfect, so nothing changes there.
+		// Shared mode was never bit-perfect, but the limiter is still named.
 		let mut shared = SignalPath::new(&source(44_100, 2, Some(16)), true, &out, 1.0, false);
 		shared.limiter = true;
-		assert_eq!(shared.to_string(), LOSSLESS_TO_SHARED);
+		assert_eq!(
+			shared.to_string(),
+			format!("{LOSSLESS_TO_SHARED} · limiter")
+		);
 	}
 
 	/// A lossy file names the limiter last, as a bit-perfect path does.
@@ -575,15 +539,78 @@ mod tests {
 			"ReplayGain · lossy source · extra stereo · limiter"
 		);
 
-		// A bigger change is still what the label names on its own.
+		// A bigger change to the path doesn't hide the limiter.
 		let mut resampled = SignalPath::new(&source(48_000, 2, None), false, &out, 1.0, true);
 		resampled.limiter = true;
-		assert_eq!(resampled.to_string(), "resampling 48 kHz → 44.1 kHz");
+		assert_eq!(
+			resampled.to_string(),
+			"resampling 48 kHz → 44.1 kHz · limiter"
+		);
 
 		// The same in shared mode: the source is what is lossy.
 		let mut shared = SignalPath::new(&source(44_100, 2, None), false, &out, 1.0, false);
 		shared.limiter = true;
 		assert_eq!(shared.to_string(), "lossy source · limiter");
+	}
+
+	/// Whatever else is true of the path, every active effect is named, in every combination.
+	/// Only a crossfade hides them, for as long as it lasts.
+	#[test]
+	fn every_active_effect_is_always_named() {
+		let cd = source(44_100, 2, Some(16));
+		let wide = output(44_100, 2, SampleFormat::I32);
+		let mut mismatch = wide;
+		mismatch.check = DeviceCheck::Mismatch;
+		let bases = [
+			SignalPath::new(&cd, true, &wide, 1.0, true),
+			SignalPath::new(&cd, true, &wide, 1.0, false),
+			SignalPath::new(&cd, true, &wide, 0.5, true),
+			SignalPath::new(&cd, false, &wide, 1.0, true),
+			SignalPath::new(&cd, true, &mismatch, 1.0, true),
+			SignalPath::new(&source(48_000, 2, Some(16)), true, &wide, 1.0, true),
+			SignalPath::new(&source(44_100, 6, Some(16)), true, &wide, 1.0, true),
+			exclusive_path(24, 2, SampleFormat::I16, 2),
+		];
+		let names = [
+			"ReplayGain",
+			"equalizer",
+			"extra stereo",
+			"mono",
+			"background music",
+			"limiter",
+		];
+		for base in bases {
+			// Each bit of `combination` switches one effect on or off.
+			for combination in 0..1_u32 << names.len() {
+				let on = |effect: usize| combination & (1 << effect) != 0;
+				let path = SignalPath {
+					replay_gain: on(0),
+					equalizer: on(1),
+					extra_stereo: on(2),
+					mono: on(3),
+					background_music: on(4),
+					limiter: on(5),
+					..base
+				};
+				let fading = SignalPath {
+					crossfade: true,
+					..path
+				};
+				assert_eq!(fading.to_string(), "crossfading");
+
+				let label = path.to_string();
+				let parts: Vec<&str> = label.split(" · ").collect();
+				for (effect, name) in names.iter().enumerate() {
+					assert_eq!(parts.contains(name), on(effect), "{name} in {label:?}");
+				}
+				// The state of the path itself is always there too, as one more part.
+				assert_eq!(
+					parts.len(),
+					combination.count_ones() as usize + 1,
+					"{label:?}"
+				);
+			}
+		}
 	}
 
 	#[test]
