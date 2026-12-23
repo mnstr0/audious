@@ -5,7 +5,8 @@
 //! tilt. In the picture it is a burnt-out disc in a warm, layered halo, whose glow spills over
 //! the Earth's edge (see [`paint_sun`] and [`paint_spark`]).
 //!
-//! **The Moon** is in its real place (see [`moon_direction`]) with its real face from NASA's
+//! **The Moon** is in its real place, as seen from the camera (see [`moon_place`] and
+//! [`moon_from`]), with its real face from NASA's
 //! CGI Moon Kit (see [`crate::earth_moon::MOON_FACE`]), turned the way the Moon's north points
 //! and lit by the sun the way its dusty ground scatters light (see [`moon_shade`]), so its
 //! phase comes from the light itself, with a faint earthshine on the dark side.
@@ -22,7 +23,7 @@ use gpui::{Bounds, BoxShadow, Corners, Hsla, Pixels, Point, Window, fill, hsla, 
 use crate::canyon::smoothstep;
 use crate::earth::EarthColors;
 use crate::earth_globe::{
-	Camera, Vector, cross, degrees, dot, fill_path, limb_point, normalised, plus, project,
+	Camera, Vector, cross, degrees, dot, fill_path, length, limb_point, normalised, plus, project,
 	project_far, scaled, stretched_unit, surface,
 };
 use crate::earth_moon::{MOON_FACE, MOON_FACE_CELLS};
@@ -47,9 +48,8 @@ const SCREEN_GAMMA: f32 = 2.2;
 /// How many times bigger than life the Moon is drawn, so it reads as a moon, not a dot.
 const MOON_SCALE: f32 = 1.5;
 
-/// The Moon's true size seen from the Earth: the tangent of its radius's angle (about a
-/// quarter of a degree).
-const MOON_RADIUS: f32 = 0.0045;
+/// The Moon's radius (Earth radii).
+const MOON_RADIUS: f32 = 0.2725;
 
 /// How much bigger than its cell each dot of the Moon's face is drawn (see [`paint_moon`]), so
 /// neighbouring dots overlap with no gaps between them.
@@ -100,18 +100,48 @@ pub fn sun_direction(unix_seconds: f64) -> Vector {
 	above_globe(ecliptic_longitude, 0.0, days)
 }
 
-/// The direction from the Earth's middle to the Moon (one unit long, in the same frame as
-/// [`surface`]) at `unix_seconds` after 1 January 1970, UTC. A simple version of the Moon's
-/// path (its average motion plus its biggest wobbles), good to about a degree: plenty for
-/// drawing it in the right place and phase.
-pub fn moon_direction(unix_seconds: f64) -> Vector {
+/// Where the Moon is at `unix_seconds` after 1 January 1970, UTC: its direction from the
+/// Earth's middle (one unit long, in the same frame as [`surface`]) and its distance (Earth
+/// radii).
+///
+/// The Moon's path is far from a plain circle: the Earth's and the sun's pull keep changing its
+/// speed, height and distance. Each line below is its average motion or one of the biggest of
+/// those wobbles, from the Astronomical Almanac's short formula, which is good to about a
+/// third of a degree (a little over half the Moon's width).
+pub fn moon_place(unix_seconds: f64) -> (Vector, f32) {
 	let days = days_since_2000(unix_seconds);
-	let mean_longitude = (218.316 + 13.176_396 * days).to_radians();
-	let mean_anomaly = (134.963 + 13.064_993 * days).to_radians();
-	let from_node = (93.272 + 13.229_350 * days).to_radians();
-	let longitude = mean_longitude + 6.289_f64.to_radians() * mean_anomaly.sin();
-	let latitude = 5.128_f64.to_radians() * from_node.sin();
-	above_globe(longitude, latitude, days)
+	let centuries = days / 36_525.0;
+	// An angle that starts at `start` and turns `rate` in a century (both in degrees).
+	let angle = |start: f64, rate: f64| (start + rate * centuries).to_radians();
+	// How far round its path the Moon is from its nearest point to the Earth.
+	let anomaly = angle(135.0, 477_198.87);
+	let longitude = 218.32 + 481_267.881 * centuries + 6.29 * anomaly.sin()
+		- 1.27 * angle(259.3, -413_335.36).sin()
+		+ 0.66 * angle(235.7, 890_534.22).sin()
+		+ 0.21 * angle(269.9, 954_397.74).sin()
+		- 0.19 * angle(357.5, 35_999.05).sin()
+		- 0.11 * angle(186.5, 966_404.03).sin();
+	let latitude = 5.13 * angle(93.3, 483_202.02).sin() + 0.28 * angle(228.2, 960_400.89).sin()
+		- 0.28 * angle(318.3, 6_003.15).sin()
+		- 0.17 * angle(217.6, -407_332.21).sin();
+	// How wide the Earth's radius looks from the Moon, which gives the distance.
+	let parallax = 0.9508
+		+ 0.0518 * anomaly.cos()
+		+ 0.0095 * angle(259.3, -413_335.36).cos()
+		+ 0.0078 * angle(235.7, 890_534.22).cos()
+		+ 0.0028 * angle(269.9, 954_397.74).cos();
+	(
+		above_globe(longitude.to_radians(), latitude.to_radians(), days),
+		(1.0 / parallax.to_radians().sin()) as f32,
+	)
+}
+
+/// The Moon of `sky` as `camera` sees it: its direction (one unit long) and how far away it is
+/// (Earth radii). The camera is a few Earth radii out and the Moon only about 60, so it can
+/// look a few degrees away from where it is seen from the Earth's middle.
+fn moon_from(camera: Camera, sky: Sky) -> (Vector, f32) {
+	let way = plus(scaled(sky.moon, sky.moon_distance), scaled(camera.at, -1.0));
+	(normalised(way), length(way))
 }
 
 /// Which way the Moon's face is turned, seen from the Earth (each one unit long, in the frame
@@ -208,6 +238,8 @@ pub fn star_turn(unix_seconds: f64) -> f32 {
 pub struct Sky {
 	pub sun: Vector,
 	pub moon: Vector,
+	/// How far the Moon is from the Earth's middle (Earth radii).
+	pub moon_distance: f32,
 	pub stars: f32,
 }
 
@@ -217,9 +249,11 @@ pub fn sky_now() -> Sky {
 	let seconds = SystemTime::now()
 		.duration_since(UNIX_EPOCH)
 		.map_or(0.0, |since| since.as_secs_f64());
+	let (moon, moon_distance) = moon_place(seconds);
 	Sky {
 		sun: sun_direction(seconds),
-		moon: moon_direction(seconds),
+		moon,
+		moon_distance,
 		stars: star_turn(seconds),
 	}
 }
@@ -387,10 +421,11 @@ pub fn paint_stars(
 ///
 /// The dots are about a pixel wide, so they are paths, like the stars (see [`paint_stars`]). A solid disc under them keeps stars from showing through.
 pub fn paint_moon(camera: Camera, sky: Sky, colors: EarthColors, window: &mut Window) {
-	let Some((x, y, radius)) = moon_on_screen(camera, sky.moon) else {
+	let (moon, away) = moon_from(camera, sky);
+	let Some((x, y, radius)) = moon_on_screen(camera, moon, away) else {
 		return;
 	};
-	let face = moon_face(sky.moon, sky.stars);
+	let face = moon_face(moon, sky.stars);
 	// How full the Earth looks from the Moon: full when the Moon is new.
 	let earthshine = EARTHSHINE * (1.0 + dot(sky.moon, sky.sun)) / 2.0;
 	// Which way the Moon's east and north point on screen (pixels per Moon radius).
@@ -425,12 +460,12 @@ pub fn paint_moon(camera: Camera, sky: Sky, colors: EarthColors, window: &mut Wi
 	}
 }
 
-/// Where the Moon in direction `moon` is on screen and its radius, as `(x, y, radius)` (pixels),
+/// Where the Moon, `away` Earth radii from the camera in direction `moon`, is on screen and its radius, as `(x, y, radius)` (pixels),
 /// or `None` if it is behind the camera or wholly behind the globe. While it is only partly
 /// behind, it is drawn whole and the globe, painted later, covers its part of it.
-fn moon_on_screen(camera: Camera, moon: Vector) -> Option<(f32, f32, f32)> {
+fn moon_on_screen(camera: Camera, moon: Vector, away: f32) -> Option<(f32, f32, f32)> {
 	let (x, y) = project_far(camera, moon)?;
-	let radius = (camera.focal * MOON_RADIUS * MOON_SCALE).max(2.0);
+	let radius = (camera.focal * MOON_RADIUS / away * MOON_SCALE).max(2.0);
 	// A pixel more, for the soft edge.
 	(!hidden_by_globe(camera, moon, radius + 1.0)).then_some((x, y, radius))
 }
@@ -537,7 +572,7 @@ mod tests {
 
 	use gpui::hsla;
 
-	use crate::earth_globe::{Aim, length, longitude_of, surface};
+	use crate::earth_globe::{Aim, longitude_of, surface};
 	use crate::earth_shots::compass;
 
 	fn close(a: Vector, b: Vector) -> bool {
@@ -572,8 +607,42 @@ mod tests {
 		// The total solar eclipse of 8 April 2024, and the full moon of 23 April 2024.
 		let new = 1_712_600_460.0;
 		let full = 1_713_916_140.0;
-		assert!(dot(moon_direction(new), sun_direction(new)) > 0.99);
-		assert!(dot(moon_direction(full), sun_direction(full)) < -0.98);
+		assert!(dot(moon_place(new).0, sun_direction(new)) > 0.9999);
+		assert!(dot(moon_place(full).0, sun_direction(full)) < -0.98);
+	}
+
+	#[test]
+	fn the_moon_is_where_the_astronomers_put_it() {
+		// The worked example in Meeus' "Astronomical Algorithms": 12 April 1992, 0:00, right
+		// ascension 134.688 degrees, declination 13.768, 368,410 km (57.76 Earth radii) away.
+		let when = 703_036_800.0;
+		let (moon, distance) = moon_place(when);
+		let expected = surface(
+			134.688_f32.to_radians() - star_turn(when),
+			13.768_f32.to_radians(),
+		);
+		let off = length(plus(moon, scaled(expected, -1.0))).to_degrees();
+		assert!(off < 0.35, "{off} degrees off");
+		assert!((distance - 57.76).abs() < 0.3, "{distance}");
+	}
+
+	#[test]
+	fn the_moon_looks_shifted_from_beside_the_earth() {
+		let c = camera_at(0.0);
+		let sky = |moon: Vector| Sky {
+			sun: c.up,
+			moon,
+			moon_distance: 60.0,
+			stars: 0.0,
+		};
+		// Straight ahead past the Earth, it is in the same direction, only further away.
+		let (ahead, away) = moon_from(c, sky(c.forward));
+		assert!(close(ahead, c.forward));
+		assert!((away - 63.0).abs() < 0.1, "{away}");
+		// Off to the side, it looks shifted ahead by the angle of 3 radii at 60.
+		let (side, _) = moon_from(c, sky(c.right));
+		let shift = dot(side, c.forward).asin();
+		assert!((shift - (3.0_f32 / 60.0).atan()).abs() < 1e-3, "{shift}");
 	}
 
 	/// The brightness of the cell of [`MOON_FACE`] where the Moon's `longitude` and `latitude`
@@ -619,7 +688,7 @@ mod tests {
 	#[test]
 	fn the_moon_face_is_square_to_our_line_of_sight() {
 		let now = 1_766_300_000.0;
-		let moon = moon_direction(now);
+		let (moon, _) = moon_place(now);
 		let face = moon_face(moon, star_turn(now));
 		for axis in [face.east, face.north, face.toward_earth] {
 			assert!((length(axis) - 1.0).abs() < 1e-4);
@@ -827,8 +896,8 @@ mod tests {
 		assert!(!hidden_by_globe(c, beside_edge(c, -2.0 * pixel), reach));
 		assert!(hidden_by_globe(c, beside_edge(c, -20.0 * pixel), reach));
 		assert!(hidden_by_globe(c, c.forward, reach));
-		assert!(moon_on_screen(c, beside_edge(c, 0.0)).is_some());
-		assert!(moon_on_screen(c, c.forward).is_none());
+		assert!(moon_on_screen(c, beside_edge(c, 0.0), 60.0).is_some());
+		assert!(moon_on_screen(c, c.forward, 60.0).is_none());
 	}
 
 	#[test]
