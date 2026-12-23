@@ -2,7 +2,7 @@
 //! projects it's built on (Audacious and Zed), the projects that inspired features (the
 //! Audacious lyrics plugin, its playlist plugins and Search Tool, its file format plugins, its Blur Scope, Silence
 //! Removal and Extra Stereo plugins, its Desktop Notifications plugin, meltform, CAVA, Sonora and the
-//! PlayStation 3's music visualizers), the map
+//! PlayStation 3's music visualizers and menu wave), the map
 //! data of the Earth
 //! visualizers (Natural Earth, NOAA's ETOPO 2022, NASA's Blue Marble, Black Marble and CGI Moon Kit, and ESA's Hipparcos stars), the built-in color themes with their licences,
 //! plus the licence notices for code taken from other projects. "Show licence texts" opens the
@@ -160,13 +160,14 @@ const SONORA_TEXT: &str = "Several improvements came out of studying Sonora, ano
 	Sonora's copy of the Symphonia library, and is listed with Symphonia in the licence texts.";
 
 const PS3_URL: &str = "https://en.wikipedia.org/wiki/PlayStation_3_system_software";
-const PS3_TITLE: &str = "PlayStation 3 system software by Sony (music visualizers)";
+const PS3_TITLE: &str = "PlayStation 3 system software by Sony (music visualizers \
+	and menu wave)";
 /// None of Sony's code, shaders, settings values or images are used (every scene is drawn from
 /// scratch), so it is credited here rather than in [`NOTICES`], which holds the licences of code
 /// Audious includes. The link goes to an encyclopaedia page about the software, not to Sony.
 const PS3_TEXT: &str = "The Lines, Ribbons, Canyon and Earth visualizers (with their Theme and \
 	Dynamic versions) and Classic Canyon are inspired by the music visualizers and the menu's background wave on \
-	the PlayStation 3: a silk of glowing threads over a sky that follows the time of day, a \
+	the PlayStation 3: silk woven from glowing threads over a sky that follows the time of day, a \
 	flight through canyons and valleys shaped by the music, and the Earth seen from orbit. Only the ideas are \
 	borrowed; no code, shaders, settings or images were copied. PlayStation is a trademark of \
 	Sony Interactive Entertainment; Audious is not affiliated with or endorsed by Sony.";
@@ -1001,6 +1002,7 @@ mod tests {
 	#[test]
 	fn credits_the_ps3_for_lines_ribbons_canyon_and_earth() {
 		assert!(PS3_TITLE.contains("PlayStation 3") && PS3_TITLE.contains("Sony"));
+		assert!(PS3_TITLE.contains("menu wave"));
 		for visualizer in ["Lines", "Ribbons", "Canyon", "Classic Canyon", "Earth"] {
 			assert!(
 				PS3_TEXT.contains(visualizer),
