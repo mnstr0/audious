@@ -38,8 +38,8 @@ use crate::earth_globe::{
 	limb_at, map_place, normalised, plus, project, scaled, stretched_unit,
 };
 use crate::earth_land::{
-	DEEP_SEA, DEEPEST_SEA, DRY_GRASSLAND, HIGH_MOUNTAINS, HIGHLANDS, HILLS, ICE, LAND, NEAR_DESERT,
-	SAND, SHELF, WATER,
+	ABYSS, DEEP_SEA, DEEPER_SEA, DEEPEST_SEA, DRY_GRASSLAND, DUNES, HIGH_MOUNTAINS, HIGHLANDS,
+	HILLS, ICE, LAND, NEAR_DESERT, SAND, SHELF, WATER,
 };
 use crate::earth_light::{Light, SUNSET, sunrise_color};
 use crate::earth_lights::{THREADS, TOWNS};
@@ -100,8 +100,9 @@ const THREAD_SHADES: usize = 10;
 /// [`EarthColors::star`]).
 const STAR_TINT: f32 = 0.45;
 
-/// How much darker the deep ocean floor and the deepest basins are than the sea.
-const DEEP_SEA_SHADES: [f32; 2] = [0.18, 0.36];
+/// How much darker than the sea each of its depths is, from the deep ocean floor to the deepest
+/// basins, in small steps so the edges between them stay soft.
+const DEEP_SEA_SHADES: [f32; 4] = [0.10, 0.19, 0.28, 0.38];
 /// How long before they are shown new clouds are asked for (seconds of scene time), so they are
 /// ready in good time.
 const CLOUDS_AHEAD: f32 = 10.0;
@@ -159,12 +160,13 @@ pub enum EarthColors {
 	},
 }
 
-/// The colors (see [`Rgb`]) of dry grassland, near-desert and bare sand, and how strongly each
-/// is painted: see-through, so the ground's texture and the hills show in the desert.
-const DRY: [(Rgb, f32); 3] = [
-	([0.50, 0.42, 0.24], 0.5),
-	([0.66, 0.51, 0.31], 0.55),
-	([0.83, 0.65, 0.41], 0.6),
+/// The colors (see [`Rgb`]) of dry grassland, near-desert, bare sand and the palest dunes, and how
+/// strongly each is painted: see-through, so the ground's texture and the hills show in the desert.
+const DRY: [(Rgb, f32); 4] = [
+	([0.50, 0.42, 0.24], 0.4),
+	([0.66, 0.51, 0.31], 0.42),
+	([0.80, 0.61, 0.38], 0.45),
+	([0.89, 0.72, 0.48], 0.45),
 ];
 /// The same for hills, highlands and high mountains.
 const HEIGHTS: [(Rgb, f32); 3] = [
@@ -229,7 +231,7 @@ impl EarthColors {
 		}
 	}
 
-	/// The sea over depth band `level` (0 the deep ocean floor, 1 the deepest basins): darker
+	/// The sea over depth band `level` (0 the deep ocean floor, 3 the deepest basins): darker
 	/// the deeper.
 	fn deep_sea(self, level: usize) -> Hsla {
 		mix(self.sea(), BLACK, DEEP_SEA_SHADES[level])
@@ -447,15 +449,15 @@ struct GlobeMap {
 	land: Vec<Outline>,
 	water: Vec<Outline>,
 	shelf: Vec<Outline>,
-	/// Dry grassland, near-desert and sand (see [`DRY`]).
-	dry: [Vec<Outline>; 3],
+	/// Dry grassland, near-desert, sand and dunes (see [`DRY`]).
+	dry: [Vec<Outline>; 4],
 	/// Hills, highlands and high mountains (see [`HEIGHTS`]).
 	heights: [Vec<Outline>; 3],
 	ice: Vec<Outline>,
 	/// All the snow, then where it lies thick (see [`SNOWS`]).
 	snow: [Vec<Outline>; 2],
-	/// The deep sea, then its deepest parts.
-	sea_depths: [Vec<Outline>; 2],
+	/// The deep sea, from the ocean floor to its deepest parts (see [`DEEP_SEA_SHADES`]).
+	sea_depths: [Vec<Outline>; 4],
 }
 
 /// The map placed on the globe, worked out the first time it is needed, then kept, so each
@@ -470,11 +472,11 @@ fn globe_map() -> &'static GlobeMap {
 			land: place(LAND),
 			water: place(WATER),
 			shelf: place(SHELF),
-			dry: [DRY_GRASSLAND, NEAR_DESERT, SAND].map(place),
+			dry: [DRY_GRASSLAND, NEAR_DESERT, SAND, DUNES].map(place),
 			heights: [HILLS, HIGHLANDS, HIGH_MOUNTAINS].map(place),
 			ice: place(ICE),
 			snow: [SNOW, THICK_SNOW].map(place),
-			sea_depths: [DEEP_SEA, DEEPEST_SEA].map(place),
+			sea_depths: [DEEP_SEA, DEEPER_SEA, ABYSS, DEEPEST_SEA].map(place),
 		}
 	})
 }
@@ -715,6 +717,7 @@ fn slope_shift(camera: Camera, sun: Vector) -> Option<(f32, f32)> {
 
 /// Paint `shapes` (from [`layer_shapes`]) as one shape in `color`, moved by `offset` (pixels):
 /// where one outline lies inside another, it cuts a hole, and one inside that fills it again.
+/// Shapes wholly outside the picture are left out, as working out a shape takes a while.
 fn paint_shapes(
 	shapes: &[Vec<Point<Pixels>>],
 	offset: (f32, f32),
@@ -722,14 +725,27 @@ fn paint_shapes(
 	window: &mut Window,
 ) {
 	let offset = point(px(offset.0), px(offset.1));
+	let picture = window.content_mask().bounds;
 	let moved: Vec<Vec<Point<Pixels>>> = shapes
 		.iter()
-		.map(|shape| shape.iter().map(|p| *p + offset).collect())
+		.map(|shape| shape.iter().map(|p| *p + offset).collect::<Vec<_>>())
+		.filter(|shape| reaches_into(shape, picture))
 		.collect();
 	let outlines: Vec<&[Point<Pixels>]> = moved.iter().map(Vec::as_slice).collect();
 	if let Some(path) = fill_path(&outlines) {
 		window.paint_path(path, color);
 	}
+}
+
+/// Whether any of `shape` could show inside `picture`: whether the smallest upright box round it
+/// overlaps it.
+fn reaches_into(shape: &[Point<Pixels>], picture: Bounds<Pixels>) -> bool {
+	let (from, to) = (picture.origin, picture.bottom_right());
+	// Not wholly past any one side.
+	shape.iter().any(|p| p.x > from.x)
+		&& shape.iter().any(|p| p.x < to.x)
+		&& shape.iter().any(|p| p.y > from.y)
+		&& shape.iter().any(|p| p.y < to.y)
 }
 
 /// Paint the rim of air round the globe's edge, in pieces each lit by where the sun is for that
@@ -1098,6 +1114,22 @@ mod tests {
 
 	fn picture(width: f32, height: f32) -> Bounds<Pixels> {
 		Bounds::new(point(px(0.0), px(0.0)), size(px(width), px(height)))
+	}
+
+	#[test]
+	fn only_shapes_that_could_show_are_painted() {
+		let at = |x: f32, y: f32| point(px(x), px(y));
+		let picture = Bounds::from_corners(at(100.0, 100.0), at(300.0, 200.0));
+		let triangle = |x: f32, y: f32| [at(x, y), at(x + 50.0, y), at(x, y + 50.0)];
+		assert!(reaches_into(&triangle(150.0, 120.0), picture));
+		// Poking in over the left edge, and round the whole picture with no corner inside it.
+		assert!(reaches_into(&triangle(70.0, 120.0), picture));
+		let round = [at(0.0, 0.0), at(900.0, 0.0), at(0.0, 900.0)];
+		assert!(reaches_into(&round, picture));
+		// Wholly left of it, right of it, above it and below it.
+		for (x, y) in [(20.0, 120.0), (310.0, 120.0), (150.0, 20.0), (150.0, 210.0)] {
+			assert!(!reaches_into(&triangle(x, y), picture), "({x}, {y})");
+		}
 	}
 
 	#[test]

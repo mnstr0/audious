@@ -26,3 +26,6 @@ Thumbs.db
 
 # Release downloads made by scripts/package-linux.sh
 /dist/
+
+# Python leftovers from scripts/
+__pycache__/

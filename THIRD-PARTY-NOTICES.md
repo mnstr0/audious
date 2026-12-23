@@ -345,8 +345,8 @@ are thinned out and stored as whole hundredths of a degree.
 ## ETOPO 2022 relief data (NOAA)
 
 The Earth visualizers' heights and depths (`HILLS`, `HIGHLANDS`, `HIGH_MOUNTAINS`,
-`DEEP_SEA` and `DEEPEST_SEA` in `earth_land.rs`) are traced by `scripts/gen-earth-land.py`
-from NOAA's ETOPO 2022 global relief model, fetching one point every quarter degree from
+`DEEP_SEA`, `DEEPER_SEA`, `ABYSS` and `DEEPEST_SEA` in `earth_land.rs`) are traced by `scripts/gen-earth-land.py`
+from NOAA's ETOPO 2022 global relief model, fetching a point every twelfth of a degree from
 NOAA's [CoastWatch ERDDAP server](https://coastwatch.pfeg.noaa.gov/erddap/griddap/ETOPO_2022_v1_15s.html):
 
 > NOAA National Centers for Environmental Information. 2022: ETOPO 2022 15 Arc-Second Global
@@ -364,17 +364,18 @@ NOAA's terms for the data:
 
 The snow on the mountains (`earth_snow.rs`) and the heights of the ice sheets
 (`crates/audious-gui/assets/earth/ice-heights.png`) come from the same data through
-`scripts/gen-earth-ice.py`, fetching a point every twelfth of a degree. The snow is traced into
+`scripts/gen-earth-ice.py`. The snow is traced into
 outlines where the land rises near and above a snowline of our own; the picture holds the average
 height of each quarter-degree square on and round the ice sheets.
 
 Audious is not affiliated with or endorsed by NOAA. Of the rest of the data only traced outlines
-are included (land above 500, 1,500 and 3,000 metres; sea deeper than 3,000 and 5,500 metres).
+are included (land above 500, 1,500 and 3,000 metres; sea deeper than 3,000, 4,000, 4,800
+and 5,500 metres).
 
 ## Blue Marble dry land (NASA)
 
-The Earth visualizers' deserts and dry grasslands (`DRY_GRASSLAND`, `NEAR_DESERT` and `SAND` in
-`earth_land.rs`) are traced by `scripts/gen-earth-land.py` from the colors of NASA's Blue
+The Earth visualizers' deserts and dry grasslands (`DRY_GRASSLAND`, `NEAR_DESERT`, `SAND`
+and `DUNES` in `earth_land.rs`) are traced by `scripts/gen-earth-land.py` from the colors of NASA's Blue
 Marble: Next Generation, the August 2004 base map (`world.200408.3x5400x2700.jpg`), from NASA
 Earth Observatory's
 [Blue Marble](https://science.nasa.gov/earth/earth-observatory/blue-marble-next-generation/)

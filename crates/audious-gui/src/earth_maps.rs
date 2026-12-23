@@ -19,7 +19,7 @@ use std::thread;
 use crate::canyon::smoothstep;
 use crate::earth_globe::Vector;
 use crate::earth_ice::IceSheets;
-use crate::earth_land::{ICE, LAND, WATER};
+use crate::earth_land::{ICE, LAND, NEAR_DESERT, SAND, WATER};
 use crate::lines::unit;
 
 /// How many squares the maps are across and down.
@@ -39,8 +39,12 @@ const CLIMATE: [(f32, Rgb); 6] = [
 	(58.0, [0.20, 0.28, 0.15]),
 	(72.0, [0.43, 0.41, 0.33]),
 ];
-/// How much the ground's tone varies from place to place.
+/// How much the ground's tone varies from place to place, and in the desert.
 const TONE: f32 = 0.4;
+const DESERT_TONE: f32 = 0.6;
+/// The ground under near-desert and under sand. Both are painted over it as see-through shapes
+/// (see [`crate::earth`]), so its mottling breaks up their flat color.
+const DESERT: [Rgb; 2] = [[0.55, 0.43, 0.26], [0.74, 0.56, 0.35]];
 /// Red, green and blue, 0 to 1.
 pub type Rgb = [f32; 3];
 
@@ -147,13 +151,17 @@ impl Ground {
 			.zip(&water)
 			.map(|(land, water)| 1.0 - land * (1.0 - water))
 			.collect();
+		let [near_desert, sand] = [NEAR_DESERT, SAND].map(|dry| blurred(&filled(dry)));
 		let colors: Vec<Rgb> = every_square(|square| {
 			let (longitude, latitude) = middle(square);
 			// The climate's belts aren't straight lines: let them wander.
 			let place = on_globe(longitude, latitude);
 			let wander = 9.0 * (cloudy_noise(place, 5.0, 11, 3) - 0.5);
 			let color = climate(latitude.abs() + wander);
-			let tone = 1.0 + TONE * 2.0 * (cloudy_noise(place, 26.0, 12, 5) - 0.5);
+			let color = blend(color, DESERT[0], near_desert[square]);
+			let color = blend(color, DESERT[1], sand[square]);
+			let swing = TONE + (DESERT_TONE - TONE) * sand[square];
+			let tone = 1.0 + swing * 2.0 * (cloudy_noise(place, 26.0, 12, 5) - 0.5);
 			color.map(|c| c * tone)
 		});
 		let color = carried_out_to_sea(&colors, &sea)
@@ -486,12 +494,12 @@ mod tests {
 	use super::*;
 	use crate::earth_globe::degrees;
 	use crate::earth_land::{
-		DEEP_SEA, DEEPEST_SEA, DRY_GRASSLAND, HIGH_MOUNTAINS, HIGHLANDS, HILLS, ICE, NEAR_DESERT,
-		SAND, SHELF,
+		ABYSS, DEEP_SEA, DEEPER_SEA, DEEPEST_SEA, DRY_GRASSLAND, DUNES, HIGH_MOUNTAINS, HIGHLANDS,
+		HILLS, SHELF,
 	};
 	use crate::earth_snow::{SNOW, THICK_SNOW};
 
-	const DRY_LAND: [&[&[i16]]; 3] = [DRY_GRASSLAND, NEAR_DESERT, SAND];
+	const DRY_LAND: [&[&[i16]]; 4] = [DRY_GRASSLAND, NEAR_DESERT, SAND, DUNES];
 
 	/// Whether `(lon, lat)` (degrees) is inside the flat outline `lon_lat` (see
 	/// [`crate::earth_land`]), treating longitude and latitude as a flat map, the way the map
@@ -543,7 +551,10 @@ mod tests {
 			HIGHLANDS,
 			HIGH_MOUNTAINS,
 			DEEP_SEA,
+			DEEPER_SEA,
+			ABYSS,
 			DEEPEST_SEA,
+			DUNES,
 			SNOW,
 			THICK_SNOW,
 		];
@@ -636,6 +647,10 @@ mod tests {
 		for (lon, lat) in [(3.0, 56.0), (-28.5, 38.5)] {
 			assert!(!in_layer(DEEP_SEA, lon, lat), "({lon}, {lat}) is shallower");
 		}
+		// The Mid-Atlantic Ridge runs down the middle of the ocean, with deep basins either side.
+		for (lon, deep) in [(-25.0, true), (-13.5, false), (-5.0, true)] {
+			assert_eq!(in_layer(DEEPER_SEA, lon, -22.0), deep, "{lon}");
+		}
 		// The north-west Pacific's basin is among the deepest; the Gulf of Mexico isn't.
 		assert!(in_layer(DEEPEST_SEA, 160.0, 30.0));
 		assert!(!in_layer(DEEPEST_SEA, -90.0, 25.0));
@@ -662,11 +677,18 @@ mod tests {
 
 	#[test]
 	fn land_dries_in_steps_from_green_to_sand() {
-		// Iowa, the Great Plains, Iran and the Sahara, each drier than the last.
-		let places = [(-94.0, 42.0), (-103.0, 38.0), (56.0, 33.0), (10.0, 23.0)];
+		// Iowa, the Great Plains, Iran, the Horn of Africa and the Sahara's sand seas, each drier
+		// than the last.
+		let places = [
+			(-94.0, 42.0),
+			(-103.0, 38.0),
+			(56.0, 33.0),
+			(46.0, 6.0),
+			(10.0, 23.0),
+		];
 		let dry = places.map(|(lon, lat)| DRY_LAND.map(|step| in_layer(step, lon, lat)));
 		let steps = dry.map(|steps| steps.into_iter().filter(|&dry| dry).count());
-		assert_eq!(steps, [0, 1, 2, 3]);
+		assert_eq!(steps, [0, 1, 2, 3, 4]);
 	}
 
 	#[test]
