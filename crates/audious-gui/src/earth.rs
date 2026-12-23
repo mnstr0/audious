@@ -252,6 +252,10 @@ const TOWN_SIZE: (f32, f32) = (0.1, 0.28);
 const TOWN_FAINTEST: f32 = 0.16;
 /// The smallest town dot (pixels), so lights stay visible on a small, far globe.
 const TOWN_MIN_SIZE: f32 = 1.2;
+/// The towns are drawn in this many steps of opacity, each step one shape for the GPU.
+const TOWN_SHADES: usize = 32;
+/// How many corners the outline of a town's or a star's dot has: enough to look round at a few pixels wide.
+const DOT_POINTS: usize = 8;
 /// Towns at least this bright (0 to 1, see [`TOWNS`]), the hearts of the big cities, also get
 /// a soft glow this wide (degrees).
 const CITY_GLOW: f32 = 0.6;
@@ -293,6 +297,8 @@ const MOON_RADIUS: f32 = 0.0045;
 /// How much bigger than its cell each dot of the Moon's face is drawn (see [`paint_moon`]), so
 /// neighbouring dots overlap with no gaps between them.
 const MOON_DOT_OVERLAP: f32 = 1.5;
+/// How many corners the outline of the disc under the Moon's face has.
+const MOON_POINTS: usize = 48;
 /// How bright the Moon's night side is when the Earth, seen from the Moon, is full (as a share
 /// of full sunlight): sunlight bounced off the Earth, the "earthshine" that lets a thin crescent's
 /// dark side be made out.
@@ -1845,8 +1851,11 @@ fn add_line(path: &mut PathBuilder, from: (f32, f32), to: (f32, f32), width: f32
 	path.close();
 }
 
-/// Paint the `towns` on the night side: a dot each, bigger and brighter the brighter the town,
-/// the hearts of the big cities with a soft glow.
+/// Paint the `towns` on the night side: a dot each, bigger and brighter the brighter the town.
+///
+/// The dots are paths, not quads with round corners: GPUI moves a quad's edges to whole pixels,
+/// which makes dots this small blocky, uneven and jumpy as the globe turns. Dots of about the
+/// same opacity are drawn together as one shape, as thousands of single ones would be slow.
 fn paint_towns(
 	camera: Camera,
 	towns: &[Option<SeenTown>],
@@ -1854,34 +1863,86 @@ fn paint_towns(
 	colors: EarthColors,
 	window: &mut Window,
 ) {
-	let light = colors.lights();
+	let degree = degree_pixels(camera);
+	let mut shades: [Vec<[Point<Pixels>; DOT_POINTS]>; TOWN_SHADES] = Default::default();
+	for (&[_, _, brightness], town) in TOWNS.iter().zip(towns) {
+		let Some(SeenTown { x, y, shows }) = *town else {
+			continue;
+		};
+		let brightness = f32::from(brightness) / 100.0;
+		let (small, big) = TOWN_SIZE;
+		let diameter = ((small + (big - small) * brightness) * degree).max(TOWN_MIN_SIZE);
+		if let Some(shade) = town_shade(town_opacity(brightness) * shows) {
+			shades[shade].push(dot_outline(x, y, diameter));
+		}
+	}
+	for (shade, dots) in shades.iter().enumerate() {
+		let outlines: Vec<&[Point<Pixels>]> = dots.iter().map(|dot| dot.as_slice()).collect();
+		// "Non-zero" keeps a spot filled where two dots overlap.
+		if let Some(path) = fill_path_by(&outlines, FillRule::NonZero) {
+			let alpha = (town_shade_opacity(shade) * exposure).min(1.0);
+			window.paint_path(path, colors.lights().opacity(alpha));
+		}
+	}
+}
+
+/// Paint a soft glow round the hearts of the big cities among the `towns` (see [`CITY_GLOW`]).
+fn paint_city_glows(
+	camera: Camera,
+	towns: &[Option<SeenTown>],
+	exposure: f32,
+	colors: EarthColors,
+	window: &mut Window,
+) {
 	let degree = degree_pixels(camera);
 	for (&[_, _, brightness], town) in TOWNS.iter().zip(towns) {
 		let Some(SeenTown { x, y, shows }) = *town else {
 			continue;
 		};
 		let brightness = f32::from(brightness) / 100.0;
-		let alpha = (town_opacity(brightness) * shows * exposure).min(1.0);
-		let (small, big) = TOWN_SIZE;
-		let diameter = ((small + (big - small) * brightness) * degree).max(TOWN_MIN_SIZE);
-		window.paint_quad(
-			fill(circle(x, y, diameter), light.opacity(alpha)).corner_radii(px(diameter / 2.0)),
-		);
-		if brightness >= CITY_GLOW {
-			let glow = CITY_GLOW_SIZE * degree * brightness;
-			window.paint_drop_shadows(
-				circle(x, y, glow),
-				Corners::all(px(glow / 2.0)),
-				&[BoxShadow {
-					color: light.opacity(0.2 * alpha),
-					offset: point(px(0.0), px(0.0)),
-					blur_radius: px(glow),
-					spread_radius: px(0.0),
-					inset: false,
-				}],
-			);
+		if brightness < CITY_GLOW {
+			continue;
 		}
+		let alpha = (town_opacity(brightness) * shows * exposure).min(1.0);
+		let glow = CITY_GLOW_SIZE * degree * brightness;
+		window.paint_drop_shadows(
+			circle(x, y, glow),
+			Corners::all(px(glow / 2.0)),
+			&[BoxShadow {
+				color: colors.lights().opacity(0.2 * alpha),
+				offset: point(px(0.0), px(0.0)),
+				blur_radius: px(glow),
+				spread_radius: px(0.0),
+				inset: false,
+			}],
+		);
 	}
+}
+
+/// Which of the [`TOWN_SHADES`] a town of opacity `alpha` (0 to 1) is drawn in, or `None` if it
+/// is too faint to see.
+fn town_shade(alpha: f32) -> Option<usize> {
+	let step = (alpha * TOWN_SHADES as f32).round() as usize;
+	step.checked_sub(1).map(|shade| shade.min(TOWN_SHADES - 1))
+}
+
+/// The opacity the towns of `shade` (see [`town_shade`]) are drawn with.
+fn town_shade_opacity(shade: usize) -> f32 {
+	(shade + 1) as f32 / TOWN_SHADES as f32
+}
+
+/// The outline of a round dot `diameter` pixels wide around `(x, y)`.
+fn dot_outline(x: f32, y: f32, diameter: f32) -> [Point<Pixels>; DOT_POINTS] {
+	round_outline(x, y, diameter)
+}
+
+/// The outline, with `POINTS` corners, of a circle `diameter` pixels wide around `(x, y)`.
+fn round_outline<const POINTS: usize>(x: f32, y: f32, diameter: f32) -> [Point<Pixels>; POINTS] {
+	let radius = diameter / 2.0;
+	std::array::from_fn(|k| {
+		let (sin, cos) = (std::f32::consts::TAU * k as f32 / POINTS as f32).sin_cos();
+		point(px(x + radius * cos), px(y + radius * sin))
+	})
 }
 
 /// How opaque a town is drawn, from its brightness (0 to 1): faint towns barely show, and
@@ -2047,8 +2108,18 @@ fn hidden_by_globe(camera: Camera, x: f32, y: f32, reach: f32) -> bool {
 /// Paint the real stars (see [`BRIGHT_STARS`]), in their places for the Earth's `turn` under
 /// them (see [`star_turn`]), in their real colors (see [`star_color`]), each giving its true
 /// share of light (see [`star_look`]), more or less with the camera's `exposure`. They are painted before the globe, which covers the ones behind it right up to
-/// its edge.
-fn paint_stars(camera: Camera, turn: f32, exposure: f32, colors: EarthColors, window: &mut Window) {
+/// its edge. Stars outside the picture (`bounds`) are skipped.
+///
+/// Like the towns' dots, they are paths, so they aren't moved to whole pixels (see
+/// [`paint_towns`]). Each has a color of its own, so each is a shape of its own.
+fn paint_stars(
+	bounds: Bounds<Pixels>,
+	camera: Camera,
+	turn: f32,
+	exposure: f32,
+	colors: EarthColors,
+	window: &mut Window,
+) {
 	let spin = turn.sin_cos();
 	let stars = BRIGHT_STARS
 		.iter()
@@ -2060,13 +2131,13 @@ fn paint_stars(camera: Camera, turn: f32, exposure: f32, colors: EarthColors, wi
 		};
 		let light = star_light(f32::from(star[2]) / 100.0) * exposure;
 		let (diameter, alpha) = star_look(light);
-		if hidden_by_globe(camera, x, y, diameter) {
+		let in_picture = bounds.dilate(px(diameter)).contains(&point(px(x), px(y)));
+		if !in_picture || hidden_by_globe(camera, x, y, diameter) {
 			continue;
 		}
-		let color = colors.star(real);
-		window.paint_quad(
-			fill(circle(x, y, diameter), color.opacity(alpha)).corner_radii(px(diameter / 2.0)),
-		);
+		if let Some(path) = fill_path(&[&dot_outline(x, y, diameter)]) {
+			window.paint_path(path, colors.star(real).opacity(alpha));
+		}
 	}
 }
 
@@ -2075,14 +2146,13 @@ fn paint_stars(camera: Camera, turn: f32, exposure: f32, colors: EarthColors, wi
 /// per cell of [`MOON_FACE`], turned the way the Moon's north is in the picture. Each dot is
 /// lit by the real sun (see [`moon_shade`]), so the phase, its curved shadow line and the
 /// ball's roundness all come from the light, and the night side keeps a faint earthshine.
+///
+/// The dots are about a pixel wide, so they are paths, which aren't moved to whole pixels (see
+/// [`paint_towns`]). A solid disc under them keeps stars from showing through.
 fn paint_moon(camera: Camera, sky: Sky, colors: EarthColors, window: &mut Window) {
-	let Some((x, y)) = project_far(camera, sky.moon) else {
+	let Some((x, y, radius)) = moon_on_screen(camera, sky.moon) else {
 		return;
 	};
-	let radius = (camera.sky_focal * MOON_RADIUS * MOON_SCALE).max(2.0);
-	if from_globe(camera, x, y) < 1.0 + radius / camera.screen_radius() {
-		return;
-	}
 	let face = moon_face(sky.moon, sky.stars);
 	// How full the Earth looks from the Moon: full when the Moon is new.
 	let earthshine = EARTHSHINE * (1.0 + dot(sky.moon, sky.sun)) / 2.0;
@@ -2091,6 +2161,9 @@ fn paint_moon(camera: Camera, sky: Sky, colors: EarthColors, window: &mut Window
 	let (east, north) = (on_screen(face.east), on_screen(face.north));
 	let diameter = 2.0 * radius / MOON_FACE_CELLS as f32 * MOON_DOT_OVERLAP;
 	let (space, ground) = (colors.space(), colors.moon());
+	if let Some(path) = fill_path(&[&round_outline::<MOON_POINTS>(x, y, 2.0 * radius)]) {
+		window.paint_path(path, space);
+	}
 	for (row, cells) in MOON_FACE.iter().enumerate() {
 		for (column, &albedo) in cells.iter().enumerate() {
 			if albedo == 0 {
@@ -2108,10 +2181,21 @@ fn paint_moon(camera: Camera, sky: Sky, colors: EarthColors, window: &mut Window
 				x + radius * (e * east.0 + n * north.0),
 				y + radius * (e * east.1 + n * north.1),
 			);
-			window
-				.paint_quad(fill(circle(cx, cy, diameter), color).corner_radii(px(diameter / 2.0)));
+			if let Some(path) = fill_path(&[&dot_outline(cx, cy, diameter)]) {
+				window.paint_path(path, color);
+			}
 		}
 	}
+}
+
+/// Where the Moon in direction `moon` is on screen and its radius, as `(x, y, radius)` (pixels),
+/// or `None` if it is behind the camera or wholly behind the globe. While it is only partly
+/// behind, it is drawn whole and the globe, painted later, covers its part of it.
+fn moon_on_screen(camera: Camera, moon: Vector) -> Option<(f32, f32, f32)> {
+	let (x, y) = project_far(camera, moon)?;
+	let radius = (camera.sky_focal * MOON_RADIUS * MOON_SCALE).max(2.0);
+	// A pixel more, for the soft edge.
+	(!hidden_by_globe(camera, x, y, radius + 1.0)).then_some((x, y, radius))
 }
 
 /// Paint the sun, if it is in view: a pale, hot disc in a soft blur, inside a warm orange,
@@ -3419,8 +3503,8 @@ pub fn paint_earth(
 	let exposure = exposure(camera, sky);
 	let map = globe_map();
 	window.with_content_mask(Some(ContentMask { bounds }), |window| {
-		window.paint_layer(|window| paint_stars(camera, sky.stars, exposure, colors, window));
-		window.paint_layer(|window| paint_moon(camera, sky, colors, window));
+		paint_stars(bounds, camera, sky.stars, exposure, colors, window);
+		paint_moon(camera, sky, colors, window);
 		window.paint_layer(|window| paint_sun(camera, sky, colors, window));
 		paint_atmosphere(camera, sunlight, colors, window);
 		paint_disc(camera, colors.sea(), window);
@@ -3446,7 +3530,8 @@ pub fn paint_earth(
 		let towns = seen_towns(camera, sunlight, bounds);
 		// The threads are paths, so they stay out of the layer (see above).
 		paint_threads(camera, &towns, exposure, colors, window);
-		window.paint_layer(|window| paint_towns(camera, &towns, exposure, colors, window));
+		window.paint_layer(|window| paint_city_glows(camera, &towns, exposure, colors, window));
+		paint_towns(camera, &towns, exposure, colors, window);
 		window.paint_layer(|window| paint_moon_glint(camera, sky, exposure, colors, window));
 		// The haze is drawn under the clouds: they stand above most of the air.
 		paint_haze(camera, sunlight, colors, window);
@@ -4326,6 +4411,22 @@ mod tests {
 	}
 
 	#[test]
+	fn the_moon_sets_gradually_behind_the_globe() {
+		let c = camera_at(0.0);
+		let radius = (c.sky_focal * MOON_RADIUS * MOON_SCALE).max(2.0);
+		// The direction of a Moon whose middle is `pixels` right of the globe's edge on screen.
+		let moon_at = |pixels: f32| {
+			let across = (c.screen_radius() + pixels) / c.sky_focal;
+			plus(scaled(c.eye, -1.0), scaled(c.right, across))
+		};
+		// Clear of the globe, touching it, and half behind it: drawn.
+		for pixels in [3.0 * radius, 0.9 * radius, 0.0] {
+			assert!(moon_on_screen(c, moon_at(pixels)).is_some(), "{pixels}");
+		}
+		assert!(moon_on_screen(c, moon_at(-3.0 * radius - 3.0)).is_none());
+	}
+
+	#[test]
 	fn stars_stay_drawn_until_wholly_behind_the_globe() {
 		let c = camera_at(0.0);
 		let radius = c.screen_radius();
@@ -5171,6 +5272,33 @@ mod tests {
 			let alpha = thread_opacity(lit);
 			let shade = thread_shade(alpha).expect("bright enough to see");
 			assert!((shade_opacity(shade) - alpha).abs() <= half_step + 1e-6);
+		}
+	}
+
+	#[test]
+	fn town_shades_are_close_to_the_opacity_asked_for() {
+		assert_eq!(town_shade(0.0), None);
+		assert_eq!(town_shade(1.0), Some(TOWN_SHADES - 1));
+		let half_step = 0.5 / TOWN_SHADES as f32;
+		for alpha in [TOWN_FAINTEST, 0.3, 0.55, 0.9, 1.0] {
+			let shade = town_shade(alpha).expect("bright enough to see");
+			assert!((town_shade_opacity(shade) - alpha).abs() <= half_step + 1e-6);
+		}
+	}
+
+	#[test]
+	fn town_dots_stay_exactly_where_the_town_is() {
+		// Between whole pixels, where a quad would be moved.
+		let (x, y) = (100.3, 50.7);
+		let outline = dot_outline(x, y, TOWN_MIN_SIZE);
+		let middle = |along: fn(&Point<Pixels>) -> f32| {
+			outline.iter().map(along).sum::<f32>() / DOT_POINTS as f32
+		};
+		assert!((middle(|p| f32::from(p.x)) - x).abs() < 1e-3);
+		assert!((middle(|p| f32::from(p.y)) - y).abs() < 1e-3);
+		for p in outline {
+			let from_middle = (f32::from(p.x) - x).hypot(f32::from(p.y) - y);
+			assert!((from_middle - TOWN_MIN_SIZE / 2.0).abs() < 1e-3);
 		}
 	}
 
