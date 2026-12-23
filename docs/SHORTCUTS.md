@@ -39,7 +39,7 @@ On macOS, read `Ctrl` in these tables as `⌘ Cmd` (`⌘ O` opens files, `⌘ Q`
 | `Ctrl + Z` / `Ctrl + Shift + Z` | Undo / redo removing or pasting tracks, and moving a playlist (with a drag or the playlists panel), newest first. Closing a playlist isn't undone (use `Ctrl + Shift + T`) and clears this history |
 | `Ctrl + C` / `Ctrl + V` | Copy the selected tracks / paste them into any playlist |
 | `Ctrl + A` | Select all (in the library: every row shown) |
-| `C` | Scroll to the playing track |
+| `C` | Back to the playlist from any panel, scrolled to the playing track (not while typing, or in a popup or menu) |
 | `Ctrl + F` | Find a track |
 | `Alt + Q` / `Alt + E` | Move the selected tracks to the previous / next playlist |
 | `Alt + O` | Sort menu: pick a column to sort by (again for the other direction) |

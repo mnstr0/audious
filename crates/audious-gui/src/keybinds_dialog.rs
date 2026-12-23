@@ -140,7 +140,7 @@ const TRACKS: Group = Group {
 		kb(&["secondary-c"], "Copy selected tracks"),
 		kb(&["secondary-v"], "Paste tracks (any playlist)"),
 		kb(&["secondary-a"], "Select all (library: every row shown)"),
-		kb(&["c"], "Scroll to the playing track"),
+		kb(&["c"], "Back to the playlist, at the playing track"),
 		kb(&["secondary-f"], "Find a track"),
 		kb(&["secondary-shift-f"], "Find and play a release"),
 	],

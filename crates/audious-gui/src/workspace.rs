@@ -2838,6 +2838,13 @@ impl Workspace {
 		}
 	}
 
+	/// C: move keyboard focus to the playlist and scroll it to the playing track. Leaves the
+	/// keyboard where it is while a popup, the miniplayer or the full-screen visualizer has it.
+	fn go_to_playing(&mut self, _: &ScrollToPlaying, window: &mut Window, cx: &mut Context<Self>) {
+		self.playlist.update(cx, |p, cx| p.scroll_to_playing(cx));
+		self.focus_playlist(&FocusPlaylist, window, cx);
+	}
+
 	/// Alt+W: move keyboard focus to the playlist tabs. Does nothing while a popup has
 	/// the keyboard.
 	fn focus_playlist_tabs(
@@ -3343,9 +3350,7 @@ impl Render for Workspace {
 			.on_action(
 				cx.listener(|this, _: &PreviousPlaylist, _, cx| this.switch_playlist(-1, cx)),
 			)
-			.on_action(cx.listener(|this, _: &ScrollToPlaying, _, cx| {
-				this.playlist.update(cx, |p, cx| p.scroll_to_playing(cx));
-			}))
+			.on_action(cx.listener(Self::go_to_playing))
 			// Panels, palette, app
 			.on_action(cx.listener(Self::toggle_library))
 			.on_action(cx.listener(Self::toggle_playlists))

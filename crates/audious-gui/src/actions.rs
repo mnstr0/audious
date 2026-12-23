@@ -173,7 +173,8 @@ pub const CONTEXT: &str = "Workspace";
 /// not fall through to the player (A seeking, X removing tracks out of sight).
 const NOT_TYPING: &str = "Workspace && !AudiousInput && !AudiousDialog && !AudiousMenu";
 /// Letter keys, with or without Shift, are also off in the library, which binds its own
-/// W/A/S/D (`LIBRARY_LIST`) and leaves the other letters alone. The history view has its own
+/// W/A/S/D (`LIBRARY_LIST`) and leaves the other letters alone (except C, which leads back to
+/// the playlist). The history view has its own
 /// context (`LibraryHistory`, not `Library`), so the letters work there as everywhere else.
 const NOT_TYPING_OR_LIBRARY: &str =
 	"Workspace && !AudiousInput && !AudiousDialog && !AudiousMenu && !Library";
@@ -271,7 +272,8 @@ fn app_bindings() -> Vec<KeyBinding> {
 		bind("secondary-c", CopyTracks, Some(NOT_TYPING)),
 		bind("secondary-v", PasteTracks, Some(NOT_TYPING)),
 		bind("secondary-a", SelectAll, Some(NOT_TYPING)),
-		bind("c", ScrollToPlaying, Some(NOT_TYPING_OR_LIBRARY)),
+		// Unlike the other letters, C works in the library too: it is the way back from there.
+		bind("c", ScrollToPlaying, Some(NOT_TYPING)),
 		bind("secondary-f", FindTrack, Some(CONTEXT)),
 		bind("secondary-shift-f", FindRelease, Some(CONTEXT)),
 		// Library. ←/→ (and A/D) open and close rows instead of seeking (the more specific
@@ -558,6 +560,31 @@ mod tests {
 			crate::ui::text_input::INPUT_CONTEXT,
 		];
 		assert!(!key_runs("alt-up", &search, &FocusPlaylistTabs));
+	}
+
+	#[test]
+	fn c_goes_back_to_the_playlist_except_in_popups_menus_and_text_boxes() {
+		for panel in [
+			"Playlist",
+			LIBRARY_CONTEXT,
+			HISTORY_CONTEXT,
+			PLAYLISTS_CONTEXT,
+		] {
+			assert!(key_runs("c", &[CONTEXT, panel], &ScrollToPlaying));
+		}
+		for popup in [
+			crate::ui::text_input::INPUT_CONTEXT,
+			"AudiousDialog",
+			"AudiousMenu",
+		] {
+			assert!(!key_runs("c", &[CONTEXT, popup], &ScrollToPlaying));
+		}
+		let search = [
+			CONTEXT,
+			LIBRARY_CONTEXT,
+			crate::ui::text_input::INPUT_CONTEXT,
+		];
+		assert!(!key_runs("c", &search, &ScrollToPlaying));
 	}
 
 	#[test]

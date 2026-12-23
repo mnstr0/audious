@@ -843,6 +843,8 @@ impl PlaylistView {
 		cx.notify();
 	}
 
+	/// Open the playing playlist and select its playing track, scrolled into view. The tracks,
+	/// not the tabs, have the keyboard afterwards, even if nothing is playing.
 	pub fn scroll_to_playing(&mut self, cx: &mut Context<Self>) {
 		let s = self.state.read(cx);
 		if let Some(playing) = s.playing_playlist {
@@ -853,9 +855,9 @@ impl PlaylistView {
 				self.selection = BTreeSet::from([row]);
 				self.cursor = Some(row);
 				self.anchor = Some(row);
-				self.tabs_focused = false;
 			}
 		}
+		self.tabs_focused = false;
 		cx.notify();
 	}
 
