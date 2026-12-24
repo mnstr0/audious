@@ -372,7 +372,12 @@ pub fn body(scroll: &ScrollHandle, window: &mut Window, cx: &mut App) -> impl In
 	let muted = cx.theme().muted_foreground;
 	v_flex()
 		.gap_4()
-		.child(vibecoded_banner(cx))
+		.child(
+			v_flex()
+				.gap_2()
+				.child(vibecoded_banner(cx))
+				.child(show_licences_link("show-licences-top", scroll, window, cx)),
+		)
 		.child(
 			v_flex()
 				.gap_1()
