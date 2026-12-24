@@ -61,12 +61,12 @@ const SCREEN_GAMMA: f32 = 2.2;
 /// The Moon's radius (Earth radii). It is drawn life-size, like the sun (see [`SUN_DISC`]).
 const MOON_RADIUS: f32 = 0.2725;
 
-/// How much bigger than its cell each dot of the Moon's face is drawn (see [`paint_moon`]), so
-/// neighbouring dots overlap with no gaps between them.
-const MOON_DOT_OVERLAP: f32 = 1.5;
+/// The most tiles the Moon's face is painted with, across and down: as many as there are cells in
+/// [`MOON_FACE`], as more would show nothing new.
+const MOST_MOON_TILES: usize = MOON_FACE_CELLS;
 
-/// How many corners the outline of the disc under the Moon's face has.
-const MOON_POINTS: usize = 48;
+/// How many corners the Moon's round edge has.
+const MOON_POINTS: usize = 96;
 
 /// How bright the Moon's night side is when the Earth, seen from the Moon, is full (as a share
 /// of full sunlight): sunlight bounced off the Earth, the "earthshine" that lets a thin crescent's
@@ -188,13 +188,43 @@ fn moon_face(moon: Vector, turn: f32) -> MoonFace {
 	}
 }
 
-/// The middle of cell `(row, column)` of [`MOON_FACE`], as `(east, north)` from -1 to 1 across
-/// the face seen straight on.
-fn moon_cell_middle(row: usize, column: usize) -> (f32, f32) {
-	let cells = MOON_FACE_CELLS as f32;
-	let east = -1.0 + (2.0 * column as f32 + 1.0) / cells;
-	let north = 1.0 - (2.0 * row as f32 + 1.0) / cells;
+/// The middle of tile `(row, column)` of a grid of `tiles` by `tiles` over the Moon's face, as
+/// `(east, north)` from -1 to 1 across the face seen straight on.
+fn moon_tile_middle(row: usize, column: usize, tiles: usize) -> (f32, f32) {
+	let tiles = tiles as f32;
+	let east = -1.0 + (2.0 * column as f32 + 1.0) / tiles;
+	let north = 1.0 - (2.0 * row as f32 + 1.0) / tiles;
 	(east, north)
+}
+
+/// How bright the Moon's ground is (0 to 1) on average over a square of the face that reaches
+/// `reach` each way from `(east, north)`, going by the cells of [`MOON_FACE`] in it.
+fn moon_ground(east: f32, north: f32, reach: f32) -> f32 {
+	let cells = MOON_FACE_CELLS as f32;
+	// Right at the edge, a cell may count as past it and be empty, so look a cell further in.
+	let furthest = 1.0 - std::f32::consts::SQRT_2 / cells;
+	let inwards = (furthest / east.hypot(north).max(furthest)).min(1.0);
+	let (east, north) = (east * inwards, north * inwards);
+	// The first and last cells whose middles lie within reach of `middle`, or else the one there.
+	let span = |middle: f32| {
+		let place = |at: f32| ((at + 1.0) / 2.0 * cells).clamp(0.0, cells - 1.0);
+		let first = (place(middle - reach) + 0.5) as usize;
+		let end = (place(middle + reach) + 0.5) as usize;
+		if first < end {
+			first..end
+		} else {
+			let only = place(middle) as usize;
+			only..only + 1
+		}
+	};
+	let (mut sum, mut count) = (0.0, 0.0_f32);
+	for row in &MOON_FACE[span(-north)] {
+		for &cell in row[span(east)].iter().filter(|&&cell| cell > 0) {
+			sum += f32::from(cell) / 255.0;
+			count += 1.0;
+		}
+	}
+	sum / count.max(1.0)
 }
 
 /// How sunlit a patch of the Moon looks (0 to 1), where `to_sun` is how much it faces the sun
@@ -487,12 +517,16 @@ fn paint_star(
 }
 
 /// Paint the Moon, if it is in view and not behind the globe: its real near side from NASA's
-/// map (see [`crate::earth_moon`]), the dark seas and bright highlands, as one small soft dot
-/// per cell of [`MOON_FACE`], turned the way the Moon's north is in the picture. Each dot is
+/// map (see [`crate::earth_moon`]), the dark seas and bright highlands, turned the way the
+/// Moon's north is in the picture. It is made of square tiles about one screen pixel wide, each
 /// lit by the real sun (see [`moon_shade`]), so the phase, its curved shadow line and the
 /// ball's roundness all come from the light, and the night side keeps a faint earthshine.
 ///
-/// The dots are about a pixel wide, so they are paths, like the stars (see [`paint_stars`]). A solid disc under them keeps stars from showing through.
+/// The tiles stick out past the Moon's edge. A ring of plain space over them then cuts out a
+/// clean circle.
+///
+/// They are paths, not one image: GPUI moves images to whole pixels of the screen, and the Moon
+/// drifts so slowly that it would visibly jump from one to the next.
 pub fn paint_moon(camera: Camera, sky: Sky, colors: EarthColors, window: &mut Window) {
 	let (moon, away) = moon_from(camera, sky);
 	let Some((x, y, radius)) = moon_on_screen(camera, moon, away) else {
@@ -504,33 +538,68 @@ pub fn paint_moon(camera: Camera, sky: Sky, colors: EarthColors, window: &mut Wi
 	// Which way the Moon's east and north point on screen (pixels per Moon radius).
 	let on_screen = |v: Vector| (dot(v, camera.right), -dot(v, camera.up));
 	let (east, north) = (on_screen(face.east), on_screen(face.north));
-	let diameter = 2.0 * radius / MOON_FACE_CELLS as f32 * MOON_DOT_OVERLAP;
+	let corner = |e: f32, n: f32| {
+		point(
+			px(x + radius * (e * east.0 + n * north.0)),
+			px(y + radius * (e * east.1 + n * north.1)),
+		)
+	};
 	let (space, ground) = (colors.behind_moon(), colors.moon());
-	if let Some(path) = fill_path(&[&round_outline::<MOON_POINTS>(x, y, 2.0 * radius)]) {
-		window.paint_path(path, space);
-	}
-	for (row, cells) in MOON_FACE.iter().enumerate() {
-		for (column, &albedo) in cells.iter().enumerate() {
-			if albedo == 0 {
+	let tiles = moon_tiles(radius * window.scale_factor());
+	// Half a tile's width, in Moon radii.
+	let half = 1.0 / tiles as f32;
+	for row in 0..tiles {
+		for column in 0..tiles {
+			let (e, n) = moon_tile_middle(row, column, tiles);
+			if !touches_moon(e, n, half) {
 				continue;
 			}
-			let (e, n) = moon_cell_middle(row, column);
-			let out = (1.0 - e * e - n * n).max(0.0).sqrt();
+			// A tile whose middle is past the edge looks like the edge itself.
+			let inwards = 1.0 / e.hypot(n).max(1.0);
+			let (seen_e, seen_n) = (e * inwards, n * inwards);
+			let out = (1.0 - seen_e * seen_e - seen_n * seen_n).max(0.0).sqrt();
 			let normal = plus(
-				plus(scaled(face.east, e), scaled(face.north, n)),
+				plus(scaled(face.east, seen_e), scaled(face.north, seen_n)),
 				scaled(face.toward_earth, out),
 			);
 			let light = (moon_shade(dot(normal, sky.sun), out) + earthshine).min(1.0);
-			let color = mix(space, ground, f32::from(albedo) / 255.0 * light);
-			let (cx, cy) = (
-				x + radius * (e * east.0 + n * north.0),
-				y + radius * (e * east.1 + n * north.1),
-			);
-			if let Some(path) = fill_path(&[&dot_outline(cx, cy, diameter)]) {
+			let color = mix(space, ground, moon_ground(seen_e, seen_n, half) * light);
+			// Each tile reaches one further right and down, under the tiles painted after it, so
+			// that no space shows through the seams.
+			let (left, right) = (e - half, e + 3.0 * half);
+			let (top, bottom) = (n + half, n - 3.0 * half);
+			let outline = [
+				corner(left, top),
+				corner(right, top),
+				corner(right, bottom),
+				corner(left, bottom),
+			];
+			if let Some(path) = fill_path(&[&outline]) {
 				window.paint_path(path, color);
 			}
 		}
 	}
+	let edge = round_outline::<MOON_POINTS>(x, y, 2.0 * radius);
+	// The furthest a tile sticks out: two tiles, corner to corner, and a pixel for its soft edge.
+	let past = radius * (1.0 + 4.0 * half * std::f32::consts::SQRT_2) + 1.0;
+	let around = round_outline::<MOON_POINTS>(x, y, 2.0 * past);
+	// One outline inside the other cuts a hole, which makes it a ring.
+	if let Some(ring) = fill_path(&[&around, &edge]) {
+		window.paint_path(ring, space);
+	}
+}
+
+/// How many tiles across and down to paint a Moon with, whose radius is `radius` screen pixels:
+/// about one for each pixel.
+fn moon_tiles(radius: f32) -> usize {
+	((2.0 * radius).ceil() as usize).clamp(1, MOST_MOON_TILES)
+}
+
+/// Whether any of the tile that reaches `half` each way from `(east, north)` is on the Moon's
+/// face.
+fn touches_moon(east: f32, north: f32, half: f32) -> bool {
+	let nearest = |middle: f32| (middle.abs() - half).max(0.0);
+	nearest(east).hypot(nearest(north)) < 1.0
 }
 
 /// Where the Moon, `away` Earth radii from the camera in direction `moon`, is on screen and its radius, as `(x, y, radius)` (pixels),
@@ -764,7 +833,7 @@ mod tests {
 		// Every cell whose middle is inside the disc has a brightness, and no other does.
 		for (row, values) in MOON_FACE.iter().enumerate() {
 			for (column, &value) in values.iter().enumerate() {
-				let (e, n) = moon_cell_middle(row, column);
+				let (e, n) = moon_tile_middle(row, column, cells);
 				assert_eq!(value > 0, e * e + n * n <= 1.0, "cell {row}, {column}");
 			}
 		}
@@ -778,6 +847,35 @@ mod tests {
 		assert!(moon_cell_at(-16.0, 33.0) + 40 < moon_cell_at(-16.0, -33.0));
 		// Mare Tranquillitatis, where Apollo 11 landed, is one of the darkest seas.
 		assert!(moon_cell_at(31.0, 8.5) < 110);
+	}
+
+	#[test]
+	fn the_moon_has_a_tile_for_each_pixel_up_to_its_finest_detail() {
+		assert_eq!(moon_tiles(14.0), 28);
+		assert_eq!(moon_tiles(14.2), 29);
+		assert_eq!(moon_tiles(500.0), MOST_MOON_TILES);
+		assert!(moon_tiles(0.0) > 0);
+	}
+
+	#[test]
+	fn every_tile_on_the_moon_has_ground_however_many_there_are() {
+		for tiles in 4..=MOST_MOON_TILES {
+			let half = 1.0 / tiles as f32;
+			for row in 0..tiles {
+				for column in 0..tiles {
+					let (e, n) = moon_tile_middle(row, column, tiles);
+					if !touches_moon(e, n, half) {
+						continue;
+					}
+					let inwards = 1.0 / e.hypot(n).max(1.0);
+					let ground = moon_ground(e * inwards, n * inwards, half);
+					assert!(
+						(0.2..=1.0).contains(&ground),
+						"{ground} at {row}, {column} of {tiles}"
+					);
+				}
+			}
+		}
 	}
 
 	#[test]

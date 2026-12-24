@@ -34,9 +34,9 @@ SOURCE = (
 	"lroc_color_poles_1k.jpg"
 )
 OUTPUT = Path(__file__).resolve().parent.parent / "crates/audious-gui/src/earth_moon.rs"
-# The grid's size, across and down. The Moon is drawn only 10 to 40 pixels across, so a
-# cell is about a pixel at the most.
-CELLS = 24
+# The grid's size, across and down. The Moon is drawn a few dozen pixels across, so there is
+# about a cell for every pixel even on a large screen.
+CELLS = 48
 # Points looked up across and down inside each cell, averaged into its brightness.
 SAMPLES = 8
 # The brightness this share of the face's points stay under becomes the brightest (255),

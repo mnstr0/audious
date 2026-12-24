@@ -422,7 +422,7 @@ say its images are generally not subject to copyright in the United States and m
 including commercially, as long as they don't imply that NASA endorses a product or service.
 NASA's Scientific Visualization Studio asks that it be credited for its work, as above.
 Audious is not affiliated with or endorsed by NASA. Only the Moon's near side, turned to
-greys and averaged into a grid of 24 by 24 cells as seen from the Earth, is included, not
+greys and averaged into a grid of 48 by 48 cells as seen from the Earth, is included, not
 the image itself.
 
 ## Hipparcos star data (ESA)
