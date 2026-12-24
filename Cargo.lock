@@ -568,7 +568,7 @@ dependencies = [
 
 [[package]]
 name = "audious-cli"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "anyhow",
  "audious-core",
@@ -580,7 +580,7 @@ dependencies = [
 
 [[package]]
 name = "audious-core"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "alsa",
  "audioadapter-buffers",
@@ -596,12 +596,13 @@ dependencies = [
  "rubato",
  "symphonia",
  "thiserror 2.0.21",
+ "windows 0.62.2",
  "zbus 6.6.0",
 ]
 
 [[package]]
 name = "audious-gui"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "anyhow",
  "audious-core",
@@ -621,12 +622,13 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "objc2-user-notifications",
  "serde_json",
+ "windows 0.62.2",
  "zbus 6.6.0",
 ]
 
 [[package]]
 name = "audious-library"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "audious-core",
  "dirs",
@@ -2411,8 +2413,6 @@ dependencies = [
 [[package]]
 name = "gpui_renderer_d3d11"
 version = "0.3.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "45d177a9bb51b2ce8ec40209b89bee463d9571e4cb6844546ee8455512e07447"
 dependencies = [
  "anyhow",
  "etagere",

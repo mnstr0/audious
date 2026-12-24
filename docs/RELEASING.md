@@ -16,10 +16,12 @@ Releases are made automatically by `.github/workflows/release.yml`.
      licences, with install steps in `INSTALL.txt`.
    - `Audious-<version>-arm64.dmg`: the macOS app for Apple Silicon Macs (macOS 11 or
      newer), to drag into Applications.
+   - `Audious-<version>-windows-x86_64.zip`: both programs for 64-bit Windows 10 and 11, to
+     unpack and run.
    - `SHA256SUMS`: checksums of the files above.
 
-The Linux and macOS files are built side by side, and the release is published only when both
-builds worked.
+The Linux, macOS and Windows files are built side by side, and the release is published only when
+all three builds worked.
 
 A pull request merged **without** a version bump makes no release: the workflow sees that the
 tag already exists and stops with a notice. To retry a failed release, fix the problem, then
@@ -57,3 +59,14 @@ hdiutil create -volname Audious -srcfolder /tmp/Audious -format UDZO -ov Audious
 The app is signed "ad hoc", not with an Apple developer account, so macOS blocks it the first
 time it's opened on another Mac; [MACOS.md](MACOS.md#using-the-app-on-another-mac) explains
 how to allow it. There is no Intel Mac build.
+
+## Windows
+
+The `windows` job builds both programs on GitHub's `windows-2025` runner and packs them with
+`scripts/package-windows.sh`. Microsoft's C runtime is built in (`+crt-static`), so there is
+nothing else to install. The job starts the terminal player once, and the release stops if it can't
+run. The programs aren't signed, so Windows warns the first time they are
+opened; [WINDOWS.md](WINDOWS.md#download) explains how to go on.
+
+The icon inside `audious-gui.exe` is `assets/windows/audious.res`. After changing
+`assets/audious.svg`, run `scripts/gen-windows-icon.sh` and commit the new file.

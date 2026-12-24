@@ -56,6 +56,17 @@ mpris-server.workspace = true
 # Desktop notifications on track change (freedesktop Notifications over D-Bus).
 zbus.workspace = true
 
+[target.'cfg(target_os = "windows")'.dependencies]
+# Microsoft's own functions, for the media keys (media_controls.rs) and the notifications on
+# track change (notifications/windows.rs). cpal and GPUI already use this crate and version.
+windows = { version = "0.62", features = [
+	"Data_Xml_Dom",
+	"Foundation",
+	"Media_Playback",
+	"Storage_Streams",
+	"UI_Notifications",
+] }
+
 [target.'cfg(target_os = "macos")'.dependencies]
 # Desktop notifications on track change (notifications/macos.rs): Apple's UserNotifications
 # framework, and the three crates its functions take their arguments from (Apple's objects,

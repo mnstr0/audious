@@ -5,12 +5,20 @@
 //! offset from UTC after each, followed by a rule (such as `PST8PDT,M3.2.0,M11.1.0`) for dates
 //! after the list ends. [`local_time`] reads it to turn the UTC clock into the local time.
 //! Without the file (or if it can't be read), UTC is used.
+//!
+//! Windows has no such file; it keeps the offset in force right now in its registry (its settings
+//! database), which [`windows_offset`] asks for. Past times get today's offset too, so a time from
+//! the other half of the year can be an hour off there.
 
 use std::sync::Mutex;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use crate::quiet_command::quiet_command;
 
 /// Where the time-zone file lives.
 const ZONE_FILE: &str = "/etc/localtime";
+/// Where Windows keeps its time zone.
+const WINDOWS_ZONE_KEY: &str = r"HKLM\SYSTEM\CurrentControlSet\Control\TimeZoneInformation";
 /// Seconds in an hour and a day.
 const HOUR: i64 = 3_600;
 const DAY: i64 = 86_400;
@@ -96,6 +104,9 @@ fn hour_of_day(seconds: i64) -> f32 {
 /// The local offset from UTC (seconds, east positive) at `unix` seconds, from the time-zone
 /// file, remembered for the rest of the hour. 0 (UTC) if the file can't be read.
 fn local_offset(unix: i64) -> i64 {
+	if cfg!(target_os = "windows") {
+		return windows_offset();
+	}
 	let hour = unix.div_euclid(HOUR);
 	if let Ok(cached) = CACHED.lock()
 		&& let Some((read_in, offset)) = *cached
@@ -111,6 +122,38 @@ fn local_offset(unix: i64) -> i64 {
 		*cached = Some((hour, offset));
 	}
 	offset
+}
+
+/// The offset from UTC (seconds, east positive) Windows uses now, asked for once an hour. 0 (UTC)
+/// if it can't be found.
+fn windows_offset() -> i64 {
+	static ASKED: Mutex<Option<(Instant, i64)>> = Mutex::new(None);
+	let Ok(mut asked) = ASKED.lock() else {
+		return 0;
+	};
+	if let Some((when, offset)) = *asked
+		&& when.elapsed() < Duration::from_secs(HOUR as u64)
+	{
+		return offset;
+	}
+	let offset = quiet_command("reg")
+		.args(["query", WINDOWS_ZONE_KEY, "/v", "ActiveTimeBias"])
+		.output()
+		.ok()
+		.and_then(|output| offset_from_registry(&String::from_utf8_lossy(&output.stdout)))
+		.unwrap_or(0);
+	*asked = Some((Instant::now(), offset));
+	offset
+}
+
+/// The offset (seconds, east positive) in what `reg query` prints for `ActiveTimeBias`: a line
+/// such as `ActiveTimeBias    REG_DWORD    0xffffffc4`. The number is in minutes, west positive,
+/// with negative ones written as 32-bit two's complement (this one is -60: UTC+1).
+fn offset_from_registry(text: &str) -> Option<i64> {
+	let line = text.lines().find(|line| line.contains("ActiveTimeBias"))?;
+	let hex = line.split_whitespace().last()?.strip_prefix("0x")?;
+	let minutes_west = u32::from_str_radix(hex, 16).ok()?.cast_signed();
+	Some(-i64::from(minutes_west) * 60)
 }
 
 /// The offset from UTC (seconds, east positive) at `unix` seconds in the TZif file `bytes`, or
@@ -402,6 +445,18 @@ fn year_of(seconds: i64) -> i64 {
 #[cfg(test)]
 mod tests {
 	use super::*;
+
+	#[test]
+	fn windows_offsets_are_read_from_the_registry() {
+		let printed = |value: &str| {
+			format!("\r\n{WINDOWS_ZONE_KEY}\r\n    ActiveTimeBias    REG_DWORD    {value}\r\n\r\n")
+		};
+		// UTC-8 (480 minutes west), UTC+1 and UTC.
+		assert_eq!(offset_from_registry(&printed("0x1e0")), Some(-8 * HOUR));
+		assert_eq!(offset_from_registry(&printed("0xffffffc4")), Some(HOUR));
+		assert_eq!(offset_from_registry(&printed("0x0")), Some(0));
+		assert_eq!(offset_from_registry("ERROR: not found"), None);
+	}
 
 	#[test]
 	fn date_and_time_from_seconds() {

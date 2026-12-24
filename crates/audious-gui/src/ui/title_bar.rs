@@ -15,6 +15,11 @@
 //! is drawn in the middle of the bar, centred on the window rather than on the space left over.
 //! [`TitleBar::on_title_click`] makes that name clickable.
 //!
+//! On Windows the desktop draws the frame's shadow and resizes the window, but no title bar. There
+//! the bar tells Windows which parts of it are the caption (the part to drag) and which are its
+//! buttons, with `window_control_area`. Windows then does the moving, maximising and closing
+//! itself, as in any other window.
+//!
 //! In a window too narrow for everything, the name goes first, then the window buttons that
 //! have another way to do the same (see [`Fit`]).
 
@@ -24,8 +29,8 @@ use std::rc::Rc;
 use gpui::{
 	AnyElement, App, Context, Decorations, Hsla, InteractiveElement, IntoElement, MouseButton,
 	MouseDownEvent, MouseMoveEvent, ParentElement, Pixels, Render, RenderOnce,
-	StatefulInteractiveElement, Styled, TitlebarOptions, Window, WindowOptions, div, point,
-	prelude::FluentBuilder, px, white,
+	StatefulInteractiveElement, Styled, TitlebarOptions, Window, WindowControlArea, WindowOptions,
+	div, point, prelude::FluentBuilder, px, white,
 };
 
 use super::window_frame::SHADOW;
@@ -89,7 +94,8 @@ impl TitleBar {
 	pub fn window_options() -> WindowOptions {
 		WindowOptions {
 			titlebar: Some(TitlebarOptions {
-				title: None,
+				// Windows shows it on the taskbar and when switching windows.
+				title: cfg!(target_os = "windows").then(|| APP_TITLE.into()),
 				appears_transparent: true,
 				traffic_light_position: Some(point(
 					px(TRAFFIC_LIGHT_INSET),
@@ -172,9 +178,10 @@ impl RenderOnce for TitleBar {
 		let theme = cx.theme().clone();
 		let fullscreen = window.is_fullscreen();
 		// Only draw minimise/maximise/close if the desktop isn't drawing its own, and not in
-		// full screen.
+		// full screen. Windows reports that it draws the frame, but leaves the buttons to us.
 		let client_decorated = matches!(window.window_decorations(), Decorations::Client { .. });
-		let show_window_buttons = client_decorated && !fullscreen;
+		let windows = cfg!(target_os = "windows");
+		let show_window_buttons = (client_decorated || windows) && !fullscreen;
 		let controls = window.window_controls();
 		let maximized = window.is_maximized();
 		let drag = window.use_state(cx, |_, _| DragState { should_move: false });
@@ -222,11 +229,15 @@ impl RenderOnce for TitleBar {
 			.bg(theme.title_bar)
 			.border_b_1()
 			.border_color(theme.border)
+			.when(windows, |bar| {
+				bar.window_control_area(WindowControlArea::Drag)
+			})
 			.on_mouse_down(
 				MouseButton::Left,
 				window.listener_for(&drag, |drag, event: &MouseDownEvent, window, _| {
-					if window.is_fullscreen() {
-						// A full-screen window can't be moved or maximised.
+					if window.is_fullscreen() || cfg!(target_os = "windows") {
+						// A full-screen window can't be moved or maximised, and Windows does
+						// both by itself.
 						drag.should_move = false;
 					} else if event.click_count == 2 {
 						drag.should_move = false;
@@ -379,6 +390,16 @@ impl WindowButton {
 		}
 	}
 
+	/// The Windows title bar button this stands in for, if there is one.
+	fn control_area(self) -> Option<WindowControlArea> {
+		match self {
+			Self::Minimize => Some(WindowControlArea::Min),
+			Self::Maximize | Self::Restore => Some(WindowControlArea::Max),
+			Self::Close => Some(WindowControlArea::Close),
+			Self::EnterFullScreen | Self::ExitFullScreen => None,
+		}
+	}
+
 	/// Do what the button is for.
 	fn run(self, window: &mut Window) {
 		match self {
@@ -394,6 +415,10 @@ impl WindowButton {
 fn window_button(button: WindowButton, theme: &Theme) -> impl IntoElement {
 	let (hover_bg, hover_fg) = button.hover_colors(theme);
 	let pressed_bg = button.pressed_bg(theme);
+	let windows = cfg!(target_os = "windows");
+	// On Windows, the system's own button to act as; Windows then handles the click.
+	let system_button = button.control_area().filter(|_| windows);
+	let ours = system_button.is_none();
 	div()
 		.id(button.id())
 		.flex()
@@ -404,14 +429,19 @@ fn window_button(button: WindowButton, theme: &Theme) -> impl IntoElement {
 		.text_color(theme.foreground)
 		.hover(|s| s.bg(hover_bg).text_color(hover_fg))
 		.active(|s| s.bg(pressed_bg).text_color(hover_fg))
-		// Claim the press so the bar doesn't start moving the window.
-		.on_mouse_down(MouseButton::Left, |_, window, cx| {
-			window.prevent_default();
-			cx.stop_propagation();
-		})
-		.on_click(move |_, window, cx| {
-			cx.stop_propagation();
-			button.run(window);
+		// On Windows the bar behind is the part to drag, so the button has to cover it.
+		.when(windows, |d| d.occlude())
+		.when_some(system_button, |d, area| d.window_control_area(area))
+		.when(ours, |d| {
+			// Claim the press so the bar doesn't start moving the window.
+			d.on_mouse_down(MouseButton::Left, |_, window, cx| {
+				window.prevent_default();
+				cx.stop_propagation();
+			})
+			.on_click(move |_, window, cx| {
+				cx.stop_propagation();
+				button.run(window);
+			})
 		})
 		.child(button_symbol(button))
 }

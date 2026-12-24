@@ -38,7 +38,8 @@ use gpui::{
 	IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, NavigationDirection, ObjectFit,
 	ParentElement, PathPromptOptions, Pixels, Point, Render, SharedString, Size,
 	StatefulInteractiveElement, StyleRefinement, Styled, StyledImage, StyledText, Task, Window,
-	black, canvas, div, ease_in_out, img, prelude::FluentBuilder, px, transparent_black,
+	WindowControlArea, black, canvas, div, ease_in_out, img, prelude::FluentBuilder, px,
+	transparent_black,
 };
 
 use crate::about_dialog;
@@ -1513,8 +1514,14 @@ impl Workspace {
 							Button::new("toggle-exclusive")
 								.label(match &s.exclusive {
 									// The card's id where it is short (Linux: `USB`), its name
-									// on macOS, where the id is a long internal string.
-									Some(x) if cfg!(target_os = "macos") => {
+									// on macOS and Windows, where the id is a long internal
+									// string.
+									Some(x)
+										if cfg!(any(
+											target_os = "macos",
+											target_os = "windows"
+										)) =>
+									{
 										format!("Exclusive: {}", x.card)
 									}
 									Some(_) => format!(
@@ -1832,6 +1839,10 @@ impl Workspace {
 			.items_center()
 			.justify_center()
 			.bg(background)
+			// Windows moves the window itself when this part of it is dragged.
+			.when(cfg!(target_os = "windows"), |d| {
+				d.window_control_area(WindowControlArea::Drag)
+			})
 			.on_mouse_down(
 				MouseButton::Left,
 				cx.listener(|this, event: &MouseDownEvent, window, cx| {
@@ -1839,6 +1850,8 @@ impl Workspace {
 					// starts moving the window and the click never arrives.
 					if event.click_count == 2 {
 						this.mini_press = false;
+						// Or Windows would maximize the window as well.
+						cx.stop_propagation();
 						this.leave_mini_player(window, cx);
 					} else {
 						this.mini_press = true;
@@ -1944,6 +1957,8 @@ impl Workspace {
 			.child(details)
 			.child(
 				Button::new("leave-mini-player")
+					// The press is the button's, not the start of moving the window.
+					.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
 					.icon(IconName::Maximize2)
 					.ghost()
 					.small()
@@ -1965,6 +1980,14 @@ impl Workspace {
 			.pt_10()
 			.pb_2()
 			.bg(mini_player::shade(cx.theme().background, false))
+			// Cut out of the part Windows moves the window by, where it doesn't report drags, so
+			// the seek bar could not be dragged. Moves then no longer reach the cover behind.
+			.when(cfg!(target_os = "windows"), |d| {
+				d.occlude()
+					.on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
+						this.pointer_moved_over_visualizer(event.position, cx);
+					}))
+			})
 			// A press on the controls is theirs: it must not start moving the window.
 			.on_mouse_down(MouseButton::Left, |_, window, cx| {
 				window.prevent_default();
@@ -2993,6 +3016,12 @@ impl Workspace {
 
 	/// Shrink the window to the miniplayer's square, out of full screen or maximized first.
 	fn enter_mini_player(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+		if cfg!(target_os = "windows") && window.is_maximized() {
+			// GPUI can maximize a window on Windows, but not undo it.
+			let note = "Restore the window to its normal size first, then open the miniplayer";
+			window.push_notification(Notification::info(note), cx);
+			return;
+		}
 		let take_keyboard =
 			self.panels_have_keyboard(window, cx) || self.full_visualizer_focus.is_focused(window);
 		let full_screen = window.is_fullscreen();

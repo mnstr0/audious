@@ -1,4 +1,5 @@
-//! Standard file locations: XDG folders on Linux, `~/Library` folders on macOS (via `dirs`).
+//! Standard file locations: XDG folders on Linux, `~/Library` folders on macOS, `AppData` on
+//! Windows (via `dirs`). The paths named below are Linux's.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -60,8 +61,16 @@ pub fn playlists_dir() -> PathBuf {
 /// Where Audacious keeps its playlists: `$XDG_CONFIG_HOME/audacious/playlists`, or
 /// `~/.config/audacious/playlists` when that isn't set. Audacious finds its folders through
 /// GLib, which uses these on macOS too (not `~/Library`), so this deliberately doesn't use
-/// `dirs::config_dir()`. `None` if there is no home folder.
+/// `dirs::config_dir()`. On Windows GLib's folder is `AppData\Local`. `None` if there is no home
+/// folder.
 pub fn audacious_playlists_dir() -> Option<PathBuf> {
+	if cfg!(target_os = "windows") {
+		return Some(
+			dirs::config_local_dir()?
+				.join("audacious")
+				.join("playlists"),
+		);
+	}
 	audacious_playlists_dir_in(std::env::var_os("XDG_CONFIG_HOME"), dirs::home_dir())
 }
 
@@ -146,9 +155,15 @@ mod tests {
 			audacious_playlists_dir_in(None, home.clone()),
 			Some(PathBuf::from("/home/me/.config/audacious/playlists"))
 		);
+		// Windows only takes a path with a drive letter for a full path.
+		let config = if cfg!(target_os = "windows") {
+			"C:/cfg"
+		} else {
+			"/cfg"
+		};
 		assert_eq!(
-			audacious_playlists_dir_in(Some("/cfg".into()), home.clone()),
-			Some(PathBuf::from("/cfg/audacious/playlists"))
+			audacious_playlists_dir_in(Some(config.into()), home.clone()),
+			Some(Path::new(config).join("audacious/playlists"))
 		);
 		// Relative or empty values are ignored.
 		for ignored in ["cfg", ""] {

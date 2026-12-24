@@ -479,8 +479,8 @@ fn apply_colors(theme: &ColorTheme, cx: &mut App) {
 	log::info!("theme: {}", theme.name);
 }
 
-/// Monospace fonts found on most Linux desktops (and Menlo, which every Mac has), tried when
-/// the desktop doesn't name one.
+/// Monospace fonts found on most Linux desktops (then Menlo, which every Mac has, and Consolas,
+/// which Windows has), tried when the desktop doesn't name one.
 const COMMON_MONO_FONTS: &[&str] = &[
 	"DejaVu Sans Mono",
 	"Noto Sans Mono",
@@ -488,9 +488,11 @@ const COMMON_MONO_FONTS: &[&str] = &[
 	"Hack",
 	"Source Code Pro",
 	"Menlo",
+	"Consolas",
 ];
 
-/// Serif fonts found on most Linux desktops, then ones every Mac has, tried when the UI font
+/// Serif fonts found on most Linux desktops, then ones every Mac has (Windows has
+/// the last two), tried when the UI font
 /// has no serif sister installed.
 const COMMON_SERIF_FONTS: &[&str] = &[
 	"Noto Serif",

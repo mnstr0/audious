@@ -26,8 +26,8 @@ enum Cmd {
 		device: Option<String>,
 		/// Play exclusively to a sound card. Linux: bypasses PipeWire (card index, id like
 		/// `USB`, part of its name like `bifrost`, or `NVidia,3` for one of a card's other outputs); the card's PipeWire sink is suspended
-		/// during playback and resumed afterwards. macOS: keeps other apps off the device
-		/// (part of its name, as listed by `audious devices`).
+		/// during playback and resumed afterwards. macOS and Windows: keeps other apps off the
+		/// device (part of its name, as listed by `audious devices`).
 		#[arg(short = 'x', long, value_name = "CARD", conflicts_with = "device")]
 		exclusive: Option<String>,
 		/// Volume 0.0-1.0. Anything below 1.0 disables bit-perfect output.
@@ -220,7 +220,7 @@ fn play(config: PlayerConfig, files: Vec<PathBuf>) -> Result<()> {
 /// Expand a leading `~` to the home directory. The shell doesn't do this inside quotes
 /// (`"~/Music/a b.flac"`), which is an easy mistake with paths containing spaces.
 fn expand_paths(files: Vec<PathBuf>) -> Vec<PathBuf> {
-	let Some(home) = std::env::var_os("HOME").map(PathBuf::from) else {
+	let Some(home) = std::env::home_dir() else {
 		return files;
 	};
 	files

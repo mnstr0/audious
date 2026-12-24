@@ -799,6 +799,8 @@ mod tests {
 		// Named for who checked: the kernel's ALSA driver on Linux, Core Audio on macOS.
 		let checked_by = if cfg!(target_os = "macos") {
 			"confirmed by Core Audio"
+		} else if cfg!(target_os = "windows") {
+			"confirmed by Windows"
 		} else {
 			"confirmed by ALSA"
 		};
@@ -812,7 +814,13 @@ mod tests {
 	fn library_path_starts_at_its_library_folder_name() {
 		let roots = [PathBuf::from("/other"), PathBuf::from("/music")];
 		let path = Path::new("/music/Artist/Album/01.flac");
-		assert_eq!(library_path(path, &roots), "music/Artist/Album/01.flac");
+		// Windows puts its own separator after the folder's name.
+		let shown = if cfg!(target_os = "windows") {
+			"music\\Artist/Album/01.flac"
+		} else {
+			"music/Artist/Album/01.flac"
+		};
+		assert_eq!(library_path(path, &roots), shown);
 	}
 
 	#[test]
@@ -826,7 +834,12 @@ mod tests {
 	fn library_path_prefers_the_deepest_folder() {
 		let roots = [PathBuf::from("/music"), PathBuf::from("/music/Jazz")];
 		let path = Path::new("/music/Jazz/a.flac");
-		assert_eq!(library_path(path, &roots), "Jazz/a.flac");
+		let shown = if cfg!(target_os = "windows") {
+			"Jazz\\a.flac"
+		} else {
+			"Jazz/a.flac"
+		};
+		assert_eq!(library_path(path, &roots), shown);
 	}
 
 	#[test]

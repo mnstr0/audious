@@ -96,6 +96,9 @@ impl Render for WindowFrame {
 		// theme asks for it (as Zed does), so translucent themes look the same as in Zed.
 		let background = if cx.theme().blurred {
 			WindowBackgroundAppearance::Blurred
+		} else if cfg!(target_os = "windows") && window_background.a >= 1.0 {
+			// Windows draws the shadow itself, outside the window: nothing to see through.
+			WindowBackgroundAppearance::Opaque
 		} else {
 			WindowBackgroundAppearance::Transparent
 		};

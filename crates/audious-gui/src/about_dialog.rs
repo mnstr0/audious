@@ -31,7 +31,7 @@ const VIBECODED_TITLE: &str = "This app is vibecoded.";
 const VIBECODED_DETAIL: &str = "Every line of code was written by an AI (Claude Code or Qwen), with a \
 	human describing what they wanted and testing the result.";
 
-const SUMMARY: &str = "A music player for Linux and macOS that plays your local audio files, \
+const SUMMARY: &str = "A music player for Linux, macOS and Windows that plays your local audio files, \
 	shows track info and release art, and fits into each desktop: the media controls on Linux, the \
 	menu bar on macOS.";
 
@@ -283,8 +283,8 @@ const LICENCES_TITLE: &str = "Licences";
 const LICENCES_TEXT: &str = "Audious is licensed under Apache-2.0. It includes the \
 	Background Music effect from audacious-plugins (Copyright 2023 Michel Fleur, BSD-style \
 	licence), the built-in themes listed above (MIT), GPUI (Copyright 2022 - 2025 Zed \
-	Industries, Inc., Apache-2.0), Lucide icons (ISC), libopus in the macOS app (Copyright 2001-2023 Xiph.Org and \
-	others, BSD-3-Clause) and Symphonia, mpris-server, nucleo-matcher and option-ext \
+	Industries, Inc., Apache-2.0), Lucide icons (ISC), libopus in the macOS and Windows programs (Copyright 2001-2023 Xiph.Org and \
+	others, BSD-3-Clause) and Symphonia, mpris-server, nucleo-matcher, option-ext and dwrote \
 	(MPL-2.0; their source, with Audious's changes to three Symphonia crates, one of them a fix \
 	from Sonora, is linked in the licence texts). Full notices:";
 
@@ -317,7 +317,7 @@ const NOTICES: &[Notice] = &[
 	Notice {
 		name: "GPUI (from Zed)",
 		credit: "Copyright 2022 - 2025 Zed Industries, Inc. Used as the gpui crate 0.3.0, with \
-			a small change to its two renderers (Audious's vendor folder); the \
+			a small change to its three renderers (Audious's vendor folder); the \
 			text field (ui/text_input.rs) and window frame (ui/window_frame.rs) are adapted \
 			from its input.rs and window_shadow.rs examples. \
 			https://github.com/zed-industries/zed",
@@ -333,12 +333,12 @@ const NOTICES: &[Notice] = &[
 		name: "libopus",
 		credit: "Copyright 2001-2023 Xiph.Org, Skype Limited, Octasic, Jean-Marc Valin, \
 			Timothy B. Terriberry, CSIRO, Gregory Maxwell, Mark Borgerding, Erik de Castro Lopo, \
-			Mozilla, Amazon. Decodes Opus files. Built into the macOS app (version 1.6.1, from the \
+			Mozilla, Amazon. Decodes Opus files. Built into the macOS and Windows programs (version 1.6.1, from the \
 			opusic-sys crate); on Linux the system's own libopus is used. https://opus-codec.org",
 		licence: include_str!("../assets/licences/LICENSE-opus"),
 	},
 	Notice {
-		name: "Symphonia, mpris-server, nucleo-matcher and option-ext",
+		name: "Symphonia, mpris-server, nucleo-matcher, option-ext and dwrote",
 		credit: "Symphonia: Copyright (c) 2019-2026 The Project Symphonia Developers, \
 			https://github.com/pdeljanov/Symphonia. Audious changes symphonia-format-isomp4, \
 			symphonia-codec-aac and symphonia-bundle-flac (the last with a fix by nolight132 from \
@@ -347,6 +347,8 @@ const NOTICES: &[Notice] = &[
 			mpris-server: Dave Patrick Caberto, https://github.com/SeaDve/mpris-server. \
 			nucleo-matcher: Pascal Kuthe, https://github.com/helix-editor/nucleo. \
 			option-ext: Simon Ochsenreither, https://github.com/soc/option-ext. \
+			dwrote (Windows only): The Servo Project Developers, \
+			https://github.com/servo/dwrote-rs. \
 			All are under the Mozilla Public License 2.0, below.",
 		licence: include_str!("../assets/licences/LICENSE-MPL-2.0"),
 	},

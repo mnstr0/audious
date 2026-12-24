@@ -8,6 +8,8 @@ pub mod codecs;
 pub mod coreaudio_exclusive;
 mod crossfade;
 pub mod decode;
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+mod device_samples;
 pub mod display;
 pub mod engine;
 pub mod equalizer;
@@ -34,6 +36,8 @@ pub mod resample;
 pub mod scope;
 pub mod signal;
 mod silence;
+#[cfg(target_os = "windows")]
+pub mod wasapi_exclusive;
 
 pub use decode::{Decoder, TrackInfo};
 pub use engine::{Command, Event, ExclusiveInfo, Player, PlayerConfig, PlayingIndex, RepeatMode};

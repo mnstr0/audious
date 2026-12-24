@@ -455,7 +455,7 @@ fn resolve_location(raw: &str, base_dir: &Path) -> Option<Location> {
 		// `file:///C:/Music/a.flac` → `C:/Music/a.flac`
 		match decoded.strip_prefix('/') {
 			Some(windows) if has_drive_letter(windows) => windows.to_string(),
-			_ => decoded,
+			_ => local_path_in_url(&decoded, cfg!(target_os = "windows")),
 		}
 	} else if raw.contains("://") {
 		return Some(Location::Stream);
@@ -470,6 +470,20 @@ fn resolve_location(raw: &str, base_dir: &Path) -> Option<Location> {
 		Some(Location::File(path))
 	} else {
 		Some(Location::File(base_dir.join(path)))
+	}
+}
+
+/// The path in a `file://` URL, given what follows `file://` with its `%XX` already decoded. On
+/// Windows, `/C:/Music/a.flac` is `C:/Music/a.flac`, and `nas/music/a.flac` is on the network
+/// share `//nas/music`. On other systems it is the path as it stands.
+pub(crate) fn local_path_in_url(rest: &str, windows: bool) -> String {
+	if !windows {
+		return rest.to_string();
+	}
+	match rest.strip_prefix('/') {
+		Some(path) if has_drive_letter(path) => path.to_string(),
+		Some(_) => rest.to_string(),
+		None => format!("//{rest}"),
 	}
 }
 
@@ -655,12 +669,21 @@ fn decode_entities(text: &str) -> String {
 mod tests {
 	use super::*;
 
-	fn paths(imported: &ImportedPlaylist) -> Vec<&str> {
+	/// The imported tracks as text. On Windows `\` is shown as `/`: both separate folders there,
+	/// and joining a path to a folder adds a `\`.
+	fn paths(imported: &ImportedPlaylist) -> Vec<String> {
 		imported
 			.playlist
 			.tracks
 			.iter()
-			.map(|p| p.to_str().unwrap())
+			.map(|p| {
+				let text = p.to_str().unwrap();
+				if cfg!(target_os = "windows") {
+					text.replace('\\', "/")
+				} else {
+					text.to_string()
+				}
+			})
 			.collect()
 	}
 
@@ -682,13 +705,19 @@ mod tests {
 		let text = "C:\\Music\\Pixies\\01 Debaser.mp3\nAlbum\\02 Tame.mp3\n\
 			file:///D:/Music/03%20Wave.mp3\n/odd\\name.mp3\n";
 		let imported = parse_playlist(text, PlaylistFormat::M3u, Path::new("/lists"), "x");
+		// Only on Linux and macOS can a `\` be part of a file name.
+		let odd = if cfg!(target_os = "windows") {
+			"/odd/name.mp3"
+		} else {
+			"/odd\\name.mp3"
+		};
 		assert_eq!(
 			paths(&imported),
 			[
 				"C:/Music/Pixies/01 Debaser.mp3",
 				"/lists/Album/02 Tame.mp3",
 				"D:/Music/03 Wave.mp3",
-				"/odd\\name.mp3",
+				odd,
 			]
 		);
 	}
@@ -902,18 +931,39 @@ mod tests {
 	}
 
 	#[test]
+	fn windows_file_urls_become_paths() {
+		let path = |rest: &str| local_path_in_url(rest, true);
+		assert_eq!(path("/C:/Music/a b.flac"), "C:/Music/a b.flac");
+		assert_eq!(path("nas/music/a.flac"), "//nas/music/a.flac");
+		assert_eq!(local_path_in_url("/m/a.flac", false), "/m/a.flac");
+	}
+
+	/// Start of a full path: Windows only takes one with a drive letter for a full path.
+	const ROOT: &str = if cfg!(target_os = "windows") {
+		"C:/"
+	} else {
+		"/"
+	};
+
+	#[test]
 	fn library_folder_comes_from_the_search_tool_section() {
-		let config = "[audacious]\npath=/not/this\n\n[search-tool]\nmonitor=FALSE\n\
-			path=/home/me/Music/Artists_SMB\n\n[skins]\npath=/nor/this\n";
+		let config = format!(
+			"[audacious]\npath=/not/this\n\n[search-tool]\nmonitor=FALSE\n\
+			path={ROOT}home/me/Music/Artists_SMB\n\n[skins]\npath=/nor/this\n"
+		);
 		assert_eq!(
-			library_folder_from_config(config),
-			Some(PathBuf::from("/home/me/Music/Artists_SMB"))
+			library_folder_from_config(&config),
+			Some(PathBuf::from(format!("{ROOT}home/me/Music/Artists_SMB")))
 		);
 		// Audacious also accepts a URI here.
-		let uri = "[search-tool]\npath=file:///home/me/My%20Music\n";
+		let folder = format!("{ROOT}home/me/My%20Music");
+		let uri = format!(
+			"[search-tool]\npath=file:///{}\n",
+			folder.trim_start_matches('/')
+		);
 		assert_eq!(
-			library_folder_from_config(uri),
-			Some(PathBuf::from("/home/me/My Music"))
+			library_folder_from_config(&uri),
+			Some(PathBuf::from(format!("{ROOT}home/me/My Music")))
 		);
 	}
 
@@ -932,10 +982,11 @@ mod tests {
 		let dir = tempfile::tempdir().unwrap();
 		let playlists = dir.path().join("playlists");
 		assert_eq!(audacious_library_folder(&playlists), None, "no config file");
-		std::fs::write(dir.path().join("config"), "[search-tool]\npath=/m\n").unwrap();
+		let config = format!("[search-tool]\npath={ROOT}m\n");
+		std::fs::write(dir.path().join("config"), config).unwrap();
 		assert_eq!(
 			audacious_library_folder(&playlists),
-			Some(PathBuf::from("/m"))
+			Some(PathBuf::from(format!("{ROOT}m")))
 		);
 	}
 

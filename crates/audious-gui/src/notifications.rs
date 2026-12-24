@@ -1,8 +1,9 @@
-//! Desktop notifications when a track starts or changes (Linux and macOS).
+//! Desktop notifications when a track starts or changes on every system.
 //!
 //! This file decides what to announce and when; showing it is up to the platform:
 //! `notifications/linux.rs` talks to the desktop's notification server over D-Bus, and
-//! `notifications/macos.rs` to macOS's notification centre. Both offer the same few functions
+//! `notifications/macos.rs` to macOS's notification centre, and `notifications/windows.rs` to
+//! Windows' toasts. All offer the same few functions
 //! (`connect`, `cover_to_send`, `Notifier::show`, `Notifier::close`).
 //!
 //! A notification has the track's title, artist and album, its cover, and two buttons, Skip
@@ -19,6 +20,8 @@
 mod linux;
 #[cfg(target_os = "macos")]
 mod macos;
+#[cfg(target_os = "windows")]
+mod windows;
 
 use std::path::PathBuf;
 
@@ -30,6 +33,8 @@ use gpui::{App, AsyncApp, Entity, WeakEntity};
 use self::linux as platform;
 #[cfg(target_os = "macos")]
 use self::macos as platform;
+#[cfg(target_os = "windows")]
+use self::windows as platform;
 use crate::state::{AppState, NowLabels, Transport};
 use audious_library::CoverCache;
 
@@ -254,9 +259,9 @@ pub fn start(state: &Entity<AppState>, cx: &mut App) {
 	})
 	.detach();
 
-	// macOS keeps notifications in its notification centre after the app is gone, where their
-	// buttons would do nothing.
-	#[cfg(target_os = "macos")]
+	// macOS and Windows keep notifications in their notification centre after the app is gone,
+	// where their buttons would do nothing.
+	#[cfg(any(target_os = "macos", target_os = "windows"))]
 	cx.on_app_quit(|_| {
 		platform::clear();
 		async {}

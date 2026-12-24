@@ -566,7 +566,7 @@ fn release_detail(release: &Release) -> String {
 
 /// Sound cards as `(id, name)`, e.g. `("USB", "Schiit Bifrost 2 Unison USB")` on Linux, where a
 /// card with several outputs is listed once for each (`("NVidia,3", "HDA NVidia: HDMI 0")`). On
-/// macOS the id is Core Audio's long device UID, which [`card_label`] leaves out.
+/// macOS and Windows the id is the system's long one for the device, which [`card_label`] leaves out.
 pub(crate) fn sound_cards() -> Vec<(String, String)> {
 	#[cfg(target_os = "linux")]
 	{
@@ -580,21 +580,28 @@ pub(crate) fn sound_cards() -> Vec<(String, String)> {
 			.map(|cards| cards.into_iter().map(|c| (c.uid, c.name)).collect())
 			.unwrap_or_default()
 	}
-	#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+	#[cfg(target_os = "windows")]
+	{
+		audious_core::wasapi_exclusive::cards()
+			.map(|cards| cards.into_iter().map(|c| (c.id, c.name)).collect())
+			.unwrap_or_default()
+	}
+	#[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
 	{
 		Vec::new()
 	}
 }
 
 /// How a sound card is listed: `Name  (id)` (with `gap` between them) where the id is short
-/// and worth showing (Linux: `USB`), just the name on macOS, where the id is a long internal
-/// string like `AppleUSBAudioEngine:Schiit Audio:Unison:1234:1`.
+/// and worth showing (Linux: `USB`), just the name on macOS and Windows, where the id is a
+/// long internal string like `AppleUSBAudioEngine:Schiit Audio:Unison:1234:1`.
 pub(crate) fn card_label(id: &str, name: &str, gap: &str) -> String {
-	card_label_in(id, name, gap, cfg!(target_os = "macos"))
+	let long_id = cfg!(any(target_os = "macos", target_os = "windows"));
+	card_label_in(id, name, gap, long_id)
 }
 
-fn card_label_in(id: &str, name: &str, gap: &str, mac: bool) -> String {
-	if mac {
+fn card_label_in(id: &str, name: &str, gap: &str, long_id: bool) -> String {
+	if long_id {
 		name.to_string()
 	} else {
 		format!("{name}{gap}({id})")

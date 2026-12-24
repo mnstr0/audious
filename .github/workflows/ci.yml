@@ -107,3 +107,49 @@ jobs:
       # themselves; the Linux job runs them.
       - name: Tests
         run: cargo test --locked
+
+  # The same checks on Windows. This is the only place where the Windows program is really built:
+  # scripts/check-windows.sh, for use on Linux, only checks that it compiles. The runner already
+  # has Microsoft's build tools, the Windows SDK (whose fxc.exe compiles GPUI's shaders), CMake
+  # (for the libopus built into the program) and rustup.
+  windows:
+    name: Windows clippy, test
+    runs-on: windows-2025
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Rust stable
+        run: |
+          rustup toolchain install stable --profile minimal --component clippy
+          rustup default stable
+          rustc --version
+
+      - name: Cache Cargo downloads and build files
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: cargo-${{ runner.os }}-
+
+      - name: Clippy
+        run: cargo clippy --all-targets --locked -- -D warnings
+
+      # As on macOS, the decode tests that need generated audio files skip themselves. Nobody can
+      # run these on a computer of their own, so carry on after a failure to see all of them.
+      - name: Tests
+        run: cargo test --locked --no-fail-fast
+
+      # Passing tests don't show that the finished programs start: a missing library would only
+      # show up here.
+      - name: Start the terminal player
+        run: cargo run --locked --bin audious -- --help
+
+      - name: Build the desktop player
+        run: cargo build --locked --bin audious-gui

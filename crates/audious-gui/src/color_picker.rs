@@ -1,24 +1,28 @@
 //! Asks the desktop's own color picker for a color: KDE's `kcolorchooser` on Linux, and on
 //! macOS Apple's standard color panel, opened through AppleScript's `choose color` (so no
-//! Objective-C or `unsafe` code is needed).
+//! Objective-C or `unsafe` code is needed). On Windows it is the system's color dialog, opened
+//! through PowerShell.
 //!
-//! Both are separate programs that print the chosen color when they close. Running one waits
+//! All are separate programs that print the chosen color when they close. Running one waits
 //! until the user is done, so [`pick_color`] does it on its own thread and hands the answer
 //! back through a channel; the window keeps drawing meanwhile.
 
 use std::io::ErrorKind;
-use std::process::Command;
 
 use futures::channel::oneshot;
 
+use crate::quiet_command::quiet_command;
+
 /// Which color picker to talk to. A parameter rather than a `cfg!` inside each function, so
-/// the tests can check both on Linux.
+/// the tests can check them all on Linux.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PickerStyle {
 	/// `kcolorchooser --print`, which prints e.g. `#ff8800`.
 	Kde,
 	/// `osascript -e 'choose color'`, which prints e.g. `65535, 34952, 0` (16 bits a channel).
 	Mac,
+	/// A small PowerShell script (see [`windows_script`]), which prints e.g. `#ff8800`.
+	Windows,
 }
 
 impl PickerStyle {
@@ -26,6 +30,8 @@ impl PickerStyle {
 	pub fn current() -> Self {
 		if cfg!(target_os = "macos") {
 			PickerStyle::Mac
+		} else if cfg!(target_os = "windows") {
+			PickerStyle::Windows
 		} else {
 			PickerStyle::Kde
 		}
@@ -36,6 +42,7 @@ impl PickerStyle {
 		match self {
 			PickerStyle::Kde => "kcolorchooser",
 			PickerStyle::Mac => "osascript",
+			PickerStyle::Windows => "powershell",
 		}
 	}
 }
@@ -51,13 +58,14 @@ pub enum PickError {
 
 /// The notification shown when `style`'s picker program isn't installed. On Linux it asks the
 /// user to install kcolorchooser (the package has that name in every major distribution). On
-/// macOS `osascript` is part of the system, so it missing is a plain error.
+/// macOS and Windows the program is part of the system, so it missing is a plain error.
 pub fn not_installed_message(style: PickerStyle) -> String {
 	match style {
 		PickerStyle::Kde => "To pick any color, please install kcolorchooser (the \
 			 \"kcolorchooser\" package), then click the button again."
 			.into(),
 		PickerStyle::Mac => "Can't open the color picker: osascript is missing.".into(),
+		PickerStyle::Windows => "Can't open the color picker: PowerShell is missing.".into(),
 	}
 }
 
@@ -80,14 +88,37 @@ pub fn picker_args(style: PickerStyle, start: u32) -> Vec<String> {
 				u32::from(b) * 257
 			),
 		],
+		// `-STA` is the threading mode Windows' dialogs need.
+		PickerStyle::Windows => vec![
+			"-NoProfile".into(),
+			"-STA".into(),
+			"-Command".into(),
+			windows_script(r, g, b),
+		],
 	}
+}
+
+/// The PowerShell script that opens Windows' color dialog with a color already chosen and prints
+/// the new one as `#rrggbb`, or nothing if the user cancels. The dialog belongs to an invisible
+/// window that stays on top, or it could open behind Audious.
+fn windows_script(r: u8, g: u8, b: u8) -> String {
+	format!(
+		"$ErrorActionPreference = 'Stop'; \
+		 Add-Type -AssemblyName System.Windows.Forms, System.Drawing; \
+		 $owner = New-Object System.Windows.Forms.Form -Property @{{ TopMost = $true }}; \
+		 $dialog = New-Object System.Windows.Forms.ColorDialog; \
+		 $dialog.FullOpen = $true; \
+		 $dialog.Color = [System.Drawing.Color]::FromArgb({r}, {g}, {b}); \
+		 if ($dialog.ShowDialog($owner) -eq 'OK') {{ \
+		 '#{{0:x2}}{{1:x2}}{{2:x2}}' -f $dialog.Color.R, $dialog.Color.G, $dialog.Color.B }}"
+	)
 }
 
 /// The color (`0xRRGGBB`) in what `style`'s picker printed, or `None` if there is none
 /// (e.g. the user cancelled).
 pub fn parse_picker_output(style: PickerStyle, text: &str) -> Option<u32> {
 	match style {
-		PickerStyle::Kde => parse_hex_color(text),
+		PickerStyle::Kde | PickerStyle::Windows => parse_hex_color(text),
 		PickerStyle::Mac => parse_applescript_color(text),
 	}
 }
@@ -111,7 +142,7 @@ pub async fn pick_color(start: u32) -> Result<Option<u32>, PickError> {
 /// Runs the picker and waits for it (blocking: call it on its own thread).
 fn run_picker(style: PickerStyle, start: u32) -> Result<Option<u32>, PickError> {
 	let program = style.program();
-	let output = match Command::new(program)
+	let output = match quiet_command(program)
 		.args(picker_args(style, start))
 		.output()
 	{
@@ -137,6 +168,7 @@ fn run_picker(style: PickerStyle, start: u32) -> Result<Option<u32>, PickError> 
 ///   window's close button), printing nothing to explain it. That is a cancel, not a failure,
 ///   and anything it printed is ignored, so a cancel never changes the color.
 /// - AppleScript reports Cancel as error -128; any other error is a failure.
+/// - Our PowerShell script ends normally on Cancel, printing nothing.
 pub fn picker_outcome(
 	style: PickerStyle,
 	exit_code: Option<i32>,
@@ -149,7 +181,7 @@ pub fn picker_outcome(
 		(_, None) => failed(),
 		(PickerStyle::Kde, Some(_)) => Ok(None),
 		(PickerStyle::Mac, Some(_)) if stderr.contains("-128") => Ok(None),
-		(PickerStyle::Mac, Some(_)) => failed(),
+		(PickerStyle::Mac | PickerStyle::Windows, Some(_)) => failed(),
 	}
 }
 
@@ -285,9 +317,23 @@ mod tests {
 	}
 
 	#[test]
+	fn windows_picker_opens_on_the_current_color_and_prints_it() {
+		let args = picker_args(PickerStyle::Windows, 0xff8800);
+		assert_eq!(args[..3], ["-NoProfile", "-STA", "-Command"]);
+		assert!(args[3].contains("FromArgb(255, 136, 0)"), "{}", args[3]);
+		assert!(args[3].contains("'#{0:x2}{1:x2}{2:x2}' -f"), "{}", args[3]);
+		let outcome = |code, text| picker_outcome(PickerStyle::Windows, Some(code), text, "");
+		assert_eq!(outcome(0, "#30d158\r\n"), Ok(Some(0x30d158)));
+		assert_eq!(outcome(0, ""), Ok(None), "cancelled");
+		assert!(outcome(1, "").is_err());
+	}
+
+	#[test]
 	fn each_platform_uses_its_own_picker() {
 		let expected = if cfg!(target_os = "macos") {
 			PickerStyle::Mac
+		} else if cfg!(target_os = "windows") {
+			PickerStyle::Windows
 		} else {
 			PickerStyle::Kde
 		};

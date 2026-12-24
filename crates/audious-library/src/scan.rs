@@ -533,11 +533,10 @@ mod tests {
 		let single = root.join("b/2.flac");
 		let got =
 			collect_audio_files(&[single.clone(), root.to_path_buf(), root.join("notes.txt")]);
-		let rel: Vec<String> = got
-			.iter()
-			.map(|p| p.strip_prefix(root).unwrap().to_string_lossy().into_owned())
-			.collect();
-		assert_eq!(rel, ["b/2.flac", "a/x.opus", "b/1.mp3", "b/2.flac"]);
+		// Compared as paths, so that Windows' `\` counts as a `/`.
+		let rel: Vec<&Path> = got.iter().map(|p| p.strip_prefix(root).unwrap()).collect();
+		let expected = ["b/2.flac", "a/x.opus", "b/1.mp3", "b/2.flac"].map(Path::new);
+		assert_eq!(rel, expected);
 	}
 
 	/// A library entry for `path` with no tags, for tests that don't read real files.
