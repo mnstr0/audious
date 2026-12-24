@@ -13,17 +13,14 @@
 //!
 //! The text lives in the constants below so it's easy to edit.
 
-use std::cell::Cell;
-use std::rc::Rc;
-
 use crate::theme::BUILT_IN_THEMES;
 use crate::ui::button::{keyed_focus, pressable};
 use crate::ui::overlay::{FocusNext, FocusPrevious};
 use crate::ui::reveal::reveal_when_focused;
-use crate::ui::{ActiveTheme, Scrollbar, WindowExt, h_flex, scaled_px, scrolled_by, v_flex};
+use crate::ui::{ActiveTheme, WindowExt, h_flex, scaled_px, scrolled_by, v_flex};
 use gpui::{
 	App, Div, FocusHandle, FontWeight, InteractiveElement, IntoElement, ParentElement,
-	ScrollHandle, Stateful, StatefulInteractiveElement, Styled, Window, div, point, px,
+	ScrollHandle, Stateful, Styled, Window, div, point, px,
 };
 
 /// Width of the popup, in pixels at normal size (it grows with Magnification).
@@ -274,12 +271,9 @@ const THEMES_TEXT: &str = "These color themes come with Audious, converted from 
 	text come along.";
 const SHOW_LICENCES_LABEL: &str = "Show licence texts";
 
-/// Width of the licence texts popup, in pixels.
-const LICENCE_TEXTS_WIDTH: f32 = 600.0;
-/// Height of the scrollable area in the licence texts popup, in pixels.
-const LICENCE_TEXTS_HEIGHT: f32 = 420.0;
-/// Space kept clear on the right of the licence texts for the scrollbar, in pixels.
-const SCROLLBAR_ROOM: f32 = 16.0;
+/// Width of the licence texts popup, in pixels at normal size (it grows with Magnification):
+/// enough for the licences' longest lines (78 letters), so they keep their own line breaks.
+const LICENCE_TEXTS_WIDTH: f32 = 640.0;
 
 const LICENCES_URL: &str = "https://github.com/mnstr0/audious/blob/main/THIRD-PARTY-NOTICES.md";
 const LICENCES_TITLE: &str = "Licences";
@@ -671,49 +665,36 @@ fn show_licences_link(
 }
 
 /// Opens a popup with the full licence text of every built-in theme and of everything else
-/// from other projects ([`NOTICES`]), in a scrollable area.
+/// from other projects ([`NOTICES`]). Like the About popup, it grows to fit the window.
 /// It replaces the About popup; Esc or a click outside closes it.
 fn open_licence_texts(window: &mut Window, cx: &mut App) {
-	// Made once here, not on every redraw, so the scroll position and the scrollbar's state
-	// last as long as the popup. The closure below gets its own handles to them (`move`).
-	let scroll = ScrollHandle::new();
-	let dragging = Rc::new(Cell::new(false));
-	// The text area takes the keyboard (it is the popup's only stop), so W/S can scroll it.
+	// The text takes the keyboard (it is the popup's only stop), so W/S can scroll it. Made once
+	// here, not on every redraw, so it keeps the keyboard as long as the popup is open.
 	let focus = cx.focus_handle().tab_stop(true);
-	window.open_dialog(cx, move |dialog, _, cx| {
+	window.open_dialog(cx, move |dialog, window, cx| {
+		let scroll = dialog.body_scroll();
 		dialog
 			.title("Licences")
-			.w(px(LICENCE_TEXTS_WIDTH))
-			.max_w(px(LICENCE_TEXTS_WIDTH))
-			.child(licence_texts(&scroll, &dragging, &focus, cx))
+			.w(scaled_px(LICENCE_TEXTS_WIDTH, window))
+			.max_w(scaled_px(LICENCE_TEXTS_WIDTH, window))
+			.child(licence_texts(&scroll, &focus, cx))
 	});
 }
 
 /// Each built-in theme's name above its licence, then each of [`NOTICES`] with its credit
-/// line, the licences in a monospace font, one after another, in a scrolling area with the
-/// player's usual scrollbar over its right edge.
-fn licence_texts(
-	scroll: &ScrollHandle,
-	dragging: &Rc<Cell<bool>>,
-	focus: &FocusHandle,
-	cx: &App,
-) -> impl IntoElement + use<> {
+/// line, the licences in a monospace font, one after another. `scroll` is the area they scroll in.
+fn licence_texts(scroll: &ScrollHandle, focus: &FocusHandle, cx: &App) -> impl IntoElement + use<> {
 	let theme = cx.theme();
 	// W/S and the arrow keys (which move between controls in other popups) scroll the text.
 	let (up, down) = (scroll.clone(), scroll.clone());
 	let mut texts = v_flex()
 		.id("theme-licence-texts")
-		.size_full()
-		.overflow_y_scroll()
-		.track_scroll(scroll)
 		.track_focus(focus)
 		.on_action(move |_: &FocusPrevious, window, _| {
 			scroll_text(&up, -LICENCE_SCROLL_STEP, window)
 		})
 		.on_action(move |_: &FocusNext, window, _| scroll_text(&down, LICENCE_SCROLL_STEP, window))
-		.gap_4()
-		// Room for the scrollbar, so it never covers the text.
-		.pr(px(SCROLLBAR_ROOM));
+		.gap_4();
 	for family in BUILT_IN_THEMES {
 		texts = texts.child(
 			v_flex()
@@ -741,15 +722,7 @@ fn licence_texts(
 				),
 		);
 	}
-	div()
-		.relative()
-		.h(px(LICENCE_TEXTS_HEIGHT))
-		.child(texts)
-		.child(Scrollbar::for_scroll_handle(
-			"theme-licence-scrollbar",
-			scroll,
-			dragging,
-		))
+	texts
 }
 
 /// How far one press of W or S scrolls the licence texts, in pixels (a few lines).
@@ -1110,25 +1083,6 @@ mod tests {
 	}
 
 	#[test]
-	fn credits_jpl_and_the_authors_for_the_planets() {
-		assert_eq!(
-			PLANETS_URL,
-			"https://ssd.jpl.nasa.gov/planets/approx_pos.html"
-		);
-		assert!(PLANETS_TITLE.contains("Approximate Positions of the Planets"));
-		for credit in [
-			"E. M. Standish and J. G. Williams",
-			"NASA's Jet Propulsion Laboratory",
-			"A. Mallama and J. L. Hilton",
-			"https://doi.org/10.1016/j.ascom.2018.08.002",
-			"Horizons",
-		] {
-			assert!(PLANETS_TEXT.contains(credit), "{credit} is not credited");
-		}
-		assert!(PLANETS_TEXT.contains("not affiliated with or endorsed by NASA"));
-	}
-
-	#[test]
 	fn credits_nasa_svs_moon_kit_for_the_moon() {
 		assert_eq!(MOON_KIT_URL, "https://svs.gsfc.nasa.gov/4720");
 		assert!(MOON_KIT_TITLE.contains("CGI Moon Kit"));
@@ -1158,6 +1112,25 @@ mod tests {
 		assert!(HIPPARCOS_TEXT.contains("https://creativecommons.org/licenses/by-nc/3.0/igo/"));
 		assert!(HIPPARCOS_TEXT.contains("not for commercial purposes"));
 		assert!(HIPPARCOS_TEXT.contains("not affiliated with or endorsed by ESA"));
+	}
+
+	#[test]
+	fn credits_jpl_and_the_authors_for_the_planets() {
+		assert_eq!(
+			PLANETS_URL,
+			"https://ssd.jpl.nasa.gov/planets/approx_pos.html"
+		);
+		assert!(PLANETS_TITLE.contains("Approximate Positions of the Planets"));
+		for credit in [
+			"E. M. Standish and J. G. Williams",
+			"NASA's Jet Propulsion Laboratory",
+			"A. Mallama and J. L. Hilton",
+			"https://doi.org/10.1016/j.ascom.2018.08.002",
+			"Horizons",
+		] {
+			assert!(PLANETS_TEXT.contains(credit), "{credit} is not credited");
+		}
+		assert!(PLANETS_TEXT.contains("not affiliated with or endorsed by NASA"));
 	}
 
 	#[test]
