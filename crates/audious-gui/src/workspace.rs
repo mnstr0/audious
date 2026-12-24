@@ -1514,8 +1514,14 @@ impl Workspace {
 							Button::new("toggle-exclusive")
 								.label(match &s.exclusive {
 									// The card's id where it is short (Linux: `USB`), its name
-									// on macOS, where the id is a long internal string.
-									Some(x) if cfg!(target_os = "macos") => {
+									// on macOS and Windows, where the id is a long internal
+									// string.
+									Some(x)
+										if cfg!(any(
+											target_os = "macos",
+											target_os = "windows"
+										)) =>
+									{
 										format!("Exclusive: {}", x.card)
 									}
 									Some(_) => format!(

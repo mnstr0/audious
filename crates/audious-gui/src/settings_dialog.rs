@@ -1378,18 +1378,11 @@ fn playlist_page(ctx: &Ctx) -> SettingPage {
 					"Advance when the current track is removed",
 				)),
 		)
-		.when(track_notifications_supported(), |page| {
-			page.group(
-				SettingGroup::new()
-					.title("Notifications")
-					.item(track_notifications_item(ctx)),
-			)
-		})
-}
-
-/// Whether this system has notifications on track changes (see `notifications.rs`).
-fn track_notifications_supported() -> bool {
-	cfg!(any(target_os = "linux", target_os = "macos"))
+		.group(
+			SettingGroup::new()
+				.title("Notifications")
+				.item(track_notifications_item(ctx)),
+		)
 }
 
 /// The switch for the desktop notification shown when a new track starts.

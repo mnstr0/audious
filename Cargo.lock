@@ -596,6 +596,7 @@ dependencies = [
  "rubato",
  "symphonia",
  "thiserror 2.0.21",
+ "windows 0.62.2",
  "zbus 6.6.0",
 ]
 
@@ -621,6 +622,7 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "objc2-user-notifications",
  "serde_json",
+ "windows 0.62.2",
  "zbus 6.6.0",
 ]
 

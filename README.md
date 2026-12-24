@@ -133,7 +133,7 @@ The macOS version is **early and experimental**. Apple Silicon Macs can use the 
 
 ### Building on Windows
 
-The Windows version is **experimental**: it compiles, but hasn't been run on a Windows computer yet. It has no exclusive output, media keys or track notifications so far. **[docs/WINDOWS.md](docs/WINDOWS.md)** has the build steps and what's different there.
+The Windows version is **experimental**: it compiles, but hasn't been run on a Windows computer yet. Exclusive output, media keys and track notifications are written, but untested like the rest. **[docs/WINDOWS.md](docs/WINDOWS.md)** has the build steps and what's different there.
 
 ## Keyboard shortcuts
 

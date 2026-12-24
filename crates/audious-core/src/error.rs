@@ -34,7 +34,7 @@ pub enum Error {
 	Device(String),
 
 	#[error("{device} is in use{}.\n  {}", .holder.as_ref().map(|h| format!(" by {h}")).unwrap_or_default(),
-		busy_advice(cfg!(target_os = "macos")))]
+		busy_advice(cfg!(any(target_os = "macos", target_os = "windows"))))]
 	DeviceBusy {
 		device: String,
 		holder: Option<String>,
@@ -82,9 +82,9 @@ impl Error {
 }
 
 /// What to do about a sound card another app holds: on Linux it's the sound server (or an app
-/// playing to the card directly); on macOS an app holding it exclusively ("hog mode").
-fn busy_advice(mac: bool) -> &'static str {
-	if mac {
+/// playing to the card directly); on macOS and Windows an app holding it exclusively (`only_apps`).
+fn busy_advice(only_apps: bool) -> &'static str {
+	if only_apps {
 		"Quit the other app using it exclusively, or choose another device."
 	} else {
 		"Stop other apps playing to it, or disable it in the sound server \
@@ -113,7 +113,7 @@ mod tests {
 			device: "USB DAC".into(),
 			holder: Some("process 42".into()),
 		};
-		let advice = busy_advice(cfg!(target_os = "macos"));
+		let advice = busy_advice(cfg!(any(target_os = "macos", target_os = "windows")));
 		assert_eq!(
 			busy.to_string(),
 			format!("USB DAC is in use by process 42.\n  {advice}")

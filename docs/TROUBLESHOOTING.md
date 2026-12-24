@@ -14,6 +14,8 @@ Packages the project needs: `base-devel rustup git pkgconf alsa-lib lldb pipewir
 
 ## Windows
 
+**"Windows doesn't allow exclusive access"**, when switching to exclusive output: open the sound card's properties in Windows' sound settings, then Advanced, and turn on "Allow applications to take exclusive control of this device".
+
 Build steps are in [WINDOWS.md](WINDOWS.md).
 
 | Problem | Cause and fix |

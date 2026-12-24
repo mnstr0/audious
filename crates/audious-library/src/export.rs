@@ -288,7 +288,7 @@ fn render_audpl<'t>(playlist: &Playlist, info: impl Fn(&Path) -> Option<&'t Trac
 }
 
 /// `file://` URL for a path, e.g. `/m/My Song.flac` → `file:///m/My%20Song.flac`.
-fn file_url(path: &Path) -> String {
+pub fn file_url(path: &Path) -> String {
 	file_url_in(&path.to_string_lossy(), cfg!(target_os = "windows"))
 }
 

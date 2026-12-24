@@ -32,20 +32,23 @@ use crate::scope::Scope;
 use crate::signal::SignalPath;
 use crate::silence::SilenceSkipper;
 
-/// Taking a sound card for ourselves, on the systems that have it. Both modules offer the same
+/// Taking a sound card for ourselves, on the systems that have it. The modules offer the same
 /// functions and types, so the engine doesn't care which one it uses.
 #[cfg(target_os = "macos")]
 use crate::coreaudio_exclusive as card_api;
 #[cfg(target_os = "linux")]
 use crate::exclusive as card_api;
+#[cfg(target_os = "windows")]
+use crate::wasapi_exclusive as card_api;
 
 /// The sound card used in exclusive mode.
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 type Card = card_api::Card;
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+#[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
 type Card = ();
 
-/// Keeps other programs off the [`Card`] until it is dropped.
+/// Keeps other programs off the [`Card`] until it is dropped. Windows needs no such thing: there,
+/// opening the card exclusively is what keeps the others off.
 #[cfg(target_os = "linux")]
 type CardHold = card_api::Reservation;
 #[cfg(target_os = "macos")]
@@ -224,8 +227,8 @@ pub struct PlayerConfig {
 	/// Ring buffer length in milliseconds.
 	pub buffer_ms: u32,
 	/// Play exclusively to this sound card, bypassing the sound server (Linux: an ALSA card's
-	/// index, id or name substring) or keeping other apps off it (macOS: a Core Audio device's
-	/// UID or name substring). Overrides `device`.
+	/// index, id or name substring) or keeping other apps off it (macOS and Windows: a
+	/// device's id or name substring). Overrides `device`.
 	pub exclusive: Option<String>,
 	/// ReplayGain settings to start with (see [`Command::SetReplayGain`]).
 	pub replay_gain: ReplayGainSettings,
@@ -299,9 +302,9 @@ impl Player {
 		// Only work out which card is meant here; taking it from the sound server can block, so
 		// that happens on the engine thread. Exclusive mode points `config.device` at the card,
 		// so only the systems that have it need `config` to be changeable.
-		#[cfg(any(target_os = "linux", target_os = "macos"))]
+		#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 		let mut config = config;
-		#[cfg(any(target_os = "linux", target_os = "macos"))]
+		#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 		let (exclusive, card) = match config.exclusive.as_deref() {
 			Some(sel) => {
 				let card = card_api::resolve_card(sel)?;
@@ -315,11 +318,11 @@ impl Player {
 			}
 			None => (None, None),
 		};
-		#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+		#[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
 		let (exclusive, card) = match config.exclusive {
 			Some(_) => {
 				return Err(Error::Unsupported(
-					"exclusive mode needs Linux or macOS".into(),
+					"exclusive mode needs Linux, macOS or Windows".into(),
 				));
 			}
 			None => (None, None),
@@ -678,17 +681,17 @@ impl Engine {
 
 	/// The name of the card used in exclusive mode.
 	fn card_name(&self) -> Option<&str> {
-		#[cfg(any(target_os = "linux", target_os = "macos"))]
+		#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 		return self.card.as_ref().map(|c| c.name.as_str());
 		// There is never a card here: see the stand-in `Card` type.
-		#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+		#[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
 		self.card.as_ref().map(|()| "the sound card")
 	}
 
 	/// Look up the output device again after it was lost, and in exclusive mode take the card
 	/// again.
 	fn find_output_again(&mut self) -> Result<()> {
-		#[cfg(any(target_os = "linux", target_os = "macos"))]
+		#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 		if let Some(card) = &self.card {
 			let card = card.find_again()?;
 			self.config.device = Some(card.device_id());
@@ -1695,8 +1698,13 @@ impl Engine {
 			);
 			return DeviceCheck::Mismatch;
 		}
-		// Only Linux and macOS have a report to read.
-		#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+		// Windows opens a card exclusively with exactly the format we ask for, or not at all.
+		#[cfg(target_os = "windows")]
+		if self.config.exclusive.is_some() {
+			log::info!("Windows confirms the sound card is running at {format}");
+			return DeviceCheck::Confirmed;
+		}
+		#[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
 		let _ = format;
 		DeviceCheck::Unverified
 	}
@@ -1733,7 +1741,7 @@ impl Engine {
 		#[cfg(not(target_os = "linux"))]
 		{
 			use cpal::traits::DeviceTrait;
-			if !cfg!(target_os = "windows") {
+			if !cfg!(target_os = "windows") || self.exclusive_access {
 				return None;
 			}
 			let mixer = self.device.default_output_config().ok()?;
@@ -1802,13 +1810,22 @@ impl Engine {
 	}
 
 	/// Open the device and the ring buffer that feeds it. Exclusive mode talks to ALSA directly
-	/// (so packed 24-bit works); everything else goes through cpal.
+	/// on Linux (so packed 24-bit works) and to WASAPI on Windows; everything else goes through cpal.
 	fn open_output(&self, spec: &StreamSpec) -> Result<(Output, rtrb::Producer<f32>)> {
 		#[cfg(target_os = "linux")]
 		if let Some(name) = self.exclusive_pcm_name() {
 			let (pcm, format) = crate::alsa_out::configure(name, spec)?;
 			let (producer, consumer) = self.ring_buffer(&format);
 			let output = Output::from_alsa(pcm, format, consumer, self.shared.clone());
+			return Ok((output, producer));
+		}
+		#[cfg(target_os = "windows")]
+		if self.config.exclusive.is_some()
+			&& let Some(card) = &self.card
+		{
+			let stream = crate::wasapi_exclusive::WasapiStream::open(card, spec)?;
+			let (producer, consumer) = self.ring_buffer(&stream.format());
+			let output = Output::from_wasapi(stream, consumer, self.shared.clone());
 			return Ok((output, producer));
 		}
 		let format = output::choose_format(&self.device, spec)?;
@@ -2382,7 +2399,8 @@ fn lost_output_message(card: Option<&str>) -> String {
 ///
 /// If macOS refuses hog mode, playback carries on through Core Audio's mixer, so it isn't
 /// exclusive. On Linux a refused reservation doesn't matter: we only ever open the raw card,
-/// which either fails or bypasses the sound server.
+/// which either fails or bypasses the sound server. Windows is the same: opening the card
+/// exclusively works or fails.
 fn has_exclusive_access(asked: bool, card_taken: bool, macos: bool) -> bool {
 	asked && (card_taken || !macos)
 }

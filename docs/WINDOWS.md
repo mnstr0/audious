@@ -1,6 +1,12 @@
 # Building Audious on Windows
 
-> **Experimental and untested.** The Windows version compiles, but nobody has run it on a Windows computer yet. Expect problems, and please report them with the full error message. There is no download yet: you build it yourself.
+> **Experimental and untested.** The Windows version compiles, but nobody has run it on a Windows computer yet. Expect problems, and please report them with the full error message.
+
+## Download
+
+From the first release that includes Windows, the [Releases page](https://github.com/mnstr0/audious/releases) has `Audious-<version>-windows-x86_64.zip`. Unpack it anywhere and start `audious-gui.exe`; there is nothing to install. Windows may say "Windows protected your PC", because the program isn't signed with a paid certificate: click **More info**, then **Run anyway**.
+
+The rest of this page is for building it yourself.
 
 ## What you need
 
@@ -26,8 +32,11 @@ To see the log, use a debug build (without `--release`): the release player has 
 
 ## What's different on Windows
 
-- **Sound** goes through Windows' shared output, which mixes all programs at the one sample rate chosen in Windows' sound settings. Audious shows when Windows converts a track to another rate.
-- **Not there yet:** exclusive (bit-perfect) output, media keys, and notifications when the track changes. Their menu entries and settings are hidden.
+- **Shared sound** goes through Windows' mixer, which plays all programs at the one sample rate chosen in Windows' sound settings. Audious shows when Windows converts a track to another rate.
+- **Exclusive (bit-perfect) output** opens the sound card through WASAPI's exclusive mode, at the file's own sample rate. If Windows refuses, turn on "Allow applications to take exclusive control of this device" in the device's sound properties, under Advanced.
+- **Turn the volume down before switching to exclusive output.** It bypasses the mixer, so with many sound cards Windows' own volume no longer applies and only Audious' slider does. The slider changes the samples: playback is bit-perfect only at 100%. Audious doesn't use a card's own volume control on Windows yet.
+- **Media keys** and the track shown in Windows' volume popup and on the lock screen work through Windows' media controls (`media_controls.rs`). Shuffle and repeat aren't offered there.
+- **Track notifications** are Windows' own. To show Audious' name on them, it adds one entry to the registry, under `HKEY_CURRENT_USER\Software\Classes\AppUserModelId\io.github.mnstr0.audious`.
 - **Window:** Audious draws the title bar and its buttons; Windows does the moving, snapping, resizing and the shadow.
 - **Miniplayer:** can't be opened while the window is maximized; restore the window first.
 - **Color picker:** the eyedropper for the Blur Scope color opens Windows' color dialog, through PowerShell.

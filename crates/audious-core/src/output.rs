@@ -155,7 +155,7 @@ pub struct OutputFormat {
 	/// in by the engine after the stream is opened.
 	pub check: DeviceCheck,
 	/// True when 24-bit samples are packed into 3 bytes each (ALSA's `S24_3LE`) instead of being
-	/// stored in 4. Only the direct ALSA output (exclusive mode) uses this.
+	/// stored in 4. Only exclusive mode on Linux and Windows uses this.
 	pub packed: bool,
 }
 
@@ -180,8 +180,10 @@ impl fmt::Display for DeviceCheck {
 	fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
 		f.write_str(match self {
 			DeviceCheck::Unverified => "not checked",
-			// Who reported it: the kernel's ALSA driver on Linux, Core Audio on macOS.
+			// Who reported it: the kernel's ALSA driver on Linux, Core Audio on macOS,
+			// Windows' audio driver on Windows.
 			DeviceCheck::Confirmed if cfg!(target_os = "macos") => "confirmed by Core Audio",
+			DeviceCheck::Confirmed if cfg!(target_os = "windows") => "confirmed by Windows",
 			DeviceCheck::Confirmed => "confirmed by ALSA",
 			DeviceCheck::Mismatch => "MISMATCH: the card is not running at these settings",
 		})
@@ -384,11 +386,14 @@ impl Level {
 
 /// The two ways of reaching a sound card.
 enum Backend {
-	/// Through cpal (shared mode, and every non-Linux system).
+	/// Through cpal (shared mode, and always on macOS).
 	Cpal(cpal::Stream),
 	/// Straight to ALSA (exclusive mode).
 	#[cfg(target_os = "linux")]
 	Alsa(crate::alsa_out::AlsaStream),
+	/// Straight to Windows' audio driver (exclusive mode).
+	#[cfg(target_os = "windows")]
+	Wasapi(crate::wasapi_exclusive::WasapiStream),
 }
 
 /// An output stream. Created stopped; call [`Output::start`] once the ring buffer is primed.
@@ -458,6 +463,24 @@ impl Output {
 		}
 	}
 
+	/// Wrap a stream that [`crate::wasapi_exclusive::WasapiStream::open`] has opened. Its samples
+	/// will come from `consumer`.
+	#[cfg(target_os = "windows")]
+	pub fn from_wasapi(
+		mut stream: crate::wasapi_exclusive::WasapiStream,
+		consumer: rtrb::Consumer<f32>,
+		shared: Arc<Shared>,
+	) -> Self {
+		let format = stream.format();
+		stream.feed_from(consumer, shared);
+		Output {
+			backend: Backend::Wasapi(stream),
+			started: false,
+			failed: Arc::default(),
+			format,
+		}
+	}
+
 	/// Start the device pulling audio (no-op if already running).
 	pub fn start(&mut self) -> Result<()> {
 		if !self.started {
@@ -465,6 +488,8 @@ impl Output {
 				Backend::Cpal(stream) => stream.play().map_err(device_err)?,
 				#[cfg(target_os = "linux")]
 				Backend::Alsa(stream) => stream.start()?,
+				#[cfg(target_os = "windows")]
+				Backend::Wasapi(stream) => stream.start()?,
 			}
 			self.started = true;
 		}
@@ -479,6 +504,8 @@ impl Output {
 				Backend::Cpal(_) => false,
 				#[cfg(target_os = "linux")]
 				Backend::Alsa(stream) => stream.has_failed(),
+				#[cfg(target_os = "windows")]
+				Backend::Wasapi(stream) => stream.has_failed(),
 			}
 	}
 
@@ -500,6 +527,8 @@ impl Output {
 			Backend::Cpal(_) => {}
 			#[cfg(target_os = "linux")]
 			Backend::Alsa(stream) => stream.play_out(),
+			#[cfg(target_os = "windows")]
+			Backend::Wasapi(stream) => stream.play_out(),
 		}
 	}
 }

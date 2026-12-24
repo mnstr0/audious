@@ -39,6 +39,20 @@ objc2-core-audio-types = { version = "0.3", default-features = false, features =
 ] }
 objc2-core-foundation = "0.3"
 
+[target.'cfg(target_os = "windows")'.dependencies]
+# Microsoft's own functions, for exclusive mode on Windows (wasapi_exclusive.rs). cpal already
+# uses this crate and version, with nearly the same parts of it.
+windows = { version = "0.62", features = [
+	"Win32_Foundation",
+	"Win32_Media_Audio",
+	"Win32_Media_KernelStreaming",
+	"Win32_Security",
+	"Win32_System_Com",
+	"Win32_System_Com_StructuredStorage",
+	"Win32_System_Threading",
+	"Win32_System_Variant",
+] }
+
 [target.'cfg(target_os = "linux")'.dependencies]
 # ALSA: exclusive-mode output (alsa_out.rs), the sound card's hardware volume (hw_volume.rs),
 # and silencing ALSA's stderr chatter while probing devices.

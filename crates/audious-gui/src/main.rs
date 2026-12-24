@@ -44,13 +44,15 @@ mod lines;
 mod lyrics_view;
 mod menu_bar;
 mod mini_player;
+// Media keys and Windows' own media controls. Linux has `mpris` for this.
+#[cfg(target_os = "windows")]
+mod media_controls;
 // MPRIS (media keys, Plasma's media controls) talks D-Bus, which only Linux has.
 #[cfg(target_os = "linux")]
 mod mpris;
 mod native_menus;
-// Desktop notifications on track change: D-Bus on Linux, the notification centre on macOS. Not
-// on Windows yet.
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+// Desktop notifications on track change: D-Bus on Linux, the notification centre on macOS,
+// toasts on Windows.
 mod notifications;
 mod now_playing;
 mod opened_files;
@@ -87,6 +89,11 @@ use gpui::{
 use crate::state::AppState;
 use crate::workspace::Workspace;
 
+/// How Windows tells Audious apart from other programs. The same as the macOS app's bundle id.
+const APP_ID: &str = "io.github.mnstr0.audious";
+/// The name systems show for Audious next to its notifications.
+const APP_NAME: &str = "Audious";
+
 fn main() {
 	env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
 
@@ -117,6 +124,10 @@ fn main() {
 		let _ = open_tx.unbounded_send(urls);
 	});
 	app.run(move |cx: &mut App| {
+		// Windows groups our window, notifications and media controls under this id.
+		if cfg!(target_os = "windows") {
+			cx.set_app_identity(APP_ID, APP_NAME);
+		}
 		ui::init(cx);
 		pointer::init(platform, cx);
 		actions::bind_keys(cx);
@@ -142,7 +153,8 @@ fn main() {
 		bridge::start_library(&state, cx);
 		#[cfg(target_os = "linux")]
 		mpris::start(&state, cx);
-		#[cfg(any(target_os = "linux", target_os = "macos"))]
+		#[cfg(target_os = "windows")]
+		media_controls::start(&state, cx);
 		notifications::start(&state, cx);
 		if native_menus::native_menu_bar() {
 			native_menus::install(&state, cx);

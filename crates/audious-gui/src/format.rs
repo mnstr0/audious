@@ -799,6 +799,8 @@ mod tests {
 		// Named for who checked: the kernel's ALSA driver on Linux, Core Audio on macOS.
 		let checked_by = if cfg!(target_os = "macos") {
 			"confirmed by Core Audio"
+		} else if cfg!(target_os = "windows") {
+			"confirmed by Windows"
 		} else {
 			"confirmed by ALSA"
 		};
