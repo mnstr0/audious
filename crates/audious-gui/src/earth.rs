@@ -44,7 +44,7 @@ use crate::earth_land::{
 };
 use crate::earth_light::{Light, SUNSET, sunrise_color};
 use crate::earth_lights::{THREADS, TOWNS};
-use crate::earth_maps::{Maps, Rgb};
+use crate::earth_maps::{Maps, Rgb, in_layer, inside};
 use crate::earth_sheet::{Ink, Inks, Sheet, Tolerance};
 use crate::earth_shots::{rounds, shot_at, shots_ended, showing};
 use crate::earth_sky::{
@@ -520,14 +520,38 @@ fn globe_map() -> &'static GlobeMap {
 		GlobeMap {
 			land: place(LAND),
 			water: place(WATER),
-			shelf: place(SHELF),
+			shelf: place(&with_islands(SHELF, false)),
 			dry: [DRY_GRASSLAND, NEAR_DESERT, SAND, DUNES].map(place),
 			heights: [HILLS, HIGHLANDS, HIGH_MOUNTAINS].map(place),
 			ice: place(ICE),
 			snow: [SNOW, THICK_SNOW].map(place),
-			sea_depths: [DEEP_SEA, DEEPER_SEA, ABYSS, DEEPEST_SEA].map(place),
+			sea_depths: [DEEP_SEA, DEEPER_SEA, ABYSS, DEEPEST_SEA]
+				.map(|depth| place(&with_islands(depth, true))),
 		}
 	})
+}
+
+/// The outlines of a `layer` of the sea, and those of the islands it would otherwise be painted
+/// over. The sea is painted inside the layer's shape if `sea_inside`, or else all round it (as the
+/// open sea is round the shallows). The map leaves out small shallows, and with them the gaps for
+/// small islands far from any other land: most of Hawaii, Cyprus.
+///
+/// An outline inside another cuts a hole, so adding an island's outline leaves it dry. That only
+/// works for islands wholly in the painted sea.
+fn with_islands(layer: &[&'static [i16]], sea_inside: bool) -> Vec<&'static [i16]> {
+	let points = |outline: &'static [i16]| {
+		let pairs = outline.as_chunks::<2>().0.iter();
+		pairs.map(|&[lon, lat]| (degrees(lon), degrees(lat)))
+	};
+	let drowned = |island: &&'static [i16]| {
+		points(island).all(|(lon, lat)| in_layer(layer, lon, lat) == sea_inside)
+			// Nor may the layer's edge run through the middle of it.
+			&& !layer
+				.iter()
+				.any(|outline| points(outline).any(|(lon, lat)| inside(island, lon, lat)))
+	};
+	let islands = LAND.iter().copied().filter(drowned);
+	layer.iter().copied().chain(islands).collect()
 }
 
 /// Paint `scene` into `bounds` in `colors`, with the sun, Moon and stars where `sky` says (see
@@ -1736,5 +1760,26 @@ mod tests {
 		for (lon, lat) in [(10.0, 23.0), (-150.0, 0.0)] {
 			assert!(!lit(lon, lat), "({lon}, {lat}) should be dark");
 		}
+	}
+
+	#[test]
+	fn the_sea_leaves_small_islands_dry() {
+		let open_sea = with_islands(SHELF, false);
+		let depths = [DEEP_SEA, DEEPER_SEA, ABYSS, DEEPEST_SEA].map(|d| with_islands(d, true));
+		let painted = |lon: f32, lat: f32| {
+			!in_layer(&open_sea, lon, lat) || depths.iter().any(|depth| in_layer(depth, lon, lat))
+		};
+		for (name, lon, lat) in [
+			("Hawaii", -155.5, 19.6),
+			("Maui", -156.3, 20.8),
+			("Molokai", -157.0, 21.15),
+			("Oahu", -158.0, 21.5),
+			("Kauai", -159.55, 22.05),
+			("Cyprus", 33.0, 35.0),
+		] {
+			assert!(!painted(lon, lat), "{name} is under the sea");
+		}
+		// The sea between them is still there.
+		assert!(painted(-158.8, 21.8) && painted(-150.0, 0.0));
 	}
 }

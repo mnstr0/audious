@@ -17,7 +17,7 @@ use std::sync::OnceLock;
 use std::thread;
 
 use crate::canyon::smoothstep;
-use crate::earth_globe::Vector;
+use crate::earth_globe::{Vector, degrees};
 use crate::earth_ice::IceSheets;
 use crate::earth_land::{ICE, LAND, NEAR_DESERT, SAND, WATER};
 use crate::lines::unit;
@@ -305,6 +305,29 @@ pub fn on_globe(longitude: f32, latitude: f32) -> Vector {
 	crate::earth_globe::surface(longitude.to_radians(), latitude.to_radians())
 }
 
+/// Whether `(lon, lat)` (degrees) is inside the flat outline `lon_lat` (see
+/// [`crate::earth_land`]), treating longitude and latitude as a flat map, the way the map
+/// data is drawn. (Counts how many outline edges a line due east from the point crosses: an
+/// odd number means inside.)
+pub fn inside(lon_lat: &[i16], lon: f32, lat: f32) -> bool {
+	let points = lon_lat.as_chunks::<2>().0;
+	let mut inside = false;
+	for (i, &[x1, y1]) in points.iter().enumerate() {
+		let [x2, y2] = points[(i + 1) % points.len()];
+		let (x1, y1, x2, y2) = (degrees(x1), degrees(y1), degrees(x2), degrees(y2));
+		if (y1 > lat) != (y2 > lat) && lon < x1 + (lat - y1) / (y2 - y1) * (x2 - x1) {
+			inside = !inside;
+		}
+	}
+	inside
+}
+
+/// Whether `(lon, lat)` (degrees) is in the shape `outlines` make together, where one inside
+/// another cuts a hole (see [`filled`]): it is inside an odd number of them.
+pub fn in_layer(outlines: &[&[i16]], lon: f32, lat: f32) -> bool {
+	outlines.iter().filter(|o| inside(o, lon, lat)).count() % 2 == 1
+}
+
 /// A map that is 1 inside `outlines` (see [`crate::earth_land`]) and 0 outside. An outline
 /// inside another cuts a hole.
 ///
@@ -492,7 +515,6 @@ fn noise(p: Vector, seed: u32) -> f32 {
 #[cfg(test)]
 mod tests {
 	use super::*;
-	use crate::earth_globe::degrees;
 	use crate::earth_land::{
 		ABYSS, DEEP_SEA, DEEPER_SEA, DEEPEST_SEA, DRY_GRASSLAND, DUNES, HIGH_MOUNTAINS, HIGHLANDS,
 		HILLS, SHELF,
@@ -500,29 +522,6 @@ mod tests {
 	use crate::earth_snow::{SNOW, THICK_SNOW};
 
 	const DRY_LAND: [&[&[i16]]; 4] = [DRY_GRASSLAND, NEAR_DESERT, SAND, DUNES];
-
-	/// Whether `(lon, lat)` (degrees) is inside the flat outline `lon_lat` (see
-	/// [`crate::earth_land`]), treating longitude and latitude as a flat map, the way the map
-	/// data is drawn. (Counts how many outline edges a line due east from the point crosses: an
-	/// odd number means inside.)
-	fn inside(lon_lat: &[i16], lon: f32, lat: f32) -> bool {
-		let points = lon_lat.as_chunks::<2>().0;
-		let mut inside = false;
-		for (i, &[x1, y1]) in points.iter().enumerate() {
-			let [x2, y2] = points[(i + 1) % points.len()];
-			let (x1, y1, x2, y2) = (degrees(x1), degrees(y1), degrees(x2), degrees(y2));
-			if (y1 > lat) != (y2 > lat) && lon < x1 + (lat - y1) / (y2 - y1) * (x2 - x1) {
-				inside = !inside;
-			}
-		}
-		inside
-	}
-
-	/// Whether `(lon, lat)` (degrees) is in the shape `outlines` make together, where one inside
-	/// another cuts a hole (see [`filled`]): it is inside an odd number of them.
-	fn in_layer(outlines: &[&[i16]], lon: f32, lat: f32) -> bool {
-		outlines.iter().filter(|o| inside(o, lon, lat)).count() % 2 == 1
-	}
 
 	/// Whether the place at `(lon, lat)` (degrees) is land rather than sea.
 	fn on_land(lon: f32, lat: f32) -> bool {
