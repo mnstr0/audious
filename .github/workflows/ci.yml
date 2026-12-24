@@ -144,3 +144,11 @@ jobs:
       # As on macOS, the decode tests that need generated audio files skip themselves.
       - name: Tests
         run: cargo test --locked
+
+      # Passing tests don't show that the finished programs start: a missing library would only
+      # show up here.
+      - name: Start the terminal player
+        run: cargo run --locked --bin audious -- --help
+
+      - name: Build the desktop player
+        run: cargo build --locked --bin audious-gui

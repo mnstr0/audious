@@ -3,7 +3,8 @@
 # that version in the pull request; merging a PR without a bump does nothing (the run ends
 # with a notice). See docs/RELEASING.md.
 #
-# Downloads: Linux AppImage, .deb and tar.gz (x86_64), and a macOS .dmg (Apple Silicon).
+# Downloads: Linux AppImage, .deb and tar.gz (x86_64), a macOS .dmg (Apple Silicon),
+# and a Windows .zip (x86_64).
 name: Release
 
 on:
@@ -109,7 +110,7 @@ jobs:
           cargo install cargo-deb --locked
           cargo deb -p audious-gui --no-build --output dist/
 
-      # Handed to the publish job below, which makes the release once the Mac build is done too.
+      # Handed to the publish job below, which makes the release once the other builds are done too.
       - name: Keep the Linux files for publishing
         uses: actions/upload-artifact@v7
         with:
@@ -187,16 +188,67 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  # Publishes only when both builds worked, so a release always has every download. If one
+  windows:
+    name: Windows release
+    needs: version
+    if: needs.version.outputs.release == 'true'
+    runs-on: windows-2025
+    defaults:
+      run:
+        shell: bash
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      # Puts Microsoft's C runtime inside the programs. Otherwise they need the "Visual C++
+      # Redistributable", which not every computer has.
+      RUSTFLAGS: -C target-feature=+crt-static
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.version.outputs.sha }}
+
+      - name: Install Rust stable
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustup target add x86_64-pc-windows-msvc
+          rustc --version
+
+      - name: Cache Cargo downloads and build files
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: release-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: release-${{ runner.os }}-
+
+      # Naming the target keeps RUSTFLAGS away from the build scripts, which run on this machine.
+      - name: Build
+        run: cargo build --release --locked --target x86_64-pc-windows-msvc --bin audious-gui --bin audious
+
+      - name: Make .zip
+        run: scripts/package-windows.sh
+
+      - name: Keep the Windows file for publishing
+        uses: actions/upload-artifact@v7
+        with:
+          name: windows
+          path: dist/*.zip
+          if-no-files-found: error
+          retention-days: 7
+
+  # Publishes only when all three builds worked, so a release always has every download. If one
   # fails, nothing is published and the run can be retried (see docs/RELEASING.md).
   publish:
     name: Publish release
-    needs: [version, linux, macos]
+    needs: [version, linux, macos, windows]
     runs-on: ubuntu-24.04
     env:
       VERSION: ${{ needs.version.outputs.version }}
     steps:
-      - name: Collect the Linux and macOS files
+      - name: Collect the files of all three systems
         uses: actions/download-artifact@v8
         with:
           path: dist
