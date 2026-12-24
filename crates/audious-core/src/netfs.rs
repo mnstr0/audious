@@ -319,7 +319,14 @@ systemd-1 /home/me/Music/Artists_SMB autofs rw 0 0
 
 	#[test]
 	fn io_errors_are_outages_only_on_network_shares() {
-		let eio = || io::Error::from_raw_os_error(EIO);
+		// "Input/output error" on this system. Linux's number for it means "access denied" on
+		// Windows, which is about the file.
+		let number = if cfg!(target_os = "windows") {
+			1117
+		} else {
+			EIO
+		};
+		let eio = || io::Error::from_raw_os_error(number);
 		assert!(outage(SHARE_FILE, eio(), MOUNTS_CONNECTED));
 		assert!(!outage(LOCAL_FILE, eio(), MOUNTS_CONNECTED));
 	}

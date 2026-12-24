@@ -141,9 +141,10 @@ jobs:
       - name: Clippy
         run: cargo clippy --all-targets --locked -- -D warnings
 
-      # As on macOS, the decode tests that need generated audio files skip themselves.
+      # As on macOS, the decode tests that need generated audio files skip themselves. Nobody can
+      # run these on a computer of their own, so carry on after a failure to see all of them.
       - name: Tests
-        run: cargo test --locked
+        run: cargo test --locked --no-fail-fast
 
       # Passing tests don't show that the finished programs start: a missing library would only
       # show up here.
