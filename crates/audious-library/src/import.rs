@@ -669,12 +669,21 @@ fn decode_entities(text: &str) -> String {
 mod tests {
 	use super::*;
 
-	fn paths(imported: &ImportedPlaylist) -> Vec<&str> {
+	/// The imported tracks as text. On Windows `\` is shown as `/`: both separate folders there,
+	/// and joining a path to a folder adds a `\`.
+	fn paths(imported: &ImportedPlaylist) -> Vec<String> {
 		imported
 			.playlist
 			.tracks
 			.iter()
-			.map(|p| p.to_str().unwrap())
+			.map(|p| {
+				let text = p.to_str().unwrap();
+				if cfg!(target_os = "windows") {
+					text.replace('\\', "/")
+				} else {
+					text.to_string()
+				}
+			})
 			.collect()
 	}
 
@@ -696,13 +705,19 @@ mod tests {
 		let text = "C:\\Music\\Pixies\\01 Debaser.mp3\nAlbum\\02 Tame.mp3\n\
 			file:///D:/Music/03%20Wave.mp3\n/odd\\name.mp3\n";
 		let imported = parse_playlist(text, PlaylistFormat::M3u, Path::new("/lists"), "x");
+		// Only on Linux and macOS can a `\` be part of a file name.
+		let odd = if cfg!(target_os = "windows") {
+			"/odd/name.mp3"
+		} else {
+			"/odd\\name.mp3"
+		};
 		assert_eq!(
 			paths(&imported),
 			[
 				"C:/Music/Pixies/01 Debaser.mp3",
 				"/lists/Album/02 Tame.mp3",
 				"D:/Music/03 Wave.mp3",
-				"/odd\\name.mp3",
+				odd,
 			]
 		);
 	}

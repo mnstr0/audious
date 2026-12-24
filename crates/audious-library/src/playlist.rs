@@ -402,6 +402,15 @@ mod tests {
 		);
 	}
 
+	/// `path` as a full path on this system: Windows' start with a drive.
+	fn full_path(path: &str) -> PathBuf {
+		if cfg!(target_os = "windows") {
+			PathBuf::from(format!("C:{path}"))
+		} else {
+			PathBuf::from(path)
+		}
+	}
+
 	#[test]
 	fn store_round_trip_and_cleanup() {
 		let dir = tempfile::tempdir().unwrap();
@@ -413,9 +422,9 @@ mod tests {
 			playlists: vec![
 				Playlist::new(
 					"So‐Called Chaos",
-					vec!["/m/a.flac".into(), "/m/b.flac".into()],
+					vec![full_path("/m/a.flac"), full_path("/m/b.flac")],
 				),
-				Playlist::new("Favourites!", vec!["/m/c.mp3".into()]),
+				Playlist::new("Favourites!", vec![full_path("/m/c.mp3")]),
 			],
 			active: 1,
 		};
@@ -448,8 +457,8 @@ mod tests {
 		let info = |_: &Path| None;
 		let mut session = Session {
 			playlists: vec![
-				Playlist::new("A", vec!["/m/a.flac".into()]),
-				Playlist::new("B", vec!["/m/b.flac".into()]),
+				Playlist::new("A", vec![full_path("/m/a.flac")]),
+				Playlist::new("B", vec![full_path("/m/b.flac")]),
 			],
 			active: 0,
 		};
@@ -470,7 +479,7 @@ mod tests {
 		assert!(marked(&a) && marked(&b));
 
 		// Only playlist B changed: only its file is written.
-		session.playlists[1].tracks.push("/m/c.flac".into());
+		session.playlists[1].tracks.push(full_path("/m/c.flac"));
 		store.save(&session, Some(&saved), info).unwrap();
 		assert!(marked(&a), "A is untouched");
 		assert!(!marked(&b), "B is rewritten");
