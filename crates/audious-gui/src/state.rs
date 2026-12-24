@@ -157,6 +157,9 @@ pub struct AppState {
 	/// Recently closed playlist tabs, most recent last, each with the tab position it had.
 	/// Ctrl+Shift+T reopens them. Kept only while the app runs.
 	closed_playlists: Vec<(usize, Playlist)>,
+	/// The track last selected in each playlist, by tab position: its row then, and its file.
+	/// Not part of [`Playlist`], so that selecting a track doesn't count as an edit to save.
+	last_selected: HashMap<usize, (usize, PathBuf)>,
 	/// Removals, pastes and moved playlists that Ctrl+Z can undo, most recent last. Closed
 	/// playlists aren't among them: only Ctrl+Shift+T brings those back. Kept only while the app runs.
 	undo_edits: Vec<UndoStep>,
@@ -465,6 +468,7 @@ impl AppState {
 			edits: 0,
 			duration_cache: RefCell::new(HashMap::new()),
 			closed_playlists: Vec::new(),
+			last_selected: HashMap::new(),
 			undo_edits: Vec::new(),
 			redo_edits: Vec::new(),
 			copied_tracks: Vec::new(),
@@ -1798,6 +1802,8 @@ impl AppState {
 		}
 		let closed = self.session.playlists.remove(playlist);
 		self.remember_closed(playlist, closed);
+		self.last_selected.remove(&playlist);
+		self.renumber_last_selected(|p| if p > playlist { p - 1 } else { p });
 		// The undo history refers to tabs by position, and closing shifts the tabs after this
 		// one, so the history no longer fits.
 		self.clear_edit_history();
@@ -1833,6 +1839,7 @@ impl AppState {
 		}
 		let playlist = self.session.playlists.remove(from);
 		self.session.playlists.insert(to, playlist);
+		self.renumber_last_selected(|p| index_after_move(p, from, to));
 		// Tab positions changed, so caches keyed by position must recompute.
 		self.edits += 1;
 		self.session.active = index_after_move(self.session.active, from, to);
@@ -1840,6 +1847,38 @@ impl AppState {
 		Some(RowsChanged::Tabs {
 			shown: self.session.active,
 		})
+	}
+
+	/// Remember `row` as the track last selected in `playlist` (see [`Self::last_selected_row`]).
+	pub fn remember_selected(&mut self, playlist: usize, row: usize) {
+		let track = self
+			.session
+			.playlists
+			.get(playlist)
+			.and_then(|p| p.tracks.get(row));
+		if let Some(path) = track {
+			// The clone is needed: the note must outlive the track being removed or moved.
+			self.last_selected.insert(playlist, (row, path.clone()));
+		}
+	}
+
+	/// The row of the track last selected in `playlist`, found again by its file if it has
+	/// moved. `None` if nothing was selected there since the app started, or it was removed.
+	pub fn last_selected_row(&self, playlist: usize) -> Option<usize> {
+		let (row, path) = self.last_selected.get(&playlist)?;
+		let tracks = &self.session.playlists.get(playlist)?.tracks;
+		if tracks.get(*row) == Some(path) {
+			return Some(*row);
+		}
+		tracks.iter().position(|t| t == path)
+	}
+
+	/// Tab positions changed: file each last selected track under its playlist's new position.
+	fn renumber_last_selected(&mut self, new_position: impl Fn(usize) -> usize) {
+		self.last_selected = std::mem::take(&mut self.last_selected)
+			.into_iter()
+			.map(|(playlist, track)| (new_position(playlist), track))
+			.collect();
 	}
 
 	/// Keep a closed tab so it can be reopened, dropping the oldest if there are too many.
@@ -1866,6 +1905,7 @@ impl AppState {
 	fn insert_playlist(&mut self, position: usize, playlist: Playlist) -> usize {
 		let index = position.min(self.session.playlists.len());
 		self.session.playlists.insert(index, playlist);
+		self.renumber_last_selected(|p| if p >= index { p + 1 } else { p });
 		self.edits += 1;
 		// The playing tab moves right if the playlist lands before it.
 		if let Some(p) = self.playing_playlist
@@ -4117,6 +4157,42 @@ mod tests {
 		s.remove_rows(p, &[0]);
 		s.reopen_closed_playlist();
 		assert_eq!(s.undo_edit(), None);
+	}
+
+	#[test]
+	fn last_selected_track_is_found_after_it_moves() {
+		let mut s = AppState::new(Settings::default(), Session::default(), "x".into());
+		// The same file twice: the remembered row tells the two apart.
+		let p = s.new_playlist("P", vec!["/a".into(), "/b".into(), "/a".into()]);
+		assert_eq!(s.last_selected_row(p), None, "nothing selected yet");
+		s.remember_selected(p, 2);
+		assert_eq!(s.last_selected_row(p), Some(2));
+		s.remember_selected(p, 1);
+		s.rearrange(p, &[1, 0, 2]);
+		assert_eq!(s.last_selected_row(p), Some(0));
+		s.remove_rows(p, &[0]);
+		assert_eq!(s.last_selected_row(p), None, "the track was removed");
+	}
+
+	#[test]
+	fn last_selected_track_stays_with_its_playlist() {
+		let mut s = AppState::new(Settings::default(), Session::default(), "x".into());
+		for name in ["A", "B", "C"] {
+			let p = s.new_playlist(name, vec!["/1".into(), "/2".into(), "/3".into()]);
+			s.remember_selected(p, p);
+		}
+		s.move_playlist(0, 2); // B C A
+		let rows = |s: &AppState| -> Vec<Option<usize>> {
+			(0..s.session.playlists.len())
+				.map(|p| s.last_selected_row(p))
+				.collect()
+		};
+		assert_eq!(rows(&s), [Some(1), Some(2), Some(0)]);
+		s.close_playlist(0); // C A
+		assert_eq!(rows(&s), [Some(2), Some(0)]);
+		// A reopened playlist starts afresh, and the others keep theirs.
+		s.reopen_closed_playlist(); // B C A
+		assert_eq!(rows(&s), [None, Some(2), Some(0)]);
 	}
 
 	#[test]

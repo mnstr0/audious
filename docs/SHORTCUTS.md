@@ -97,7 +97,8 @@ In the library list, `W A S D` move around instead of seeking. To search, press 
 | `Tab` | Switch focus between the playlist and the side panel (library or playlists) |
 | `Alt + A` / `Alt + D` (`Alt + ←` / `→`) | Focus the side panel / the playlist |
 | `Alt + W` (`Alt + ↑`) | Focus the playlist tabs (when shown; in the library list, only `Alt + ↑`, as `Alt + W` goes to the search box): `A` / `D` (`←` / `→`) switch playlist, `X` or `Delete` closes it |
-| `Alt + S` (`Alt + ↓`), `S` or `↓` | From the tabs, back to the first track |
+| `S` or `↓` | From the tabs, go to the first track |
+| `Alt + S` (`Alt + ↓`) | From the tabs, go back to the track last selected in that playlist (the first track if there is none) |
 | `Shift + Tab` | Show which panel has focus |
 | `F10` or `Alt + F` | Open the menus |
 | `F1` | Command palette |

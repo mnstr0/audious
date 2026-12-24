@@ -799,6 +799,18 @@ impl PlaylistView {
 		self.cursor = None;
 	}
 
+	/// Put the keyboard cursor on `row` of the shown playlist, and remember it as the track last
+	/// selected there, for Alt+S to come back to.
+	fn set_cursor(&mut self, row: Option<usize>, cx: &mut Context<Self>) {
+		self.cursor = row;
+		if let Some(row) = row {
+			// Not `update_state`: nothing on screen shows this, so no redraw is needed.
+			self.state.update(cx, |s, _| {
+				s.remember_selected(s.session.active, row);
+			});
+		}
+	}
+
 	fn len(&self, cx: &App) -> usize {
 		let s = self.state.read(cx);
 		s.session
@@ -853,7 +865,7 @@ impl PlaylistView {
 			if let Some(row) = row {
 				self.scroll.scroll_to_item(row, ScrollStrategy::Center);
 				self.selection = BTreeSet::from([row]);
-				self.cursor = Some(row);
+				self.set_cursor(Some(row), cx);
 				self.anchor = Some(row);
 			}
 		}
@@ -905,7 +917,7 @@ impl PlaylistView {
 		if self.cursor != Some(row) {
 			self.cursor_started = Instant::now();
 		}
-		self.cursor = Some(row);
+		self.set_cursor(Some(row), cx);
 		self.tabs_focused = false;
 		cx.notify();
 	}
@@ -1063,7 +1075,7 @@ impl PlaylistView {
 			(to, s.insert_library_tracks(to, at, paths))
 		});
 		if to == self.state.read(cx).session.active {
-			self.select_range(first, count);
+			self.select_range(first, count, cx);
 		}
 	}
 
@@ -1075,7 +1087,7 @@ impl PlaylistView {
 		update_state(&self.state, cx, |s| s.rearrange(playlist, &order));
 		// Rows moved by hand are no longer in sorted order, and the new order is the one to keep.
 		self.forget_sort();
-		self.select_range(first, rows.len());
+		self.select_range(first, rows.len(), cx);
 	}
 
 	/// Copy `rows` of playlist `from` into playlist `to` at row `at` (or the end), so `from`
@@ -1098,7 +1110,7 @@ impl PlaylistView {
 		if let Some(first) = first
 			&& to == shown
 		{
-			self.select_range(first, rows.len());
+			self.select_range(first, rows.len(), cx);
 		} else if shown == from && move_tracks {
 			// The selected rows just left this playlist.
 			self.clear_selection();
@@ -1106,10 +1118,10 @@ impl PlaylistView {
 	}
 
 	/// Select `count` rows starting at `first`, with the keyboard cursor on the first.
-	fn select_range(&mut self, first: usize, count: usize) {
+	fn select_range(&mut self, first: usize, count: usize, cx: &mut Context<Self>) {
 		self.selection = (first..first + count).collect();
 		self.anchor = Some(first);
-		self.cursor = Some(first);
+		self.set_cursor(Some(first), cx);
 	}
 
 	/// The mouse entered or left a playlist tab. While tracks are dragged over another
@@ -1416,7 +1428,7 @@ impl PlaylistView {
 		if self.cursor != Some(row) {
 			self.cursor_started = Instant::now();
 		}
-		self.cursor = Some(row);
+		self.set_cursor(Some(row), cx);
 		self.keyboard_nav = true;
 		// Looping round scrolls the other way from the key pressed, so compare the rows.
 		let moving_up = previous.is_some_and(|before| row < before);
@@ -1436,11 +1448,26 @@ impl PlaylistView {
 		cx.notify();
 	}
 
-	/// Alt+S: go from the tabs back to the first track. Does nothing on the tracks.
+	/// Alt+S: go from the tabs back to the track last selected in this playlist, scrolled into
+	/// view, or to the first track if there is none. Does nothing on the tracks.
 	fn leave_tabs(&mut self, cx: &mut Context<Self>) {
-		if self.tabs_focused {
-			self.move_cursor(1, false, cx);
+		if !self.tabs_focused {
+			return;
 		}
+		let s = self.state.read(cx);
+		let Some(row) = s.last_selected_row(s.session.active) else {
+			self.move_cursor(1, false, cx);
+			return;
+		};
+		self.tabs_focused = false;
+		self.selection = BTreeSet::from([row]);
+		self.anchor = Some(row);
+		self.cursor_started = Instant::now();
+		self.set_cursor(Some(row), cx);
+		self.keyboard_nav = true;
+		// GPUI leaves the list alone if the row is already visible.
+		self.scroll.scroll_to_item(row, ScrollStrategy::Center);
+		cx.notify();
 	}
 
 	/// ←/→ while the tabs have the keyboard: open the previous or next playlist (both loop round
@@ -1498,7 +1525,7 @@ impl PlaylistView {
 		} else {
 			BTreeSet::new()
 		};
-		self.cursor = self.selection.first().copied();
+		self.set_cursor(self.selection.first().copied(), cx);
 		self.anchor = self.cursor;
 	}
 
@@ -1544,7 +1571,7 @@ impl PlaylistView {
 			RowsChanged::Tabs { .. } => return,
 			RowsChanged::Added { rows, .. } => {
 				self.selection = rows.iter().copied().collect();
-				self.cursor = rows.first().copied();
+				self.set_cursor(rows.first().copied(), cx);
 			}
 			RowsChanged::Removed { first, .. } => {
 				// Same cursor rule as a normal removal.
@@ -1554,7 +1581,7 @@ impl PlaylistView {
 				} else {
 					BTreeSet::new()
 				};
-				self.cursor = self.selection.first().copied();
+				self.set_cursor(self.selection.first().copied(), cx);
 			}
 		}
 		self.anchor = self.cursor;
@@ -1586,7 +1613,7 @@ impl PlaylistView {
 		};
 		// Rows added by hand break the sorted order, as moving them does.
 		self.forget_sort();
-		self.select_range(first, count);
+		self.select_range(first, count, cx);
 		self.keyboard_nav = true;
 		self.scroll.scroll_to_item(first, follow_strategy(false));
 	}
@@ -1620,7 +1647,7 @@ impl PlaylistView {
 		update_state(&self.state, cx, |s| s.rearrange(playlist, &order));
 		let shift = |r: usize| if up { r - 1 } else { r + 1 };
 		self.selection = rows.iter().map(|&r| shift(r)).collect();
-		self.cursor = self.cursor.map(shift);
+		self.set_cursor(self.cursor.map(shift), cx);
 		self.anchor = self.anchor.map(shift);
 		if let Some(c) = self.cursor {
 			self.scroll.scroll_to_item(c, follow_strategy(up));
