@@ -64,7 +64,8 @@ how to allow it. There is no Intel Mac build.
 
 The `windows` job builds both programs on GitHub's `windows-2025` runner and packs them with
 `scripts/package-windows.sh`. Microsoft's C runtime is built in (`+crt-static`), so there is
-nothing else to install. The programs aren't signed, so Windows warns the first time they are
+nothing else to install. The job starts the terminal player once, and the release stops if it can't
+run. The programs aren't signed, so Windows warns the first time they are
 opened; [WINDOWS.md](WINDOWS.md#download) explains how to go on.
 
 The icon inside `audious-gui.exe` is `assets/windows/audious.res`. After changing

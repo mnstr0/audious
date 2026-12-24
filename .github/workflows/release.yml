@@ -228,6 +228,11 @@ jobs:
       - name: Build
         run: cargo build --release --locked --target x86_64-pc-windows-msvc --bin audious-gui --bin audious
 
+      # These programs are built differently from the ones ci.yml tests, so make sure they start
+      # before publishing them. Only the terminal player: the desktop player needs a screen.
+      - name: Start the terminal player
+        run: target/x86_64-pc-windows-msvc/release/audious.exe --help
+
       - name: Make .zip
         run: scripts/package-windows.sh
 
