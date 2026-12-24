@@ -15,6 +15,7 @@ mod cover;
 mod cover_picker;
 mod earth;
 mod earth_globe;
+mod earth_grain;
 mod earth_ice;
 mod earth_land;
 mod earth_light;

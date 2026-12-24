@@ -14,11 +14,13 @@
 //!    the ice's own look ([`crate::earth_ice`]).
 //! 3. **The sea** over it, cut out sharply along the real coastlines, with its shallows and
 //!    deeps (see [`paint_sea`]).
-//! 4. **The light** ([`crate::earth_light`]): one see-through sheet holding day and night, the
+//! 4. **A fine grain** on the dark ground, which keeps its soft shades from turning into patches
+//!    ([`crate::earth_grain`]).
+//! 5. **The light** ([`crate::earth_light`]): one see-through sheet holding day and night, the
 //!    air, the clouds and their shadows, the sun's shine on the sea, and its glare.
-//! 5. **City lights** on the night side, where NASA's Black Marble map sees them.
-//! 6. **The rim**, the thin bright line of air round the globe's edge (see [`paint_rim`]).
-//! 7. **The first spark** of a sun just touching the Earth's edge.
+//! 6. **City lights** on the night side, where NASA's Black Marble map sees them.
+//! 7. **The rim**, the thin bright line of air round the globe's edge (see [`paint_rim`]).
+//! 8. **The first spark** of a sun just touching the Earth's edge.
 //!
 //! Where the camera is comes from [`crate::earth_shots`], and how points on the globe become
 //! places on the screen from [`crate::earth_globe`].
@@ -38,6 +40,7 @@ use crate::earth_globe::{
 	Camera, Outline, Vector, degrees, disc_outline, dot, fill_path, fill_path_by, layer_shapes,
 	length, limb_at, map_place, normalised, plus, project, scaled, stretched_unit,
 };
+use crate::earth_grain::paint_grain;
 use crate::earth_land::{
 	ABYSS, DEEP_SEA, DEEPER_SEA, DEEPEST_SEA, DRY_GRASSLAND, DUNES, HIGH_MOUNTAINS, HIGHLANDS,
 	HILLS, ICE, LAND, NEAR_DESERT, SAND, SHELF, WATER,
@@ -138,6 +141,9 @@ const LIGHT_TOLERANCE: Tolerance = Tolerance {
 	dark: 0.006,
 	bright: 0.03,
 };
+
+/// How far from the globe's edge (pixels) the ground's grain stays (see [`crate::earth_grain`]).
+const GRAIN_MARGIN: f32 = 4.0;
 
 /// The rim of air round the globe's edge: how many pieces it is drawn in, and the bands that lie
 /// over each other to make it, widest first. For each band: how far it reaches in over the globe
@@ -597,6 +603,13 @@ pub fn paint_earth(
 		paint_land_layers(camera, sky.sun, colors, window);
 		sheets.shown.ice.paint(share, window);
 		paint_sea(camera, colors, window);
+		window.paint_layer(|window| {
+			let hidden = |x: f32, y: f32| {
+				place_seen(camera, x, y, GRAIN_MARGIN)?;
+				Some(light.veil(x, y).hides)
+			};
+			paint_grain(bounds, hidden, window);
+		});
 		sheets.shown.light.paint(share, window);
 		let towns = seen_towns(camera, &light, stretched_unit(sky.sun), bounds);
 		paint_threads(&towns, exposure, colors, window);
