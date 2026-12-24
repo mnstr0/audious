@@ -12,7 +12,8 @@
 //! red, so what reaches the ground from a low sun has turned orange (see [`sunlight_table`]).
 //!
 //! **Clouds** ([`crate::earth_maps`]) float over the ground, are lit by the same reddened
-//! sunlight, brighter on the side facing the sun, and cast shadows away from it.
+//! sunlight, brighter on the side facing the sun, and cast shadows away from it. They turn
+//! warm at sunset (see [`Light::cloud_sunlight`]), while the ground below fades through blue.
 //!
 //! **Exposure.** Sunlight is thousands of times brighter than a screen. As on film, the
 //! brightest parts are squeezed so they whiten gently instead of cutting off (see [`film`]),
@@ -51,10 +52,11 @@ const CLOUDS_CLEAR: f32 = 0.34;
 pub const SUNSET: f32 = -0.01454;
 const AIR_DARK: f32 = SUNSET - 0.2;
 const AIR_LIT: f32 = SUNSET + 0.15;
-/// The faint warm glow on the ground along the twilight: how strong it is, and the sun's
-/// angles (as for [`SUNSET`]) it lies between.
-const TWILIGHT: f32 = 0.0013;
-const TWILIGHT_REACH: (f32, f32) = (SUNSET - 0.08, SUNSET + 0.04);
+/// The dim blue light the sky still gives the ground after sunset: its color and strength, and
+/// the sun's angles (as for [`SUNSET`]) where it starts and is full. It never gets weaker towards
+/// the day, so it can't show as a stripe between day and night.
+const TWILIGHT: Rgb = [0.0001, 0.0003, 0.0009];
+const TWILIGHT_REACH: (f32, f32) = (SUNSET - 0.24, SUNSET + 0.1);
 /// The sunrise and sunset in the air at the globe's edge: how solid the light is at the ground
 /// under the sun, how far along the edge it has halved (an angle, radians), and how much further
 /// in over the globe makes it about a third as strong (Earth radii).
@@ -101,6 +103,10 @@ const CLOUD_WHITE: f32 = 0.95;
 const CLOUD_SOLID: f32 = 0.96;
 const CLOUD_SHADOW: f32 = 0.55;
 const CLOUD_ROUND: f32 = 0.6;
+/// Clouds tower up, so their sides catch a low sun that only skims the ground: how much of its
+/// light they get, and the sun's angles (as for [`SUNSET`]) where that starts and is full.
+const CLOUD_SIDES: f32 = 0.035;
+const CLOUD_SIDES_REACH: (f32, f32) = (SUNSET - 0.09, SUNSET + 0.07);
 /// How high the clouds are (Earth radii), and how far from under a cloud its shadow falls at
 /// most.
 const CLOUD_HEIGHT: f32 = 0.004;
@@ -553,24 +559,23 @@ impl<'a> Light<'a> {
 		};
 
 		// Low sun lights slanted ground a little more than a flat floor would get.
-		let facing = facing * (1.35 - 0.35 * facing);
+		let facing = low_sun_boost(facing);
 		let lit = brightness(sun) * facing;
 		let shadow = 1.0 - CLOUD_SHADOW * shading;
 		let solid = CLOUD_SOLID * cloud * smoothstep(0.0, CLOUDS_CLEAR, steep) * inside;
 		let round = (1.0 + CLOUD_ROUND * (cloud - shading)).clamp(0.5, 1.5);
+		let cloud_sun = self.cloud_sunlight(up);
 		let cloud_light =
-			|k: usize| CLOUD_WHITE * (sun[k] * facing * round + sky) + night * MOONLIT[k];
+			|k: usize| CLOUD_WHITE * (cloud_sun[k] * round + sky) + night * MOONLIT[k];
 		let sea = self.maps.map_or(1.0, |maps| maps.sea(place));
 		let shine = if sea > 0.0 {
 			self.shine(place, direction, sea * shadow)
 		} else {
 			[0.0; 3]
 		};
-		// Twilight: strongest half way between the two angles.
 		let (from, to) = TWILIGHT_REACH;
-		let dusk = ((up - from) / (to - from)).clamp(0.0, 1.0);
-		let dusk = TWILIGHT * (std::f32::consts::PI * dusk).sin();
-		let glow = [1.0, 0.53, 0.22].map(|color: f32| dusk * color * color);
+		let dusk = smoothstep(from, to, up);
+		let glow = TWILIGHT.map(|color| dusk * color);
 		let (color, haze) = air;
 		Raw {
 			through: ((GROUND * lit * shadow + sky + night) * (1.0 - solid)).min(1.0),
@@ -611,6 +616,16 @@ impl<'a> Light<'a> {
 		shine
 	}
 
+	/// How much sunlight falls on the clouds where the sun is `up` in the sky (as for
+	/// [`Light::sunlight`]): white by day, then cream, orange and a dull red as it sets.
+	fn cloud_sunlight(&self, up: f32) -> Rgb {
+		let facing = low_sun_boost(up.max(0.0));
+		let (from, to) = CLOUD_SIDES_REACH;
+		let sides = CLOUD_SIDES * smoothstep(from, to, up);
+		let caught = facing + sides * (1.0 - facing);
+		self.sunlight(up).map(|light| light * caught)
+	}
+
 	/// How much sunlight gets down to the ground where the sun is `up` in the sky (the sine of
 	/// its angle above the horizon).
 	fn sunlight(&self, up: f32) -> Rgb {
@@ -620,6 +635,12 @@ impl<'a> Light<'a> {
 		let (a, b) = (self.sunlight[left], self.sunlight[left + 1]);
 		std::array::from_fn(|k| a[k] + (b[k] - a[k]) * (place - left as f32))
 	}
+}
+
+/// How much light a slope gets where a flat floor would get `facing` (0 to 1): a little more
+/// when the sun is low.
+fn low_sun_boost(facing: f32) -> f32 {
+	facing * (1.35 - 0.35 * facing)
 }
 
 /// The color of a sunrise's light where it is `strong` (0 to 1): the sunset's orange, turning
@@ -757,6 +778,49 @@ mod tests {
 		assert!(redness(0.02) > 2.0, "orange when low");
 		assert!(redness(-0.01) > redness(0.02), "reddest at sunset");
 		assert!(brightness(light.sunlight(-0.3)) < 1e-3, "dark at night");
+	}
+
+	#[test]
+	fn no_warm_stripe_shows_on_the_sea_between_night_and_day() {
+		let c = camera_at(0.0);
+		// Straight down on the sea, as the sun climbs from deep night to day.
+		let sea = |up: f32| {
+			let place = scaled(c.forward, -1.0);
+			let sun = plus(scaled(place, up), scaled(c.up, (1.0 - up * up).sqrt()));
+			let mut light = light(c, sun);
+			light.sun = sun;
+			// A new Moon: moonlight would fade as the Moon sets, which is not what this is about.
+			light.full_moon = 0.0;
+			light.ground(place, c.forward, ([0.0; 3], 0.0), 1.0)
+		};
+		let mut last = 0.0;
+		for step in -40..=20 {
+			let up = step as f32 / 100.0;
+			let raw = sea(up);
+			let seen = brightness(raw.added) + DARK_GROUND * raw.through;
+			assert!(seen >= last - 1e-6, "{seen} after {last} at {up}");
+			last = seen;
+			if up < SUNSET {
+				assert!(raw.added[2] >= raw.added[0], "{:?} at {up}", raw.added);
+			}
+		}
+		let [red, _, blue] = sea(SUNSET).added;
+		assert!(blue > 2.0 * red, "blue at sunset");
+	}
+
+	#[test]
+	fn clouds_turn_warm_at_sunset_and_go_out_at_night() {
+		let c = camera_at(0.0);
+		let light = light(c, c.round_at);
+		let redness = |up: f32| {
+			let [red, _, blue] = light.cloud_sunlight(up);
+			red / blue
+		};
+		assert!(redness(0.8) < 1.2, "white by day");
+		assert!(redness(0.02) > 1.5 && redness(SUNSET) > redness(0.1));
+		// They still catch the sun as the ground loses it.
+		assert!(brightness(light.cloud_sunlight(SUNSET)) > 0.002);
+		assert!(brightness(light.cloud_sunlight(-0.3)) < 1e-3);
 	}
 
 	#[test]
