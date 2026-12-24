@@ -119,7 +119,7 @@ In the library list, `W A S D` move around instead of seeking. To search, press 
 | `Ctrl + Shift + Q` | Equalizer |
 | `Ctrl + Shift + G` | ReplayGain |
 | `Ctrl + Shift + D` | Choose the output device |
-| `Ctrl + Shift + X` | Exclusive output on / off (Linux) |
+| `Ctrl + Shift + X` | Exclusive output on / off |
 | `Ctrl + Q` | Quit |
 
 ## Inside menus and popups
