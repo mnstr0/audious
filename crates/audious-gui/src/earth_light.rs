@@ -125,10 +125,10 @@ const GLARE_REACH: f32 = 1.1;
 /// What the flash adds to that as the sun crosses the globe's edge (see [`sun_flash`]): a broad
 /// bloom, as for [`GLARE_GLOWS`], and a streak level with the edge, as a film camera's lens draws.
 /// For the streak: how strong it is, and how far away it has halved along itself and across.
-const FLASH_BLOOMS: [(f32, f32); 2] = [(1.0, 0.075), (0.2, 0.32)];
-const FLASH_STREAK: (f32, f32, f32) = (0.45, 0.3, 0.012);
+const FLASH_BLOOMS: [(f32, f32); 2] = [(1.0, 0.067), (0.2, 0.285)];
+const FLASH_STREAK: (f32, f32, f32) = (0.45, 0.27, 0.011);
 /// How bright it all is, next to what turns a screen white.
-const FLASH_POWER: f32 = 3.2;
+const FLASH_POWER: f32 = 2.7;
 /// How much further along the edge the sunrise in the air reaches at the height of the flash.
 const FLASH_ALONG: f32 = 1.2;
 /// How quickly bright light whitens on film (see [`film`]), and the brightest light that counts

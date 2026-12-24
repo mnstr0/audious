@@ -94,7 +94,7 @@ const SUN_DISC_WHITE: f32 = 0.8;
 /// and there is light with no sun to come from. It is far bigger than the real one, for the show.
 const FLASH: (f32, f32) = (0.5 * SUN_DISC, -0.5 * SUN_DISC);
 /// How wide the white-hot spot in its middle is at the height of the flash (an angle, radians).
-const FLASH_CORE: f32 = 0.12;
+const FLASH_CORE: f32 = 0.105;
 
 /// The direction from the Earth's middle to the sun (one unit long, in the same frame as
 /// [`surface`]) at `unix_seconds` after 1 January 1970, UTC.
