@@ -30,6 +30,10 @@ const SHEET_NUMBERS: usize = 100;
 const GENTLE: f32 = 0.008;
 /// How much brighter a cliff facing the sun is, and how much darker one facing away.
 const SHADED: f32 = 0.4;
+/// How wide a patch the ice's cover is averaged over for its soft edge, next to the patch its color
+/// is averaged over. The sheet's squares can't follow a narrower edge: they would flicker along it
+/// as the globe drifts.
+const SOFT_EDGE: f32 = 3.0;
 /// All land south of this latitude (degrees) is ice.
 const ANTARCTICA: f32 = -60.0;
 /// Metres in a degree of latitude.
@@ -88,8 +92,9 @@ impl IceSheets {
 	/// The color of the ice in direction `p` with the sun in direction `sun`, and how solid it
 	/// is (0 to 1), on average over a patch `across` wide (an angle, radians).
 	pub fn look(&self, p: Vector, across: f32, sun: Vector) -> (Rgb, f32) {
-		// It ends just inside the ice's sharp outline, which is painted under it.
-		let solid = smoothstep(0.5, 1.0, over_patch(&self.cover, p, across));
+		// It fades out inside the ice's sharp outline, which is painted under it as plain ice.
+		let cover = over_patch(&self.cover, p, SOFT_EDGE * across);
+		let solid = smoothstep(0.5, 1.0, cover);
 		if solid <= 0.0 {
 			return ([0.0; 3], 0.0);
 		}
@@ -233,5 +238,28 @@ mod tests {
 		for (lon, lat) in [(-30.0, 30.0), (-77.6, -9.1), (-17.0, 64.4)] {
 			assert_eq!(sheets.look(on_globe(lon, lat), 0.001, east).1, 0.0);
 		}
+	}
+
+	#[test]
+	fn the_ice_fades_out_gently_enough_for_the_squares_it_is_painted_with() {
+		let sheets = IceSheets::new(ICE, &vec![0.0; COLUMNS * ROWS]);
+		// As in the shots that pass Greenland: a square is two thirds of a patch wide.
+		let across = 0.01;
+		let square = (across / 1.5_f32).to_degrees();
+		let sun = surface(0.0, 0.0);
+		let mut steepest = 0.0_f32;
+		// All across Greenland, from south to north along many longitudes.
+		for line in 0..60 {
+			let longitude = (-70.0 + line as f32).to_radians();
+			let solid = |step: usize| {
+				let latitude = (58.0 + step as f32 * square).to_radians();
+				sheets.look(surface(longitude, latitude), across, sun).1
+			};
+			for step in 0..(26.0 / square) as usize {
+				steepest = steepest.max((solid(step + 1) - solid(step)).abs());
+			}
+		}
+		assert!(steepest > 0.0, "there is ice");
+		assert!(steepest < 0.7, "{steepest}");
 	}
 }
