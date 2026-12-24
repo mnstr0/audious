@@ -245,12 +245,16 @@ pub struct Sky {
 	pub stars: f32,
 }
 
-/// The sun, the Moon and the stars right now, by the system clock (or at 1 January 1970 without a
-/// working clock).
-pub fn sky_now() -> Sky {
-	let seconds = SystemTime::now()
+/// The time by the system clock: seconds after 1 January 1970, UTC (or 0 without a working
+/// clock).
+pub fn unix_now() -> f64 {
+	SystemTime::now()
 		.duration_since(UNIX_EPOCH)
-		.map_or(0.0, |since| since.as_secs_f64());
+		.map_or(0.0, |since| since.as_secs_f64())
+}
+
+/// The sun, the Moon and the stars at `seconds` after 1 January 1970, UTC.
+pub fn sky_at(seconds: f64) -> Sky {
 	let (moon, moon_distance) = moon_place(seconds);
 	Sky {
 		sun: sun_direction(seconds),

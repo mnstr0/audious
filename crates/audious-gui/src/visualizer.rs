@@ -80,7 +80,7 @@ use crate::clock::local_time;
 use crate::cover::ColorGrid;
 use crate::earth::{EarthColors, EarthScene, EarthSheets, paint_earth};
 use crate::earth_maps::Maps;
-use crate::earth_sky::sky_now;
+use crate::earth_sky::unix_now;
 use crate::lava_lamp::{LampStyle, LavaLamp, WaxColors, dimmed, fresh_seed, paint_lamp};
 use crate::lines::{
 	LOUDNESS_SAMPLES, LinesColors, LinesScene, LinesShape, current_month, daylight, level,
@@ -780,7 +780,7 @@ impl VisualizerPanel {
 	/// (see [`EarthScene::after`]), under new clouds.
 	fn arrive_at_earth(&mut self) {
 		// Only the seed's last digits are wanted: they change the fastest.
-		self.earth = Some(EarthScene::after(self.earth, seed() as u32));
+		self.earth = Some(EarthScene::after(self.earth, seed() as u32, unix_now()));
 		self.last_earth = None;
 		self.earth_opened = None;
 	}
@@ -794,7 +794,7 @@ impl VisualizerPanel {
 		let moving = self
 			.earth
 			.as_mut()
-			.is_some_and(|earth| earth.advance(elapsed, transport));
+			.is_some_and(|earth| earth.advance(elapsed, transport, unix_now()));
 		self.last_earth = moving.then_some(now);
 		moving
 	}
@@ -854,8 +854,8 @@ impl VisualizerPanel {
 		// `EarthScene` is `Copy`, so the canvas (which paints after `render` returns) gets its
 		// own copy of the scene.
 		let scene = self.earth.unwrap_or_default();
-		// Where the sun and Moon really are right now, by the clock (see [`sky_now`]).
-		let sky = sky_now();
+		// Where the sun and Moon really are, by the clock (see [`EarthScene::sky`]).
+		let sky = scene.sky();
 		// Another pointer to the same sheets, like the maps.
 		let sheets = Rc::clone(&self.earth_sheets);
 		canvas(

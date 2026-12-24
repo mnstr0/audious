@@ -46,9 +46,9 @@ use crate::earth_light::{Light, SUNSET, sunrise_color};
 use crate::earth_lights::{THREADS, TOWNS};
 use crate::earth_maps::{Maps, Rgb};
 use crate::earth_sheet::{Ink, Inks, Sheet, Tolerance};
-use crate::earth_shots::{rounds, shot_at, showing};
+use crate::earth_shots::{rounds, shot_at, shots_ended, showing};
 use crate::earth_sky::{
-	DOT_POINTS, Sky, circle, dot_outline, paint_flash, paint_moon, paint_stars, paint_sun,
+	DOT_POINTS, Sky, circle, dot_outline, paint_flash, paint_moon, paint_stars, paint_sun, sky_at,
 };
 use crate::earth_snow::{SNOW, THICK_SNOW};
 use crate::lava_lamp::mix;
@@ -370,12 +370,18 @@ pub struct EarthScene {
 	/// Which film it is: a random number that decides the order of its shots (see
 	/// [`crate::earth_shots`]).
 	film: u32,
+	/// The time its sky shows (seconds after 1 January 1970, UTC). It is the real time, except
+	/// that it stops whenever the picture does. The Earth turns under the sun, so with the real
+	/// time the land and clouds would jump when playback resumes. The next change of shot, when
+	/// the picture is black, puts it right.
+	clock: f64,
 }
 
 impl EarthScene {
 	/// A fresh scene, its film picked by the random number `seed`. It opens on another shot than
-	/// `last`, the scene before it, opened on or was showing when it was left.
-	pub fn after(last: Option<EarthScene>, seed: u32) -> Self {
+	/// `last`, the scene before it, opened on or was showing when it was left. `now` is the real
+	/// time (see [`crate::earth_sky::unix_now`]).
+	pub fn after(last: Option<EarthScene>, seed: u32, now: f64) -> Self {
 		let mut film = seed;
 		if let Some(last) = last {
 			let seen = [showing(0.0, last.film), showing(last.time, last.film)];
@@ -385,6 +391,7 @@ impl EarthScene {
 		}
 		Self {
 			film,
+			clock: now,
 			..Self::default()
 		}
 	}
@@ -401,15 +408,27 @@ impl EarthScene {
 
 	/// Move the scene on by `elapsed` real time. Playing eases up to full speed; stopping eases
 	/// down to a halt; pausing freezes it at once. The music itself is ignored, like the PS3's
-	/// Earth. Returns whether the scene is still moving (so whether another frame is needed).
-	pub fn advance(&mut self, elapsed: Duration, transport: Transport) -> bool {
+	/// Earth. `now` is the real time, which its sky goes back to at each change of shot. Returns
+	/// whether the scene is still moving (so whether another frame is needed).
+	pub fn advance(&mut self, elapsed: Duration, transport: Transport, now: f64) -> bool {
 		match transport {
 			Transport::Paused => return false,
 			Transport::Playing => self.speed = eased(self.speed, elapsed, START_TIME, true),
 			Transport::Stopped => self.speed = eased(self.speed, elapsed, SETTLE_TIME, false),
 		}
+		let ended = shots_ended(self.time, self.film);
 		self.time += elapsed.as_secs_f32() * self.speed;
+		self.clock = if shots_ended(self.time, self.film) == ended {
+			self.clock + elapsed.as_secs_f64()
+		} else {
+			now
+		};
 		transport == Transport::Playing || self.speed > 0.0
+	}
+
+	/// The sun, the Moon and the stars it shows now.
+	pub fn sky(self) -> Sky {
+		sky_at(self.clock)
 	}
 }
 
@@ -512,7 +531,7 @@ fn globe_map() -> &'static GlobeMap {
 }
 
 /// Paint `scene` into `bounds` in `colors`, with the sun, Moon and stars where `sky` says (see
-/// [`crate::earth_sky::sky_now`]). The module's documentation says what is painted in which
+/// [`EarthScene::sky`]). The module's documentation says what is painted in which
 /// order. `maps` are the ground's colors and the clouds, or `None` while they are still being
 /// worked out; until then the land is one color and the sky is clear.
 ///
@@ -1362,33 +1381,59 @@ mod tests {
 	#[test]
 	fn playing_runs_the_film_and_pausing_freezes_it() {
 		let mut scene = EarthScene::default();
-		assert!(scene.advance(Duration::from_millis(500), Transport::Playing));
+		assert!(scene.advance(Duration::from_millis(500), Transport::Playing, 0.0));
 		let played = scene;
 		assert!(played.time > 0.0);
-		assert!(!scene.advance(Duration::from_secs(1), Transport::Paused));
+		assert!(!scene.advance(Duration::from_secs(1), Transport::Paused, 0.0));
 		assert_eq!(scene, played);
 	}
 
 	#[test]
+	fn a_pause_leaves_the_sky_where_it_was_until_the_next_shot() {
+		let start = 1_700_000_000.0;
+		let mut scene = EarthScene::after(None, 7, start);
+		// Opened paused and left for ten minutes, in which the Earth turns by 2.5 degrees.
+		let mut now = start + 600.0;
+		scene.advance(Duration::ZERO, Transport::Paused, now);
+		scene.advance(Duration::ZERO, Transport::Playing, now);
+		assert_eq!(scene.clock, start);
+		// Playing, the sky never moves by more than the time that went by, until the picture is
+		// black between two shots: there it goes back to the real time.
+		let step = Duration::from_millis(100);
+		let first = showing(0.0, scene.film);
+		while scene.clock != now {
+			let before = scene.clock;
+			now += step.as_secs_f64();
+			scene.advance(step, Transport::Playing, now);
+			if showing(scene.time, scene.film) == first {
+				assert!((scene.clock - before - step.as_secs_f64()).abs() < 1e-3);
+			}
+			assert!(scene.time < 300.0, "it never caught up");
+		}
+		let (_, dark) = shot_at(scene.time, scene.film, scene.sky().sun);
+		assert!(dark > 0.95, "{dark}");
+	}
+
+	#[test]
 	fn each_visit_opens_on_a_different_shot_than_the_last() {
-		let mut last = EarthScene::after(None, 0);
+		let mut last = EarthScene::after(None, 0, 0.0);
 		for visit in 1..2000 {
 			// Left after a while, a few shots in.
 			last.time = (visit % 700) as f32;
 			// The same random number again must do too, however unlikely.
 			for seed in [visit, last.film] {
-				let next = EarthScene::after(Some(last), seed);
+				let next = EarthScene::after(Some(last), seed, 0.0);
 				let opening = showing(0.0, next.film);
 				assert_ne!(opening, showing(0.0, last.film));
 				assert_ne!(opening, showing(last.time, last.film));
 			}
-			last = EarthScene::after(Some(last), visit);
+			last = EarthScene::after(Some(last), visit, 0.0);
 		}
 	}
 
 	#[test]
 	fn clouds_stay_until_every_shot_has_been_shown_once() {
-		let mut scene = EarthScene::after(None, 7);
+		let mut scene = EarthScene::after(None, 7, 0.0);
 		let first = scene.weathers()[0];
 		let mut changes = Vec::new();
 		let mut last = first;
@@ -1412,11 +1457,11 @@ mod tests {
 	fn stopping_drifts_to_a_halt_then_stops_animating() {
 		let mut scene = EarthScene::default();
 		for _ in 0..40 {
-			scene.advance(Duration::from_millis(100), Transport::Playing);
+			scene.advance(Duration::from_millis(100), Transport::Playing, 0.0);
 		}
 		let mut moving = true;
 		for _ in 0..40 {
-			moving = scene.advance(Duration::from_millis(100), Transport::Stopped);
+			moving = scene.advance(Duration::from_millis(100), Transport::Stopped, 0.0);
 		}
 		assert!(!moving);
 	}
@@ -1463,7 +1508,7 @@ mod tests {
 		later.scene.speed = 1.0;
 		assert_eq!(kept.age(later), 0.5);
 		let next_visit = Seen {
-			scene: EarthScene::after(None, 1),
+			scene: EarthScene::after(None, 1, 0.0),
 			..seen
 		};
 		let resized = Seen {

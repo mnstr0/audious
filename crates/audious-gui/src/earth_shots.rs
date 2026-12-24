@@ -244,6 +244,12 @@ pub fn showing(time: f32, film: u32) -> usize {
 	shot_number(film, playing(time, film).0)
 }
 
+/// How many shots of film number `film` have ended by scene time `time`. It goes up by one at each
+/// change of shot, when the picture is black.
+pub fn shots_ended(time: f32, film: u32) -> usize {
+	playing(time, film).0
+}
+
 /// How many times film number `film` has shown every one of the [`SHOTS`] by scene time `time`.
 pub fn rounds(time: f32, film: u32) -> usize {
 	playing(time, film).0 / SHOTS.len()
