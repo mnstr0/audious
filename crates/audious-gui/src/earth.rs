@@ -36,9 +36,11 @@ use gpui::{
 };
 
 use crate::canyon::smoothstep;
+use crate::earth_corona::Corona;
+use crate::earth_eclipse::eclipse_in;
 use crate::earth_globe::{
-	Camera, Outline, Vector, degrees, disc_outline, dot, fill_path, fill_path_by, layer_shapes,
-	length, limb_at, map_place, normalised, plus, project, scaled, stretched_unit,
+	Aim, Camera, Outline, Vector, degrees, disc_outline, dot, fill_path, fill_path_by,
+	layer_shapes, length, limb_at, map_place, normalised, plus, project, scaled, stretched_unit,
 };
 use crate::earth_grain::paint_grain;
 use crate::earth_land::{
@@ -49,10 +51,13 @@ use crate::earth_light::{Light, SUNSET, sunrise_color};
 use crate::earth_lights::{THREADS, TOWNS};
 use crate::earth_maps::{Maps, Rgb, in_layer, inside};
 use crate::earth_sheet::{Ink, Inks, Sheet, Tolerance};
-use crate::earth_shots::{rounds, shot_at, shots_ended, showing};
+use crate::earth_shots::{
+	ECLIPSE_SECONDS, EclipseShot, eclipse_shot_at, eclipse_turn, rounds, shot_at, shots_ended,
+	showing,
+};
 use crate::earth_sky::{
-	DOT_POINTS, Sky, circle, dot_outline, paint_flash, paint_moon, paint_planets, paint_stars,
-	paint_sun, sky_at,
+	DOT_POINTS, MOON_RADIUS, Sky, circle, dot_outline, moon_from, paint_flash, paint_moon,
+	paint_planets, paint_stars, paint_sun, sky_at,
 };
 use crate::earth_snow::{SNOW, THICK_SNOW};
 use crate::lava_lamp::mix;
@@ -161,10 +166,11 @@ const RIM_BANDS: [(f32, f32, f32); 5] = [
 ];
 /// The fine, clear line right on the edge: how far it reaches either way, and how visible it is.
 const RIM_LINE: (f32, f32) = (0.0014, 0.6);
-/// How many pieces the strip that tidies the globe's edge is made of, and how far from the Moon
-/// it stays (an angle, radians; see [`tidy_edge`]).
+/// How many pieces the strip that tidies the globe's edge is made of (see [`tidy_edge`]).
 const EDGE_PIECES: usize = 288;
-const MOON_ROOM: f32 = 0.03;
+/// How far from the Moon's edge the strip that tidies the globe's edge stays (pixels, see
+/// [`tidy_edge`]).
+const MOON_ROOM: f32 = 26.0;
 /// How much pieces next to each other may differ, and the most each is cut into for that.
 const RIM_STEP: f32 = 0.03;
 const RIM_MOST_CUTS: usize = 12;
@@ -382,6 +388,12 @@ pub struct EarthScene {
 	/// time the land and clouds would jump when playback resumes. The next change of shot, when
 	/// the picture is black, puts it right.
 	clock: f64,
+	/// The eclipse shot being shown, if one is, and the scene time it began at. The film waits
+	/// for it.
+	eclipse: Option<(EclipseShot, f32)>,
+	/// How much scene time has gone to eclipse shots so far (seconds), which the film's own time
+	/// leaves out.
+	held: f32,
 }
 
 impl EarthScene {
@@ -391,7 +403,10 @@ impl EarthScene {
 	pub fn after(last: Option<EarthScene>, seed: u32, now: f64) -> Self {
 		let mut film = seed;
 		if let Some(last) = last {
-			let seen = [showing(0.0, last.film), showing(last.time, last.film)];
+			let seen = [
+				showing(0.0, last.film),
+				showing(last.film_time(), last.film),
+			];
 			while seen.contains(&showing(0.0, film)) {
 				film = film.wrapping_add(1);
 			}
@@ -407,7 +422,8 @@ impl EarthScene {
 	/// It keeps the same clouds until its film has shown every shot once, then gets others for
 	/// the next time through.
 	pub fn weathers(self) -> [u32; 2] {
-		[self.time, self.time + CLOUDS_AHEAD].map(|time| {
+		let film_time = self.film_time();
+		[film_time, film_time + CLOUDS_AHEAD].map(|time| {
 			let round = rounds(time, self.film) as u32;
 			self.film ^ round.wrapping_mul(0x9E37_79B9)
 		})
@@ -423,14 +439,51 @@ impl EarthScene {
 			Transport::Playing => self.speed = eased(self.speed, elapsed, START_TIME, true),
 			Transport::Stopped => self.speed = eased(self.speed, elapsed, SETTLE_TIME, false),
 		}
-		let ended = shots_ended(self.time, self.film);
+		let ended = shots_ended(self.film_time(), self.film);
 		self.time += elapsed.as_secs_f32() * self.speed;
-		self.clock = if shots_ended(self.time, self.film) == ended {
-			self.clock + elapsed.as_secs_f64()
-		} else {
-			now
+		let changes = match self.eclipse {
+			Some((_, began)) => self.time - began >= ECLIPSE_SECONDS,
+			None => shots_ended(self.film_time(), self.film) != ended,
 		};
+		if changes {
+			self.clock = now;
+			self.change_shot();
+		} else {
+			self.clock += elapsed.as_secs_f64();
+		}
 		transport == Transport::Playing || self.speed > 0.0
+	}
+
+	/// Move on to the next shot, which is that of an eclipse if there is one now and it is its
+	/// turn (see [`eclipse_turn`]).
+	fn change_shot(&mut self) {
+		if let Some((_, began)) = self.eclipse.take() {
+			// The film carries on where it stopped. A hair later, so that rounding can't put it
+			// back before the change of shot, where the eclipse would get another turn.
+			self.held += self.time - began - 0.01;
+		} else if let Some(eclipse) = eclipse_in(self.sky()) {
+			let played = shots_ended(self.film_time(), self.film);
+			self.eclipse = eclipse_turn(self.film, played, eclipse).map(|shot| (shot, self.time));
+		}
+	}
+
+	/// How far the film's own shots have got (seconds). It stands still during an eclipse shot.
+	fn film_time(self) -> f32 {
+		self.eclipse.map_or(self.time, |(_, began)| began) - self.held
+	}
+
+	/// The camera's aim with the sun and the Moon as in `sky`, and how dark the picture is (see
+	/// [`shot_at`]).
+	fn aim(self, sky: Sky) -> (Aim, f32) {
+		match self.eclipse {
+			Some((shot, began)) => eclipse_shot_at(shot, self.time - began, sky),
+			None => shot_at(self.film_time(), self.film, sky.sun),
+		}
+	}
+
+	/// Whether it shows the Moon covering the sun, with no Earth in the picture.
+	fn faces_covered_sun(self) -> bool {
+		matches!(self.eclipse, Some((EclipseShot::CoveredSun, _)))
 	}
 
 	/// The sun, the Moon and the stars it shows now.
@@ -488,6 +541,8 @@ impl EarthSheets {
 		let same = Seen {
 			scene: EarthScene {
 				film: seen.scene.film,
+				eclipse: seen.scene.eclipse,
+				held: seen.scene.held,
 				..now.scene
 			},
 			..seen
@@ -587,43 +642,98 @@ pub fn paint_earth(
 	if width <= 0.0 || height <= 0.0 {
 		return;
 	}
-	let (aim, dark) = shot_at(scene.time, scene.film, sky.sun);
+	let (aim, dark) = scene.aim(sky);
 	// A scene that came to rest in the middle of a fade isn't left dark.
 	let dark = dark * scene.speed;
 	let camera = Camera::new(aim, left, top, width, height);
-	let light = light_at(scene, camera, bounds, sky, colors, maps.map(Arc::as_ref));
+	let picture = Picture {
+		bounds,
+		scene,
+		camera,
+		sky,
+		colors,
+	};
 	refresh(bounds, scene, sky, colors, maps, sheets, window);
-	let share = sheets.share(scene);
-	let exposure = light.exposure();
 	window.with_content_mask(Some(ContentMask { bounds }), |window| {
-		paint_stars(bounds, camera, sky.stars, exposure.max(1.0), colors, window);
-		paint_planets(bounds, camera, sky, exposure.max(1.0), colors, window);
-		paint_moon(camera, sky, colors, window);
-		window.paint_layer(|window| paint_sun(camera, sky.sun, colors, window));
-		paint_plain_land(camera, colors, window);
-		sheets.shown.land.paint(share, window);
-		paint_land_layers(camera, sky.sun, colors, window);
-		sheets.shown.ice.paint(share, window);
-		paint_sea(camera, colors, window);
-		window.paint_layer(|window| {
-			let hidden = |x: f32, y: f32| {
-				place_seen(camera, x, y, GRAIN_MARGIN)?;
-				Some(light.veil(x, y).hides)
-			};
-			paint_grain(bounds, hidden, window);
-		});
-		sheets.shown.light.paint(share, window);
-		let towns = seen_towns(camera, &light, stretched_unit(sky.sun), bounds);
-		paint_threads(&towns, exposure, colors, window);
-		window.paint_layer(|window| paint_city_glows(&towns, exposure, colors, window));
-		paint_towns(&towns, exposure, colors, window);
-		tidy_edge(&light, sky, colors, window);
-		paint_rim(&light, stretched_unit(sky.sun), colors, window);
-		window.paint_layer(|window| paint_flash(camera, sky.sun, colors, window));
+		if scene.faces_covered_sun() {
+			paint_covered_sun(picture, sheets, window);
+		} else {
+			paint_globe(picture, maps, sheets, window);
+		}
 		if dark > 0.0 {
 			window.paint_quad(fill(bounds, colors.space().opacity(dark)));
 		}
 	});
+}
+
+/// Paint the Moon covering the sun, and the stars that come out when it does.
+fn paint_covered_sun(picture: Picture, sheets: &EarthSheets, window: &mut Window) {
+	let Picture {
+		bounds,
+		scene,
+		camera,
+		sky,
+		colors,
+	} = picture;
+	let Some(corona) = Corona::new(camera, sky, colors) else {
+		return;
+	};
+	paint_stars(bounds, camera, sky.stars, corona.darkness(), colors, window);
+	sheets.shown.light.paint(sheets.share(scene), window);
+	corona.paint_discs(window);
+}
+
+/// Paint the globe, with the sky behind it.
+fn paint_globe(
+	picture: Picture,
+	maps: Option<&Arc<Maps>>,
+	sheets: &EarthSheets,
+	window: &mut Window,
+) {
+	let Picture {
+		bounds,
+		scene,
+		camera,
+		sky,
+		colors,
+	} = picture;
+	let light = light_at(scene, camera, bounds, sky, colors, maps.map(Arc::as_ref));
+	let share = sheets.share(scene);
+	let exposure = light.exposure();
+	paint_stars(bounds, camera, sky.stars, exposure.max(1.0), colors, window);
+	paint_planets(bounds, camera, sky, exposure.max(1.0), colors, window);
+	paint_moon(camera, sky, colors, window);
+	window.paint_layer(|window| paint_sun(camera, sky.sun, colors, window));
+	paint_plain_land(camera, colors, window);
+	sheets.shown.land.paint(share, window);
+	paint_land_layers(camera, sky.sun, colors, window);
+	sheets.shown.ice.paint(share, window);
+	paint_sea(camera, colors, window);
+	window.paint_layer(|window| {
+		let hidden = |x: f32, y: f32| {
+			place_seen(camera, x, y, GRAIN_MARGIN)?;
+			Some(light.veil(x, y).hides)
+		};
+		paint_grain(bounds, hidden, window);
+	});
+	sheets.shown.light.paint(share, window);
+	let towns = seen_towns(camera, &light, stretched_unit(sky.sun), bounds);
+	paint_threads(&towns, exposure, colors, window);
+	window.paint_layer(|window| paint_city_glows(&towns, exposure, colors, window));
+	paint_towns(&towns, exposure, colors, window);
+	tidy_edge(&light, sky, colors, window);
+	paint_rim(&light, stretched_unit(sky.sun), colors, window);
+	window.paint_layer(|window| paint_flash(camera, sky.sun, colors, window));
+}
+
+/// What a frame shows: `scene`, seen by `camera` under `sky`, drawn in `colors` in `bounds`.
+#[derive(Clone, Copy)]
+struct Picture {
+	bounds: Bounds<Pixels>,
+	scene: EarthScene,
+	camera: Camera,
+	sky: Sky,
+	colors: EarthColors,
 }
 
 /// The light on `scene` as `camera` sees it, for a picture filling `bounds`.
@@ -638,6 +748,7 @@ fn light_at(
 	let drift = scene.time * CLOUD_DRIFT;
 	let mut light = Light::new(camera, sky.sun, sky.moon, drift, maps, colors);
 	let (left, top) = (f32::from(bounds.origin.x), f32::from(bounds.origin.y));
+	light.eclipse(sky);
 	light.expose(left, top, bounds.right().into(), bounds.bottom().into());
 	light.look_every(finest_square(bounds));
 	light
@@ -714,17 +825,30 @@ fn work_out(mut sheets: Sheets, seen: Seen, sky: Sky, maps: Option<&Maps>) -> Sh
 	// so where it will be is known.
 	let (left, top) = (f32::from(bounds.origin.x), f32::from(bounds.origin.y));
 	let (width, height) = (f32::from(bounds.size.width), f32::from(bounds.size.height));
-	let lights = [0.0, 0.5, 1.0].map(|share| {
+	let cameras = [0.0, 0.5, 1.0].map(|share| {
 		let scene = EarthScene {
 			time: scene.time + share * STRETCH,
 			..scene
 		};
-		let (aim, _) = shot_at(scene.time, scene.film, sky.sun);
-		let camera = Camera::new(aim, left, top, width, height);
-		light_at(scene, camera, bounds, sky, colors, maps)
+		let (aim, _) = scene.aim(sky);
+		(scene, Camera::new(aim, left, top, width, height))
 	});
-	let lights = lights.each_ref();
 	let finest = finest_square(bounds);
+	if scene.faces_covered_sun() {
+		// There is no ground or ice to show, only the corona and the sun's glare.
+		let coronas = cameras.map(|(_, camera)| Corona::new(camera, sky, colors));
+		let inks = Inks::over_time(coronas.each_ref().map(|corona| {
+			move |x: f32, y: f32| -> Ink {
+				corona.as_ref().map_or([0.0; 4], |corona| corona.ink(x, y))
+			}
+		}));
+		sheets
+			.light
+			.work_out(bounds, finest, scale, LIGHT_TOLERANCE, inks);
+		return sheets;
+	}
+	let lights = cameras.map(|(scene, camera)| light_at(scene, camera, bounds, sky, colors, maps));
+	let lights = lights.each_ref();
 	let inks = Inks::over_time(lights.map(|light| {
 		move |x: f32, y: f32| -> Ink {
 			let veil = light.veil(x, y);
@@ -903,12 +1027,14 @@ fn tidy_edge(light: &Light, sky: Sky, colors: EarthColors, window: &mut Window) 
 		return;
 	}
 	let camera = light.camera();
+	let (moon, away) = moon_from(camera, sky);
+	let moon_room = MOON_RADIUS / away + MOON_ROOM / camera.focal;
 	let past = 1.0 + light.overhang() / camera.ground_scale(limb_at(camera, 0.0));
 	let at = |angle: f32, reach: f32| project(camera, scaled(limb_at(camera, angle), reach));
 	let clear = |angle: f32| {
 		let (x, y) = at(angle, 1.0);
-		let from_moon = plus(normalised(camera.true_ray(x, y)), scaled(sky.moon, -1.0));
-		light.glare(x, y) < 0.01 && length(from_moon) > MOON_ROOM
+		let from_moon = plus(normalised(camera.true_ray(x, y)), scaled(moon, -1.0));
+		light.glare(x, y) < 0.01 && length(from_moon) > moon_room
 	};
 	let corner = |(x, y): (f32, f32)| point(px(x), px(y));
 	let pieces: Vec<[Point<Pixels>; 4]> = (0..EDGE_PIECES)
@@ -1451,6 +1577,50 @@ mod tests {
 		}
 		let (_, dark) = shot_at(scene.time, scene.film, scene.sky().sun);
 		assert!(dark > 0.95, "{dark}");
+	}
+
+	/// Play a scene opened at `start` (seconds since 1970) for `seconds`, and list the eclipse
+	/// shots it showed and how many of the film's own shots ended.
+	fn play(start: f64, seconds: u32) -> (Vec<EclipseShot>, usize) {
+		let mut scene = EarthScene::after(None, 7, start);
+		let mut shown = Vec::new();
+		let mut last = None;
+		for tenth in 1..=seconds * 10 {
+			let now = start + f64::from(tenth) / 10.0;
+			let before = scene.film_time();
+			scene.advance(Duration::from_millis(100), Transport::Playing, now);
+			// The film never goes back, and only stands still for an eclipse.
+			assert!(scene.film_time() >= before - 0.02);
+			if scene.eclipse != last
+				&& let Some((shot, _)) = scene.eclipse
+			{
+				shown.push(shot);
+				// The change is hidden in the dark.
+				assert!(scene.aim(scene.sky()).1 > 0.95);
+			}
+			last = scene.eclipse;
+		}
+		(shown, shots_ended(scene.film_time(), scene.film))
+	}
+
+	#[test]
+	fn eclipse_shots_join_the_film_only_during_an_eclipse() {
+		// A little over one round of the shots, from half an hour before the height of each
+		// eclipse: 6 February and 2 August 2027, 12 January and 31 December 2028.
+		let seconds = 2_120;
+		for start in [1_801_927_800.0, 1_817_199_420.0] {
+			let shown = play(start, seconds).0;
+			assert_eq!(shown.len(), 2, "{shown:?}");
+			assert!(shown.contains(&EclipseShot::Shadow));
+			assert!(shown.contains(&EclipseShot::CoveredSun));
+		}
+		assert_eq!(play(1_831_261_980.0, seconds).0, [EclipseShot::CopperMoon]);
+		let (shown, ended) = play(1_861_892_520.0, seconds);
+		assert_eq!(shown, [EclipseShot::CopperMoon]);
+		// An ordinary day: the same film with nothing added, so it gets further.
+		let (shown, further) = play(1_815_000_000.0, seconds);
+		assert_eq!(shown, []);
+		assert!(ended >= 14 && further >= ended, "{ended}, {further}");
 	}
 
 	#[test]

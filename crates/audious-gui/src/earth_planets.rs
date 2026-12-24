@@ -23,8 +23,8 @@ const RING_POLE: (f32, f32) = (40.589, 83.537);
 /// A planet in the sky.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Planet {
-	/// Its direction from the Earth (one unit long), among the stars: in the frame of [`surface`]
-	/// before the Earth has turned under them at all (see [`crate::earth_sky::star_turn`]).
+	/// Its direction from the Earth (one unit long), among the stars as they were mapped for the
+	/// year 2000, like theirs (see [`crate::earth_sky::StarAxes`]).
 	pub direction: Vector,
 	/// How bright it looks: smaller is brighter, as for the stars.
 	pub magnitude: f32,

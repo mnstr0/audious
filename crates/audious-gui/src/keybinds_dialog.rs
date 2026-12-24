@@ -218,7 +218,10 @@ const VIEW: Group = Group {
 		),
 		kb(&["alt-d", "alt-right"], "Focus the playlist"),
 		kb(&["alt-w", "alt-up"], "Focus the playlist tabs"),
-		kb(&["alt-s", "alt-down"], "Back from the tabs to the tracks"),
+		kb(
+			&["alt-s", "alt-down"],
+			"From the tabs to the last selected track",
+		),
 		kb(&["tab"], "Focus playlist / side panel"),
 		kb(&["shift-tab"], "Show which panel has focus"),
 		kb(&["alt-o"], "Sort menu (playlist columns / library order)"),

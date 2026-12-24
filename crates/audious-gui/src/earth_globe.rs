@@ -152,6 +152,9 @@ pub struct Camera {
 	/// The middle of the picture (pixels).
 	pub centre_x: f32,
 	pub centre_y: f32,
+	/// How far the picture reaches from its middle, across and up (pixels).
+	half_width: f32,
+	half_height: f32,
 	/// How the round globe sees the camera, for telling which side it sees.
 	round: RoundView,
 }
@@ -192,6 +195,8 @@ impl Camera {
 			focal: aim.zoom * widened * short / 2.0,
 			centre_x: left + width / 2.0,
 			centre_y: top + height / 2.0,
+			half_width: width / 2.0,
+			half_height: height / 2.0,
 			round: RoundView {
 				eye,
 				right: round_right,
@@ -232,6 +237,13 @@ impl Camera {
 		(dot(self.round_at, self.round_at) - along * along)
 			.max(0.0)
 			.sqrt()
+	}
+
+	/// How far outside the picture `(x, y)` on screen is (pixels; 0 inside it).
+	pub fn outside(&self, x: f32, y: f32) -> f32 {
+		let across = ((x - self.centre_x).abs() - self.half_width).max(0.0);
+		let up = ((y - self.centre_y).abs() - self.half_height).max(0.0);
+		across.hypot(up)
 	}
 
 	/// How many pixels an angle of 1 (a radian) on the ground at `p` is, seen straight on.

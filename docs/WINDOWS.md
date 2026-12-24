@@ -1,14 +1,22 @@
-# Building Audious on Windows
+# Installing Audious on Windows
 
-> **Experimental and untested.** The Windows version compiles, but nobody has run it on a Windows computer yet. Expect problems, and please report them with the full error message.
+> **New and experimental.** The Windows version builds and passes its tests on GitHub's Windows machines, but nobody has tried the player on a real Windows computer yet. Expect problems, and please [report them](https://github.com/mnstr0/audious/issues) with the full error message.
 
-## Download
+## The quick way: download the app
 
-From the first release that includes Windows, the [Releases page](https://github.com/mnstr0/audious/releases) has `Audious-<version>-windows-x86_64.zip`. Unpack it anywhere and start `audious-gui.exe`; there is nothing to install. Windows may say "Windows protected your PC", because the program isn't signed with a paid certificate: click **More info**, then **Run anyway**.
+From version 0.1.5 on, each [release](https://github.com/mnstr0/audious/releases) has a ready-made download for **64-bit Windows 10 and 11**: `Audious-<version>-windows-x86_64.zip`. There is no installer.
 
-The rest of this page is for building it yourself.
+1. Download the `.zip`, right-click it and choose **Extract All**. Put the folder wherever you like.
+2. Open the folder and double-click `audious-gui.exe`.
+3. Windows may say "Windows protected your PC", because the program isn't signed with a paid certificate. Click **More info**, then **Run anyway**.
 
-## What you need
+The terminal player is in the same folder: open a terminal there and run `.\audious.exe play song.flac`.
+
+**To update**, quit Audious, download the new `.zip` and use its folder instead of the old one. Your settings and playlists are kept somewhere else, so they stay.
+
+**To uninstall**, delete the folder. To remove your settings, playlists and library cache too, delete `%APPDATA%\audious` and `%LOCALAPPDATA%\audious`.
+
+## Building it yourself: what you need
 
 - **Windows 10 or 11**, 64-bit.
 - **Visual Studio Build Tools** (free): from [Visual Studio's downloads](https://visualstudio.microsoft.com/downloads/), under "Tools for Visual Studio". In its installer, tick **Desktop development with C++**. This brings Microsoft's linker, the Windows SDK (whose `fxc.exe` compiles the graphics shaders) and CMake (which builds libopus, the Opus decoder, into the program).

@@ -228,13 +228,14 @@ const MOON_KIT_TITLE: &str = "CGI Moon Kit (the Moon's face for the Earth visual
 /// used, even commercially, without implying NASA's endorsement; the Scientific Visualization
 /// Studio asks for credit, so no licence text has to come along. These are the page's credits.
 const MOON_KIT_TEXT: &str = "The Earth visualizers' Moon shows its real face, the dark seas \
-	and bright highlands of the side it always turns to the Earth, from NASA's CGI Moon Kit: \
+	and bright highlands of the side it always turns to the Earth and the rim that shows as it \
+	wobbles, from NASA's CGI Moon Kit: \
 	NASA's Scientific Visualization Studio (visualizer Ernie Wright, USRA; scientist Noah \
 	Petro, NASA/GSFC), with its color map adapted from the Lunar Reconnaissance Orbiter \
 	Camera team's Hapke Normalized WAC Mosaic (Arizona State University). NASA's images are \
 	generally not subject to copyright in the US and may be used freely, and NASA asks for \
 	this credit. The smallest color map was turned to greys and averaged into a grid of the \
-	Moon's near side by scripts/gen-earth-moon.py. Audious is not affiliated with or endorsed \
+	Moon's near side and that rim by scripts/gen-earth-moon.py. Audious is not affiliated with or endorsed \
 	by NASA.";
 
 const HIPPARCOS_URL: &str = "https://www.cosmos.esa.int/web/hipparcos/catalogues";

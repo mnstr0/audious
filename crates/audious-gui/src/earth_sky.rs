@@ -7,9 +7,10 @@
 //!
 //! **The Moon** is in its real place, as seen from the camera (see [`moon_place`] and
 //! [`moon_from`]), with its real face from NASA's
-//! CGI Moon Kit (see [`crate::earth_moon::MOON_FACE`]), turned the way the Moon's north points
-//! and lit by the sun the way its dusty ground scatters light (see [`moon_shade`]), so its
-//! phase comes from the light itself, with a faint earthshine on the dark side.
+//! CGI Moon Kit (see [`crate::earth_moon::MOON_FACE`]), turned the way the Moon really is
+//! turned, with its slow monthly wobble (see [`moon_axes`]), and lit by the sun the way its
+//! dusty ground scatters light (see [`moon_shade`]), so its phase comes from the light itself,
+//! with a faint earthshine on the dark side.
 //!
 //! **The stars** are the 5,000 or so the eye can see, from ESA's Hipparcos Catalogue (see
 //! [`crate::earth_stars::BRIGHT_STARS`]), in their real places as the Earth turns under them,
@@ -25,11 +26,13 @@ use gpui::{Bounds, BoxShadow, Corners, Hsla, Pixels, Point, Window, fill, hsla, 
 
 use crate::canyon::smoothstep;
 use crate::earth::EarthColors;
+use crate::earth_eclipse::{covered_by_earth, moon_at, near_earths_shadow};
 use crate::earth_globe::{
 	Camera, Vector, cross, degrees, dot, fill_path, length, limb_point, normalised, plus,
 	project_far, scaled, squashed, stretched_unit, surface,
 };
-use crate::earth_moon::{MOON_FACE, MOON_FACE_CELLS};
+use crate::earth_moon::{MOON_FACE, MOON_FACE_CELLS, MOON_FACE_REACH};
+use crate::earth_moon_path::moon_on_path;
 use crate::earth_planets::{Planet, planets_at};
 use crate::earth_stars::BRIGHT_STARS;
 use crate::lava_lamp::mix;
@@ -59,24 +62,28 @@ const PLANET_CLEAR: (f32, f32) = (4.0, 12.0);
 const SCREEN_GAMMA: f32 = 2.2;
 
 /// The Moon's radius (Earth radii). It is drawn life-size, like the sun (see [`SUN_DISC`]).
-const MOON_RADIUS: f32 = 0.2725;
+pub const MOON_RADIUS: f32 = 0.2725;
 
-/// How much bigger than its cell each dot of the Moon's face is drawn (see [`paint_moon`]), so
-/// neighbouring dots overlap with no gaps between them.
-const MOON_DOT_OVERLAP: f32 = 1.5;
+/// The most tiles the Moon's face is painted with, across and down: about as many as there are
+/// cells of [`MOON_FACE`] across what we see of it, as more would show nothing new.
+const MOST_MOON_TILES: usize = 48;
 
-/// How many corners the outline of the disc under the Moon's face has.
-const MOON_POINTS: usize = 48;
+/// How many corners the Moon's round edge has.
+const MOON_POINTS: usize = 96;
 
 /// How bright the Moon's night side is when the Earth, seen from the Moon, is full (as a share
 /// of full sunlight): sunlight bounced off the Earth, the "earthshine" that lets a thin crescent's
 /// dark side be made out.
 const EARTHSHINE: f32 = 0.1;
 
-/// Where the pole of the sun's yearly path round the sky (the ecliptic's north pole) is among
-/// the stars: right ascension and declination (degrees). The Moon's axis points within a
-/// degree and a half of it, so it is the Moon's north (see [`moon_face`]).
-const ECLIPTIC_POLE: (f32, f32) = (270.0, 66.56);
+/// How bright the Moon is deep in the Earth's shadow and just inside its edge, as shares of a full
+/// Moon. Really it is thousands of times dimmer than that, but eyes and cameras adjust.
+const COPPER_LIGHT: (f32, f32) = (0.3, 0.62);
+/// How far inside the shadow's edge it is at its darkest (Earth radii).
+const COPPER_DEEP: f32 = 0.6;
+
+/// How far the Moon's axis leans from upright on the sun's yearly path round the sky (degrees).
+const MOON_TILT: f64 = 1.5424;
 
 /// How many corners the outline of a town's or a star's dot has: enough to look round at a few pixels wide.
 pub const DOT_POINTS: usize = 8;
@@ -95,6 +102,10 @@ const SUN_DISC_WHITE: f32 = 0.8;
 const FLASH: (f32, f32) = (0.5 * SUN_DISC, -0.5 * SUN_DISC);
 /// How wide the white-hot spot in its middle is at the height of the flash (an angle, radians).
 const FLASH_CORE: f32 = 0.105;
+/// How far outside the picture the sun can cross the edge before none of the flash is left (an
+/// angle, radians). The flash fades over that distance, so it doesn't snap on or off as the
+/// camera turns.
+const FLASH_OUTSIDE: f32 = 0.03;
 
 /// The direction from the Earth's middle to the sun (one unit long, in the same frame as
 /// [`surface`]) at `unix_seconds` after 1 January 1970, UTC.
@@ -113,88 +124,158 @@ pub fn sun_direction(unix_seconds: f64) -> Vector {
 	above_globe(ecliptic_longitude, 0.0, days)
 }
 
+/// How far the sun is from the Earth's middle (Earth radii) at `unix_seconds` after 1 January
+/// 1970, UTC: about 3% nearer in January than in July, which decides whether the Moon can hide
+/// all of it.
+fn sun_distance(unix_seconds: f64) -> f32 {
+	let days = days_since_2000(unix_seconds);
+	let mean_anomaly = (357.528 + 0.985_600_3 * days).to_radians();
+	let average = 23_454.8;
+	let share = 1.000_14 - 0.016_71 * mean_anomaly.cos() - 0.000_14 * (2.0 * mean_anomaly).cos();
+	(average * share) as f32
+}
+
 /// Where the Moon is at `unix_seconds` after 1 January 1970, UTC: its direction from the
 /// Earth's middle (one unit long, in the same frame as [`surface`]) and its distance (Earth
 /// radii).
 ///
-/// The Moon's path is far from a plain circle: the Earth's and the sun's pull keep changing its
-/// speed, height and distance. Each line below is its average motion or one of the biggest of
-/// those wobbles, from the Astronomical Almanac's short formula, which is good to about a
-/// third of a degree (a little over half the Moon's width).
+/// See [`moon_on_path`] for how it is worked out.
 pub fn moon_place(unix_seconds: f64) -> (Vector, f32) {
 	let days = days_since_2000(unix_seconds);
-	let centuries = days / 36_525.0;
-	// An angle that starts at `start` and turns `rate` in a century (both in degrees).
-	let angle = |start: f64, rate: f64| (start + rate * centuries).to_radians();
-	// How far round its path the Moon is from its nearest point to the Earth.
-	let anomaly = angle(135.0, 477_198.87);
-	let longitude = 218.32 + 481_267.881 * centuries + 6.29 * anomaly.sin()
-		- 1.27 * angle(259.3, -413_335.36).sin()
-		+ 0.66 * angle(235.7, 890_534.22).sin()
-		+ 0.21 * angle(269.9, 954_397.74).sin()
-		- 0.19 * angle(357.5, 35_999.05).sin()
-		- 0.11 * angle(186.5, 966_404.03).sin();
-	let latitude = 5.13 * angle(93.3, 483_202.02).sin() + 0.28 * angle(228.2, 960_400.89).sin()
-		- 0.28 * angle(318.3, 6_003.15).sin()
-		- 0.17 * angle(217.6, -407_332.21).sin();
-	// How wide the Earth's radius looks from the Moon, which gives the distance.
-	let parallax = 0.9508
-		+ 0.0518 * anomaly.cos()
-		+ 0.0095 * angle(259.3, -413_335.36).cos()
-		+ 0.0078 * angle(235.7, 890_534.22).cos()
-		+ 0.0028 * angle(269.9, 954_397.74).cos();
+	let place = moon_on_path(days);
 	(
-		above_globe(longitude.to_radians(), latitude.to_radians(), days),
-		(1.0 / parallax.to_radians().sin()) as f32,
+		above_globe(place.longitude, place.latitude, days),
+		place.distance as f32,
 	)
 }
 
 /// The Moon of `sky` as `camera` sees it: its direction (one unit long) and how far away it is
 /// (Earth radii). The camera is a few Earth radii out and the Moon only about 60, so it can
 /// look a few degrees away from where it is seen from the Earth's middle.
-fn moon_from(camera: Camera, sky: Sky) -> (Vector, f32) {
+pub fn moon_from(camera: Camera, sky: Sky) -> (Vector, f32) {
 	let way = plus(scaled(sky.moon, sky.moon_distance), scaled(camera.at, -1.0));
 	(normalised(way), length(way))
 }
 
-/// Which way the Moon's face is turned, seen from the Earth (each one unit long, in the frame
-/// of [`surface`]): its east (where Mare Crisium is), its north, and straight out of the face
-/// towards the Earth.
+/// Which way the Moon itself is turned (each one unit long, in the frame of [`surface`]): towards
+/// its east (where Mare Crisium is), its north pole, and the middle of its near side, where
+/// maps of the Moon have longitude and latitude 0.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MoonAxes {
+	east: Vector,
+	north: Vector,
+	near_side: Vector,
+}
+
+/// Which way the Moon is turned at `unix_seconds` after 1 January 1970, UTC.
+///
+/// The Moon turns once for each trip round the Earth, which is why we always see the same side.
+/// But it turns at a steady speed while its path speeds up and slows down, and its axis leans, so
+/// the near side doesn't point exactly at us: over a month it swings up to about 8 degrees east
+/// and west and 7 north and south (the Moon's "libration"). None of that is added by hand. It
+/// comes from the difference between this steady turning and the uneven path in [`moon_place`].
+///
+/// The rule (Cassini's laws): the axis leans by [`MOON_TILT`], always away from the lean of the
+/// Moon's path, and both leans turn together once in 18.6 years.
+fn moon_axes(unix_seconds: f64) -> MoonAxes {
+	let days = days_since_2000(unix_seconds);
+	let centuries = days / 36_525.0;
+	// Where the Moon's path crosses the sun's going north, and how far past that crossing the
+	// Moon would be if it went round at a steady speed.
+	let crossing = (125.0445 - 1_934.136_3 * centuries).to_radians();
+	let steady = (93.2721 + 483_202.017_5 * centuries).to_radians();
+	let tilt = MOON_TILT.to_radians();
+	let quarter_turn = std::f64::consts::FRAC_PI_2;
+	let north = above_globe(crossing + quarter_turn, quarter_turn - tilt, days);
+	// The near side looks back at the Earth, so it is half a turn from where the Moon is.
+	let near_side = above_globe(
+		crossing + std::f64::consts::PI + (steady.sin() * tilt.cos()).atan2(steady.cos()),
+		(steady.sin() * tilt.sin()).asin(),
+		days,
+	);
+	MoonAxes {
+		east: cross(north, near_side),
+		north,
+		near_side,
+	}
+}
+
+/// The disc of the Moon as we see it (each one unit long, in the frame of [`surface`]): to the
+/// right and up on it, with the Moon's north up, and straight out of its middle towards us.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct MoonFace {
 	east: Vector,
 	north: Vector,
-	toward_earth: Vector,
+	toward_us: Vector,
 }
 
-/// The Moon's face (see [`MoonFace`]) for a Moon in direction `moon` from the Earth, when the
-/// Earth has turned `turn` under the stars (see [`star_turn`]). The Moon always turns the same
-/// face to the Earth, with its north towards the ecliptic's north pole ([`ECLIPTIC_POLE`]), so
-/// that is all it takes. (Its small nods, which let us see a little round its edges over a
-/// month, are left out.)
-fn moon_face(moon: Vector, turn: f32) -> MoonFace {
-	let (right_ascension, declination) = ECLIPTIC_POLE;
-	let pole = surface(
-		right_ascension.to_radians() - turn,
-		declination.to_radians(),
-	);
+/// The Moon's disc (see [`MoonFace`]) for a Moon in direction `moon` from us, whose north pole
+/// points along `pole`.
+fn moon_face(moon: Vector, pole: Vector) -> MoonFace {
 	// The pole's part that is across our line of sight, not along it.
 	let north = normalised(plus(pole, scaled(moon, -dot(pole, moon))));
 	MoonFace {
-		// Looking along `moon` with north up, this is to the right: the Moon's east.
+		// Looking along `moon` with north up, this is to the right.
 		east: cross(moon, north),
 		north,
-		toward_earth: scaled(moon, -1.0),
+		toward_us: scaled(moon, -1.0),
 	}
 }
 
-/// The middle of cell `(row, column)` of [`MOON_FACE`], as `(east, north)` from -1 to 1 across
-/// the face seen straight on.
-fn moon_cell_middle(row: usize, column: usize) -> (f32, f32) {
-	let cells = MOON_FACE_CELLS as f32;
-	let east = -1.0 + (2.0 * column as f32 + 1.0) / cells;
-	let north = 1.0 - (2.0 * row as f32 + 1.0) / cells;
+/// Where the Moon's ground in direction `out` from the Moon's middle is on the flattened map of
+/// [`MOON_FACE`], when the Moon is turned as `axes`: `(east, north)` from the map's middle (Moon
+/// radii).
+fn moon_map_place(axes: MoonAxes, out: Vector) -> (f32, f32) {
+	let toward_middle = dot(out, axes.near_side);
+	// The map's rule (see `earth_moon.rs`). The far side's middle, which would divide by zero, is
+	// never in sight; the limit only makes sure.
+	let stretch = (2.0 / (1.0 + toward_middle).max(0.01)).sqrt();
+	(
+		stretch * dot(out, axes.east),
+		stretch * dot(out, axes.north),
+	)
+}
+
+/// The middle of tile `(row, column)` of a grid of `tiles` by `tiles` over the Moon's face, as
+/// `(east, north)` from -1 to 1 across the face seen straight on.
+fn moon_tile_middle(row: usize, column: usize, tiles: usize) -> (f32, f32) {
+	let tiles = tiles as f32;
+	let east = -1.0 + (2.0 * column as f32 + 1.0) / tiles;
+	let north = 1.0 - (2.0 * row as f32 + 1.0) / tiles;
 	(east, north)
+}
+
+/// How bright the Moon's ground is (0 to 1) on average over a square that reaches
+/// `reach` each way from `(east, north)` on the flattened map (Moon radii, see
+/// [`moon_map_place`]), going by the cells of [`MOON_FACE`] in it.
+fn moon_ground(east: f32, north: f32, reach: f32) -> f32 {
+	let cells = MOON_FACE_CELLS as f32;
+	// From Moon radii to shares of the map, which is 1 from its middle to its edge.
+	let [east, north, reach] = [east, north, reach].map(|way| way / MOON_FACE_REACH);
+	// Right at the edge, a cell may count as past it and be empty, so look a cell further in.
+	let furthest = 1.0 - std::f32::consts::SQRT_2 / cells;
+	let inwards = (furthest / east.hypot(north).max(furthest)).min(1.0);
+	let (east, north) = (east * inwards, north * inwards);
+	// The first and last cells whose middles lie within reach of `middle`, or else the one there.
+	let span = |middle: f32| {
+		let place = |at: f32| ((at + 1.0) / 2.0 * cells).clamp(0.0, cells - 1.0);
+		let first = (place(middle - reach) + 0.5) as usize;
+		let end = (place(middle + reach) + 0.5) as usize;
+		if first < end {
+			first..end
+		} else {
+			let only = place(middle) as usize;
+			only..only + 1
+		}
+	};
+	let (mut sum, mut count) = (0.0, 0.0_f32);
+	for row in &MOON_FACE[span(-north)] {
+		for &cell in row[span(east)].iter().filter(|&&cell| cell > 0) {
+			sum += f32::from(cell) / 255.0;
+			count += 1.0;
+		}
+	}
+	sum / count.max(1.0)
 }
 
 /// How sunlit a patch of the Moon looks (0 to 1), where `to_sun` is how much it faces the sun
@@ -241,19 +322,23 @@ fn sidereal_turn(days: f64) -> f64 {
 }
 
 /// The same at `unix_seconds` after 1 January 1970, UTC, wrapped to 0 to a full turn.
-pub fn star_turn(unix_seconds: f64) -> f32 {
+fn star_turn(unix_seconds: f64) -> f32 {
 	sidereal_turn(days_since_2000(unix_seconds)).rem_euclid(std::f64::consts::TAU) as f32
 }
 
-/// Where the sun, the Moon and the planets are, as seen from the Earth's middle, and how far the
-/// Earth has turned under the stars (radians, see [`star_turn`]).
+/// Where the sun, the Moon, the planets and the stars are, as seen from the Earth's middle.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Sky {
 	pub sun: Vector,
+	/// How far the sun is from the Earth's middle (Earth radii).
+	pub sun_distance: f32,
 	pub moon: Vector,
 	/// How far the Moon is from the Earth's middle (Earth radii).
 	pub moon_distance: f32,
-	pub stars: f32,
+	/// Which way the Moon itself is turned.
+	pub moon_axes: MoonAxes,
+	/// Where the stars and planets are over the globe.
+	pub stars: StarAxes,
 	pub planets: [Planet; 5],
 }
 
@@ -270,9 +355,11 @@ pub fn sky_at(seconds: f64) -> Sky {
 	let (moon, moon_distance) = moon_place(seconds);
 	Sky {
 		sun: sun_direction(seconds),
+		sun_distance: sun_distance(seconds),
 		moon,
 		moon_distance,
-		stars: star_turn(seconds),
+		moon_axes: moon_axes(seconds),
+		stars: star_axes(seconds),
 		planets: planets_at(days_since_2000(seconds)),
 	}
 }
@@ -287,7 +374,7 @@ fn star_direction(star: [i16; 4], turn: f32) -> Vector {
 }
 
 /// Every star's direction before the Earth has turned at all (see [`star_direction`]), worked
-/// out once, so each frame only has to turn them (see [`turned`]).
+/// out once, so each frame only has to turn them (see [`StarAxes`]).
 fn star_directions() -> &'static [Vector] {
 	static DIRECTIONS: OnceLock<Vec<Vector>> = OnceLock::new();
 	DIRECTIONS.get_or_init(|| {
@@ -298,9 +385,53 @@ fn star_directions() -> &'static [Vector] {
 	})
 }
 
-/// `direction` (a star's, see [`star_directions`]) after the Earth has turned under the stars
-/// by the angle whose sine and cosine are `spin`: the same as [`star_direction`] with that
-/// turn, but with the sine and cosine worked out once for all the stars, not for each.
+/// Where the directions that stars and planets are listed by have got to over the globe (each one
+/// unit long, in the frame of [`surface`]).
+///
+/// Star lists measure from where the Earth's axis pointed in the year 2000. But the axis slowly
+/// swings round like a spinning top's, once in about 26,000 years (its "precession"), which by
+/// 2027 has moved the stars almost 0.4 degrees, most of the Moon's width. The sun and the Moon
+/// are worked out from today's axis, so the stars have to be brought up to date to match.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct StarAxes {
+	x: Vector,
+	y: Vector,
+	z: Vector,
+}
+
+/// The [`StarAxes`] at `unix_seconds` after 1 January 1970, UTC.
+fn star_axes(unix_seconds: f64) -> StarAxes {
+	let centuries = days_since_2000(unix_seconds) / 36_525.0;
+	// The usual three turns that carry the year 2000's directions to today's (the first and last
+	// are the same this close to 2000), good to a thousandth of a degree for a century.
+	let swing = (0.640_616 * centuries).to_radians() as f32;
+	let nod = (0.556_753 * centuries).to_radians() as f32;
+	let turn = star_turn(unix_seconds);
+	let now = |direction: Vector| {
+		let (x, y, z) = turned(direction, (-swing).sin_cos());
+		let (sin, cos) = nod.sin_cos();
+		let nodded = (x, y * cos + z * sin, z * cos - y * sin);
+		turned(nodded, (turn - swing).sin_cos())
+	};
+	StarAxes {
+		x: now((1.0, 0.0, 0.0)),
+		y: now((0.0, 1.0, 0.0)),
+		z: now((0.0, 0.0, 1.0)),
+	}
+}
+
+impl StarAxes {
+	/// Where a star or planet listed in `direction` is over the globe now.
+	fn place(self, direction: Vector) -> Vector {
+		let (x, y, z) = direction;
+		plus(
+			plus(scaled(self.x, x), scaled(self.y, y)),
+			scaled(self.z, z),
+		)
+	}
+}
+
+/// `direction` after the Earth has turned under it by the angle whose sine and cosine are `spin`.
 fn turned(direction: Vector, spin: (f32, f32)) -> Vector {
 	let (sin, cos) = spin;
 	let (x, y, z) = direction;
@@ -394,7 +525,7 @@ fn hidden_by_globe(camera: Camera, direction: Vector, reach: f32) -> bool {
 	camera.clearance(direction) + 1.2 * reach / camera.focal * distance < 1.0
 }
 
-/// Paint the real stars, in their places for the Earth's `turn` under them (see [`star_turn`]),
+/// Paint the real stars, in their places over the globe going by `axes`,
 /// in their real colors, more or less bright with the camera's `exposure`. They are painted
 /// before the globe, which covers the ones behind it. Stars outside the picture (`bounds`) are
 /// skipped.
@@ -405,12 +536,11 @@ fn hidden_by_globe(camera: Camera, direction: Vector, reach: f32) -> bool {
 pub fn paint_stars(
 	bounds: Bounds<Pixels>,
 	camera: Camera,
-	turn: f32,
+	axes: StarAxes,
 	exposure: f32,
 	colors: EarthColors,
 	window: &mut Window,
 ) {
-	let spin = turn.sin_cos();
 	let stars = BRIGHT_STARS
 		.iter()
 		.zip(star_colors())
@@ -420,7 +550,7 @@ pub fn paint_stars(
 		paint_star(
 			bounds,
 			camera,
-			turned(home, spin),
+			axes.place(home),
 			look,
 			colors.star(real),
 			window,
@@ -437,9 +567,8 @@ pub fn paint_planets(
 	colors: EarthColors,
 	window: &mut Window,
 ) {
-	let spin = sky.stars.sin_cos();
 	for planet in sky.planets {
-		let direction = turned(planet.direction, spin);
+		let direction = sky.stars.place(planet.direction);
 		let clear = clear_of_glare(direction, sky.sun, sun_shows(camera, sky.sun));
 		let look = planet_look(star_light(planet.magnitude) * exposure * clear);
 		let color = colors.star(star_color(planet.color_index));
@@ -487,50 +616,117 @@ fn paint_star(
 }
 
 /// Paint the Moon, if it is in view and not behind the globe: its real near side from NASA's
-/// map (see [`crate::earth_moon`]), the dark seas and bright highlands, as one small soft dot
-/// per cell of [`MOON_FACE`], turned the way the Moon's north is in the picture. Each dot is
+/// map (see [`crate::earth_moon`]), the dark seas and bright highlands, turned the way the
+/// Moon's north is in the picture. It is made of square tiles about one screen pixel wide, each
 /// lit by the real sun (see [`moon_shade`]), so the phase, its curved shadow line and the
-/// ball's roundness all come from the light, and the night side keeps a faint earthshine.
+/// ball's roundness all come from the light, and the night side keeps a faint earthshine. In a
+/// lunar eclipse the Earth's shadow creeps over it and turns it copper (see [`copper`]).
 ///
-/// The dots are about a pixel wide, so they are paths, like the stars (see [`paint_stars`]). A solid disc under them keeps stars from showing through.
+/// The tiles stick out past the Moon's edge. A ring of plain space over them then cuts out a
+/// clean circle.
+///
+/// They are paths, not one image: GPUI moves images to whole pixels of the screen, and the Moon
+/// drifts so slowly that it would visibly jump from one to the next.
 pub fn paint_moon(camera: Camera, sky: Sky, colors: EarthColors, window: &mut Window) {
 	let (moon, away) = moon_from(camera, sky);
 	let Some((x, y, radius)) = moon_on_screen(camera, moon, away) else {
 		return;
 	};
-	let face = moon_face(moon, sky.stars);
+	let face = moon_face(moon, sky.moon_axes.north);
 	// How full the Earth looks from the Moon: full when the Moon is new.
 	let earthshine = EARTHSHINE * (1.0 + dot(sky.moon, sky.sun)) / 2.0;
 	// Which way the Moon's east and north point on screen (pixels per Moon radius).
 	let on_screen = |v: Vector| (dot(v, camera.right), -dot(v, camera.up));
 	let (east, north) = (on_screen(face.east), on_screen(face.north));
-	let diameter = 2.0 * radius / MOON_FACE_CELLS as f32 * MOON_DOT_OVERLAP;
+	let corner = |e: f32, n: f32| {
+		point(
+			px(x + radius * (e * east.0 + n * north.0)),
+			px(y + radius * (e * east.1 + n * north.1)),
+		)
+	};
 	let (space, ground) = (colors.behind_moon(), colors.moon());
-	if let Some(path) = fill_path(&[&round_outline::<MOON_POINTS>(x, y, 2.0 * radius)]) {
-		window.paint_path(path, space);
-	}
-	for (row, cells) in MOON_FACE.iter().enumerate() {
-		for (column, &albedo) in cells.iter().enumerate() {
-			if albedo == 0 {
+	let tiles = moon_tiles(radius * window.scale_factor());
+	let eclipsed = near_earths_shadow(sky);
+	// Half a tile's width, in Moon radii.
+	let half = 1.0 / tiles as f32;
+	for row in 0..tiles {
+		for column in 0..tiles {
+			let (e, n) = moon_tile_middle(row, column, tiles);
+			if !touches_moon(e, n, half) {
 				continue;
 			}
-			let (e, n) = moon_cell_middle(row, column);
-			let out = (1.0 - e * e - n * n).max(0.0).sqrt();
+			// A tile whose middle is past the edge looks like the edge itself.
+			let inwards = 1.0 / e.hypot(n).max(1.0);
+			let (seen_e, seen_n) = (e * inwards, n * inwards);
+			let out = (1.0 - seen_e * seen_e - seen_n * seen_n).max(0.0).sqrt();
 			let normal = plus(
-				plus(scaled(face.east, e), scaled(face.north, n)),
-				scaled(face.toward_earth, out),
+				plus(scaled(face.east, seen_e), scaled(face.north, seen_n)),
+				scaled(face.toward_us, out),
 			);
 			let light = (moon_shade(dot(normal, sky.sun), out) + earthshine).min(1.0);
-			let color = mix(space, ground, f32::from(albedo) / 255.0 * light);
-			let (cx, cy) = (
-				x + radius * (e * east.0 + n * north.0),
-				y + radius * (e * east.1 + n * north.1),
-			);
-			if let Some(path) = fill_path(&[&dot_outline(cx, cy, diameter)]) {
+			let (map_e, map_n) = moon_map_place(sky.moon_axes, normal);
+			let albedo = moon_ground(map_e, map_n, half);
+			let color = if eclipsed {
+				let spot = plus(moon_at(sky), scaled(normal, MOON_RADIUS));
+				let covered = covered_by_earth(sky, spot);
+				// The square root is about how a screen shows light (see [`SCREEN_GAMMA`]).
+				let plain = mix(space, ground, albedo * light * (1.0 - covered).sqrt());
+				let copper = mix(space, copper(), albedo * copper_light(sky, spot));
+				// It only shows where hardly any direct sunlight is left to outshine it.
+				mix(plain, copper, smoothstep(0.9, 1.0, covered))
+			} else {
+				mix(space, ground, albedo * light)
+			};
+			// Each tile reaches one further right and down, under the tiles painted after it, so
+			// that no space shows through the seams.
+			let (left, right) = (e - half, e + 3.0 * half);
+			let (top, bottom) = (n + half, n - 3.0 * half);
+			let outline = [
+				corner(left, top),
+				corner(right, top),
+				corner(right, bottom),
+				corner(left, bottom),
+			];
+			if let Some(path) = fill_path(&[&outline]) {
 				window.paint_path(path, color);
 			}
 		}
 	}
+	let edge = round_outline::<MOON_POINTS>(x, y, 2.0 * radius);
+	// The furthest a tile sticks out: two tiles, corner to corner, and a pixel for its soft edge.
+	let past = radius * (1.0 + 4.0 * half * std::f32::consts::SQRT_2) + 1.0;
+	let around = round_outline::<MOON_POINTS>(x, y, 2.0 * past);
+	// One outline inside the other cuts a hole, which makes it a ring.
+	if let Some(ring) = fill_path(&[&around, &edge]) {
+		window.paint_path(ring, space);
+	}
+}
+
+/// The color of the Moon in the Earth's shadow, whatever the theme: only the red part of sunlight
+/// gets through the long way round the Earth's edge, as at sunset, and the air bends it inwards.
+fn copper() -> Hsla {
+	hsla(16.0 / 360.0, 0.72, 0.5, 1.0)
+}
+
+/// How bright the Moon's ground at `spot` (Earth radii from the Earth's middle) is in the Earth's
+/// shadow, as a share of a full Moon: dimmest near the shadow's middle.
+fn copper_light(sky: Sky, spot: Vector) -> f32 {
+	let from_middle = length(plus(spot, scaled(sky.sun, -dot(spot, sky.sun))));
+	let (deep, edge) = COPPER_LIGHT;
+	deep + (edge - deep) * (from_middle / COPPER_DEEP).min(1.0).powi(2)
+}
+
+/// How many tiles across and down to paint a Moon with, whose radius is `radius` screen pixels:
+/// about one for each pixel.
+fn moon_tiles(radius: f32) -> usize {
+	((2.0 * radius).ceil() as usize).clamp(1, MOST_MOON_TILES)
+}
+
+/// Whether any of the tile that reaches `half` each way from `(east, north)` is on the Moon's
+/// face.
+fn touches_moon(east: f32, north: f32, half: f32) -> bool {
+	let nearest = |middle: f32| (middle.abs() - half).max(0.0);
+	nearest(east).hypot(nearest(north)) < 1.0
 }
 
 /// Where the Moon, `away` Earth radii from the camera in direction `moon`, is on screen and its radius, as `(x, y, radius)` (pixels),
@@ -545,7 +741,7 @@ fn moon_on_screen(camera: Camera, moon: Vector, away: f32) -> Option<(f32, f32, 
 
 /// The color of the sun's disc and core: the halo's color paled towards white, as it burns
 /// out, while the halo round it keeps the sun's full warm color.
-fn sun_disc_color(color: Hsla) -> Hsla {
+pub fn sun_disc_color(color: Hsla) -> Hsla {
 	mix(color, hsla(0.0, 0.0, 1.0, 1.0), SUN_DISC_WHITE)
 }
 
@@ -587,13 +783,22 @@ pub fn sun_shows(camera: Camera, sun: Vector) -> f32 {
 
 /// How strong the flash of the sun crossing the globe's edge is (0 to 1): it swells once the sun's
 /// disc touches the edge, is strongest as the sun is cut in half by it, and is gone once the
-/// sun is wholly behind (see [`FLASH`]).
+/// sun is wholly behind (see [`FLASH`]). There is none if that happens outside the picture:
+/// its light would flood in with no sun to be seen.
 pub fn sun_flash(camera: Camera, sun: Vector) -> f32 {
 	let (start, end) = FLASH;
-	sun_above(camera, sun).map_or(0.0, |above| {
-		// Squared, so most of it comes in the last moments.
-		smoothstep(start, 0.0, above).powi(2) * smoothstep(end, 0.0, above)
-	})
+	let Some(above) = sun_above(camera, sun) else {
+		return 0.0;
+	};
+	// Squared, so most of it comes in the last moments.
+	let flash = smoothstep(start, 0.0, above).powi(2) * smoothstep(end, 0.0, above);
+	if flash <= 0.0 {
+		return 0.0;
+	}
+	let Some((x, y)) = project_far(camera, flash_place(camera, sun)) else {
+		return 0.0;
+	};
+	flash * smoothstep(FLASH_OUTSIDE * camera.focal, 0.0, camera.outside(x, y))
 }
 
 /// Where the middle of the flash is seen (a direction from the camera): on the sun itself, so
@@ -651,7 +856,11 @@ pub fn dot_outline(x: f32, y: f32, diameter: f32) -> [Point<Pixels>; DOT_POINTS]
 }
 
 /// The outline, with `POINTS` corners, of a circle `diameter` pixels wide around `(x, y)`.
-fn round_outline<const POINTS: usize>(x: f32, y: f32, diameter: f32) -> [Point<Pixels>; POINTS] {
+pub fn round_outline<const POINTS: usize>(
+	x: f32,
+	y: f32,
+	diameter: f32,
+) -> [Point<Pixels>; POINTS] {
 	let radius = diameter / 2.0;
 	std::array::from_fn(|k| {
 		let (sin, cos) = (std::f32::consts::TAU * k as f32 / POINTS as f32).sin_cos();
@@ -716,8 +925,48 @@ mod tests {
 			13.768_f32.to_radians(),
 		);
 		let off = length(plus(moon, scaled(expected, -1.0))).to_degrees();
-		assert!(off < 0.35, "{off} degrees off");
-		assert!((distance - 57.76).abs() < 0.3, "{distance}");
+		assert!(off < 0.03, "{off} degrees off");
+		assert!((distance - 57.76).abs() < 0.02, "{distance}");
+	}
+
+	#[test]
+	fn the_moon_is_where_nasa_puts_it() {
+		// From NASA's Horizons system, seen from the Earth's middle: days after noon on 1 January
+		// 2000, right ascension, declination, and the Moon's longitude and latitude that face us.
+		let horizons = [
+			(8_765.5, [159.1184_f32, 12.6275, 0.037, -4.685]),
+			(10_308.708_333, [331.6489, -8.9232, 0.442, -3.359]),
+			(14_606.875, [84.5771, 24.4448, 0.726, -1.479]),
+		];
+		for (days, [right_ascension, declination, longitude, latitude]) in horizons {
+			let when = (days + 10_957.5) * 86_400.0;
+			let expected = surface(
+				right_ascension.to_radians() - star_turn(when),
+				declination.to_radians(),
+			);
+			let off = length(plus(moon_place(when).0, scaled(expected, -1.0))).to_degrees();
+			assert!(off < 0.035, "day {days}: {off} degrees off");
+			let (seen_longitude, seen_latitude) = moon_middle_from_earth(when);
+			assert!(
+				(seen_longitude - longitude).abs() < 0.08,
+				"{seen_longitude}"
+			);
+			assert!((seen_latitude - latitude).abs() < 0.08, "{seen_latitude}");
+		}
+	}
+
+	#[test]
+	fn the_stars_keep_up_with_the_swing_of_the_earths_axis() {
+		// Jupiter on 24 December 2026, 0:00, from NASA's Horizons system: its right ascension and
+		// declination as listed for the year 2000, and by the Earth's axis that day.
+		let when = 1_798_070_400.0;
+		let listed = surface(148.9914_f32.to_radians(), 13.5437_f32.to_radians());
+		let expected = surface(
+			149.3619_f32.to_radians() - star_turn(when),
+			13.4135_f32.to_radians(),
+		);
+		let off = length(plus(star_axes(when).place(listed), scaled(expected, -1.0)));
+		assert!(off.to_degrees() < 0.01, "{} degrees off", off.to_degrees());
 	}
 
 	#[test]
@@ -727,8 +976,7 @@ mod tests {
 			sun: c.up,
 			moon,
 			moon_distance: 60.0,
-			stars: 0.0,
-			planets: planets_at(0.0),
+			..sky_at(0.0)
 		};
 		// Straight ahead past the Earth, it is in the same direction, only further away.
 		let (ahead, away) = moon_from(c, sky(c.forward));
@@ -740,19 +988,78 @@ mod tests {
 		assert!((shift - (3.0_f32 / 60.0).atan()).abs() < 1e-3, "{shift}");
 	}
 
+	/// The Moon's `(longitude, latitude)` (degrees) that faces the Earth's middle at `when`.
+	fn moon_middle_from_earth(when: f64) -> (f32, f32) {
+		let axes = moon_axes(when);
+		let toward_earth = scaled(moon_place(when).0, -1.0);
+		let east = dot(toward_earth, axes.east);
+		let longitude = east.atan2(dot(toward_earth, axes.near_side));
+		let latitude = dot(toward_earth, axes.north).asin();
+		(longitude.to_degrees(), latitude.to_degrees())
+	}
+
+	#[test]
+	fn the_moon_wobbles_as_the_astronomers_say() {
+		// The worked example in Meeus' "Astronomical Algorithms" (chapter 53): 12 April 1992, 0:00.
+		let (longitude, latitude) = moon_middle_from_earth(703_036_800.0);
+		assert!((longitude + 1.23).abs() < 0.1, "{longitude}");
+		assert!((latitude - 4.20).abs() < 0.1, "{latitude}");
+	}
+
+	#[test]
+	fn the_moon_wobbles_both_ways_but_never_turns_its_back() {
+		// Every 6 hours for 19 years, a little over one full round of the leans.
+		let (mut west, mut east, mut south, mut north) = (0.0_f32, 0.0_f32, 0.0_f32, 0.0_f32);
+		for step in 0..19 * 365 * 4 {
+			let when = 1_766_300_000.0 + f64::from(step) * 21_600.0;
+			let (longitude, latitude) = moon_middle_from_earth(when);
+			(west, east) = (west.min(longitude), east.max(longitude));
+			(south, north) = (south.min(latitude), north.max(latitude));
+		}
+		for swing in [-west, east] {
+			assert!((7.0..8.6).contains(&swing), "{swing} degrees east or west");
+		}
+		for swing in [-south, north] {
+			assert!(
+				(6.3..7.3).contains(&swing),
+				"{swing} degrees north or south"
+			);
+		}
+	}
+
+	#[test]
+	fn the_moon_map_reaches_past_the_edge_we_see() {
+		let axes = moon_axes(0.0);
+		// The middle of the near side is the middle of the map.
+		let (e, n) = moon_map_place(axes, axes.near_side);
+		assert!(e.hypot(n) < 1e-3);
+		// As far past the edge as the wobble and the furthest camera (11.5 Earth radii out) can
+		// show together, 23 degrees, is still on the map.
+		let (sin, cos) = 113.0_f32.to_radians().sin_cos();
+		let past = plus(scaled(axes.near_side, cos), scaled(axes.east, sin));
+		let (e, n) = moon_map_place(axes, past);
+		assert!((e - 2.0 * 56.5_f32.to_radians().sin()).abs() < 1e-3, "{e}");
+		assert!(n.abs() < 1e-3 && e < 0.98 * MOON_FACE_REACH);
+	}
+
 	/// The brightness of the cell of [`MOON_FACE`] where the Moon's `longitude` and `latitude`
-	/// (degrees) are, on its near side.
+	/// (degrees) are.
 	fn moon_cell_at(longitude: f32, latitude: f32) -> u8 {
 		let (lon, lat) = (longitude.to_radians(), latitude.to_radians());
-		let (east, north) = (lat.cos() * lon.sin(), lat.sin());
+		let axes = MoonAxes {
+			east: (1.0, 0.0, 0.0),
+			north: (0.0, 1.0, 0.0),
+			near_side: (0.0, 0.0, 1.0),
+		};
+		let (east, north) = moon_map_place(axes, surface(lon, lat));
 		let cells = MOON_FACE_CELLS as f32;
-		let column = ((east + 1.0) / 2.0 * cells) as usize;
-		let row = ((1.0 - north) / 2.0 * cells) as usize;
+		let column = ((east / MOON_FACE_REACH + 1.0) / 2.0 * cells) as usize;
+		let row = ((1.0 - north / MOON_FACE_REACH) / 2.0 * cells) as usize;
 		MOON_FACE[row][column]
 	}
 
 	#[test]
-	fn the_moon_face_data_is_a_round_disc() {
+	fn the_moon_map_is_a_round_disc() {
 		let cells = MOON_FACE_CELLS;
 		let on_moon = MOON_FACE.iter().flatten().filter(|&&b| b > 0).count();
 		// About a quarter of pi of the square grid is inside the circle.
@@ -764,7 +1071,7 @@ mod tests {
 		// Every cell whose middle is inside the disc has a brightness, and no other does.
 		for (row, values) in MOON_FACE.iter().enumerate() {
 			for (column, &value) in values.iter().enumerate() {
-				let (e, n) = moon_cell_middle(row, column);
+				let (e, n) = moon_tile_middle(row, column, cells);
 				assert_eq!(value > 0, e * e + n * n <= 1.0, "cell {row}, {column}");
 			}
 		}
@@ -778,20 +1085,51 @@ mod tests {
 		assert!(moon_cell_at(-16.0, 33.0) + 40 < moon_cell_at(-16.0, -33.0));
 		// Mare Tranquillitatis, where Apollo 11 landed, is one of the darkest seas.
 		assert!(moon_cell_at(31.0, 8.5) < 110);
+		// Mare Smythii lies right on the eastern edge, and only shows well when the wobble helps.
+		assert!(moon_cell_at(87.0, -1.5) + 20 < moon_cell_at(-87.0, 1.5));
+	}
+
+	#[test]
+	fn the_moon_has_a_tile_for_each_pixel_up_to_its_finest_detail() {
+		assert_eq!(moon_tiles(14.0), 28);
+		assert_eq!(moon_tiles(14.2), 29);
+		assert_eq!(moon_tiles(500.0), MOST_MOON_TILES);
+		assert!(moon_tiles(0.0) > 0);
+	}
+
+	#[test]
+	fn every_tile_on_the_moon_has_ground_however_many_there_are() {
+		for tiles in 4..=MOST_MOON_TILES {
+			let half = 1.0 / tiles as f32;
+			for row in 0..tiles {
+				for column in 0..tiles {
+					let (e, n) = moon_tile_middle(row, column, tiles);
+					if !touches_moon(e, n, half) {
+						continue;
+					}
+					let inwards = 1.0 / e.hypot(n).max(1.0);
+					let ground = moon_ground(e * inwards, n * inwards, half);
+					assert!(
+						(0.2..=1.0).contains(&ground),
+						"{ground} at {row}, {column} of {tiles}"
+					);
+				}
+			}
+		}
 	}
 
 	#[test]
 	fn the_moon_face_is_square_to_our_line_of_sight() {
-		let now = 1_766_300_000.0;
-		let (moon, _) = moon_place(now);
-		let face = moon_face(moon, star_turn(now));
-		for axis in [face.east, face.north, face.toward_earth] {
+		let sky = sky_at(1_766_300_000.0);
+		let moon = sky.moon;
+		let face = moon_face(moon, sky.moon_axes.north);
+		for axis in [face.east, face.north, face.toward_us] {
 			assert!((length(axis) - 1.0).abs() < 1e-4);
 		}
 		assert!(dot(face.east, face.north).abs() < 1e-4);
 		assert!(dot(face.east, moon).abs() < 1e-4);
 		assert!(dot(face.north, moon).abs() < 1e-4);
-		assert!(close(face.toward_earth, scaled(moon, -1.0)));
+		assert!(close(face.toward_us, scaled(moon, -1.0)));
 		// The Moon's north is roughly the sky's north.
 		assert!(face.north.1 > 0.85);
 		// Its east (Mare Crisium's side) faces the sky's west, as seen from the Earth: the
@@ -838,15 +1176,15 @@ mod tests {
 	}
 
 	#[test]
-	fn turning_a_stored_direction_matches_working_it_out_afresh() {
+	fn in_the_year_2000_the_stars_are_only_turned() {
+		// Noon on 1 January 2000, when star lists are exactly right.
+		let when = 946_728_000.0;
 		for (i, &star) in BRIGHT_STARS.iter().enumerate().step_by(97) {
-			for turn in [0.0, 0.7, 2.5, 5.9] {
-				let stored = turned(star_directions()[i], f32::sin_cos(turn));
-				assert!(
-					close(stored, star_direction(star, turn)),
-					"star {i}, turn {turn}"
-				);
-			}
+			let stored = star_axes(when).place(star_directions()[i]);
+			assert!(
+				close(stored, star_direction(star, star_turn(when))),
+				"star {i}"
+			);
 		}
 	}
 
@@ -1066,5 +1404,27 @@ mod tests {
 			let place = flash_place(c, beside_edge(c, above));
 			assert!(apart(place, last) < 0.002, "{above}");
 		}
+	}
+
+	#[test]
+	fn the_sun_only_flashes_where_the_picture_shows_it() {
+		// A tall, narrow picture: the globe's top edge is in it, but its sides are cut off.
+		let place = surface(0.0, 0.0);
+		let aim = Aim {
+			at: scaled(place, 3.0),
+			forward: scaled(place, -1.0),
+			up: compass(place).1,
+			zoom: 4.0,
+		};
+		let c = Camera::new(aim, 0.0, 0.0, 200.0, 400.0);
+		let edge = stretched_unit(c.at);
+		let crossing = |towards: Vector| {
+			let angle = (1.0 / length(c.round_at)).asin();
+			let round = plus(scaled(edge, -angle.cos()), scaled(towards, angle.sin()));
+			normalised(squashed(round))
+		};
+		assert!(sun_flash(c, crossing(c.up)) > 0.9);
+		assert_eq!(sun_flash(c, crossing(c.right)), 0.0);
+		assert_eq!(sun_flash(c, crossing(scaled(c.right, -1.0))), 0.0);
 	}
 }

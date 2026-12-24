@@ -1,6 +1,6 @@
 # Audious <small><i>(ah-dee-OHS)</i></small>
 
-A local hi-res music player for Linux, written in Rust, with an early, experimental [macOS build](#building-on-macos) and an untested [Windows build](docs/WINDOWS.md). Bit-perfect and exclusive output, a library, playlist tabs, GPU-drawn visualizers, a window that recolors itself to match each cover, and a keyboard layout where one hand on `W A S D` reaches everything.
+A local hi-res music player for Linux, written in Rust, with early, experimental versions for [macOS](docs/MACOS.md) and [Windows](docs/WINDOWS.md). Bit-perfect and exclusive output, a library, playlist tabs, GPU-drawn visualizers, a window that recolors itself to match each cover, and a keyboard layout where one hand on `W A S D` reaches everything.
 
 <p align="center">
 	<img src="assets/screenshots/audious-gui.png" alt="The Audious desktop player: one of its visualizers across the top, the library tree on the left, playlist tabs in the centre and the now-playing panel with release art and bit-perfect output details on the right" width="100%">
@@ -16,7 +16,7 @@ A local hi-res music player for Linux, written in Rust, with an early, experimen
 **Playback**
 
 - Bit-perfect output when the device and the source match; automatic resampling when they don't
-- Exclusive mode (Linux): bypasses PipeWire and plays straight to the DAC, which switches to each file's sample rate. Cards with several outputs (HDMI, digital) list each one. On macOS it keeps other apps off the device with Core Audio's hog mode (new, still being tested)
+- Exclusive mode (Linux): bypasses PipeWire and plays straight to the DAC, which switches to each file's sample rate. Cards with several outputs (HDMI, digital) list each one. On macOS it keeps other apps off the device with Core Audio's hog mode (new, still being tested); on Windows it uses WASAPI's exclusive mode (not tried on a real computer yet)
 - Shows what happens to the sound on its way out, including when PipeWire resamples it (Linux)
 - If the DAC is unplugged, playback pauses; plug it back in and press play to carry on from the same place
 - Lossless: FLAC, ALAC, WAV, AIFF, CAF, AU, WavPack, Monkey's Audio (APE, from version 3.93), True Audio (TTA) and Shorten
@@ -39,7 +39,7 @@ A local hi-res music player for Linux, written in Rust, with an early, experimen
 - **Portrait mode:** a window taller than it is wide stacks visualizer, playlist and now-playing strip, so the playlist keeps its full width
 - **Miniplayer:** a small square of release art; the track details, seek bar and buttons fade in when you move the mouse over it (`Ctrl+Shift+M`, or double-click the now-playing cover)
 - Fully keyboard-navigable, with no clashes with KDE Plasma's shortcuts ([Keyboard shortcuts](#keyboard-shortcuts))
-- KDE Plasma media controls and media keys via MPRIS (Linux)
+- KDE Plasma media controls and media keys via MPRIS (Linux); Windows' own media controls and media keys (not tried on a real computer yet)
 - A desktop notification with the cover and Pause / Next buttons when the track changes (can be turned off; on macOS it needs `Audious.app`)
 - Resumes where you left off
 
@@ -57,7 +57,11 @@ A local hi-res music player for Linux, written in Rust, with an early, experimen
 
 ### Download
 
-Ready-made Linux downloads (x86_64) are on the [Releases](https://github.com/mnstr0/audious/releases) page: an **AppImage** (`chmod +x`, then run it), a **.deb** for Debian and Ubuntu, and a **tar.gz** with both programs. They need a Vulkan driver and PipeWire's ALSA plugin (see below). From version 0.1.2 on, releases also have a **.dmg** for Apple Silicon Macs ([how to install it](docs/MACOS.md#the-quick-way-download-the-app)); on an Intel Mac, build from source ([Building on macOS](#building-on-macos)).
+Ready-made downloads are on the [Releases](https://github.com/mnstr0/audious/releases) page:
+
+- **Linux** (x86_64): an **AppImage** (`chmod +x`, then run it), a **.deb** for Debian and Ubuntu, and a **tar.gz** with both programs. They need a Vulkan driver and PipeWire's ALSA plugin (see below).
+- **macOS** (Apple Silicon, experimental): a **.dmg** ([how to install it](docs/MACOS.md#the-quick-way-download-the-app)). On an Intel Mac, build from source ([Building on macOS](#building-on-macos)).
+- **Windows** 10 and 11 (64-bit, experimental, from version 0.1.5 on): a **.zip** with both programs. Unpack it and start `audious-gui.exe` ([how to install it](docs/WINDOWS.md#the-quick-way-download-the-app)). It hasn't been tried on a real Windows computer yet, so please [report any problems](https://github.com/mnstr0/audious/issues).
 
 ### Prerequisites
 
@@ -84,7 +88,7 @@ You also need:
 - Optional: `kcolorchooser`, for the eyedropper in the visualizer color settings.
 - Optional: `rtkit` (RealtimeKit), so Audious's audio threads run before other work and a busy computer can't make playback stutter. Without it, playback works as before. If you install it while logged in, log out and back in (or run `systemctl --user restart xdg-desktop-portal`) before playing music: until then the desktop portal still reports rtkit's limits as zero, and the system stops any program playing through PipeWire, Audious included, a moment after playback starts.
 
-On macOS, see [Building on macOS](#building-on-macos) instead.
+On macOS, see [Building on macOS](#building-on-macos) instead; on Windows, [Building on Windows](#building-on-windows).
 
 ### Build and run
 
@@ -133,7 +137,7 @@ The macOS version is **early and experimental**. Apple Silicon Macs can use the 
 
 ### Building on Windows
 
-The Windows version is **experimental**: it compiles, but hasn't been run on a Windows computer yet. Exclusive output, media keys and track notifications are written, but untested like the rest. **[docs/WINDOWS.md](docs/WINDOWS.md)** has the build steps and what's different there.
+The Windows version is **new and experimental**. It builds and passes its tests on GitHub's Windows machines, but nobody has tried the player on a real Windows computer yet: how the window looks, sound, exclusive output, media keys and track notifications are all unconfirmed. Most people can use the `.zip` from [Releases](https://github.com/mnstr0/audious/releases). **[docs/WINDOWS.md](docs/WINDOWS.md)** explains how to install it, how to build it yourself and [what's different on Windows](docs/WINDOWS.md#whats-different-on-windows).
 
 ## Keyboard shortcuts
 
