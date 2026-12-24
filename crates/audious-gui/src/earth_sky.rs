@@ -95,6 +95,10 @@ const SUN_DISC_WHITE: f32 = 0.8;
 const FLASH: (f32, f32) = (0.5 * SUN_DISC, -0.5 * SUN_DISC);
 /// How wide the white-hot spot in its middle is at the height of the flash (an angle, radians).
 const FLASH_CORE: f32 = 0.105;
+/// How far outside the picture the sun can cross the edge before none of the flash is left (an
+/// angle, radians). The flash fades over that distance, so it doesn't snap on or off as the
+/// camera turns.
+const FLASH_OUTSIDE: f32 = 0.03;
 
 /// The direction from the Earth's middle to the sun (one unit long, in the same frame as
 /// [`surface`]) at `unix_seconds` after 1 January 1970, UTC.
@@ -656,13 +660,22 @@ pub fn sun_shows(camera: Camera, sun: Vector) -> f32 {
 
 /// How strong the flash of the sun crossing the globe's edge is (0 to 1): it swells once the sun's
 /// disc touches the edge, is strongest as the sun is cut in half by it, and is gone once the
-/// sun is wholly behind (see [`FLASH`]).
+/// sun is wholly behind (see [`FLASH`]). There is none if that happens outside the picture:
+/// its light would flood in with no sun to be seen.
 pub fn sun_flash(camera: Camera, sun: Vector) -> f32 {
 	let (start, end) = FLASH;
-	sun_above(camera, sun).map_or(0.0, |above| {
-		// Squared, so most of it comes in the last moments.
-		smoothstep(start, 0.0, above).powi(2) * smoothstep(end, 0.0, above)
-	})
+	let Some(above) = sun_above(camera, sun) else {
+		return 0.0;
+	};
+	// Squared, so most of it comes in the last moments.
+	let flash = smoothstep(start, 0.0, above).powi(2) * smoothstep(end, 0.0, above);
+	if flash <= 0.0 {
+		return 0.0;
+	}
+	let Some((x, y)) = project_far(camera, flash_place(camera, sun)) else {
+		return 0.0;
+	};
+	flash * smoothstep(FLASH_OUTSIDE * camera.focal, 0.0, camera.outside(x, y))
 }
 
 /// Where the middle of the flash is seen (a direction from the camera): on the sun itself, so
@@ -1164,5 +1177,27 @@ mod tests {
 			let place = flash_place(c, beside_edge(c, above));
 			assert!(apart(place, last) < 0.002, "{above}");
 		}
+	}
+
+	#[test]
+	fn the_sun_only_flashes_where_the_picture_shows_it() {
+		// A tall, narrow picture: the globe's top edge is in it, but its sides are cut off.
+		let place = surface(0.0, 0.0);
+		let aim = Aim {
+			at: scaled(place, 3.0),
+			forward: scaled(place, -1.0),
+			up: compass(place).1,
+			zoom: 4.0,
+		};
+		let c = Camera::new(aim, 0.0, 0.0, 200.0, 400.0);
+		let edge = stretched_unit(c.at);
+		let crossing = |towards: Vector| {
+			let angle = (1.0 / length(c.round_at)).asin();
+			let round = plus(scaled(edge, -angle.cos()), scaled(towards, angle.sin()));
+			normalised(squashed(round))
+		};
+		assert!(sun_flash(c, crossing(c.up)) > 0.9);
+		assert_eq!(sun_flash(c, crossing(c.right)), 0.0);
+		assert_eq!(sun_flash(c, crossing(scaled(c.right, -1.0))), 0.0);
 	}
 }
