@@ -45,10 +45,7 @@ const STAR_FULL: f32 = 1.0;
 /// `a` to this power of the dot's full light.
 const SCREEN_GAMMA: f32 = 2.2;
 
-/// How many times bigger than life the Moon is drawn, so it reads as a moon, not a dot.
-const MOON_SCALE: f32 = 1.5;
-
-/// The Moon's radius (Earth radii).
+/// The Moon's radius (Earth radii). It is drawn life-size, like the sun (see [`SUN_DISC`]).
 const MOON_RADIUS: f32 = 0.2725;
 
 /// How much bigger than its cell each dot of the Moon's face is drawn (see [`paint_moon`]), so
@@ -71,17 +68,18 @@ const ECLIPTIC_POLE: (f32, f32) = (270.0, 66.56);
 /// How many corners the outline of a town's or a star's dot has: enough to look round at a few pixels wide.
 pub const DOT_POINTS: usize = 8;
 
-/// The sun's disc and the glow burnt in round it: how wide each is (an angle, radians). Both are
-/// bigger than the real sun, as the brightest thing in a photo always comes out.
-const SUN_DISC: f32 = 0.022;
-const SUN_CORE: f32 = 0.05;
+/// How wide the sun's disc is (an angle, radians): 0.53 degrees, the real sun's size seen from
+/// the Earth or anywhere in orbit round it.
+const SUN_DISC: f32 = 0.0093;
+/// How wide the glow burnt in right round it is, as a camera draws it.
+const SUN_CORE: f32 = 2.3 * SUN_DISC;
 /// How far the disc's color is paled from the halo's orange towards white.
 const SUN_DISC_WHITE: f32 = 0.8;
 /// The flash as the sun crosses the Earth's edge: how far above the edge the sun is (an angle,
-/// radians) as it starts to swell, and how far below as the last of it goes: just as its disc is
-/// wholly behind, as light with no sun to come from looks wrong. It is far bigger than the real
-/// one, for the show, but over before the sun has moved far.
-const FLASH: (f32, f32) = (0.032, -0.5 * SUN_DISC);
+/// radians) as it starts to swell, and how far below as the last of it goes. It lasts just as
+/// long as the edge cuts the sun's disc: any sooner and the sun flares up in open sky, any later
+/// and there is light with no sun to come from. It is far bigger than the real one, for the show.
+const FLASH: (f32, f32) = (0.5 * SUN_DISC, -0.5 * SUN_DISC);
 /// How wide the white-hot spot in its middle is at the height of the flash (an angle, radians).
 const FLASH_CORE: f32 = 0.12;
 
@@ -471,7 +469,7 @@ pub fn paint_moon(camera: Camera, sky: Sky, colors: EarthColors, window: &mut Wi
 /// behind, it is drawn whole and the globe, painted later, covers its part of it.
 fn moon_on_screen(camera: Camera, moon: Vector, away: f32) -> Option<(f32, f32, f32)> {
 	let (x, y) = project_far(camera, moon)?;
-	let radius = (camera.focal * MOON_RADIUS / away * MOON_SCALE).max(2.0);
+	let radius = (camera.focal * MOON_RADIUS / away).max(2.0);
 	// A pixel more, for the soft edge.
 	(!hidden_by_globe(camera, moon, radius + 1.0)).then_some((x, y, radius))
 }
@@ -518,8 +516,8 @@ pub fn sun_shows(camera: Camera, sun: Vector) -> f32 {
 	sun_above(camera, sun).map_or(0.0, |above| smoothstep(-0.5 * SUN_DISC, 0.0, above))
 }
 
-/// How strong the flash of the sun crossing the globe's edge is (0 to 1): it swells as the sun
-/// comes near the edge, is strongest as the sun is cut in half by it, and is gone once the
+/// How strong the flash of the sun crossing the globe's edge is (0 to 1): it swells once the sun's
+/// disc touches the edge, is strongest as the sun is cut in half by it, and is gone once the
 /// sun is wholly behind (see [`FLASH`]).
 pub fn sun_flash(camera: Camera, sun: Vector) -> f32 {
 	let (start, end) = FLASH;
@@ -934,7 +932,7 @@ mod tests {
 		assert_eq!(sun_shows(c, scaled(c.forward, -1.0)), 0.0);
 		assert_eq!(sun_shows(c, beside_edge(c, -0.05)), 0.0);
 		assert_eq!(sun_shows(c, beside_edge(c, 0.2)), 1.0);
-		let rising = sun_shows(c, beside_edge(c, -0.005));
+		let rising = sun_shows(c, beside_edge(c, -0.25 * SUN_DISC));
 		assert!(rising > 0.0 && rising < 1.0, "{rising}");
 	}
 
@@ -946,15 +944,17 @@ mod tests {
 		}
 		let flash = |above: f32| sun_flash(c, beside_edge(c, above));
 		// It swells all the way down to the edge, then goes out behind it.
-		assert_eq!(flash(0.2), 0.0);
-		assert!(flash(0.03) < flash(0.02) && flash(0.02) < flash(0.01));
+		assert!(flash(0.004) < flash(0.003) && flash(0.003) < flash(0.001));
 		assert!(flash(0.0) > 0.98, "{}", flash(0.0));
-		assert!(flash(-0.005) > 0.2 && flash(-0.005) < 0.9);
+		let setting = flash(-0.25 * SUN_DISC);
+		assert!(setting > 0.2 && setting < 0.9, "{setting}");
 		// No light is left once the sun's disc is wholly behind.
 		assert_eq!(flash(-0.5 * SUN_DISC - 0.001), 0.0);
 		assert_eq!(sun_flash(c, scaled(c.forward, -1.0)), 0.0);
-		// It is over while the sun is still near the edge.
-		assert_eq!(flash(0.035), 0.0);
+		// There is none while the whole disc is still clear of the edge.
+		for above in [0.5 * SUN_DISC + 0.001, 0.02, 0.2] {
+			assert_eq!(flash(above), 0.0, "{above}");
+		}
 	}
 
 	#[test]
