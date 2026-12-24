@@ -859,7 +859,7 @@ fn lines_options_group(ctx: &Ctx, kind: LinesKind, description: &'static str) ->
 		)
 		.item(
 			lines_option_item(ctx, "Music pulse", kind, LinesOption::MusicPulse)
-				.description("The ribbons swell, speed up and ripple with how loud the music is."),
+				.description("The music plucks the ribbons, and speeds them up when it is loud."),
 		)
 }
 

@@ -4,8 +4,8 @@ Audious itself is licensed under the Apache Licence 2.0 ([`LICENSE-APACHE`](LICE
 with its own copyright notice in [`NOTICE`](NOTICE). It also contains, or is
 built with, work from the projects below, each under its own licence. This file lists the parts
 taken from Audacious and Zed, the bundled themes and icons, the data behind the Earth
-visualizers (Natural Earth, NOAA's ETOPO 2022, NASA's Blue Marble and Black Marble, NASA's CGI Moon Kit and
-ESA's Hipparcos Catalogue), the crates patched in `vendor/`,
+visualizers (Natural Earth, NOAA's ETOPO 2022, NASA's Blue Marble and Black Marble, NASA's CGI Moon Kit,
+ESA's Hipparcos Catalogue and JPL's planet positions), the crates patched in `vendor/`,
 libopus (built into the macOS app), and the MPL-2.0 crates (whose licence asks binaries to say where their source is). Every Rust crate
 built into Audious, with its licence text, is listed in
 [`THIRD-PARTY-CRATES.md`](THIRD-PARTY-CRATES.md), made by `scripts/update-crate-licences.sh`
@@ -314,9 +314,12 @@ written from scratch, so no licence terms apply. They are listed for credit:
   [Sonora](https://github.com/sonorahq/sonora), a music player by the Sonora contributors (GPL,
   version 3). None of Sonora's own code is used. The 32-bit FLAC fix, from its copy of
   Symphonia, is code and is listed under "Symphonia and other MPL-2.0 crates" above.
-- Lines, Ribbons, Canyon and Earth visualizers (`lines.rs`, `canyon.rs`, `earth.rs`), with
-  their Theme and Dynamic versions: inspired by the music visualizers and the menu's background
-  wave in the PlayStation 3 system software by Sony. None of Sony's code, shaders, settings
+- Lines, Ribbons, Canyon and Earth visualizers (`lines.rs`, `silk.rs`, `canyon.rs`,
+  `canyon_scenes.rs`, `earth.rs` and the files it uses, such as `earth_light.rs` and
+  `earth_shots.rs`), with their Theme and Dynamic versions, and Classic Canyon
+  (`classic_canyon.rs`): inspired by the music visualizers and the menu's background wave in the PlayStation 3 system
+  software by Sony. Canyon has 57 scenes because the PlayStation 3's has 57 presets; only that
+  number is the same, and every scene is made up. None of Sony's code, shaders, settings
   values or images are used; every scene, number and color is Audious's own. PlayStation is a
   trademark of Sony Interactive Entertainment; Audious is not affiliated with or endorsed by
   Sony.
@@ -341,9 +344,9 @@ are thinned out and stored as whole hundredths of a degree.
 
 ## ETOPO 2022 relief data (NOAA)
 
-The Earth visualizers' heights and depths (`HILLS`, `HIGHLANDS`, `HIGH_MOUNTAINS`, `SNOW`,
-`DEEP_SEA` and `DEEPEST_SEA` in `earth_land.rs`) are traced by `scripts/gen-earth-land.py`
-from NOAA's ETOPO 2022 global relief model, fetching one point every quarter degree from
+The Earth visualizers' heights and depths (`HILLS`, `HIGHLANDS`, `HIGH_MOUNTAINS`,
+`DEEP_SEA`, `DEEPER_SEA`, `ABYSS` and `DEEPEST_SEA` in `earth_land.rs`) are traced by `scripts/gen-earth-land.py`
+from NOAA's ETOPO 2022 global relief model, fetching a point every twelfth of a degree from
 NOAA's [CoastWatch ERDDAP server](https://coastwatch.pfeg.noaa.gov/erddap/griddap/ETOPO_2022_v1_15s.html):
 
 > NOAA National Centers for Environmental Information. 2022: ETOPO 2022 15 Arc-Second Global
@@ -359,15 +362,20 @@ NOAA's terms for the data:
 > assumes any legal liability for the accuracy, completeness, or usefulness, of this
 > information.
 
-Audious is not affiliated with or endorsed by NOAA. Only the traced outlines are included
-(land above 500, 1,500 and 3,000 metres; snow above a snowline falling from about 5,000
-metres in the tropics to 1,000 metres near the poles; sea deeper than 3,000 and 5,500 metres),
-not the data itself.
+The snow on the mountains (`earth_snow.rs`) and the heights of the ice sheets
+(`crates/audious-gui/assets/earth/ice-heights.png`) come from the same data through
+`scripts/gen-earth-ice.py`. The snow is traced into
+outlines where the land rises near and above a snowline of our own; the picture holds the average
+height of each quarter-degree square on and round the ice sheets.
+
+Audious is not affiliated with or endorsed by NOAA. Of the rest of the data only traced outlines
+are included (land above 500, 1,500 and 3,000 metres; sea deeper than 3,000, 4,000, 4,800
+and 5,500 metres).
 
 ## Blue Marble dry land (NASA)
 
-The Earth visualizers' deserts and dry grasslands (`DRY_GRASSLAND`, `NEAR_DESERT` and `SAND` in
-`earth_land.rs`) are traced by `scripts/gen-earth-land.py` from the colors of NASA's Blue
+The Earth visualizers' deserts and dry grasslands (`DRY_GRASSLAND`, `NEAR_DESERT`, `SAND`
+and `DUNES` in `earth_land.rs`) are traced by `scripts/gen-earth-land.py` from the colors of NASA's Blue
 Marble: Next Generation, the August 2004 base map (`world.200408.3x5400x2700.jpg`), from NASA
 Earth Observatory's
 [Blue Marble](https://science.nasa.gov/earth/earth-observatory/blue-marble-next-generation/)
@@ -439,3 +447,25 @@ them, the stars the eye can see on a dark night); stars closer together than 0.0
 together (colour indexes averaged by their light); and places, magnitudes and colour indexes are
 rounded to whole hundredths. Audious is not
 affiliated with or endorsed by ESA.
+
+## Planet positions and brightness (NASA/JPL; Mallama and Hilton)
+
+`earth_planets.rs` works out where Mercury, Venus, Mars, Jupiter and Saturn are in the Earth
+visualizers' sky, and how bright they look, with formulas and figures from:
+
+> E. M. Standish and J. G. Williams, 1992: *Approximate Positions of the Planets*, published
+> by the Solar System Dynamics group, Jet Propulsion Laboratory, California Institute of
+> Technology: <https://ssd.jpl.nasa.gov/planets/approx_pos.html> (Table 1, for 1800 to 2050).
+
+> A. Mallama and J. L. Hilton, 2018: *Computing apparent planetary magnitudes for The
+> Astronomical Almanac*, Astronomy and Computing 25, 10-24:
+> <https://doi.org/10.1016/j.ascom.2018.08.002>.
+
+The tests compare the results with positions and magnitudes from JPL's
+[Horizons system](https://ssd.jpl.nasa.gov/horizons/).
+
+Neither source states a licence for its formulas and figures. Only those are used: the code is
+our own, and no text, code or images were copied. They are credited here as a courtesy and so
+that they can be checked. Changes made: the finer effects in the brightness formulas (such as
+Mars's turning) are left out. Audious is not affiliated with or endorsed by NASA, JPL, Caltech
+or the authors.

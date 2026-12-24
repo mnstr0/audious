@@ -2169,8 +2169,8 @@ fn filter_queue(
 	(new_queue, playing)
 }
 
-/// A non-zero seed for the shuffle generator, from the clock.
-fn seed() -> u64 {
+/// A non-zero seed for random choices, from the clock.
+pub fn seed() -> u64 {
 	let nanos = std::time::SystemTime::now()
 		.duration_since(std::time::UNIX_EPOCH)
 		.map_or(0, |d| d.as_nanos() as u64);

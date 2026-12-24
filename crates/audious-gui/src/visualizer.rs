@@ -29,8 +29,8 @@
 //!   lamp's background behind, and bars that glow hottest (the lamp's core) at the bottom of
 //!   the band, the wax color halfway up, and cool at the top. Tracks without a cover use the
 //!   Theme Spectrum colors.
-//! - **Lines**: one wide, springy ribbon of thin, glowing lines sweeping through 3D space over
-//!   a sky in the month's color that follows the time of day, seen through a perspective
+//! - **Lines**: a broad silk of fine, glowing threads sweeping through 3D space, plucked by
+//!   each part of the music, over a sky in the month's color that follows the time of day, seen through a perspective
 //!   camera (see [`crate::lines`]). The idea comes from the PS3's menu wave; the drawing is our
 //!   own.
 //! - **Theme Lines**: Lines in the theme's band color (behind) and accent color (the lines).
@@ -38,19 +38,20 @@
 //!   Scope's (a background, a line color made to stand out against it, and a third color for
 //!   the ribbons' sheen and glow). Tracks without a cover use the Theme Lines colors.
 //! - **Ribbons**, **Theme Ribbons** and **Dynamic Ribbons**: the same, in the same colors, but
-//!   with three narrower ribbons waving at different depths instead of one.
-//! - **Canyon**: a flight down a winding canyon drawn as rows of glowing ridge lines, in dusk
-//!   colors. The music's spectrum is written into the land at the far end (bass in the middle,
-//!   treble by the walls) and rolls towards the camera, and now and then the canyon opens into
-//!   a wide valley and closes again (see [`crate::canyon`]). The idea comes from the PS3's Canyon
-//!   visualizer; the drawing is our own.
-//! - **Theme Canyon**: Canyon in the theme's band color (sky and shadows) and accent color
-//!   (lines and light).
+//!   with three narrower ribbons instead of one, moved by the bass, the middle and the treble.
+//! - **Canyon**: a flight over a dreamlike land built from the music, past a glowing line that
+//!   follows it (bass in the middle, treble to the sides) and sends a pulse of light down the
+//!   land with each beat. Canyons and valleys roll by as scenes, each with its own colors (see
+//!   [`crate::canyon`]). The idea comes from the PS3's Canyon visualizer; the drawing is our own.
+//! - **Theme Canyon**: Canyon in the theme's band color (sky and low ground) and accent color
+//!   (peaks and light) in every scene.
 //! - **Dynamic Canyon**: Canyon in colors from the playing track's cover, picked like Dynamic
 //!   Lines'. Tracks without a cover use the Theme Canyon colors.
-//! - **Earth**: the planet seen from orbit, turning slowly as the camera circles it (see
-//!   [`crate::earth`]). It ignores the music, like the PS3's Earth visualizer that inspired
-//!   it; the drawing is our own and the continents come from Natural Earth's public-domain maps.
+//! - **Classic Canyon**: the app's first Canyon, one winding canyon of sunlit rock at dusk (see
+//!   [`crate::classic_canyon`]).
+//! - **Earth**: the planet filmed from orbit in slow camera moves, with real sunlight, air and
+//!   city lights (see [`crate::earth`]). It ignores the music, like the PS3's Earth visualizer
+//!   that inspired it; the drawing is our own and the maps come from public data.
 //! - **Theme Earth**: Earth in the theme's band color (space) and accent color (land).
 //! - **Dynamic Earth**: Earth in colors from the playing track's cover, picked like Dynamic
 //!   Lines'. Tracks without a cover use the Theme Earth colors.
@@ -59,7 +60,7 @@ use std::cell::{Cell, RefCell};
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::ui::ActiveTheme;
 use audious_library::settings::{LinesOptions, Settings, VisualizerColor, VisualizerPreset};
@@ -68,19 +69,27 @@ use gpui::{
 	Window, black, canvas, div, fill, rgb,
 };
 
-use crate::blur_scope::{self, BlurScope, ScopeColors, paint_blur_scope};
-use crate::canyon::{CANYON_BANDS, CanyonColors, CanyonScene, GroundCache, paint_canyon};
+use audious_core::Scope;
+
+use crate::blur_scope::{self, BlurScope, ScopeColors, Smoke, paint_blur_scope};
+use crate::canyon::{
+	CANYON_BANDS, CanyonColors, CanyonScene, GroundCache, PICTURE_LEAD, paint_canyon, smoothstep,
+};
+use crate::classic_canyon::{ClassicCanyonScene, ClassicGroundCache, paint_classic_canyon};
 use crate::clock::local_time;
 use crate::cover::ColorGrid;
-use crate::earth::{EarthColors, EarthScene, paint_earth, sky_now};
+use crate::earth::{EarthColors, EarthScene, EarthSheets, paint_earth};
+use crate::earth_maps::Maps;
+use crate::earth_sky::unix_now;
 use crate::lava_lamp::{LampStyle, LavaLamp, WaxColors, dimmed, fresh_seed, paint_lamp};
 use crate::lines::{
 	LOUDNESS_SAMPLES, LinesColors, LinesScene, LinesShape, current_month, daylight, level,
 	loudness, paint_lines,
 };
 use crate::now_playing::NowPlayingPanel;
+use crate::silk::SILK_BANDS;
 use crate::spectrum::{Spectrum, SpectrumColors, bar_count, measure, paint_spectrum, window_len};
-use crate::state::{AppState, Transport};
+use crate::state::{AppState, Transport, seed};
 
 /// The length of one frame when the visualizer is limited to 60 frames per second.
 const FRAME_60: Duration = Duration::from_nanos(16_666_667);
@@ -178,8 +187,17 @@ fn theme_spectrum_colors(cx: &App) -> SpectrumColors {
 	}
 }
 
-/// The Theme Canyon colors: the theme's band color for the sky and shadows, its accent color
-/// for the lines and the light.
+/// A number for Canyon's tour of its scenes, from the clock, so each start of the app takes a
+/// different route.
+fn tour_number() -> u32 {
+	SystemTime::now()
+		.duration_since(UNIX_EPOCH)
+		// Only the last digits change from one start to the next, so losing the first ones is fine.
+		.map_or(0, |since| since.as_secs() as u32)
+}
+
+/// The Theme Canyon colors: the theme's band color for the sky and the low ground, its accent
+/// color for the peaks and the light.
 fn theme_canyon_colors(cx: &App) -> CanyonColors {
 	let theme = cx.theme();
 	CanyonColors::Theme {
@@ -236,6 +254,9 @@ pub struct VisualizerPanel {
 	shown: Option<Arc<ColorGrid>>,
 	/// For the Blur Scopes: the waveforms of the last few ticks.
 	blur_scope: BlurScope,
+	/// For the Blur Scopes: the smoke the old waveforms make, kept from frame to frame. Shared
+	/// with the canvas that paints it, like `canyon_ground` below.
+	blur_smoke: Rc<RefCell<Smoke>>,
 	/// For Lava Lamp: where the wax is and how hot the lamp is.
 	lava: LavaLamp,
 	/// For Lava Lamp: when the wax was last moved on; `None` while paused or stopped, so it
@@ -265,19 +286,30 @@ pub struct VisualizerPanel {
 	/// For Canyon: when the flight was last moved on; `None` while paused or still, so it
 	/// doesn't jump when playback resumes.
 	last_canyon: Option<Instant>,
-	/// For Canyon: each ground point's height, slope and shadow, kept from frame to frame. It is
-	/// shared with the
+	/// For Canyon: each ground point's height, kept from frame to frame. It is shared with the
 	/// canvas that paints Canyon (which runs after `render` returns) through an `Rc`, a pointer
 	/// both can hold; `RefCell` lets the painting change it through that shared pointer.
 	canyon_ground: Rc<RefCell<GroundCache>>,
-	/// For Earth: where the camera is in its orbit.
-	earth: EarthScene,
-	/// For Earth: when the orbit was last moved on; `None` while paused or still, so it
+	/// For Classic Canyon: the same three as for Canyon.
+	classic_canyon: ClassicCanyonScene,
+	last_classic_canyon: Option<Instant>,
+	classic_canyon_ground: Rc<RefCell<ClassicGroundCache>>,
+	/// For Earth: how far its film has got; `None` before the first visit.
+	earth: Option<EarthScene>,
+	/// For Earth: when the film was last moved on; `None` while paused or still, so it
 	/// doesn't jump when playback resumes.
 	last_earth: Option<Instant>,
-	/// For Earth: how many times Earth has been arrived at since the app started, which is
-	/// also the view the next visit opens on (see [`EarthScene::starting_on`]).
-	earth_visits: usize,
+	/// For Earth: its land and light as last painted, shared with its canvas like
+	/// `canyon_ground`.
+	earth_sheets: Rc<RefCell<EarthSheets>>,
+	/// For Earth: the maps that are ready, with the clouds showing now and those coming next (see
+	/// [`Self::current_earth_maps`]). Shared with its canvas.
+	earth_maps: Vec<Arc<Maps>>,
+	/// For Earth: whether maps are being worked out (see [`Self::current_earth_maps`]).
+	earth_maps_asked: bool,
+	/// For Earth: when this visit was first drawn with its maps ready, for fading it in (see
+	/// [`earth_hidden`]).
+	earth_opened: Option<Instant>,
 	/// The visualizer drawn last time, to notice arriving at Earth from another one.
 	last_preset: Option<VisualizerPreset>,
 	/// When the last frame was drawn, to space the next one out when the speed is limited.
@@ -307,6 +339,7 @@ impl VisualizerPanel {
 			now_playing,
 			shown: None,
 			blur_scope: BlurScope::default(),
+			blur_smoke: Rc::default(),
 			lava: LavaLamp::resting(),
 			last_lava: None,
 			lava_album: None,
@@ -315,12 +348,18 @@ impl VisualizerPanel {
 			band_width: Rc::new(Cell::new(0.0)),
 			lines: LinesScene::default(),
 			last_lines: None,
-			canyon: CanyonScene::default(),
+			canyon: CanyonScene::on_tour(tour_number()),
 			last_canyon: None,
 			canyon_ground: Rc::default(),
-			earth: EarthScene::default(),
+			classic_canyon: ClassicCanyonScene::default(),
+			last_classic_canyon: None,
+			classic_canyon_ground: Rc::default(),
+			earth: None,
 			last_earth: None,
-			earth_visits: 0,
+			earth_sheets: Rc::default(),
+			earth_maps: Vec::new(),
+			earth_maps_asked: false,
+			earth_opened: None,
 			last_preset: None,
 			last_frame: Instant::now(),
 			next_frame: None,
@@ -482,6 +521,8 @@ impl VisualizerPanel {
 		}
 		// The canvas paints after `render` returns, so it gets its own list of the waveforms.
 		let waves = self.blur_scope.waves();
+		let ticks = self.blur_scope.ticks();
+		let smoke = self.blur_smoke.clone();
 		let fade = self.blur_scope.fade();
 		canvas(
 			|_, _, _| {},
@@ -492,7 +533,10 @@ impl VisualizerPanel {
 				// Inside a layer, every quad and glow shares one draw order, so GPUI skips
 				// working out which of them lies on top of which. They are still drawn in the
 				// order painted (oldest first), so the picture is the same.
-				window.paint_layer(|window| paint_blur_scope(bounds, &waves, colors, window))
+				let mut smoke = smoke.borrow_mut();
+				window.paint_layer(|window| {
+					paint_blur_scope(bounds, &waves, ticks, &mut smoke, colors, window)
+				})
 			},
 		)
 		.size_full()
@@ -638,38 +682,52 @@ impl VisualizerPanel {
 		.into_any_element()
 	}
 
-	/// For Lines: move the ribbons on by the time since the last frame, swelling with how loud
-	/// the newest audio is (see [`LinesScene::advance`]), unless `music_pulse` is off. Returns
-	/// whether to keep animating.
+	/// For Lines and Ribbons: move the scene on by the time since the last frame, with the sound
+	/// being heard now plucking the silk (see [`LinesScene::advance`]), unless `music_pulse` is
+	/// off. Returns whether to keep animating.
 	fn update_lines(&mut self, music_pulse: bool, cx: &Context<Self>) -> bool {
 		let now = Instant::now();
 		let elapsed = self.last_lines.map_or(Duration::ZERO, |last| now - last);
-		let (transport, level) = self.music_level(cx);
+		// What is coming out of the speakers now, so the silk moves with the beat.
+		let heard = |scope: &Scope, out: &mut [f32]| scope.snapshot_heard(out, PICTURE_LEAD);
 		// With the pulse off the ribbons hear silence, so they keep their calm idle motion.
-		let music = if music_pulse { level } else { 0.0 };
-		let moving = self.lines.advance(elapsed, transport, music);
+		let (level, bands) = if music_pulse {
+			(
+				self.music_level(heard, cx),
+				self.band_levels(heard, SILK_BANDS, cx),
+			)
+		} else {
+			(0.0, Vec::new())
+		};
+		let transport = self.state.read(cx).transport;
+		let moving = self.lines.advance(elapsed, transport, level, &bands);
 		self.last_lines = moving.then_some(now);
 		moving
 	}
 
-	/// For Lines and Canyon: whether music is playing, and how loud the newest audio is, as a
-	/// level from 0 to 1 (see [`level`]). Paused, stopped or without an audio device it is 0.
-	fn music_level(&self, cx: &Context<Self>) -> (Transport, f32) {
+	/// For Lines and Canyon: how loud the music is, as a level from 0 to 1 (see [`level`]).
+	/// Paused, stopped or without an audio device it is 0. `snapshot` picks which audio is
+	/// measured.
+	fn music_level(&self, snapshot: fn(&Scope, &mut [f32]), cx: &Context<Self>) -> f32 {
 		let state = self.state.read(cx);
-		let music = match (state.transport, state.scope()) {
+		match (state.transport, state.scope()) {
 			(Transport::Playing, Some(scope)) => {
 				let mut samples = vec![0.0; LOUDNESS_SAMPLES];
-				scope.snapshot_smoothed(&mut samples);
+				snapshot(&scope, &mut samples);
 				level(loudness(&samples))
 			}
 			_ => 0.0,
-		};
-		(state.transport, music)
+		}
 	}
 
-	/// For Canyon: how loud each of its frequency bands is in the newest audio (decibels, bass
-	/// first, see [`measure`]), or nothing when no music is playing.
-	fn canyon_bands(&self, cx: &Context<Self>) -> Vec<f32> {
+	/// For Lines and Canyon: how loud each of `count` frequency bands is (decibels, bass first, see
+	/// [`measure`]), or nothing when no music is playing. `snapshot` picks which audio is measured.
+	fn band_levels(
+		&self,
+		snapshot: fn(&Scope, &mut [f32]),
+		count: usize,
+		cx: &Context<Self>,
+	) -> Vec<f32> {
 		let state = self.state.read(cx);
 		match (state.transport, state.scope()) {
 			(Transport::Playing, Some(scope)) => {
@@ -679,42 +737,102 @@ impl VisualizerPanel {
 					.as_ref()
 					.map_or(48_000, |now| now.output.sample_rate);
 				let mut samples = vec![0.0; window_len(rate)];
-				scope.snapshot_smoothed(&mut samples);
-				measure(&samples, rate, CANYON_BANDS)
+				snapshot(&scope, &mut samples);
+				measure(&samples, rate, count)
 			}
 			_ => Vec::new(),
 		}
 	}
 
-	/// For Canyon: fly on by the time since the last frame, faster and with a higher curtain of
-	/// light the louder the newest audio is, building the land from its frequency bands (see
-	/// [`CanyonScene::advance`]). Returns whether to keep animating.
+	/// For Canyon: fly on by the time since the last frame, faster and with a taller line of
+	/// light the louder the newest audio is, shaping both the line and the new land from its
+	/// frequency bands (see [`CanyonScene::advance`]). Returns whether to keep animating.
 	fn update_canyon(&mut self, cx: &Context<Self>) -> bool {
 		let now = Instant::now();
 		let elapsed = self.last_canyon.map_or(Duration::ZERO, |last| now - last);
-		let (transport, music) = self.music_level(cx);
-		let bands = self.canyon_bands(cx);
+		let transport = self.state.read(cx).transport;
+		let music = self.music_level(Scope::snapshot_smoothed, cx);
+		// What is coming out of the speakers now, so the line jumps with the beat.
+		let heard = |scope: &Scope, out: &mut [f32]| scope.snapshot_heard(out, PICTURE_LEAD);
+		let bands = self.band_levels(heard, CANYON_BANDS, cx);
 		let moving = self.canyon.advance(elapsed, transport, music, &bands);
 		self.last_canyon = moving.then_some(now);
 		moving
 	}
 
-	/// For Earth: start a fresh scene on the next view, so each visit opens differently.
-	fn arrive_at_earth(&mut self) {
-		self.earth = EarthScene::starting_on(self.earth_visits);
-		self.last_earth = None;
-		self.earth_visits += 1;
+	/// For Classic Canyon: fly on, as [`Self::update_canyon`] does for Canyon.
+	fn update_classic_canyon(&mut self, cx: &Context<Self>) -> bool {
+		let now = Instant::now();
+		let elapsed = self
+			.last_classic_canyon
+			.map_or(Duration::ZERO, |last| now - last);
+		let transport = self.state.read(cx).transport;
+		let music = self.music_level(Scope::snapshot_smoothed, cx);
+		let bands = self.band_levels(Scope::snapshot_smoothed, CANYON_BANDS, cx);
+		let moving = self
+			.classic_canyon
+			.advance(elapsed, transport, music, &bands);
+		self.last_classic_canyon = moving.then_some(now);
+		moving
 	}
 
-	/// For Earth: move the camera round its orbit by the time since the last frame (see
+	/// For Earth: start a fresh scene: another film, opening on another shot than the last one
+	/// (see [`EarthScene::after`]), under new clouds.
+	fn arrive_at_earth(&mut self) {
+		// Only the seed's last digits are wanted: they change the fastest.
+		self.earth = Some(EarthScene::after(self.earth, seed() as u32, unix_now()));
+		self.last_earth = None;
+		self.earth_opened = None;
+	}
+
+	/// For Earth: move the film on by the time since the last frame (see
 	/// [`EarthScene::advance`]). Returns whether to keep animating.
 	fn update_earth(&mut self, cx: &Context<Self>) -> bool {
 		let now = Instant::now();
 		let elapsed = self.last_earth.map_or(Duration::ZERO, |last| now - last);
 		let transport = self.state.read(cx).transport;
-		let moving = self.earth.advance(elapsed, transport);
+		let moving = self
+			.earth
+			.as_mut()
+			.is_some_and(|earth| earth.advance(elapsed, transport, unix_now()));
 		self.last_earth = moving.then_some(now);
 		moving
+	}
+
+	/// For Earth: the maps to draw now, or `None` until they are ready. Any that are missing, for
+	/// now or for soon (see [`EarthScene::weathers`]), are worked out on a background thread, one
+	/// at a time, as each takes a noticeable moment; then Earth is drawn again.
+	fn current_earth_maps(
+		&mut self,
+		scene: EarthScene,
+		cx: &mut Context<Self>,
+	) -> Option<Arc<Maps>> {
+		let weathers = scene.weathers();
+		let maps = &mut self.earth_maps;
+		maps.retain(|maps| weathers.contains(&maps.weather()));
+		let ready = |weather: u32| maps.iter().find(|maps| maps.weather() == weather);
+		// Another pointer to the same maps, not a copy of them (`Arc` counts its pointers, and
+		// works across threads).
+		let now = ready(weathers[0]).cloned();
+		let missing = weathers.into_iter().find(|&w| ready(w).is_none());
+		if let Some(weather) = missing.filter(|_| !self.earth_maps_asked) {
+			self.earth_maps_asked = true;
+			let maps = cx
+				.background_executor()
+				.spawn(async move { Maps::new(weather) });
+			cx.spawn(async move |this, cx| {
+				let maps = maps.await;
+				// This only fails if the window has closed meanwhile.
+				this.update(cx, |this, cx| {
+					this.earth_maps.push(Arc::new(maps));
+					this.earth_maps_asked = false;
+					cx.notify();
+				})
+				.ok();
+			})
+			.detach();
+		}
+		now
 	}
 
 	fn render_earth(
@@ -723,17 +841,34 @@ impl VisualizerPanel {
 		window: &mut Window,
 		cx: &mut Context<Self>,
 	) -> AnyElement {
-		if self.update_earth(cx) {
+		let maps = self.current_earth_maps(self.earth.unwrap_or_default(), cx);
+		self.earth_opened = maps
+			.as_ref()
+			.map(|_| self.earth_opened.unwrap_or_else(Instant::now));
+		let hidden = earth_hidden(self.earth_opened.map(|opened| opened.elapsed()));
+		// Even while paused, the fade has to run to its end.
+		let fading = maps.is_some() && hidden > 0.0;
+		if self.update_earth(cx) || fading {
 			self.request_next_frame(window, cx);
 		}
 		// `EarthScene` is `Copy`, so the canvas (which paints after `render` returns) gets its
 		// own copy of the scene.
-		let scene = self.earth;
-		// Where the sun and Moon really are right now, by the clock (see `earth::sky_now`).
-		let sky = sky_now();
+		let scene = self.earth.unwrap_or_default();
+		// Where the sun and Moon really are, by the clock (see [`EarthScene::sky`]).
+		let sky = scene.sky();
+		// Another pointer to the same sheets, like the maps.
+		let sheets = Rc::clone(&self.earth_sheets);
 		canvas(
 			|_, _, _| {},
-			move |bounds, _, window, _| paint_earth(bounds, scene, sky, colors, window),
+			move |bounds, _, window, _| {
+				if let Some(maps) = &maps {
+					let sheets = &mut sheets.borrow_mut();
+					paint_earth(bounds, scene, sky, colors, Some(maps), sheets, window);
+				}
+				if hidden > 0.0 {
+					window.paint_quad(fill(bounds, colors.space().opacity(hidden)));
+				}
+			},
 		)
 		.size_full()
 		.into_any_element()
@@ -763,6 +898,23 @@ impl VisualizerPanel {
 		.into_any_element()
 	}
 
+	fn render_classic_canyon(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+		if self.update_classic_canyon(cx) {
+			self.request_next_frame(window, cx);
+		}
+		// Copied for the canvas, as in `render_canyon`.
+		let scene = self.classic_canyon;
+		let ground = Rc::clone(&self.classic_canyon_ground);
+		canvas(
+			|_, _, _| {},
+			move |bounds, _, window, _| {
+				paint_classic_canyon(bounds, scene, &mut ground.borrow_mut(), window);
+			},
+		)
+		.size_full()
+		.into_any_element()
+	}
+
 	fn render_lines(
 		&mut self,
 		shape: LinesShape,
@@ -780,7 +932,7 @@ impl VisualizerPanel {
 		let glitter = options.glitter;
 		canvas(
 			|_, _, _| {},
-			move |bounds, _, window, _| paint_lines(bounds, scene, shape, colors, glitter, window),
+			move |bounds, _, window, _| paint_lines(bounds, &scene, shape, colors, glitter, window),
 		)
 		.size_full()
 		.into_any_element()
@@ -863,6 +1015,10 @@ impl Render for VisualizerPanel {
 				let colors = self.dynamic_canyon_colors(cx);
 				self.render_canyon(colors, window, cx)
 			}
+			VisualizerPreset::ClassicCanyon => {
+				self.shown = None;
+				self.render_classic_canyon(window, cx)
+			}
 			VisualizerPreset::Earth => {
 				self.shown = None;
 				self.render_earth(EarthColors::Natural, window, cx)
@@ -900,6 +1056,7 @@ impl Render for VisualizerPanel {
 			| VisualizerPreset::Lines
 			| VisualizerPreset::Ribbons
 			| VisualizerPreset::Canyon
+			| VisualizerPreset::ClassicCanyon
 			| VisualizerPreset::Earth => black(),
 		};
 		div().size_full().bg(background).child(content)
@@ -930,7 +1087,7 @@ fn album_key(album: Option<&str>, path: &Path) -> String {
 
 /// Whether one of Earth's presets is drawn in place of `last` (`None` before anything was
 /// drawn), so Earth has just been arrived at. Switching between Earth's own color versions
-/// isn't arriving: they keep the same shot.
+/// isn't arriving: they carry on with the same film and clouds.
 fn arrives_at_earth(last: Option<VisualizerPreset>, now: VisualizerPreset) -> bool {
 	is_earth(now) && !last.is_some_and(is_earth)
 }
@@ -943,9 +1100,31 @@ fn is_earth(preset: VisualizerPreset) -> bool {
 	)
 }
 
+/// How long Earth takes to fade in on each visit.
+const EARTH_FADE_IN: Duration = Duration::from_millis(900);
+
+/// How much of Earth is still hidden (1 all of it, 0 none) `since_ready`, the time since its maps
+/// were ready, or `None` if they aren't. Without them there are no clouds, which would pop up
+/// a moment after the rest, so nothing shows until then and it all fades in together.
+fn earth_hidden(since_ready: Option<Duration>) -> f32 {
+	since_ready.map_or(1.0, |since| {
+		1.0 - smoothstep(0.0, EARTH_FADE_IN.as_secs_f32(), since.as_secs_f32())
+	})
+}
+
 #[cfg(test)]
 mod tests {
 	use super::*;
+
+	#[test]
+	fn earth_stays_hidden_until_its_clouds_are_ready_then_fades_in() {
+		assert_eq!(earth_hidden(None), 1.0);
+		assert_eq!(earth_hidden(Some(Duration::ZERO)), 1.0);
+		let half_way = earth_hidden(Some(EARTH_FADE_IN / 2));
+		assert!((half_way - 0.5).abs() < 0.01, "{half_way}");
+		assert_eq!(earth_hidden(Some(EARTH_FADE_IN)), 0.0);
+		assert_eq!(earth_hidden(Some(EARTH_FADE_IN * 100)), 0.0);
+	}
 
 	#[test]
 	fn coming_from_another_visualizer_arrives_at_earth() {

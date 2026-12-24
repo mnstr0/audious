@@ -335,9 +335,9 @@ pub enum VisualizerPreset {
 	/// the bottom of the band and cooling towards the top. Tracks without art use the Theme
 	/// Spectrum colors.
 	DynamicSpectrum,
-	/// One wide, springy ribbon of thin, glowing lines sweeping through 3D space on an S-shaped
-	/// path, seen through a perspective camera, over a sky in its own colors, which change
-	/// with the month and the time of day. Inspired by the PS3's menu wave, drawn from scratch.
+	/// A broad silk of fine, glowing threads sweeping through 3D space, each part of it plucked by
+	/// its own part of the music, over a sky in its own colors, which change with the month and
+	/// the time of day. Inspired by the PS3's menu wave, drawn from scratch.
 	Lines,
 	/// Lines in two colors from the theme: its band color for the gradient and its accent
 	/// color for the ribbons.
@@ -347,27 +347,29 @@ pub enum VisualizerPreset {
 	/// sheen and glow a third color from the cover where it has one. Tracks without art use
 	/// the Theme Lines colors.
 	DynamicLines,
-	/// Like Lines, but three narrower ribbons waving at different depths instead of one
-	/// sweeping ribbon. Same sky, particles and glow.
+	/// Like Lines, but three narrower ribbons, moved by the bass, the middle and the treble of
+	/// the music, instead of one broad one. Same sky, particles and glow.
 	Ribbons,
 	/// Ribbons in the Theme Lines colors.
 	ThemeRibbons,
 	/// Ribbons in the Dynamic Lines colors, from the playing track's album art.
 	DynamicRibbons,
-	/// A flight down a winding canyon of glowing ridge lines, seen through a perspective
-	/// camera, in its own dusk colors. The music's spectrum is written into the land at the far
-	/// end and rolls towards the camera, and now and then the canyon opens into a wide valley
-	/// and closes again. Inspired by the PS3's Canyon visualizer, drawn from scratch.
+	/// A flight through canyons and valleys built from the music, past a glowing line that
+	/// follows it. The land rolls by in scenes, each with its own colors. Inspired by the PS3's
+	/// Canyon visualizer, drawn from scratch.
 	Canyon,
-	/// Canyon in colors from the theme: its band color for the sky and the shadows, its
-	/// accent color for the lines and the light.
+	/// Canyon in colors from the theme: its band color for the sky and the low
+	/// ground, its accent color for the peaks and the light.
 	ThemeCanyon,
-	/// Canyon colored from the playing track's album art: the sky and shadows take the
-	/// cover's most common color, the lines its boldest color, and the haze and sunlit
-	/// slopes a third color from the cover where it has one. Tracks without art use the
+	/// Canyon colored from the playing track's album art: the sky and low ground take the
+	/// cover's most common color, the line of light its boldest color, and the peaks and the
+	/// horizon a third color from the cover where it has one. Tracks without art use the
 	/// Theme Canyon colors.
 	DynamicCanyon,
-	/// The Earth seen from orbit, turning slowly as the camera circles it, in natural colors.
+	/// The app's first Canyon: one winding canyon of sunlit rock at dusk, whose floor is shaped by
+	/// the music as it appears at the far end. Only in its own colors.
+	ClassicCanyon,
+	/// The Earth filmed from orbit in slow camera moves, in natural colors.
 	/// It ignores the music, like the PS3's Earth visualizer that inspired it (drawn from
 	/// scratch; the continents come from Natural Earth's public-domain maps).
 	Earth,
@@ -381,7 +383,7 @@ pub enum VisualizerPreset {
 
 impl VisualizerPreset {
 	/// Every preset, in the order they are listed in the picker.
-	pub const ALL: [VisualizerPreset; 20] = [
+	pub const ALL: [VisualizerPreset; 21] = [
 		VisualizerPreset::BlurScope,
 		VisualizerPreset::ThemeBlurScope,
 		VisualizerPreset::DynamicBlurScope,
@@ -399,6 +401,7 @@ impl VisualizerPreset {
 		VisualizerPreset::Canyon,
 		VisualizerPreset::ThemeCanyon,
 		VisualizerPreset::DynamicCanyon,
+		VisualizerPreset::ClassicCanyon,
 		VisualizerPreset::Earth,
 		VisualizerPreset::ThemeEarth,
 		VisualizerPreset::DynamicEarth,
@@ -424,6 +427,7 @@ impl VisualizerPreset {
 			VisualizerPreset::Canyon => "Canyon",
 			VisualizerPreset::ThemeCanyon => "Theme Canyon",
 			VisualizerPreset::DynamicCanyon => "Dynamic Canyon",
+			VisualizerPreset::ClassicCanyon => "Classic Canyon",
 			VisualizerPreset::Earth => "Earth",
 			VisualizerPreset::ThemeEarth => "Theme Earth",
 			VisualizerPreset::DynamicEarth => "Dynamic Earth",
@@ -442,16 +446,17 @@ impl VisualizerPreset {
 			VisualizerPreset::Spectrum => "Classic green-to-red bars with falling caps.",
 			VisualizerPreset::ThemeSpectrum => "Spectrum in the theme's colors.",
 			VisualizerPreset::DynamicSpectrum => "Spectrum in colors from the release art.",
-			VisualizerPreset::Lines => "One glowing ribbon sweeping through 3D space.",
+			VisualizerPreset::Lines => "A silk of glowing threads, plucked by the music.",
 			VisualizerPreset::ThemeLines => "Lines in the theme's colors.",
 			VisualizerPreset::DynamicLines => "Lines in colors from the release art.",
-			VisualizerPreset::Ribbons => "Three ribbons waving at different depths.",
+			VisualizerPreset::Ribbons => "Three silk ribbons: bass, middle and treble.",
 			VisualizerPreset::ThemeRibbons => "Ribbons in the theme's colors.",
 			VisualizerPreset::DynamicRibbons => "Ribbons in colors from the release art.",
 			VisualizerPreset::Canyon => "A flight down a canyon shaped by the music.",
 			VisualizerPreset::ThemeCanyon => "Canyon in the theme's colors.",
 			VisualizerPreset::DynamicCanyon => "Canyon in colors from the release art.",
-			VisualizerPreset::Earth => "The planet seen from orbit, turning slowly.",
+			VisualizerPreset::ClassicCanyon => "The original canyon, sunlit at dusk.",
+			VisualizerPreset::Earth => "The planet filmed from orbit, in real sunlight.",
 			VisualizerPreset::ThemeEarth => "Earth in the theme's colors.",
 			VisualizerPreset::DynamicEarth => "Earth in colors from the release art.",
 		}
@@ -487,7 +492,7 @@ impl Settings {
 pub struct LinesOptions {
 	/// Draw the floating, flashing glitter particles.
 	pub glitter: bool,
-	/// Let the ribbons swell, speed up and ripple with how loud the music is.
+	/// Let the music pluck the ribbons, and speed them up when it is loud.
 	pub music_pulse: bool,
 }
 
@@ -1406,6 +1411,7 @@ mod tests {
 			(VisualizerPreset::Canyon, r#""canyon""#),
 			(VisualizerPreset::ThemeCanyon, r#""theme-canyon""#),
 			(VisualizerPreset::DynamicCanyon, r#""dynamic-canyon""#),
+			(VisualizerPreset::ClassicCanyon, r#""classic-canyon""#),
 		];
 		for (preset, name) in cases {
 			let saved = serde_json::to_string(&preset).unwrap();

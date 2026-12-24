@@ -10,13 +10,27 @@
 //! 17 ms. [`Scope::snapshot_smoothed`] therefore estimates how far into the newest block the
 //! sound card has got, so a visualizer's waveform glides forward on every frame instead of
 //! jumping once per block.
+//!
+//! Those samples are not heard yet: the sound system still has a queue to play first, often close to a
+//! tenth of a second. The output tells the scope how long that queue is
+//! ([`Scope::set_delay`]), so [`Scope::snapshot_heard`] can give a visualizer the sound that is
+//! coming out of the speakers right now.
 
-use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
-use std::time::Instant;
+use std::sync::atomic::{AtomicI64, AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
 
-/// How many mono samples a [`Scope`] remembers (about 43 ms at 192 kHz, 186 ms at 44.1 kHz).
-/// Enough for a visualizer's samples plus one whole block, even at high sample rates.
-pub const SCOPE_LEN: usize = 8192;
+/// How many mono samples a [`Scope`] remembers (about a third of a second at
+/// 192 kHz). Enough for a visualizer's samples plus the sound system's whole queue, even at high
+/// sample rates.
+pub const SCOPE_LEN: usize = 65_536;
+
+/// Delays longer than this are not believed (see [`Scope::set_delay`]).
+const MAX_DELAY: Duration = Duration::from_millis(500);
+
+/// A new measurement of the delay moves the estimate this share of the way (one over this), so the
+/// picture doesn't tremble. One further off than `JUMP_NS` (50 ms) is taken over at once.
+const DELAY_SMOOTHING: i64 = 8;
+const JUMP_NS: i64 = 50_000_000;
 
 /// Pauses between blocks longer than this (after pause or a stall) are not real block timing,
 /// so [`Scope::push`] leaves them out of its estimate. In nanoseconds (200 ms).
@@ -38,6 +52,12 @@ pub struct Scope {
 	block_interval_ns: AtomicU64,
 	/// How many mono samples the newest block had.
 	block_len: AtomicUsize,
+	/// When sample number 0 was heard, had everything since played without a break, in
+	/// nanoseconds since `origin` (often negative). While music plays this stays the same, so it
+	/// is all that is needed to know which sample is heard at any moment.
+	start_ns: AtomicI64,
+	/// The sample rate `start_ns` was worked out with (0 = the delay isn't known yet).
+	rate: AtomicU32,
 }
 
 impl Default for Scope {
@@ -56,6 +76,8 @@ impl Scope {
 			last_push_ns: AtomicU64::new(0),
 			block_interval_ns: AtomicU64::new(0),
 			block_len: AtomicUsize::new(0),
+			start_ns: AtomicI64::new(0),
+			rate: AtomicU32::new(0),
 		}
 	}
 
@@ -127,6 +149,46 @@ impl Scope {
 		self.copy_ending_at(end, out);
 	}
 
+	/// Tell the scope that the next sample pushed will be heard `delay` from now, at `sample_rate`.
+	/// Called by the output for every block. Like [`Scope::push`] it never waits or allocates.
+	pub fn set_delay(&self, delay: Duration, sample_rate: u32) {
+		if sample_rate == 0 || delay > MAX_DELAY {
+			return;
+		}
+		let next = self.write.load(Ordering::Relaxed);
+		let heard_at = self.now_ns() + delay.as_nanos() as i64;
+		let start = heard_at - samples_to_ns(next, sample_rate);
+		let old = self.start_ns.load(Ordering::Relaxed);
+		let known = self.rate.swap(sample_rate, Ordering::Relaxed) == sample_rate;
+		let smoothed = if known && (start - old).abs() < JUMP_NS {
+			old + (start - old) / DELAY_SMOOTHING
+		} else {
+			start
+		};
+		self.start_ns.store(smoothed, Ordering::Relaxed);
+	}
+
+	/// Like [`Scope::snapshot`], but ending at the sample that will be heard `lead` from now, so a
+	/// visualizer that needs that long to show something shows it as it is heard. Until the output
+	/// has said how long its queue is, this is [`Scope::snapshot_smoothed`].
+	pub fn snapshot_heard(&self, out: &mut [f32], lead: Duration) {
+		let rate = self.rate.load(Ordering::Relaxed);
+		if rate == 0 {
+			return self.snapshot_smoothed(out);
+		}
+		let write = self.write.load(Ordering::Acquire);
+		let played_ns =
+			self.now_ns() + lead.as_nanos() as i64 - self.start_ns.load(Ordering::Relaxed);
+		let heard = ns_to_samples(played_ns, rate);
+		let oldest = write.saturating_sub(SCOPE_LEN - out.len().min(SCOPE_LEN));
+		self.copy_ending_at(heard.clamp(oldest, write), out);
+	}
+
+	/// The time now, in nanoseconds since `origin`.
+	fn now_ns(&self) -> i64 {
+		self.origin.elapsed().as_nanos() as i64
+	}
+
 	/// Copy the samples just before position `end` into `out`, oldest first, padding with
 	/// silence past [`SCOPE_LEN`].
 	fn copy_ending_at(&self, end: usize, out: &mut [f32]) {
@@ -147,7 +209,19 @@ impl Scope {
 		self.last_push_ns.store(0, Ordering::Relaxed);
 		self.block_interval_ns.store(0, Ordering::Relaxed);
 		self.block_len.store(0, Ordering::Relaxed);
+		self.rate.store(0, Ordering::Relaxed);
 	}
+}
+
+/// How long `samples` samples last at `rate` a second, in nanoseconds. (`i128` numbers are large
+/// enough that multiplying first can't overflow.)
+fn samples_to_ns(samples: usize, rate: u32) -> i64 {
+	(samples as i128 * 1_000_000_000 / i128::from(rate)) as i64
+}
+
+/// How many samples at `rate` a second last `ns` nanoseconds (0 for a negative time).
+fn ns_to_samples(ns: i64, rate: u32) -> usize {
+	(i128::from(ns.max(0)) * i128::from(rate) / 1_000_000_000) as usize
 }
 
 /// Where the sound card has probably got to: `elapsed_ns` after the newest block (of
@@ -267,5 +341,50 @@ mod tests {
 		let mut out = [1.0; 16];
 		scope.snapshot(&mut out);
 		assert_eq!(out, [0.0; 16]);
+	}
+
+	/// The last sample a snapshot gives `lead` ahead of what is heard.
+	fn heard(scope: &Scope, lead_ms: u64) -> f32 {
+		let mut out = [0.0; 1];
+		scope.snapshot_heard(&mut out, Duration::from_millis(lead_ms));
+		out[0]
+	}
+
+	#[test]
+	fn the_heard_snapshot_waits_for_the_sound_systems_queue() {
+		// 1000 samples a second, each holding its own number, and 100 ms still to play after them.
+		let scope = Scope::new();
+		scope.push((0..400).map(|i| i as f32), 1);
+		scope.set_delay(Duration::from_millis(100), 1000);
+		// The newest sample heard is 100 before the end. (Running this takes a moment too.)
+		let now = heard(&scope, 0);
+		assert!((299.0..340.0).contains(&now), "{now}");
+		let ahead = heard(&scope, 50);
+		assert!((349.0..390.0).contains(&ahead), "{ahead}");
+		// It can't show what the scope hasn't been given yet.
+		assert_eq!(heard(&scope, 400), 399.0);
+	}
+
+	#[test]
+	fn a_wobbling_delay_barely_moves_the_heard_snapshot_but_a_real_change_does() {
+		let scope = Scope::new();
+		scope.push((0..400).map(|i| i as f32), 1);
+		scope.set_delay(Duration::from_millis(100), 1000);
+		let start = scope.start_ns.load(Ordering::Relaxed);
+		scope.set_delay(Duration::from_millis(120), 1000);
+		let moved = (scope.start_ns.load(Ordering::Relaxed) - start) / 1_000_000;
+		assert!((2..10).contains(&moved), "{moved} ms");
+		scope.set_delay(Duration::from_millis(300), 1000);
+		let moved = (scope.start_ns.load(Ordering::Relaxed) - start) / 1_000_000;
+		assert!(moved > 190, "{moved} ms");
+	}
+
+	#[test]
+	fn an_unknown_or_unbelievable_delay_falls_back_to_the_newest_samples() {
+		let scope = Scope::new();
+		scope.push([1.0, 2.0, 3.0], 1);
+		assert_eq!(heard(&scope, 0), 3.0);
+		scope.set_delay(Duration::from_secs(5), 1000);
+		assert_eq!(heard(&scope, 0), 3.0);
 	}
 }

@@ -2,9 +2,9 @@
 //! projects it's built on (Audacious and Zed), the projects that inspired features (the
 //! Audacious lyrics plugin, its playlist plugins and Search Tool, its file format plugins, its Blur Scope, Silence
 //! Removal and Extra Stereo plugins, its Desktop Notifications plugin, meltform, CAVA, Sonora and the
-//! PlayStation 3's music visualizers), the map
+//! PlayStation 3's music visualizers and menu wave), the map
 //! data of the Earth
-//! visualizers (Natural Earth, NOAA's ETOPO 2022, NASA's Blue Marble, Black Marble and CGI Moon Kit, and ESA's Hipparcos stars), the built-in color themes with their licences,
+//! visualizers (Natural Earth, NOAA's ETOPO 2022, NASA's Blue Marble, Black Marble and CGI Moon Kit, ESA's Hipparcos stars, and JPL's planet positions), the built-in color themes with their licences,
 //! plus the licence notices for code taken from other projects. "Show licence texts" opens the
 //! full licence text of every theme and of everything in [`NOTICES`].
 //!
@@ -13,17 +13,14 @@
 //!
 //! The text lives in the constants below so it's easy to edit.
 
-use std::cell::Cell;
-use std::rc::Rc;
-
 use crate::theme::BUILT_IN_THEMES;
 use crate::ui::button::{keyed_focus, pressable};
 use crate::ui::overlay::{FocusNext, FocusPrevious};
 use crate::ui::reveal::reveal_when_focused;
-use crate::ui::{ActiveTheme, Scrollbar, WindowExt, h_flex, scaled_px, scrolled_by, v_flex};
+use crate::ui::{ActiveTheme, WindowExt, h_flex, scaled_px, scrolled_by, v_flex};
 use gpui::{
 	App, Div, FocusHandle, FontWeight, InteractiveElement, IntoElement, ParentElement,
-	ScrollHandle, Stateful, StatefulInteractiveElement, Styled, Window, div, point, px,
+	ScrollHandle, Stateful, Styled, Window, div, point, px,
 };
 
 /// Width of the popup, in pixels at normal size (it grows with Magnification).
@@ -160,14 +157,15 @@ const SONORA_TEXT: &str = "Several improvements came out of studying Sonora, ano
 	Sonora's copy of the Symphonia library, and is listed with Symphonia in the licence texts.";
 
 const PS3_URL: &str = "https://en.wikipedia.org/wiki/PlayStation_3_system_software";
-const PS3_TITLE: &str = "PlayStation 3 system software by Sony (music visualizers)";
+const PS3_TITLE: &str = "PlayStation 3 system software by Sony (music visualizers \
+	and menu wave)";
 /// None of Sony's code, shaders, settings values or images are used (every scene is drawn from
 /// scratch), so it is credited here rather than in [`NOTICES`], which holds the licences of code
 /// Audious includes. The link goes to an encyclopaedia page about the software, not to Sony.
 const PS3_TEXT: &str = "The Lines, Ribbons, Canyon and Earth visualizers (with their Theme and \
-	Dynamic versions) are inspired by the music visualizers and the menu's background wave on \
-	the PlayStation 3: a ribbon of glowing lines over a sky that follows the time of day, a \
-	flight down a canyon shaped by the music, and the Earth seen from orbit. Only the ideas are \
+	Dynamic versions) and Classic Canyon are inspired by the music visualizers and the menu's background wave on \
+	the PlayStation 3: silk woven from glowing threads over a sky that follows the time of day, a \
+	flight through canyons and valleys shaped by the music, and the Earth seen from orbit. Only the ideas are \
 	borrowed; no code, shaders, settings or images were copied. PlayStation is a trademark of \
 	Sony Interactive Entertainment; Audious is not affiliated with or endorsed by Sony.";
 
@@ -192,12 +190,12 @@ const ETOPO_TITLE: &str = "ETOPO 2022 (heights and depths for the Earth visualiz
 /// NOAA's terms let the data be used and redistributed for free, so no licence text has to come
 /// along; NOAA asks for this citation.
 const ETOPO_TEXT: &str = "The Earth visualizers' hills, highlands and high mountains, the snow \
-	on the highest peaks and the deep ocean floor come from NOAA's global relief model: NOAA \
+	on the highest peaks, the slopes of the ice sheets and the deep ocean floor come from NOAA's global relief model: NOAA \
 	National Centers for Environmental Information, 2022: ETOPO 2022 15 Arc-Second Global \
-	Relief Model. It may be used and redistributed for free and comes with no warranty. A \
-	point every quarter degree was fetched from NOAA's CoastWatch ERDDAP server and traced \
-	into outlines by scripts/gen-earth-land.py. Audious is not affiliated with or endorsed by \
-	NOAA.";
+	Relief Model. It may be used and redistributed for free and comes with no warranty. It was \
+	fetched from NOAA's CoastWatch ERDDAP server, traced into outlines by \
+	scripts/gen-earth-land.py and averaged into squares by scripts/gen-earth-ice.py. Audious \
+	is not affiliated with or endorsed by NOAA.";
 
 const BLUE_MARBLE_URL: &str =
 	"https://science.nasa.gov/earth/earth-observatory/blue-marble-next-generation/";
@@ -252,6 +250,20 @@ const HIPPARCOS_TEXT: &str = "The Earth visualizers' stars are the real ones, in
 	copy of the catalogue, with close pairs merged into one, by scripts/gen-earth-stars.py. \
 	Audious is not affiliated with or endorsed by ESA.";
 
+const PLANETS_URL: &str = "https://ssd.jpl.nasa.gov/planets/approx_pos.html";
+const PLANETS_TITLE: &str =
+	"Approximate Positions of the Planets (planets for the Earth visualizers)";
+/// Only formulas and the numbers in them are used, and neither source states a licence for those,
+/// so this is a credit, not a licence notice.
+const PLANETS_TEXT: &str = "The Earth visualizers' planets are where the real ones are right \
+	now. Their places are worked out with the formulas and orbit figures of \"Approximate \
+	Positions of the Planets\" by E. M. Standish and J. G. Williams (1992), published by the \
+	Solar System Dynamics group of NASA's Jet Propulsion Laboratory. How bright they look follows \
+	A. Mallama and J. L. Hilton, \"Computing apparent planetary magnitudes for The Astronomical \
+	Almanac\", Astronomy and Computing 25 (2018), 10-24 \
+	(https://doi.org/10.1016/j.ascom.2018.08.002). Both were checked against JPL's Horizons \
+	system. Audious is not affiliated with or endorsed by NASA, JPL or the authors.";
+
 const THEMES_HEADING: &str = "Built-in themes";
 const THEMES_TEXT: &str = "These color themes come with Audious, converted from their \
 	versions for the Zed editor to Audious's own theme format. Each is used under the MIT \
@@ -259,12 +271,9 @@ const THEMES_TEXT: &str = "These color themes come with Audious, converted from 
 	text come along.";
 const SHOW_LICENCES_LABEL: &str = "Show licence texts";
 
-/// Width of the licence texts popup, in pixels.
-const LICENCE_TEXTS_WIDTH: f32 = 600.0;
-/// Height of the scrollable area in the licence texts popup, in pixels.
-const LICENCE_TEXTS_HEIGHT: f32 = 420.0;
-/// Space kept clear on the right of the licence texts for the scrollbar, in pixels.
-const SCROLLBAR_ROOM: f32 = 16.0;
+/// Width of the licence texts popup, in pixels at normal size (it grows with Magnification):
+/// enough for the licences' longest lines (78 letters), so they keep their own line breaks.
+const LICENCE_TEXTS_WIDTH: f32 = 640.0;
 
 const LICENCES_URL: &str = "https://github.com/mnstr0/audious/blob/main/THIRD-PARTY-NOTICES.md";
 const LICENCES_TITLE: &str = "Licences";
@@ -363,7 +372,12 @@ pub fn body(scroll: &ScrollHandle, window: &mut Window, cx: &mut App) -> impl In
 	let muted = cx.theme().muted_foreground;
 	v_flex()
 		.gap_4()
-		.child(vibecoded_banner(cx))
+		.child(
+			v_flex()
+				.gap_2()
+				.child(vibecoded_banner(cx))
+				.child(show_licences_link("show-licences-top", scroll, window, cx)),
+		)
 		.child(
 			v_flex()
 				.gap_1()
@@ -548,6 +562,15 @@ pub fn body(scroll: &ScrollHandle, window: &mut Window, cx: &mut App) -> impl In
 					scroll,
 					window,
 					cx,
+				))
+				.child(project_section(
+					"planets-link",
+					PLANETS_TITLE,
+					PLANETS_TEXT,
+					PLANETS_URL,
+					scroll,
+					window,
+					cx,
 				)),
 		)
 		.child(themes_section(scroll, window, cx))
@@ -647,49 +670,36 @@ fn show_licences_link(
 }
 
 /// Opens a popup with the full licence text of every built-in theme and of everything else
-/// from other projects ([`NOTICES`]), in a scrollable area.
+/// from other projects ([`NOTICES`]). Like the About popup, it grows to fit the window.
 /// It replaces the About popup; Esc or a click outside closes it.
 fn open_licence_texts(window: &mut Window, cx: &mut App) {
-	// Made once here, not on every redraw, so the scroll position and the scrollbar's state
-	// last as long as the popup. The closure below gets its own handles to them (`move`).
-	let scroll = ScrollHandle::new();
-	let dragging = Rc::new(Cell::new(false));
-	// The text area takes the keyboard (it is the popup's only stop), so W/S can scroll it.
+	// The text takes the keyboard (it is the popup's only stop), so W/S can scroll it. Made once
+	// here, not on every redraw, so it keeps the keyboard as long as the popup is open.
 	let focus = cx.focus_handle().tab_stop(true);
-	window.open_dialog(cx, move |dialog, _, cx| {
+	window.open_dialog(cx, move |dialog, window, cx| {
+		let scroll = dialog.body_scroll();
 		dialog
 			.title("Licences")
-			.w(px(LICENCE_TEXTS_WIDTH))
-			.max_w(px(LICENCE_TEXTS_WIDTH))
-			.child(licence_texts(&scroll, &dragging, &focus, cx))
+			.w(scaled_px(LICENCE_TEXTS_WIDTH, window))
+			.max_w(scaled_px(LICENCE_TEXTS_WIDTH, window))
+			.child(licence_texts(&scroll, &focus, cx))
 	});
 }
 
 /// Each built-in theme's name above its licence, then each of [`NOTICES`] with its credit
-/// line, the licences in a monospace font, one after another, in a scrolling area with the
-/// player's usual scrollbar over its right edge.
-fn licence_texts(
-	scroll: &ScrollHandle,
-	dragging: &Rc<Cell<bool>>,
-	focus: &FocusHandle,
-	cx: &App,
-) -> impl IntoElement + use<> {
+/// line, the licences in a monospace font, one after another. `scroll` is the area they scroll in.
+fn licence_texts(scroll: &ScrollHandle, focus: &FocusHandle, cx: &App) -> impl IntoElement + use<> {
 	let theme = cx.theme();
 	// W/S and the arrow keys (which move between controls in other popups) scroll the text.
 	let (up, down) = (scroll.clone(), scroll.clone());
 	let mut texts = v_flex()
 		.id("theme-licence-texts")
-		.size_full()
-		.overflow_y_scroll()
-		.track_scroll(scroll)
 		.track_focus(focus)
 		.on_action(move |_: &FocusPrevious, window, _| {
 			scroll_text(&up, -LICENCE_SCROLL_STEP, window)
 		})
 		.on_action(move |_: &FocusNext, window, _| scroll_text(&down, LICENCE_SCROLL_STEP, window))
-		.gap_4()
-		// Room for the scrollbar, so it never covers the text.
-		.pr(px(SCROLLBAR_ROOM));
+		.gap_4();
 	for family in BUILT_IN_THEMES {
 		texts = texts.child(
 			v_flex()
@@ -717,15 +727,7 @@ fn licence_texts(
 				),
 		);
 	}
-	div()
-		.relative()
-		.h(px(LICENCE_TEXTS_HEIGHT))
-		.child(texts)
-		.child(Scrollbar::for_scroll_handle(
-			"theme-licence-scrollbar",
-			scroll,
-			dragging,
-		))
+	texts
 }
 
 /// How far one press of W or S scrolls the licence texts, in pixels (a few lines).
@@ -1001,7 +1003,8 @@ mod tests {
 	#[test]
 	fn credits_the_ps3_for_lines_ribbons_canyon_and_earth() {
 		assert!(PS3_TITLE.contains("PlayStation 3") && PS3_TITLE.contains("Sony"));
-		for visualizer in ["Lines", "Ribbons", "Canyon", "Earth"] {
+		assert!(PS3_TITLE.contains("menu wave"));
+		for visualizer in ["Lines", "Ribbons", "Canyon", "Classic Canyon", "Earth"] {
 			assert!(
 				PS3_TEXT.contains(visualizer),
 				"{visualizer} is not credited"
@@ -1047,7 +1050,7 @@ mod tests {
 	fn credits_noaa_etopo_for_the_heights_and_depths() {
 		assert_eq!(ETOPO_URL, "https://doi.org/10.25921/fd45-gt74");
 		assert!(ETOPO_TITLE.contains("ETOPO 2022"));
-		for data in ["hills", "mountains", "snow", "deep ocean"] {
+		for data in ["hills", "mountains", "snow", "ice sheets", "deep ocean"] {
 			assert!(ETOPO_TEXT.contains(data), "{data} is not credited");
 		}
 		// NOAA's citation, its terms, and that NOAA doesn't stand behind Audious.
@@ -1114,6 +1117,25 @@ mod tests {
 		assert!(HIPPARCOS_TEXT.contains("https://creativecommons.org/licenses/by-nc/3.0/igo/"));
 		assert!(HIPPARCOS_TEXT.contains("not for commercial purposes"));
 		assert!(HIPPARCOS_TEXT.contains("not affiliated with or endorsed by ESA"));
+	}
+
+	#[test]
+	fn credits_jpl_and_the_authors_for_the_planets() {
+		assert_eq!(
+			PLANETS_URL,
+			"https://ssd.jpl.nasa.gov/planets/approx_pos.html"
+		);
+		assert!(PLANETS_TITLE.contains("Approximate Positions of the Planets"));
+		for credit in [
+			"E. M. Standish and J. G. Williams",
+			"NASA's Jet Propulsion Laboratory",
+			"A. Mallama and J. L. Hilton",
+			"https://doi.org/10.1016/j.ascom.2018.08.002",
+			"Horizons",
+		] {
+			assert!(PLANETS_TEXT.contains(credit), "{credit} is not credited");
+		}
+		assert!(PLANETS_TEXT.contains("not affiliated with or endorsed by NASA"));
 	}
 
 	#[test]

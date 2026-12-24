@@ -6,25 +6,28 @@
 //! dropped, which darkens it a little), then draws the newest waveform on top as a sharp line
 //! one pixel wide. Old waveforms therefore spread out like smoke and fade away.
 //!
-//! Blurring pixels would mean drawing on the CPU, which this project avoids, so this version
-//! works out what those repeated blurs do to a line and draws the result on the GPU instead:
+//! Blurring pixels would mean drawing on the CPU, which this project avoids. So this version
+//! draws each of the last [`MAX_AGE`] waveforms as soft GPU shadows (GPUI's `BoxShadow`, a
+//! Gaussian blur the GPU does), as wide and as faint as Audacious's blurs would have made it:
 //!
-//! - After `n` blurs a line has spread out like a Gaussian blur `√n` pixels wide. (Measured with
-//!   a simulation of Audacious's blur, which updates the picture in place: each blur adds one
-//!   pixel² of variance in each direction and doesn't move anything.)
-//! - Spreading dims the middle of a line to `1 / √(2πn)` of its color, and the dropped bits
-//!   take about 1.9 (out of 255) off a channel per blur, so even a full-brightness line is gone
-//!   after 14 blurs. (In Audacious dim channels run out sooner, which changes the smoke's hue;
-//!   here every channel fades like the brightest one, so the smoke keeps the chosen color, or
-//!   shifts into the Dynamic Blur Scope's trail color, on any background.)
+//! - **How wide** follows from the number of blurs (see [`spread`]).
+//! - **How faint** depends on the smoke around it. Audacious takes a fixed amount of light off
+//!   every pixel per blur. That is most of what a thin wisp has, but little of thick smoke, so
+//!   wisps are gone in half a second while thick smoke hangs about. [`Smoke`] therefore keeps a
+//!   coarse grid of how thick the smoke is, and a *fade clock* in each of its cells that runs
+//!   faster where the smoke is thin. How far a clock has moved since a waveform was drawn tells
+//!   how much of the waveform is left there. The grid holds a few numbers per area to work with;
+//!   it is never drawn itself.
 //!
-//! Each frame draws the waveforms of the last [`MAX_AGE`] blurs: the newest as sharp quads, each
-//! older one as soft GPU shadows (GPUI's `BoxShadow`, a Gaussian blur the GPU does) of that
-//! width and brightness. Only the idea comes from Audacious, whose code is under the GPL; none of
-//! its code is copied here.
+//! The numbers below were tuned by drawing real songs with GPUI's renderer and comparing the
+//! pictures with a simulation of Audacious's blur, for small and large bands. In Audacious dim
+//! channels run out sooner, which changes the smoke's hue; here every channel fades alike, so
+//! the smoke keeps the chosen color, or shifts into the Dynamic Blur Scope's trail color.
+//!
+//! Only the idea comes from Audacious, whose code is under the GPL; none of its code is copied
+//! here.
 
 use std::collections::VecDeque;
-use std::f32::consts::TAU;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -40,16 +43,37 @@ const TICK: Duration = Duration::from_millis(30);
 /// A redraw this close before a tick is due counts as on time, so a timer that wakes a little
 /// early doesn't cost an extra redraw.
 const TICK_SLACK: Duration = Duration::from_millis(2);
-/// How much each blur darkens the picture (out of 1), from the dropped bits.
-const DARKEN: f32 = 1.9 / 255.0;
-/// A waveform that has been blurred this many times has faded out completely, so only the
-/// waveforms of the last `MAX_AGE` ticks are kept.
-const MAX_AGE: usize = 15;
-/// Glows fainter than this (one step out of 255) aren't drawn.
-const MIN_ALPHA: f32 = 1.0 / 255.0;
+/// How much taller than full scale waveforms are drawn. As in Audacious, a sample of ±0.5
+/// already reaches the band's edges (music rarely gets near ±1), and louder ones stop there.
+const HEIGHT_GAIN: f32 = 2.0;
+/// How many ticks a waveform is kept. By then it has almost always faded away.
+const MAX_AGE: usize = 64;
+/// Over its last this many ticks a waveform also fades evenly to nothing, so one in thick smoke
+/// doesn't vanish suddenly at [`MAX_AGE`].
+const FADE_OUT_TICKS: f32 = 8.0;
+/// How much each blur widens a waveform: this many pixels² of variance (see [`spread`]).
+const SPREAD_PER_BLUR: f32 = 0.65;
+/// Glows whose brightest point is fainter than this (one step out of 255) aren't drawn.
+const MIN_BRIGHTNESS: f32 = 1.0 / 255.0;
 /// An older waveform is drawn as one glow per this many times its blur width in columns. The
 /// blur hides the detail anyway, and fewer glows are cheaper to draw.
-const COLUMNS_PER_SPREAD: f32 = 1.5;
+const COLUMNS_PER_SPREAD: f32 = 2.0;
+/// Glows about this many pixels tall or more are cut into pieces, as the smoke around their ends
+/// can fade at different speeds.
+const PIECE_HEIGHT: f32 = 96.0;
+
+/// The width and height of one cell of the [`Smoke`] grid, in pixels.
+const CELL: usize = 8;
+/// How much light each blur takes off the smoke, out of 1.
+const LIGHT_LOST: f32 = 3.0 / 255.0;
+/// Smoke thinner than this fades no faster: a cell with only a thin line in it is mostly empty,
+/// but the line itself is brighter than the cell's average.
+const THINNEST: f32 = 0.1;
+/// How much smoke one blur moves between two neighbouring cells, out of the difference between
+/// them.
+const FLOW: f32 = 0.5 / (CELL * CELL) as f32;
+/// Fade clocks count in steps of one over this, as whole numbers.
+const CLOCK_STEPS: f32 = 4096.0;
 
 /// Dynamic Blur Scope: how far a fading waveform has shifted into the trail color (see
 /// [`wave_color`]), as `(how faded, how shifted)` points from 0 to 1. Between two points the
@@ -82,6 +106,8 @@ pub struct BlurScope {
 	/// When the last tick happened. `None` while paused or at rest, so playing again starts at
 	/// once instead of catching up on the time in between.
 	last_tick: Option<Instant>,
+	/// How many ticks there have been in all, so [`Smoke`] can tell how many are new to it.
+	ticks: u64,
 	/// How many ticks ago playback stopped (0 while playing or paused), for [`Self::fade`].
 	stopped_ticks: usize,
 }
@@ -141,8 +167,13 @@ impl BlurScope {
 		1.0 - self.stopped_ticks as f32 / MAX_AGE as f32
 	}
 
-	/// The waveforms to draw, newest first (see [`paint_blur_scope`]). Copies only the
-	/// pointers, not the samples.
+	/// How many ticks there have been so far.
+	pub fn ticks(&self) -> u64 {
+		self.ticks
+	}
+
+	/// The waveforms to draw, newest first (see [`Smoke::catch_up`]). Copies only the pointers,
+	/// not the samples.
 	pub fn waves(&self) -> Vec<Option<Wave>> {
 		self.waves.iter().cloned().collect()
 	}
@@ -170,6 +201,7 @@ impl BlurScope {
 	fn push(&mut self, wave: Option<Wave>) {
 		self.waves.push_front(wave);
 		self.waves.truncate(MAX_AGE);
+		self.ticks += 1;
 	}
 
 	/// True when nothing is left on screen.
@@ -178,19 +210,196 @@ impl BlurScope {
 	}
 }
 
+/// One drawn waveform, as the smoke remembers it.
+#[derive(Debug, Default)]
+struct Line {
+	/// Its pixel columns. Empty for a tick that drew nothing.
+	runs: Vec<Run>,
+	/// What every cell's fade clock showed when it was drawn.
+	drawn_at: Vec<u16>,
+}
+
+/// The smoke in a band of a certain size: its waveforms, and how fast each area fades. Kept from
+/// frame to frame, so each tick only adds what is new.
+#[derive(Debug, Default)]
+pub struct Smoke {
+	/// The band's size in whole pixels.
+	width: usize,
+	height: usize,
+	/// How many grid cells fit across the band.
+	columns: usize,
+	/// How bright the smoke in each cell is on average, from 0 to 1, row by row.
+	thickness: Vec<f32>,
+	/// Each cell's fade clock, in [`CLOCK_STEPS`]. Only the time between two readings matters,
+	/// so it may wrap round to 0 (that takes far longer than [`MAX_AGE`] ticks).
+	clocks: Vec<u16>,
+	/// The waveforms of the last ticks, newest first.
+	lines: VecDeque<Line>,
+	/// The [`BlurScope::ticks`] this has caught up with.
+	ticks: u64,
+}
+
+impl Smoke {
+	/// Take in the ticks since last time: `waves` (newest first) and `ticks` come from the
+	/// [`BlurScope`]. If the band's size has changed, the smoke is worked out again from all the
+	/// waveforms.
+	pub fn catch_up(&mut self, waves: &[Option<Wave>], ticks: u64, width: usize, height: usize) {
+		let mut new_ticks = ticks.saturating_sub(self.ticks);
+		if (self.width, self.height) != (width, height) || new_ticks >= waves.len() as u64 {
+			let columns = width.div_ceil(CELL);
+			let cells = columns * height.div_ceil(CELL);
+			*self = Self {
+				width,
+				height,
+				columns,
+				thickness: vec![0.0; cells],
+				clocks: vec![0; cells],
+				lines: VecDeque::new(),
+				ticks,
+			};
+			new_ticks = waves.len() as u64;
+		}
+		self.ticks = ticks;
+		for wave in waves[..new_ticks as usize].iter().rev() {
+			self.blur();
+			let runs = match wave {
+				Some(wave) => wave_runs(wave, width, height),
+				None => Vec::new(),
+			};
+			self.draw(runs);
+		}
+	}
+
+	/// One tick's blur: smoke flows a little between neighbouring cells and out over the band's
+	/// edges, loses light, and every fade clock moves on by the share of its light it lost.
+	fn blur(&mut self) {
+		let columns = self.columns;
+		let before = self.thickness.clone();
+		for (i, thickness) in self.thickness.iter_mut().enumerate() {
+			let column = i % columns;
+			// Outside the band there is no smoke.
+			let left = if column > 0 { before[i - 1] } else { 0.0 };
+			let right = if column + 1 < columns {
+				before[i + 1]
+			} else {
+				0.0
+			};
+			let above = if i >= columns {
+				before[i - columns]
+			} else {
+				0.0
+			};
+			let below = before.get(i + columns).copied().unwrap_or(0.0);
+			let mixed = before[i] + FLOW * (left + right + above + below - 4.0 * before[i]);
+			let lost = LIGHT_LOST / mixed.max(THINNEST);
+			*thickness = mixed * (1.0 - lost);
+			// Losing a share `lost` takes the clock on by `-ln(1 - lost)`, which is very nearly
+			// this for small shares and much quicker to work out.
+			let moved = lost + lost * lost / 2.0;
+			self.clocks[i] = self.clocks[i].wrapping_add((moved * CLOCK_STEPS).round() as u16);
+		}
+	}
+
+	/// Draw a new waveform on top of the smoke.
+	fn draw(&mut self, runs: Vec<Run>) {
+		for run in &runs {
+			let column = run.x as usize / CELL;
+			let (top, bottom) = (run.top as usize, run.bottom as usize);
+			for row in top / CELL..bottom.div_ceil(CELL) {
+				let covered = bottom.min((row + 1) * CELL) - top.max(row * CELL);
+				let share = covered as f32 / (CELL * CELL) as f32;
+				let thickness = &mut self.thickness[row * self.columns + column];
+				*thickness += share * (1.0 - *thickness);
+			}
+		}
+		// The line about to be dropped lends its list of clocks, which saves making a new one.
+		let oldest = if self.lines.len() >= MAX_AGE {
+			self.lines.pop_back()
+		} else {
+			None
+		};
+		let mut drawn_at = oldest.unwrap_or_default().drawn_at;
+		drawn_at.clone_from(&self.clocks);
+		self.lines.push_front(Line { runs, drawn_at });
+	}
+
+	/// How much (0 to 1) is left of `line` around the pixel `(x, y)`.
+	fn left_of(&self, line: &Line, x: f32, y: f32) -> f32 {
+		let cell = y as usize / CELL * self.columns + x as usize / CELL;
+		let moved = self.clocks[cell].wrapping_sub(line.drawn_at[cell]);
+		(-f32::from(moved) / CLOCK_STEPS).exp()
+	}
+
+	/// The soft glows that make up the smoke, oldest first. The newest waveform isn't among
+	/// them: it is still a sharp line.
+	fn glows(&self) -> Vec<Glow> {
+		let mut glows = Vec::new();
+		for (age, line) in self.lines.iter().enumerate().skip(1).rev() {
+			let blur = spread(age);
+			let fade_out = ((MAX_AGE - age) as f32 / FADE_OUT_TICKS).min(1.0);
+			for segment in line.runs.chunks(columns_per_glow(age)).map(Segment::around) {
+				let height = segment.bottom - segment.top;
+				let pieces = (height / PIECE_HEIGHT).round().max(1.0);
+				for piece in 0..pieces as usize {
+					let cut = |n: usize| (segment.top + height * n as f32 / pieces).round();
+					let (top, bottom) = (cut(piece), cut(piece + 1));
+					let (x, y) = ((segment.left + segment.right) / 2.0, (top + bottom) / 2.0);
+					let left = fade_out * self.left_of(line, x, y);
+					let strength = left * segment.fill * wall_loss(y, self.height as f32, blur);
+					let glow = Glow {
+						left: segment.left,
+						right: segment.right,
+						top,
+						bottom,
+						blur,
+						strength,
+						faded: 1.0 - left,
+					};
+					if glow.brightness() >= MIN_BRIGHTNESS {
+						glows.push(glow);
+					}
+				}
+			}
+		}
+		glows
+	}
+}
+
+/// One soft glow of the smoke: a rectangle, blurred.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Glow {
+	left: f32,
+	right: f32,
+	top: f32,
+	bottom: f32,
+	/// The Gaussian blur's width (its standard deviation), in pixels.
+	blur: f32,
+	/// Its opacity before blurring, from 0 to 1.
+	strength: f32,
+	/// How far its waveform has faded here, from 0 (new) to 1 (gone), for its color.
+	faded: f32,
+}
+
+impl Glow {
+	/// Roughly how bright its middle is: a rectangle much narrower than its blur is spread thin.
+	fn brightness(&self) -> f32 {
+		let narrowest = (self.right - self.left).min(self.bottom - self.top);
+		self.strength * (0.4 * narrowest / self.blur).min(1.0)
+	}
+}
+
 /// How wide a waveform blurred `age` times has spread: the Gaussian blur's width (its standard
 /// deviation), in pixels.
 fn spread(age: usize) -> f32 {
-	(age as f32).sqrt()
+	(SPREAD_PER_BLUR * age as f32).sqrt()
 }
 
-/// How bright (0 to 1) to draw a waveform blurred `age` times, before the GPU spreads it
-/// [`spread`] wide. Spreading alone dims the middle of the line to `1 / √(2π·age)`; the
-/// darkening takes [`DARKEN`] per blur off that, so here it is taken off multiplied by the same
-/// `√(2π·age)`. Age 0 is the newest, sharp line, at full brightness.
-fn strength(age: usize) -> f32 {
-	let n = age as f32;
-	(1.0 - DARKEN * n * (TAU * n).sqrt()).max(0.0)
+/// What is left (0 to 1) of a glow at height `y` in a band `height` pixels tall, `blur` pixels
+/// wide. Audacious's smoke is lost when it reaches the band's edge, so near the edges it thins
+/// out sooner; without this, loud music leaves bright bars along them.
+fn wall_loss(y: f32, height: f32, blur: f32) -> f32 {
+	let to_edge = y.min(height - y) + 0.5;
+	(1.6 * to_edge / blur).min(1.0)
 }
 
 /// The color of a waveform that has faded to `strength` (1 = brand new, 0 = gone). With a trail
@@ -234,16 +443,6 @@ fn mix(from: Hsla, to: Hsla, amount: f32) -> Hsla {
 	}
 }
 
-/// The color to paint a waveform blurred `age` times in, its opacity carrying its brightness
-/// (over black that gives exactly that brightness; over another background it fades the
-/// waveform into it). `None` once it's too faint to see.
-fn age_color(colors: ScopeColors, age: usize) -> Option<Hsla> {
-	let strength = strength(age);
-	let color = wave_color(colors, strength);
-	let color = color.opacity(strength);
-	(color.a >= MIN_ALPHA).then_some(color)
-}
-
 /// One pixel column of a waveform: the rows from `top` up to (not including) `bottom`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Run {
@@ -252,19 +451,29 @@ struct Run {
 	bottom: f32,
 }
 
-/// The waveform `samples` in a band `width` × `height` pixels, one run per pixel column. As in
-/// Audacious, each column reaches from the previous column's row to its own, so the line has no
-/// gaps, and a sample of 0 sits in the middle row while ±1 reaches the edges.
+/// The waveform `samples` in a band `width` × `height` pixels, one run per pixel column. Each
+/// column reaches from the previous column's row to its own, so the line has no gaps. A sample
+/// of 0 sits in the middle row while ±0.5 reaches the edges (see [`HEIGHT_GAIN`]). In a band
+/// wider than the number of samples, the columns between two samples slope from one to the
+/// other; Audacious draws steps there.
 fn wave_runs(samples: &[f32], width: usize, height: usize) -> Vec<Run> {
-	if samples.is_empty() || width == 0 || height == 0 {
+	let Some(&last) = samples.last() else {
+		return Vec::new();
+	};
+	if width == 0 || height == 0 {
 		return Vec::new();
 	}
 	let half = height as f32 / 2.0;
+	let samples_per_column = (samples.len() - 1) as f32 / (width - 1).max(1) as f32;
 	let row = |x: usize| {
-		let sample = samples[x * samples.len() / width].clamp(-1.0, 1.0);
+		let position = x as f32 * samples_per_column;
+		let sample = samples.get(position as usize).copied().unwrap_or(last);
+		let next = samples.get(position as usize + 1).copied().unwrap_or(last);
+		let sample = sample + (next - sample) * position.fract();
+		let level = (sample * HEIGHT_GAIN).clamp(-1.0, 1.0);
 		// Screen rows grow downwards, so positive samples go up. (`as usize` turns a negative
 		// number into 0.)
-		((half - sample * half) as usize).min(height - 1)
+		((half - level * half) as usize).min(height - 1)
 	};
 	let mut previous = row(0);
 	(0..width)
@@ -293,24 +502,22 @@ struct Segment {
 	fill: f32,
 }
 
-/// `runs` grouped `per_segment` at a time into rectangles.
-fn segments(runs: &[Run], per_segment: usize) -> Vec<Segment> {
-	runs.chunks(per_segment.max(1))
-		.map(|group| {
-			let top = group.iter().map(|run| run.top).fold(f32::MAX, f32::min);
-			let bottom = group.iter().map(|run| run.bottom).fold(0.0, f32::max);
-			let left = group[0].x;
-			let right = group[group.len() - 1].x + 1.0;
-			let lit: f32 = group.iter().map(|run| run.bottom - run.top).sum();
-			Segment {
-				left,
-				right,
-				top,
-				bottom,
-				fill: lit / ((right - left) * (bottom - top)),
-			}
-		})
-		.collect()
+impl Segment {
+	/// The rectangle around `runs` (at least one).
+	fn around(runs: &[Run]) -> Self {
+		let top = runs.iter().map(|run| run.top).fold(f32::MAX, f32::min);
+		let bottom = runs.iter().map(|run| run.bottom).fold(0.0, f32::max);
+		let left = runs[0].x;
+		let right = left + runs.len() as f32;
+		let lit: f32 = runs.iter().map(|run| run.bottom - run.top).sum();
+		Self {
+			left,
+			right,
+			top,
+			bottom,
+			fill: lit / ((right - left) * (bottom - top)),
+		}
+	}
 }
 
 /// How many columns go into each glow for a waveform blurred `age` times (see
@@ -319,18 +526,22 @@ fn columns_per_glow(age: usize) -> usize {
 	((COLUMNS_PER_SPREAD * spread(age)).round() as usize).max(1)
 }
 
-/// Paint `waves` (newest first, as [`BlurScope::waves`] gives them) into `bounds` in
-/// `colors`, over whatever background is already there. The oldest are painted first, so the newest, sharp line ends up on
-/// top. Glows are kept inside the band.
+/// Paint the waveforms of `scope_waves` (newest first, as [`BlurScope::waves`] gives them, with
+/// [`BlurScope::ticks`]) into `bounds` in `colors`, over whatever background is already there.
+/// The oldest are painted first, so the newest, sharp line ends up on top. Glows are kept inside
+/// the band. `smoke` remembers what it can from one frame to the next.
 pub fn paint_blur_scope(
 	bounds: Bounds<Pixels>,
-	waves: &[Option<Wave>],
+	scope_waves: &[Option<Wave>],
+	ticks: u64,
+	smoke: &mut Smoke,
 	colors: ScopeColors,
 	window: &mut Window,
 ) {
 	// Whole pixel columns and rows, as in Audacious. (`as usize` turns a negative size into 0.)
 	let width = f32::from(bounds.size.width) as usize;
 	let height = f32::from(bounds.size.height) as usize;
+	smoke.catch_up(scope_waves, ticks, width, height);
 	let rect = |left: f32, top: f32, right: f32, bottom: f32| {
 		Bounds::from_corners(
 			point(bounds.origin.x + px(left), bounds.origin.y + px(top)),
@@ -338,32 +549,20 @@ pub fn paint_blur_scope(
 		)
 	};
 	window.with_content_mask(Some(ContentMask { bounds }), |window| {
-		for (age, wave) in waves.iter().enumerate().rev() {
-			let Some(wave) = wave else {
-				continue; // a tick that drew nothing
+		for glow in smoke.glows() {
+			let shadow = BoxShadow {
+				color: wave_color(colors, 1.0 - glow.faded).opacity(glow.strength),
+				offset: point(px(0.0), px(0.0)),
+				blur_radius: px(glow.blur),
+				spread_radius: px(0.0),
+				inset: false,
 			};
-			let Some(color) = age_color(colors, age) else {
-				continue; // faded out
-			};
-			let runs = wave_runs(wave, width, height);
-			if age == 0 {
-				for run in runs {
-					window.paint_quad(fill(rect(run.x, run.top, run.x + 1.0, run.bottom), color));
-				}
-				continue;
-			}
-			let blur = px(spread(age));
-			for segment in segments(&runs, columns_per_glow(age)) {
-				let glow = BoxShadow {
-					color: color.opacity(segment.fill),
-					offset: point(px(0.0), px(0.0)),
-					blur_radius: blur,
-					spread_radius: px(0.0),
-					inset: false,
-				};
-				let area = rect(segment.left, segment.top, segment.right, segment.bottom);
-				window.paint_drop_shadows(area, Corners::all(px(0.0)), &[glow]);
-			}
+			let area = rect(glow.left, glow.top, glow.right, glow.bottom);
+			window.paint_drop_shadows(area, Corners::all(px(0.0)), &[shadow]);
+		}
+		for run in smoke.lines.front().map_or(&[][..], |line| &line.runs) {
+			let area = rect(run.x, run.top, run.x + 1.0, run.bottom);
+			window.paint_quad(fill(area, colors.wave));
 		}
 	});
 }
@@ -392,54 +591,125 @@ mod tests {
 		}
 	}
 
-	#[test]
-	fn the_newest_line_is_the_wave_color_at_full_brightness() {
-		assert_eq!(strength(0), 1.0);
-		assert_eq!(age_color(colors(None), 0), Some(red()));
-		let green = gpui::hsla(0.4, 0.8, 0.5, 1.0);
-		assert_eq!(age_color(colors(Some(green)), 0), Some(red()));
+	/// The smoke after drawing `waves` (oldest first), one per tick, in a 200 × 80 band.
+	fn smoke_of(waves: impl IntoIterator<Item = Option<Wave>>) -> Smoke {
+		let mut waves: Vec<_> = waves.into_iter().collect();
+		waves.reverse();
+		let mut smoke = Smoke::default();
+		smoke.catch_up(&waves, waves.len() as u64, 200, 80);
+		smoke
+	}
+
+	/// A waveform that fills the band with quick swings: thick smoke.
+	fn busy() -> Wave {
+		let swing = |i: usize| if (i / 4).is_multiple_of(2) { 0.4 } else { -0.4 };
+		(0..SAMPLES).map(swing).collect()
 	}
 
 	#[test]
-	fn the_blur_widens_like_audacious_in_place_blur() {
-		// One pixel² of variance per blur: the width is the square root of the blurs.
-		assert_eq!(spread(1), 1.0);
-		assert_eq!(spread(4), 2.0);
-		assert_eq!(spread(9), 3.0);
+	fn the_blur_widens_with_the_square_root_of_the_blurs() {
+		assert_eq!(spread(4), 2.0 * spread(1));
+		assert_eq!(spread(9), 3.0 * spread(1));
+	}
+
+	#[test]
+	fn the_newest_line_is_sharp_and_older_ones_glow() {
+		assert!(smoke_of([Some(wave(0.0))]).glows().is_empty());
+		let glows = smoke_of([Some(wave(0.0)), Some(wave(0.0))]).glows();
+		assert!(!glows.is_empty());
+		assert!(glows.iter().all(|glow| glow.blur == spread(1)));
 	}
 
 	#[test]
 	fn older_waveforms_are_fainter() {
-		for age in 1..=MAX_AGE {
-			assert!(strength(age) < strength(age - 1), "age {age}");
+		let mut smoke = smoke_of([Some(wave(0.0))]);
+		let mut before = 1.0;
+		for _ in 0..30 {
+			smoke.blur();
+			let left = smoke.left_of(&smoke.lines[0], 100.0, 40.0);
+			assert!(left < before, "{left} after {before}");
+			before = left;
 		}
 	}
 
 	#[test]
-	fn a_waveform_fades_out_exactly_at_max_age() {
-		// Measured in a simulation of Audacious's blur: a line at 255 lasts 13 to 14 blurs.
-		assert!(strength(MAX_AGE - 1) >= MIN_ALPHA);
-		assert!(strength(MAX_AGE) < MIN_ALPHA);
-		assert_eq!(age_color(colors(None), MAX_AGE), None);
+	fn thin_smoke_fades_faster_than_thick_smoke() {
+		// The same line, drawn into an empty band and into one full of smoke.
+		let left_after_ten = |mut smoke: Smoke| {
+			smoke.draw(wave_runs(&wave(0.0), 200, 80));
+			for _ in 0..10 {
+				smoke.blur();
+			}
+			smoke.left_of(&smoke.lines[0], 100.0, 40.0)
+		};
+		let thin = left_after_ten(smoke_of([None]));
+		let thick = left_after_ten(smoke_of(vec![Some(busy()); 30]));
+		assert!(thin < 0.4, "got {thin}");
+		assert!(thick > 0.6, "got {thick}");
 	}
 
 	#[test]
-	fn without_a_trail_color_the_smoke_keeps_the_wave_color() {
-		for age in 1..MAX_AGE {
-			let color = age_color(colors(None), age).expect("still visible");
-			assert_eq!((color.h, color.s, color.l), (red().h, red().s, red().l));
-			assert!((color.a - strength(age)).abs() < 1e-6, "age {age}");
+	fn a_lone_line_fades_away_without_reaching_max_age() {
+		let mut waves = vec![Some(wave(0.0))];
+		waves.resize(MAX_AGE - 10, None);
+		assert!(smoke_of(waves).glows().is_empty());
+	}
+
+	#[test]
+	fn catching_up_tick_by_tick_or_all_at_once_gives_the_same_smoke() {
+		let mut scope = BlurScope::default();
+		let mut stepped = Smoke::default();
+		for i in 0..MAX_AGE + 20 {
+			scope.push((i % 7 != 0).then(|| wave((i as f32 * 0.7).sin() * 0.5)));
+			stepped.catch_up(&scope.waves(), scope.ticks(), 200, 80);
+		}
+		assert_eq!(stepped.lines.len(), MAX_AGE);
+		// A paint without a new tick changes nothing.
+		let glows = stepped.glows();
+		stepped.catch_up(&scope.waves(), scope.ticks(), 200, 80);
+		assert_eq!(stepped.glows(), glows);
+
+		let mut short = BlurScope::default();
+		let mut stepped = Smoke::default();
+		for i in 0..20 {
+			short.push(Some(wave(i as f32 * 0.02)));
+			stepped.catch_up(&short.waves(), short.ticks(), 200, 80);
+		}
+		let mut at_once = Smoke::default();
+		at_once.catch_up(&short.waves(), short.ticks(), 200, 80);
+		assert_eq!(at_once.glows(), stepped.glows());
+	}
+
+	#[test]
+	fn resizing_keeps_the_smoke_and_an_empty_band_is_fine() {
+		let waves = vec![Some(busy()); 10];
+		let mut smoke = Smoke::default();
+		for (width, height) in [(200, 80), (311, 45), (0, 80), (200, 0), (1, 1), (200, 80)] {
+			smoke.catch_up(&waves, 10, width, height);
+			let glows = smoke.glows();
+			assert_eq!(glows.is_empty(), width * height == 0, "{width} x {height}");
+			assert!(glows.iter().all(|glow| glow.right <= width as f32
+				&& glow.bottom <= height as f32
+				&& glow.bottom > glow.top));
 		}
 	}
 
 	#[test]
-	fn with_a_trail_color_the_smoke_shifts_into_it_as_it_fades() {
-		let green = gpui::hsla(0.4, 0.8, 0.5, 1.0);
-		let young = age_color(colors(Some(green)), 1).expect("visible");
-		let old = age_color(colors(Some(green)), MAX_AGE - 1).expect("visible");
-		// Red is hue 0 and green 0.4: older smoke has turned further towards green.
-		assert!(young.h < 0.1, "still close to red, got {young:?}");
-		assert!(old.h > young.h && old.h > 0.3, "nearly green, got {old:?}");
+	fn the_fade_clocks_may_wrap_round() {
+		let mut smoke = smoke_of([Some(wave(0.0))]);
+		smoke.clocks.fill(u16::MAX - 10);
+		smoke.lines[0].drawn_at.fill(u16::MAX - 10);
+		smoke.blur();
+		assert!(smoke.clocks[0] < 1000, "wrapped");
+		let left = smoke.left_of(&smoke.lines[0], 100.0, 40.0);
+		assert!((0.8..1.0).contains(&left), "got {left}");
+	}
+
+	#[test]
+	fn smoke_thins_out_at_the_edges() {
+		assert_eq!(wall_loss(40.0, 80.0, 3.0), 1.0);
+		assert!(wall_loss(0.5, 80.0, 4.0) < 0.5);
+		assert_eq!(wall_loss(0.5, 80.0, 4.0), wall_loss(79.5, 80.0, 4.0));
 	}
 
 	#[test]
@@ -537,6 +807,17 @@ mod tests {
 	}
 
 	#[test]
+	fn half_scale_already_reaches_the_edges_as_in_audacious() {
+		let top = wave_runs(&wave(0.5), 10, 40);
+		assert!(top.iter().all(|run| run.top == 0.0));
+		let bottom = wave_runs(&wave(-0.5), 10, 40);
+		assert!(bottom.iter().all(|run| run.bottom == 40.0));
+		// A quarter goes half way up from the middle row (20).
+		let quarter = wave_runs(&wave(0.25), 10, 40);
+		assert!(quarter.iter().all(|run| run.top == 10.0));
+	}
+
+	#[test]
 	fn a_jump_is_joined_by_a_run_from_the_last_row() {
 		let mut samples = vec![0.0; SAMPLES];
 		samples[SAMPLES / 2..].fill(1.0);
@@ -544,6 +825,14 @@ mod tests {
 		// Column 5 is the first loud one: it reaches from the middle row up to the top.
 		assert_eq!((runs[5].top, runs[5].bottom), (0.0, 21.0));
 		assert_eq!((runs[6].top, runs[6].bottom), (0.0, 1.0));
+	}
+
+	#[test]
+	fn a_wide_band_slopes_between_samples_instead_of_stepping() {
+		// Two samples across eleven columns: the line climbs one row at a time.
+		let runs = wave_runs(&[0.0, 0.25], 11, 40);
+		assert_eq!((runs[0].top, runs[10].top), (20.0, 10.0));
+		assert!(runs.iter().all(|run| run.bottom - run.top <= 2.0));
 	}
 
 	#[test]
@@ -559,7 +848,7 @@ mod tests {
 		samples[SAMPLES / 2..].fill(0.5);
 		let runs = wave_runs(&samples, 50, 40);
 		let lit: f32 = runs.iter().map(|run| run.bottom - run.top).sum();
-		let groups = segments(&runs, 3);
+		let groups: Vec<_> = runs.chunks(3).map(Segment::around).collect();
 		let drawn: f32 = groups
 			.iter()
 			.map(|s| s.fill * (s.right - s.left) * (s.bottom - s.top))

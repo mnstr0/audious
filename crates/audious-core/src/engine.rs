@@ -496,6 +496,9 @@ struct Engine {
 	/// playing track was removed from the queue.
 	follow: Option<usize>,
 	repeat: RepeatMode,
+	/// How many tracks have ended since one last gave any sound, that one included (see
+	/// [`queue_is_soundless`]).
+	ended_since_sound: usize,
 	/// The last position sent while paused (so a paused position is reported once, not 10×/s).
 	last_sent_position: Option<Duration>,
 	/// Converted samples not yet in the ring buffer.
@@ -574,6 +577,7 @@ impl Engine {
 			pending_off: 0,
 			stage: Vec::new(),
 			frames_pushed: 0,
+			ended_since_sound: 0,
 			ring_full: false,
 			boundaries: VecDeque::new(),
 			audible: None,
@@ -1260,6 +1264,7 @@ impl Engine {
 		self.follow = None;
 		self.audible = None;
 		self.resume_at = None;
+		self.ended_since_sound = 0;
 	}
 
 	fn stop(&mut self) {
@@ -2109,6 +2114,9 @@ impl Engine {
 					self.stage.clear();
 					remap_channels(chunk.samples, src_ch, ch, &mut self.stage);
 					d.silence.apply(&mut self.stage);
+					if !self.stage.is_empty() {
+						self.ended_since_sound = 0;
+					}
 					let (id, skipped) = (d.id, d.silence.take_leading_skipped());
 					let rate = d.dec.info().spec.sample_rate;
 					apply_gain(&mut self.stage, ch, &mut d.gain);
@@ -2163,10 +2171,20 @@ impl Engine {
 			// Must be queued before the next track starts, which counts what is ahead of it.
 			self.push_to_pipeline(&tail);
 		}
-		let next = match self.follow.take() {
+		let mut next = match self.follow.take() {
 			Some(next) => Some(next),
 			None => d.index.and_then(|i| self.successor(i)),
 		};
+		self.ended_since_sound += 1;
+		if next.is_some()
+			&& queue_is_soundless(self.ended_since_sound, self.queue.len(), self.repeat)
+		{
+			// Repeating would go round for ever without filling the ring buffer, and `fill` only
+			// returns (and lets the engine carry out commands) once that is full. Stop as at the
+			// end of the queue.
+			next = None;
+			self.emit_error(None, soundless_message(self.config.skip_silence));
+		}
 		let continued = next.is_some_and(|next| self.open_next(next));
 		if crossfade {
 			if continued {
@@ -2422,6 +2440,29 @@ fn memory_copy_state(preloads: &[Preload], path: &Path) -> MemoryCopy {
 	}
 }
 
+/// True once every track that would be played has been tried and none gave any sound, because they
+/// are all silent (and skip silence is on), empty or broken. `ended` is how many tracks have ended
+/// since the last sound.
+///
+/// The first of them may have been started part-way in, past its sound, so it gets another try from
+/// its beginning: that takes one track more than there are to play.
+fn queue_is_soundless(ended: usize, queue_len: usize, repeat: RepeatMode) -> bool {
+	let to_play = match repeat {
+		RepeatMode::One => 1,
+		_ => queue_len,
+	};
+	ended > to_play
+}
+
+/// What the user is told when playback stops because of [`queue_is_soundless`].
+fn soundless_message(skip_silence: bool) -> &'static str {
+	if skip_silence {
+		"Playback stopped: there is only silence to play, and Skip silence is on"
+	} else {
+		"Playback stopped: there is no sound in any of the tracks to play"
+	}
+}
+
 /// The warning logged when the output had to play silence. Besides the count, it says what led
 /// up to it:
 /// - `longest engine pass in the last second`: a pass close to or over the buffer length means
@@ -2653,6 +2694,58 @@ mod tests {
 			e.audible.as_ref().is_some_and(|a| a.index == Some(1))
 		});
 		assert_eq!(errors(&events), Vec::<String>::new());
+	}
+
+	#[test]
+	fn a_queue_is_soundless_once_every_track_was_tried_from_its_start() {
+		// Three tracks: the first may have been resumed near its end, so it is tried again.
+		assert!(!queue_is_soundless(3, 3, RepeatMode::All));
+		assert!(queue_is_soundless(4, 3, RepeatMode::All));
+		// Repeating one track of many only tries that one again.
+		assert!(!queue_is_soundless(1, 3, RepeatMode::One));
+		assert!(queue_is_soundless(2, 3, RepeatMode::One));
+	}
+
+	/// With repeat on, tracks that skip silence leaves nothing of used to go round for ever: the
+	/// engine never got to the next command, not even the one to quit.
+	#[test]
+	#[cfg(target_os = "linux")] // uses the helpers above
+	#[ignore = "needs an audio output device"]
+	fn repeating_only_silence_stops_instead_of_freezing() {
+		let silence = std::env::temp_dir().join("audious-test-only-silence.wav");
+		write_silence(&silence, 2);
+		let sound = test_file("wav_16_44k.wav");
+		let play = |paths: Vec<PathBuf>, repeat: RepeatMode, position: Option<Duration>| {
+			let (mut engine, events) = silent_engine();
+			engine.handle(Command::SetSkipSilence(true));
+			engine.handle(Command::SetRepeat(repeat));
+			engine.handle(Command::SetQueue {
+				paths,
+				start: 0,
+				position,
+			});
+			(engine, events)
+		};
+
+		for repeat in [RepeatMode::One, RepeatMode::All] {
+			let (mut engine, events) = play(vec![silence.clone(); 3], repeat, None);
+			run_until(&mut engine, "the stop", Engine::is_idle);
+			let events: Vec<Event> = events.try_iter().collect();
+			assert!(matches!(events.last(), Some(Event::QueueFinished)));
+			let told = events.iter().filter(|e| matches!(e, Event::Error { .. }));
+			assert_eq!(told.count(), 1, "says why, once");
+		}
+
+		// One track with sound among the silent ones keeps the queue going round.
+		let paths = vec![silence.clone(), sound, silence.clone()];
+		let (mut engine, events) = play(paths, RepeatMode::All, None);
+		for _ in 0..3 {
+			// The track is longer than `run_until` waits, so go in steps.
+			let until = engine.frames_pushed + 150_000;
+			run_until(&mut engine, "more sound", |e| e.frames_pushed >= until);
+		}
+		assert_eq!(errors(&events), Vec::<String>::new());
+		let _ = std::fs::remove_file(silence);
 	}
 
 	/// A card that isn't there, for a lost output that can't be found again.

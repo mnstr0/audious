@@ -987,11 +987,14 @@ impl Workspace {
 		}
 	}
 
-	/// What gets the keyboard when nothing else has it: the playlist, or the miniplayer while
-	/// that is shown instead.
+	/// What gets the keyboard when nothing else has it: the playlist, or the full-screen
+	/// visualizer or the miniplayer while that is shown instead.
 	fn main_focus(&self, cx: &App) -> FocusHandle {
-		if self.mini.is_some() {
-			// Cloning a focus handle copies a reference to it, as `focus_handle` also does.
+		// Cloning a focus handle copies a reference to it, as `focus_handle` also does. The
+		// full-screen visualizer comes first, because it can cover the miniplayer.
+		if self.full_visualizer.is_some() {
+			self.full_visualizer_focus.clone()
+		} else if self.mini.is_some() {
 			self.mini_focus.clone()
 		} else {
 			self.playlist.focus_handle(cx)
@@ -2911,15 +2914,16 @@ impl Workspace {
 		});
 	}
 
-	/// Open the visualizer picker. Does nothing while the visualizer is hidden (the menu entry
-	/// is greyed out then, but the command palette can still send this action).
+	/// Open the visualizer picker. Does nothing while no visualizer is shown (the menu entry is
+	/// greyed out then, but the command palette can still send this action). Full screen shows
+	/// one even when the band is turned off.
 	fn change_visualizer(
 		&mut self,
 		_: &ChangeVisualizer,
 		window: &mut Window,
 		cx: &mut Context<Self>,
 	) {
-		if self.state.read(cx).settings.visualizer {
+		if self.full_visualizer.is_some() || self.state.read(cx).settings.visualizer {
 			self.open_palette(Mode::VisualizerPreset, window, cx);
 		}
 	}

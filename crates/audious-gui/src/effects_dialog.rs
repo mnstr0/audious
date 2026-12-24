@@ -144,8 +144,9 @@ fn body(
 						state,
 						"Extra stereo",
 						"Widens the stereo image by pushing the left and right channels further apart, \
-					 like Audacious's Extra Stereo. Set how wide with the intensity below. Only \
-					 affects stereo music. Playback isn't bit-perfect while it is on.",
+					 like Audacious's Extra Stereo. Set how wide with the intensity below. If \
+					 loud music crackles, turn on the limiter. Only affects stereo music. Playback isn't \
+					 bit-perfect while it is on.",
 						|settings| settings.extra_stereo,
 						|settings, on| settings.extra_stereo = on,
 					)

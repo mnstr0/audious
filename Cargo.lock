@@ -568,7 +568,7 @@ dependencies = [
 
 [[package]]
 name = "audious-cli"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "anyhow",
  "audious-core",
@@ -580,7 +580,7 @@ dependencies = [
 
 [[package]]
 name = "audious-core"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "alsa",
  "audioadapter-buffers",
@@ -601,7 +601,7 @@ dependencies = [
 
 [[package]]
 name = "audious-gui"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "anyhow",
  "audious-core",
@@ -626,7 +626,7 @@ dependencies = [
 
 [[package]]
 name = "audious-library"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "audious-core",
  "dirs",

@@ -492,6 +492,14 @@ fn write_loop(mut parts: Parts, format: OutputFormat, stop: &AtomicBool, play_ou
 		log_slow_write(started.elapsed());
 		match written {
 			Ok(restarts) => {
+				// How much the card still has to play before the next period, for the visualizers.
+				if let Ok(queued) = pcm.delay() {
+					let seconds = queued.max(0) as f64 / f64::from(format.sample_rate.max(1));
+					parts
+						.shared
+						.scope
+						.set_delay(Duration::from_secs_f64(seconds), format.sample_rate);
+				}
 				parts
 					.shared
 					.underruns

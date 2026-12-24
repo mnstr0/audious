@@ -13,13 +13,11 @@
 //! The engine runs it on the output stream, after resampling, like the equalizer. It only works
 //! on stereo streams; any other channel count passes through untouched.
 //!
-//! Pushing the channels apart makes loud, wide music go past full scale, and the sound card
-//! would cut those peaks off flat, which is heard as harsh, "crunchy" distortion. (Rounding the
-//! peaks off with a soft clipper was tried and is hardly better: it still distorts.) So the
-//! effect has a small limiter: when a frame would go over full scale it turns the volume down
-//! just enough to fit, at once, and lets the volume creep back up over about a tenth of a
-//! second. Turning the volume down adds no distortion, and nothing happens at all while the
-//! music stays within full scale.
+//! Pushing the channels apart can take loud, wide music past full scale. Like Audacious, the effect
+//! leaves those peaks alone. The limiter ([`crate::limiter`]) runs later and sees them coming, so it
+//! turns them down smoothly if the user has it on; otherwise the output cuts them off flat, which
+//! can be heard as crackling. (A small limiter in here was tried: it dropped the volume without
+//! warning and took the peaks away before the real limiter could see them.)
 
 use crate::glide::Glide;
 
@@ -28,20 +26,14 @@ const UNCHANGED: f32 = 1.0;
 /// The width that puts the same sound on both channels.
 const MONO: f32 = 0.0;
 
-/// Once the limiter's volume is this close to 1.0, the rest is far too little to hear.
-const NEARLY_FULL: f64 = 0.999_99;
-
 /// Lowest intensity the effect allows: 1 changes nothing.
 pub const MIN_INTENSITY: f32 = 1.0;
 
-/// Highest intensity the effect allows (Audacious's limit too).
+/// Highest intensity the effect allows.
 pub const MAX_INTENSITY: f32 = 5.0;
 
 /// The intensity a freshly enabled effect starts at (Audacious's default).
 pub const DEFAULT_INTENSITY: f32 = 2.5;
-
-/// How long the volume takes to recover after the limiter turned it down, in seconds.
-const RELEASE_SECONDS: f64 = 0.1;
 
 /// What the user chose for the extra stereo effect.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -85,10 +77,6 @@ pub(crate) struct ExtraStereo {
 	channels: usize,
 	/// How far apart the channels are: the intensity, [`UNCHANGED`] or [`MONO`].
 	width: Glide,
-	/// The limiter's volume: `1.0` is untouched, lower means it is turning the sound down.
-	gain: f64,
-	/// How much of the way back to `1.0` the volume climbs on each frame.
-	recovery: f64,
 }
 
 impl ExtraStereo {
@@ -100,12 +88,9 @@ impl ExtraStereo {
 		sample_rate: u32,
 		channels: usize,
 	) -> Self {
-		let seconds = RELEASE_SECONDS * f64::from(sample_rate.max(1));
 		Self {
 			channels,
 			width: Glide::new(width_for(settings, mono), sample_rate),
-			gain: 1.0,
-			recovery: 1.0 - (-1.0 / seconds).exp(),
 		}
 	}
 
@@ -114,17 +99,15 @@ impl ExtraStereo {
 		self.width.set(width_for(settings, mono));
 	}
 
-	/// Forget the limiter's volume, for when the stream is cut (a seek or a skip) so the old
-	/// loud passage doesn't keep turning down the new one. A glide still under way is over too.
+	/// Finish a glide still under way, for when the stream is cut (a seek or a skip): what plays
+	/// next has nothing to be smooth with.
 	pub(crate) fn reset(&mut self) {
 		self.width.finish();
-		self.gain = 1.0;
 	}
 
-	/// Whether samples pass through untouched: the width is back to normal and the limiter has
-	/// let go.
+	/// Whether samples pass through untouched: the width is back to normal.
 	fn is_idle(&self) -> bool {
-		!self.width.is_moving() && self.width.target() == UNCHANGED && self.gain == 1.0
+		!self.width.is_moving() && self.width.target() == UNCHANGED
 	}
 
 	/// Apply the effect to `samples` in place. Does nothing unless the effect is on (or was just
@@ -140,33 +123,8 @@ impl ExtraStereo {
 			}
 			let width = self.width.next_frame();
 			let middle = (*left + *right) / 2.0;
-			let wide_left = middle + (*left - middle) * width;
-			let wide_right = middle + (*right - middle) * width;
-			// The volume that would just fit this frame. 1.0 if it already fits. Only pushing
-			// the channels apart makes the music louder, so only then is there a limit.
-			let peak = wide_left.abs().max(wide_right.abs());
-			let widening = width > UNCHANGED;
-			let fits = if widening && peak > 1.0 {
-				1.0 / f64::from(peak)
-			} else {
-				1.0
-			};
-			// Turn down at once; climb back up gradually, but never above what fits.
-			self.gain = if fits < self.gain {
-				fits
-			} else {
-				(self.gain + (1.0 - self.gain) * self.recovery).min(fits)
-			};
-			if width == UNCHANGED && self.gain > NEARLY_FULL {
-				self.gain = 1.0;
-			}
-			*left = (f64::from(wide_left) * self.gain) as f32;
-			*right = (f64::from(wide_right) * self.gain) as f32;
-			if widening {
-				// This only guards against the last bit of rounding error.
-				*left = left.clamp(-1.0, 1.0);
-				*right = right.clamp(-1.0, 1.0);
-			}
+			*left = middle + (*left - middle) * width;
+			*right = middle + (*right - middle) * width;
 		}
 	}
 }
@@ -186,6 +144,7 @@ fn width_for(settings: ExtraStereoSettings, mono: bool) -> f32 {
 mod tests {
 	use super::*;
 	use crate::glide::sharpest_corner;
+	use crate::limiter::Limiter;
 
 	const RATE: u32 = 44_100;
 
@@ -223,62 +182,33 @@ mod tests {
 	}
 
 	#[test]
-	fn loud_wide_music_never_goes_over_full_scale() {
-		// Unprocessed, these would come out as 2.35 and -1.65 and be cut off flat.
-		let mut effect = ExtraStereo::new(on(5.0), false, RATE, 2);
-		let mut samples = [0.9, -0.1, -1.0, 0.8, 0.95, 0.95];
+	fn loud_wide_music_is_widened_in_full() {
+		// Past full scale, and left there for the limiter. The quiet frame after it keeps its
+		// volume.
+		let mut effect = ExtraStereo::new(on(2.5), false, RATE, 2);
+		let mut samples = [1.0, 0.0, 0.5, 0.25];
 		effect.process(&mut samples);
-		for s in samples {
-			assert!(s.abs() <= 1.0, "sample {s} is over full scale");
-		}
+		assert_eq!(samples, [1.75, -0.75, 0.6875, 0.0625]);
 	}
 
 	#[test]
-	fn the_limiter_turns_the_whole_frame_down_rather_than_bending_the_wave() {
-		// Widened, the frame is [1.0, 0.0] -> [1.75, -0.75]. The limiter scales both by the same
-		// factor, so the left-right balance is exactly what the effect asked for.
-		let mut effect = ExtraStereo::new(on(2.5), false, RATE, 2);
-		let mut samples = [1.0, 0.0];
-		effect.process(&mut samples);
-		assert_eq!(samples[0], 1.0);
-		assert!((samples[1] - (-0.75 / 1.75)).abs() < 1e-6, "{samples:?}");
+	fn the_limiter_makes_loud_wide_music_fit() {
+		let mut samples = [1.0, 0.0].repeat(RATE as usize / 10);
+		ExtraStereo::new(on(2.5), false, RATE, 2).process(&mut samples);
+		let mut limiter = Limiter::new(true, RATE, 2);
+		let ready = limiter.process(&mut samples);
+		assert!(ready > 0);
+		let loudest = samples[..ready].iter().fold(0.0f32, |m, s| m.max(s.abs()));
+		assert!((0.99..=1.0).contains(&loudest), "loudest is {loudest}");
 	}
 
 	#[test]
-	fn the_volume_comes_back_after_a_loud_passage() {
+	fn reset_finishes_a_glide() {
 		let mut effect = ExtraStereo::new(on(2.5), false, RATE, 2);
-		let mut loud = [1.0, 0.0];
-		effect.process(&mut loud);
-		assert!(effect.gain < 1.0);
-		// Half a second of quiet music is plenty to get the volume all the way back.
-		let mut quiet = [0.1, 0.05].repeat(RATE as usize / 2);
-		effect.process(&mut quiet);
-		assert!((effect.gain - 1.0).abs() < 0.01, "gain is {}", effect.gain);
-	}
-
-	#[test]
-	fn reset_forgets_the_limiter_and_switching_off_lets_it_go() {
-		let mut effect = ExtraStereo::new(on(2.5), false, RATE, 2);
-		effect.process(&mut [1.0, 0.0]);
-		assert!(effect.gain < 1.0);
-		effect.reset();
-		assert_eq!(effect.gain, 1.0);
-		effect.process(&mut [1.0, 0.0]);
-		// Jumping back to full volume would click, so it climbs, and then stops altogether.
 		effect.set(ExtraStereoSettings::default(), false);
-		effect.process(&mut [0.1, 0.05]);
-		assert!(effect.gain < 1.0 && !effect.is_idle());
-		effect.process(&mut [0.1, 0.05].repeat(2 * RATE as usize));
+		assert!(!effect.is_idle());
+		effect.reset();
 		assert!(effect.is_idle());
-	}
-
-	#[test]
-	fn music_that_fits_is_only_widened() {
-		// Nothing goes over full scale, so the limiter stays out of it.
-		let mut effect = ExtraStereo::new(on(2.0), false, RATE, 2);
-		let mut samples = [0.5, 0.25];
-		effect.process(&mut samples);
-		assert_eq!(samples, [0.625, 0.125]);
 	}
 
 	#[test]
