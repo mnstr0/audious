@@ -6,11 +6,16 @@
 //! our own (see [`SHOTS`]). Each shot moves steadily from one [`Pose`] to another, then the
 //! picture fades to black and back on the next (see [`shot_at`]). The shots come in a random order,
 //! different for every film (see [`order`]).
+//!
+//! A few more shots go to look at an eclipse, and join the others only while there is one (see
+//! [`eclipse_shot_at`]).
 
 use crate::canyon::smoothstep;
+use crate::earth_eclipse::{Eclipse, MoonShadow};
 use crate::earth_globe::{
 	Aim, Vector, cross, dot, latitude_of, longitude_of, normalised, plus, scaled, surface,
 };
+use crate::earth_sky::Sky;
 use crate::lines::unit;
 
 /// How long the picture takes to fade to black, and back again, on either side of a change of
@@ -26,6 +31,9 @@ enum Course {
 	/// Earth from there whatever the season. For sunrises and sunsets, which need the camera
 	/// to line up with the sun.
 	Sun,
+	/// The middle of the Moon's shadow, in a solar eclipse, which is 0, 0: the camera goes along
+	/// with it as it crosses the Earth.
+	Shadow,
 }
 
 /// Which way a camera that isn't looking straight down looks.
@@ -223,6 +231,137 @@ const SHOTS: [Shot; 14] = [
 	},
 ];
 
+/// The shots that go to look at an eclipse.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EclipseShot {
+	/// The Moon's shadow on the Earth.
+	Shadow,
+	/// The Moon covering the sun, seen from inside its shadow.
+	CoveredSun,
+	/// The Moon in the Earth's shadow.
+	CopperMoon,
+}
+
+impl Eclipse {
+	/// The shots that show it.
+	pub fn shots(self) -> &'static [EclipseShot] {
+		match self {
+			Eclipse::Solar => &[EclipseShot::Shadow, EclipseShot::CoveredSun],
+			Eclipse::Lunar => &[EclipseShot::CopperMoon],
+		}
+	}
+}
+
+/// The shot of a solar eclipse: over the Moon's shadow on the day side, coming closer.
+const SOLAR_ECLIPSE: Shot = Shot {
+	seconds: ECLIPSE_SECONDS,
+	course: Course::Shadow,
+	towards: Towards::Bearing(0.0),
+	upright: Upright::North,
+	from: pose(16.0, -12.0, 3.2, 0.0, 0.0, 18.0),
+	to: pose(-9.0, 7.0, 2.1, 0.0, 0.0, 18.0),
+};
+
+/// The shot of the Moon covering the sun: how far from the Earth's middle the camera is (Earth
+/// radii), how far to the side of the shadow's middle it can be, the share of that it starts and
+/// ends at, and how wide a view it has at the start and end (degrees, as for [`Pose::lens`]).
+const COVERED_DISTANCE: f32 = 1.5;
+const COVERED_ASIDE: f32 = 0.45;
+const COVERED_GLIDE: (f32, f32) = (1.0, -0.72);
+const COVERED_LENS: (f32, f32) = (1.35, 1.0);
+
+/// How long each eclipse shot lasts (seconds of scene time).
+pub const ECLIPSE_SECONDS: f32 = 130.0;
+/// The shot of a lunar eclipse: how far away the camera is (Earth radii) and how wide a view it
+/// has (degrees, as for [`Pose::lens`]): a long lens, as the Moon is only half a degree wide.
+const MOONRISE_DISTANCE: f32 = 5.0;
+const MOONRISE_LENS: f32 = 2.6;
+/// How high the Moon is over the Earth's edge as it starts and ends (degrees), and how far under
+/// the Moon the camera looks.
+const MOONRISE: (f32, f32) = (0.55, 2.4);
+const UNDER_MOON: f32 = 0.7;
+
+/// The camera's aim `into` seconds into the eclipse shot `shot`, with the sun and Moon as in `sky`;
+/// and how dark the picture is, as for [`shot_at`].
+pub fn eclipse_shot_at(shot: EclipseShot, into: f32, sky: Sky) -> (Aim, f32) {
+	let share = (into / ECLIPSE_SECONDS).clamp(0.0, 1.0);
+	let aim = match shot {
+		EclipseShot::Shadow => SOLAR_ECLIPSE.aim(share, sky.sun, MoonShadow::new(sky).spot),
+		EclipseShot::CoveredSun => moon_over_sun(share, sky),
+		EclipseShot::CopperMoon => moonrise(share, sky),
+	};
+	let ending = smoothstep(FADE, 0.0, ECLIPSE_SECONDS - into);
+	(aim, ending.max(smoothstep(FADE, 0.0, into)))
+}
+
+/// The camera's aim `share` (0 to 1) of the way through the shot of a lunar eclipse: from the
+/// day side, looking past the Earth's edge at the Moon as it rises over it.
+fn moonrise(share: f32, sky: Sky) -> Aim {
+	let height = MOONRISE.0 + (MOONRISE.1 - MOONRISE.0) * share;
+	let horizon = (1.0 / MOONRISE_DISTANCE).asin();
+	let (sin, cos) = (horizon + height.to_radians()).sin_cos();
+	let moon_at = scaled(sky.moon, sky.moon_distance);
+	// The camera's place depends on where it sees the Moon, which depends a little on its place.
+	// Starting from how the Earth's middle sees it, a few rounds settle that.
+	let (mut at, mut to_moon, mut up) = (sky.moon, sky.moon, sky.moon);
+	for _ in 0..6 {
+		up = compass(to_moon).1;
+		at = scaled(
+			plus(scaled(to_moon, -cos), scaled(up, sin)),
+			MOONRISE_DISTANCE,
+		);
+		to_moon = normalised(plus(moon_at, scaled(at, -1.0)));
+	}
+	let (sin, cos) = UNDER_MOON.to_radians().sin_cos();
+	let forward = normalised(plus(scaled(to_moon, cos), scaled(up, -sin)));
+	Aim {
+		at,
+		forward,
+		up: normalised(plus(up, scaled(forward, -dot(up, forward)))),
+		zoom: 1.0 / MOONRISE_LENS.to_radians().tan(),
+	}
+}
+
+/// The camera's aim `share` (0 to 1) of the way through the shot of the Moon covering the sun. The
+/// camera is a little way over the Earth in the Moon's shadow, with the Earth behind it, and glides
+/// across the shadow, so the Moon glides over the sun: slowest in the middle, where it hides it.
+fn moon_over_sun(share: f32, sky: Sky) -> Aim {
+	let shadow = MoonShadow::new(sky);
+	let middle = shadow.middle_at(COVERED_DISTANCE);
+	let (from, to) = COVERED_GLIDE;
+	let along = from + (to - from) * share;
+	let to_sun = normalised(plus(shadow.sun, scaled(middle, -1.0)));
+	let (east, north) = compass(to_sun);
+	let across = plus(scaled(east, 0.94), scaled(north, 0.34));
+	let at = plus(middle, scaled(across, COVERED_ASIDE * along.powi(3)));
+	let forward = normalised(plus(shadow.sun, scaled(at, -1.0)));
+	let lens = COVERED_LENS.0 * (COVERED_LENS.1 / COVERED_LENS.0).powf(share);
+	Aim {
+		at,
+		forward,
+		up: normalised(plus(north, scaled(forward, -dot(north, forward)))),
+		zoom: 1.0 / lens.to_radians().tan(),
+	}
+}
+
+/// The eclipse shot that film number `film` shows next, once `played` of the [`SHOTS`] have ended,
+/// if there is an `eclipse` now and it is a shot's turn. Each has its turn once in every round, at
+/// a random change of shot of its own, but never as a round starts.
+pub fn eclipse_turn(film: u32, played: usize, eclipse: Eclipse) -> Option<EclipseShot> {
+	let round = played / SHOTS.len();
+	let mut turns: [usize; SHOTS.len() - 1] = std::array::from_fn(|k| k + 1);
+	for k in (1..turns.len()).rev() {
+		let dice = unit(film.wrapping_mul(1_009) ^ (round * 7_919 + k) as u32);
+		turns.swap(k, (dice * (k + 1) as f32) as usize);
+	}
+	let now = played % SHOTS.len();
+	let shots = eclipse.shots().iter().zip(turns);
+	shots
+		.filter(|(_, turn)| *turn == now)
+		.map(|(&shot, _)| shot)
+		.next()
+}
+
 /// The camera's aim at scene time `time` (seconds) of film number `film`, with the sun in
 /// direction `sun`; and how dark the picture is (0 to 1). The picture fades to black and back
 /// over [`FADE`] on either side of a change, so the camera never jumps in plain sight.
@@ -236,7 +375,8 @@ pub fn shot_at(time: f32, film: u32, sun: Vector) -> (Aim, f32) {
 	} else {
 		0.0
 	};
-	(shot.aim(into / shot.seconds, sun), ending.max(starting))
+	let aim = shot.aim(into / shot.seconds, sun, sun);
+	(aim, ending.max(starting))
 }
 
 /// Which of the [`SHOTS`] is showing at scene time `time` of film number `film`.
@@ -303,20 +443,15 @@ fn playing(time: f32, film: u32) -> (usize, f32) {
 }
 
 impl Shot {
-	/// The camera's aim `share` (0 to 1) of the way through the shot.
-	fn aim(self, share: f32, sun: Vector) -> Aim {
+	/// The camera's aim `share` (0 to 1) of the way through the shot, with the middle of the
+	/// Moon's shadow at `shadow` (only [`Course::Shadow`] uses it).
+	fn aim(self, share: f32, sun: Vector, shadow: Vector) -> Aim {
 		let pose = self.from.moved_to(self.to, share);
 		let (longitude, latitude) = (pose.longitude.to_radians(), pose.latitude.to_radians());
 		let below = match self.course {
 			Course::Map => surface(longitude_of(sun) + longitude, latitude),
-			Course::Sun => {
-				let (east, north) = compass(sun);
-				let place = surface(longitude, latitude);
-				normalised(plus(
-					scaled(sun, place.2),
-					plus(scaled(east, place.0), scaled(north, place.1)),
-				))
-			}
+			Course::Sun => beside(sun, longitude, latitude),
+			Course::Shadow => beside(shadow, longitude, latitude),
 		};
 		let (east, north) = compass(below);
 		let ahead = match self.towards {
@@ -362,6 +497,16 @@ impl Pose {
 	}
 }
 
+/// The place at `longitude` and `latitude` (radians) when `middle` counts as 0, 0.
+fn beside(middle: Vector, longitude: f32, latitude: f32) -> Vector {
+	let (east, north) = compass(middle);
+	let place = surface(longitude, latitude);
+	normalised(plus(
+		scaled(middle, place.2),
+		plus(scaled(east, place.0), scaled(north, place.1)),
+	))
+}
+
 /// Which way is east and north on the ground at `place` (one unit long each).
 pub fn compass(place: Vector) -> (Vector, Vector) {
 	let (sin, cos) = longitude_of(place).sin_cos();
@@ -373,7 +518,8 @@ pub fn compass(place: Vector) -> (Vector, Vector) {
 #[cfg(test)]
 mod tests {
 	use super::*;
-	use crate::earth_globe::length;
+	use crate::earth_globe::{Camera, length, limb_point, project, project_far};
+	use crate::earth_sky::{moon_from, sky_at};
 
 	/// The sun over the equator, and as far north and south as it gets, at different times.
 	const SUNS: [(f32, f32); 5] = [
@@ -399,7 +545,7 @@ mod tests {
 		for sun in suns() {
 			for shot in SHOTS {
 				for step in 0..=20 {
-					let aim = shot.aim(step as f32 / 20.0, sun);
+					let aim = shot.aim(step as f32 / 20.0, sun, sun);
 					let down = scaled(normalised(aim.at), -1.0);
 					let horizon = (1.0 / length(aim.at)).asin().to_degrees();
 					assert!(between(aim.forward, down) + horizon < 85.0, "{shot:?}");
@@ -415,7 +561,7 @@ mod tests {
 				let steps = (shot.seconds * 10.0) as usize;
 				let mut last: Option<Aim> = None;
 				for step in 0..=steps {
-					let aim = shot.aim(step as f32 / steps as f32, sun);
+					let aim = shot.aim(step as f32 / steps as f32, sun, sun);
 					assert!((length(aim.forward) - 1.0).abs() < 1e-3);
 					assert!((length(aim.up) - 1.0).abs() < 1e-3);
 					assert!(dot(aim.forward, aim.up).abs() < 1e-3);
@@ -436,7 +582,7 @@ mod tests {
 			for shot in SHOTS.iter().filter(|shot| shot.course == Course::Sun) {
 				// How far the sun is above the Earth's edge, seen from the camera (degrees).
 				let height = |share: f32| {
-					let aim = shot.aim(share, sun);
+					let aim = shot.aim(share, sun, sun);
 					let down = scaled(normalised(aim.at), -1.0);
 					between(sun, down) - (1.0 / length(aim.at)).asin().to_degrees()
 				};
@@ -451,7 +597,7 @@ mod tests {
 					.map(|step| step as f32 / 100.0)
 					.min_by(|a, b| height(*a).abs().total_cmp(&height(*b).abs()))
 					.expect("there are steps");
-				let aim = shot.aim(crossing, sun);
+				let aim = shot.aim(crossing, sun, sun);
 				assert!(between(aim.forward, sun) < shot.from.lens);
 			}
 		}
@@ -490,7 +636,7 @@ mod tests {
 		for film in 0..1400 {
 			let first = showing(0.0, film);
 			opened[first] += 1;
-			assert_eq!(shot_at(0.0, film, sun).0, SHOTS[first].aim(0.0, sun));
+			assert_eq!(shot_at(0.0, film, sun).0, SHOTS[first].aim(0.0, sun, sun));
 			assert_ne!(order(film, 0), order(film + 1, 0));
 			assert_ne!(order(film, 0), order(film, 1));
 		}
@@ -510,6 +656,98 @@ mod tests {
 		let sun = surface(0.0, 0.0);
 		assert!(shot_at(round - 0.01, 3, sun).1 > 0.99);
 		assert!(shot_at(round + 0.01, 3, sun).1 > 0.99);
+	}
+
+	/// The camera through the whole of the eclipse shot `shot`, at `when` (seconds since 1970).
+	fn eclipse_film(shot: EclipseShot, when: f64) -> Vec<(Camera, Sky)> {
+		(0..=130)
+			.map(|second| {
+				let sky = sky_at(when + f64::from(second));
+				let aim = eclipse_shot_at(shot, second as f32, sky).0;
+				assert!(dot(aim.forward, aim.up).abs() < 1e-3);
+				assert!((length(aim.up) - 1.0).abs() < 1e-3);
+				(Camera::new(aim, 0.0, 0.0, 800.0, 600.0), sky)
+			})
+			.collect()
+	}
+
+	#[test]
+	fn the_solar_shot_keeps_the_shadow_in_the_picture() {
+		// 6 February and 2 August 2027.
+		for when in [1_801_929_600.0, 1_817_201_220.0] {
+			for (camera, sky) in eclipse_film(EclipseShot::Shadow, when) {
+				let spot = MoonShadow::new(sky).spot;
+				assert!(camera.facing(spot) > 0.1);
+				let (x, y) = project(camera, spot);
+				assert!((80.0..720.0).contains(&x) && (60.0..540.0).contains(&y));
+			}
+		}
+	}
+
+	#[test]
+	fn the_lunar_shot_shows_the_moon_over_the_earths_edge() {
+		// 12 January and 31 December 2028.
+		for when in [1_831_263_180.0, 1_861_894_320.0] {
+			for (camera, sky) in eclipse_film(EclipseShot::CopperMoon, when) {
+				let (moon, _) = moon_from(camera, sky);
+				// Wholly clear of the Earth and its air.
+				let down = scaled(normalised(camera.at), -1.0);
+				let horizon = (1.0 / length(camera.at)).asin().to_degrees();
+				assert!(between(moon, down) - horizon > 0.4);
+				let (x, y) = project_far(camera, moon).expect("it is ahead");
+				assert!(
+					(x - 400.0).abs() < 1.0 && (100.0..300.0).contains(&y),
+					"{x} {y}"
+				);
+				// The Earth's edge is in the picture under it.
+				let edge = limb_point(camera, moon);
+				let (_, y) = project(camera, edge);
+				assert!((200.0..600.0).contains(&y), "{y}");
+			}
+		}
+	}
+
+	#[test]
+	fn the_moon_covers_the_sun_and_uncovers_it_again() {
+		// 2 August 2027 is total; 6 February 2027 leaves a ring; on 14 January 2029 the middle of
+		// the shadow misses the Earth.
+		for (when, most) in [
+			(1_817_201_220.0, 1.0),
+			(1_801_929_600.0, 0.86),
+			(1_863_105_300.0, 0.7),
+		] {
+			let covered: Vec<f32> = eclipse_film(EclipseShot::CoveredSun, when)
+				.into_iter()
+				.map(|(camera, sky)| {
+					// The whole Earth is well behind the camera's view.
+					let down = scaled(normalised(camera.at), -1.0);
+					let horizon = (1.0 / length(camera.at)).asin().to_degrees();
+					assert!(between(camera.forward, down) - horizon > 30.0);
+					MoonShadow::new(sky).covered_from(camera.at)
+				})
+				.collect();
+			assert!(covered[0] < 0.3, "{}", covered[0]);
+			assert!(covered[130] < 0.85, "{}", covered[130]);
+			let longest = covered.iter().filter(|&&c| c >= most - 0.02).count();
+			assert!(longest > 30, "{when}: covered for {longest} seconds");
+		}
+	}
+
+	#[test]
+	fn each_round_has_room_for_every_eclipse_shot_once() {
+		for film in 0..200 {
+			for round in 0..3 {
+				for eclipse in [Eclipse::Solar, Eclipse::Lunar] {
+					let first = round * SHOTS.len();
+					assert_eq!(eclipse_turn(film, first, eclipse), None);
+					let shown: Vec<EclipseShot> = (first..first + SHOTS.len())
+						.filter_map(|played| eclipse_turn(film, played, eclipse))
+						.collect();
+					assert_eq!(shown.len(), eclipse.shots().len());
+					assert!(eclipse.shots().iter().all(|shot| shown.contains(shot)));
+				}
+			}
+		}
 	}
 
 	#[test]

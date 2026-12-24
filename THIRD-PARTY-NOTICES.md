@@ -421,9 +421,9 @@ NASA's [media usage guidelines](https://www.nasa.gov/nasa-brand-center/images-an
 say its images are generally not subject to copyright in the United States and may be used,
 including commercially, as long as they don't imply that NASA endorses a product or service.
 NASA's Scientific Visualization Studio asks that it be credited for its work, as above.
-Audious is not affiliated with or endorsed by NASA. Only the Moon's near side, turned to
-greys and averaged into a grid of 48 by 48 cells as seen from the Earth, is included, not
-the image itself.
+Audious is not affiliated with or endorsed by NASA. Only the Moon's near side and
+the rim of the far side that shows as the Moon wobbles, turned to greys and averaged into a
+flattened map of 84 by 84 cells, are included, not the image itself.
 
 ## Hipparcos star data (ESA)
 

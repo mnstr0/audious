@@ -30,10 +30,12 @@ use gpui::{Hsla, hsla};
 
 use crate::canyon::smoothstep;
 use crate::earth::EarthColors;
+use crate::earth_eclipse::{MoonShadow, covered_by_earth, moon_at, moon_shadow};
 use crate::earth_globe::{
 	Camera, Vector, dot, length, limb_point, normalised, plus, scaled, stretched_unit,
 };
 use crate::earth_maps::{Maps, Rgb};
+use crate::earth_sky::Sky;
 use crate::earth_sky::{flash_place, sun_flash, sun_shows};
 use crate::lava_lamp::mix;
 
@@ -222,8 +224,10 @@ pub struct Light<'a> {
 	flash: (f32, Vector, Vector),
 	/// Where on the globe's edge the sun rises or sets, and how strongly (0 to 1).
 	rise: (Vector, f32),
-	/// How full the Moon is (0 to 1).
+	/// How full the Moon is (0 to 1), less in a lunar eclipse.
 	full_moon: f32,
+	/// The Moon's shadow on the Earth, in a solar eclipse.
+	moon_shadow: Option<MoonShadow>,
 	/// The ground's and clouds' maps, once they are ready.
 	maps: Option<&'a Maps>,
 	/// How far round the clouds have drifted (the sine and cosine of the angle).
@@ -267,6 +271,7 @@ impl<'a> Light<'a> {
 			flash: (sun_flash(camera, sun), middle, up),
 			rise: (normalised(edge), rise),
 			full_moon: (1.0 - dot(sun, moon)) / 2.0,
+			moon_shadow: None,
 			maps,
 			drift: drift.sin_cos(),
 			sunlight: sunlight_table(),
@@ -303,6 +308,18 @@ impl<'a> Light<'a> {
 	/// included (pixels).
 	pub fn overhang(&self) -> f32 {
 		OVERHANG.max(self.apart) + 1.5 * self.apart
+	}
+
+	/// Let the eclipse in `sky`, if there is one, take its light away.
+	pub fn eclipse(&mut self, sky: Sky) {
+		self.moon_shadow = moon_shadow(sky);
+		self.full_moon *= 1.0 - covered_by_earth(sky, moon_at(sky));
+	}
+
+	/// How much of the sun the Moon leaves uncovered at `place` (1 except in an eclipse).
+	fn uncovered(&self, place: Vector) -> f32 {
+		self.moon_shadow
+			.map_or(1.0, |shadow| 1.0 - shadow.covered(place))
 	}
 
 	/// Get ready to be looked at every `apart` pixels. Clouds are then averaged over that
@@ -472,8 +489,9 @@ impl<'a> Light<'a> {
 		);
 		let last = LAST_HAZE.max(LAST_SQUARES * self.apart * pixel);
 		let inside = smoothstep(1.0, 1.0 - last, clearance);
-		let air = (color, solid * inside);
 		let place = normalised(plus(self.camera.round_at, scaled(direction, sight.hits())));
+		// In an eclipse, the air has less light to scatter too.
+		let air = (color, solid * inside * self.uncovered(place));
 		self.ground(place, direction, air, inside)
 	}
 
@@ -536,10 +554,11 @@ impl<'a> Light<'a> {
 	/// that is added to the ground by the globe's edge (1 well inside it, 0 on it).
 	fn ground(&self, place: Vector, direction: Vector, air: (Rgb, f32), inside: f32) -> Raw {
 		let up = dot(place, self.sun);
-		let sun = self.sunlight(up);
+		let uncovered = self.uncovered(place);
+		let sun = self.sunlight(up).map(|light| light * uncovered);
 		let facing = up.max(0.0);
 		// Light from the sky, which lasts a little after sunset.
-		let sky = SKY * smoothstep(-0.12, 0.25, up);
+		let sky = SKY * smoothstep(-0.12, 0.25, up) * uncovered;
 		let moon = self.full_moon * dot(place, self.moon).max(0.0);
 		let night = NIGHT + MOONLIGHT * moon;
 		// The clouds are a little above the ground, so a slanting look meets them earlier.
@@ -564,12 +583,12 @@ impl<'a> Light<'a> {
 		let shadow = 1.0 - CLOUD_SHADOW * shading;
 		let solid = CLOUD_SOLID * cloud * smoothstep(0.0, CLOUDS_CLEAR, steep) * inside;
 		let round = (1.0 + CLOUD_ROUND * (cloud - shading)).clamp(0.5, 1.5);
-		let cloud_sun = self.cloud_sunlight(up);
+		let cloud_sun = self.cloud_sunlight(up).map(|light| light * uncovered);
 		let cloud_light =
 			|k: usize| CLOUD_WHITE * (cloud_sun[k] * round + sky) + night * MOONLIT[k];
 		let sea = self.maps.map_or(1.0, |maps| maps.sea(place));
 		let shine = if sea > 0.0 {
-			self.shine(place, direction, sea * shadow)
+			self.shine(place, direction, sea * shadow * uncovered)
 		} else {
 			[0.0; 3]
 		};
