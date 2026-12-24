@@ -32,7 +32,8 @@ tempfile = "3"
 # The widgets (buttons, menus, inputs, ...) are our own, in crates/audious-gui/src/ui/.
 gpui = "=0.3.0"
 # The other half of GPUI since 0.3.0: its windows, input and drawing for each system (Wayland and
-# X11 through Vulkan on Linux, Metal on macOS). Keep it at the same version as `gpui`.
+# X11 through Vulkan on Linux, Metal on macOS, Direct3D on Windows). Keep it at the same version
+# as `gpui`.
 gpui_platform = { version = "=0.3.0", features = ["font-kit", "wayland", "x11"] }
 # Same image crate GPUI uses; lets us make smaller, smoothly filtered copies of album covers.
 # GPUI decodes the covers; we only need PNG, for the Earth visualizer's built-in map of the ice.
@@ -58,10 +59,11 @@ opt-level = 2
 
 # Third-party crates fixed locally until upstream catches up; see vendor/README.md.
 [patch.crates-io]
-# GPUI's renderers (Linux, macOS) without the dot pattern they add to gradients, which showed all
-# over the Earth visualizer. Keep both at the same version as `gpui`.
+# GPUI's renderers (Linux, macOS, Windows) without the dot pattern they add to gradients, which
+# showed all over the Earth visualizer. Keep all three at the same version as `gpui`.
 gpui_renderer_wgpu = { path = "vendor/gpui_renderer_wgpu" }
 gpui_platform_apple = { path = "vendor/gpui_platform_apple" }
+gpui_renderer_d3d11 = { path = "vendor/gpui_renderer_d3d11" }
 # Gapless AAC in MP4/M4A: the reader applies the edit list and the AAC decoder trims what it
 # marks. TO REVERT once a symphonia release does both (check with the test
 # `aac_in_mp4_decodes_to_the_exact_length` in crates/audious-core/tests/decode.rs): bump

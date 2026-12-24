@@ -4,13 +4,13 @@ use std::path::Path;
 use std::sync::OnceLock;
 
 /// The sound server's name: `PipeWire`, `PulseAudio`, or `ALSA` if neither is running; on
-/// macOS always `Core Audio`, the Mac's only audio system. Looked up once, since the server
-/// doesn't change while the player runs.
+/// macOS always `Core Audio`, the Mac's only audio system, and on Windows `Windows audio`. Looked
+/// up once, since the server doesn't change while the player runs.
 pub fn name() -> &'static str {
 	// `cfg!` (unlike `#[cfg]`) still compiles the Linux code below on a Mac, it just never runs
 	// it, so the compiler checks both paths on either platform.
-	if cfg!(target_os = "macos") {
-		return "Core Audio";
+	if cfg!(any(target_os = "macos", target_os = "windows")) {
+		return audious_core::signal::SHARED_OUTPUT;
 	}
 	static NAME: OnceLock<&'static str> = OnceLock::new();
 	NAME.get_or_init(|| {

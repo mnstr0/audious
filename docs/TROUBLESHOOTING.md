@@ -12,6 +12,15 @@ Packages the project needs: `base-devel rustup git pkgconf alsa-lib lldb pipewir
 | Slow UI, or a "Rendering on the CPU" warning | No Vulkan driver: install `vulkan-radeon`, `vulkan-intel` or `nvidia-utils` |
 | Window doesn't open at all | GPUI found neither Vulkan nor OpenGL. Install a driver from the row above; `vulkan-swrast` (software Vulkan) works as a slow last resort |
 
+## Windows
+
+Build steps are in [WINDOWS.md](WINDOWS.md).
+
+| Problem | Cause and fix |
+|---|---|
+| `link.exe` not found, or a shader error naming `fxc` | Install the Visual Studio Build Tools with "Desktop development with C++" |
+| Build fails compiling `opusic-sys` / libopus | CMake isn't found: build from "Developer PowerShell for VS" |
+
 ## macOS
 
 Full setup steps are in [MACOS.md](MACOS.md).

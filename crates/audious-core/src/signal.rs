@@ -234,9 +234,11 @@ impl SignalPath {
 }
 
 /// The sound system shared (non-exclusive) output plays through, as named in labels: PipeWire
-/// on Linux, Core Audio on macOS.
+/// on Linux, Core Audio on macOS, Windows' own mixer on Windows.
 pub const SHARED_OUTPUT: &str = if cfg!(target_os = "macos") {
 	"Core Audio"
+} else if cfg!(target_os = "windows") {
+	"Windows audio"
 } else {
 	"PipeWire"
 };
@@ -245,6 +247,8 @@ pub const SHARED_OUTPUT: &str = if cfg!(target_os = "macos") {
 /// [`SHARED_OUTPUT`]).
 const LOSSLESS_TO_SHARED: &str = if cfg!(target_os = "macos") {
 	"lossless to Core Audio"
+} else if cfg!(target_os = "windows") {
+	"lossless to Windows audio"
 } else {
 	"lossless to PipeWire"
 };
@@ -698,6 +702,9 @@ mod tests {
 		if cfg!(target_os = "macos") {
 			assert_eq!(SHARED_OUTPUT, "Core Audio");
 			assert_eq!(LOSSLESS_TO_SHARED, "lossless to Core Audio");
+		} else if cfg!(target_os = "windows") {
+			assert_eq!(SHARED_OUTPUT, "Windows audio");
+			assert_eq!(LOSSLESS_TO_SHARED, "lossless to Windows audio");
 		} else {
 			assert_eq!(SHARED_OUTPUT, "PipeWire");
 			assert_eq!(LOSSLESS_TO_SHARED, "lossless to PipeWire");

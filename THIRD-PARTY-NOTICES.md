@@ -6,7 +6,7 @@ built with, work from the projects below, each under its own licence. This file 
 taken from Audacious and Zed, the bundled themes and icons, the data behind the Earth
 visualizers (Natural Earth, NOAA's ETOPO 2022, NASA's Blue Marble and Black Marble, NASA's CGI Moon Kit,
 ESA's Hipparcos Catalogue and JPL's planet positions), the crates patched in `vendor/`,
-libopus (built into the macOS app), and the MPL-2.0 crates (whose licence asks binaries to say where their source is). Every Rust crate
+libopus (built into the macOS and Windows programs), and the MPL-2.0 crates (whose licence asks binaries to say where their source is). Every Rust crate
 built into Audious, with its licence text, is listed in
 [`THIRD-PARTY-CRATES.md`](THIRD-PARTY-CRATES.md), made by `scripts/update-crate-licences.sh`
 (run it after changing dependencies). Include both files when handing out a build.
@@ -142,9 +142,9 @@ limitations under the License.
 
 The full Apache Licence 2.0 text is in [`LICENSE-APACHE`](LICENSE-APACHE).
 
-## libopus (built into the macOS app)
+## libopus (built into the macOS and Windows programs)
 
-[libopus](https://opus-codec.org), the reference Opus decoder, decodes `.opus` files. On macOS,
+[libopus](https://opus-codec.org), the reference Opus decoder, decodes `.opus` files. On macOS and Windows,
 Audious builds version 1.6.1 from the source the [opusic-sys](https://github.com/DoumanAsh/opusic-sys)
 crate carries and puts it inside the program (its `bundled` feature, see
 `crates/audious-core/Cargo.toml`). On Linux, Audious uses the system's own libopus (the `opus`
@@ -176,6 +176,8 @@ folder). Their source is available at the links below.
   Used unmodified.
 - [option-ext](https://github.com/soc/option-ext), pulled in by GPUI's font code: by Simon
   Ochsenreither. Used unmodified.
+- [dwrote](https://github.com/servo/dwrote-rs), pulled in by GPUI's font code on Windows: by The
+  Servo Project Developers. Used unmodified.
 
 ## Lucide icons
 

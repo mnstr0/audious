@@ -220,7 +220,7 @@ fn play(config: PlayerConfig, files: Vec<PathBuf>) -> Result<()> {
 /// Expand a leading `~` to the home directory. The shell doesn't do this inside quotes
 /// (`"~/Music/a b.flac"`), which is an easy mistake with paths containing spaces.
 fn expand_paths(files: Vec<PathBuf>) -> Vec<PathBuf> {
-	let Some(home) = std::env::var_os("HOME").map(PathBuf::from) else {
+	let Some(home) = std::env::home_dir() else {
 		return files;
 	};
 	files

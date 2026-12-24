@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Result, io_err};
+use crate::import::local_path_in_url;
 use crate::paths::{parse_json, read_if_exists, write_atomic};
 use crate::tags::Track;
 
@@ -167,7 +168,8 @@ impl Playlist {
 				continue;
 			}
 			let path = if let Some(url) = line.strip_prefix("file://") {
-				PathBuf::from(percent_decode(url))
+				let decoded = percent_decode(url);
+				PathBuf::from(local_path_in_url(&decoded, cfg!(target_os = "windows")))
 			} else if line.contains("://") {
 				marked = false;
 				continue;

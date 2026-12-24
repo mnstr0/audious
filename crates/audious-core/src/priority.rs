@@ -8,7 +8,8 @@
 //! take over the computer even if something goes wrong. Without RealtimeKit nothing changes,
 //! and playback works as before.
 //!
-//! On macOS nothing is done: Core Audio already runs its output thread at real-time priority.
+//! On macOS and Windows nothing is done: Core Audio already runs its output thread at real-time
+//! priority, and on Windows cpal raises the thread that feeds the sound card.
 
 /// Ask the system to run the calling thread (called `name` in the log) before ordinary work.
 /// Returns at once: the request is made on a helper thread, so playback never waits for it.

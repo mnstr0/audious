@@ -73,7 +73,16 @@ pub fn export_target(picked: &Path) -> (PathBuf, ExportFormat) {
 /// A file name for saving the playlist called `name`: characters that can't be in a file name
 /// become `-`.
 pub fn suggested_file_name(name: &str) -> String {
-	let stem = name.trim().replace(['/', '\\', ':'], "-");
+	suggested_file_name_in(name, cfg!(target_os = "windows"))
+}
+
+/// [`suggested_file_name`] for Windows or another system, so both can be tested. Windows allows
+/// fewer characters in a file name.
+fn suggested_file_name_in(name: &str, windows: bool) -> String {
+	let mut stem = name.trim().replace(['/', '\\', ':'], "-");
+	if windows {
+		stem = stem.replace(['*', '?', '"', '<', '>', '|'], "-");
+	}
 	let stem = if stem.is_empty() {
 		"Playlist"
 	} else {
@@ -136,7 +145,9 @@ fn local_path(track: &Path, dir: &Path) -> String {
 					.components()
 					.all(|c| matches!(c, Component::Normal(_))) =>
 		{
-			relative.to_string_lossy().into_owned()
+			// Put together with `/`, which every player reads; Windows itself writes `\`.
+			let parts: Vec<_> = relative.iter().map(|part| part.to_string_lossy()).collect();
+			parts.join("/")
 		}
 		_ => track.to_string_lossy().into_owned(),
 	}
@@ -278,7 +289,24 @@ fn render_audpl<'t>(playlist: &Playlist, info: impl Fn(&Path) -> Option<&'t Trac
 
 /// `file://` URL for a path, e.g. `/m/My Song.flac` → `file:///m/My%20Song.flac`.
 fn file_url(path: &Path) -> String {
-	format!("file://{}", percent_encode(&path.to_string_lossy(), true))
+	file_url_in(&path.to_string_lossy(), cfg!(target_os = "windows"))
+}
+
+/// [`file_url`] for Windows or another system, so both can be tested. On Windows
+/// `C:\Music\a.flac` becomes `file:///C:/Music/a.flac`, and `\\nas\music\a.flac` (a network
+/// share) `file://nas/music/a.flac`.
+fn file_url_in(path: &str, windows: bool) -> String {
+	if !windows {
+		return format!("file://{}", percent_encode(path, true));
+	}
+	let path = path.replace('\\', "/");
+	if let Some(share) = path.strip_prefix("//") {
+		return format!("file://{}", percent_encode(share, true));
+	}
+	match path.split_once(':') {
+		Some((drive, rest)) => format!("file:///{drive}:{}", percent_encode(rest, true)),
+		None => format!("file://{}", percent_encode(&path, true)),
+	}
 }
 
 /// Percent-encode everything but letters, digits and `-._~` (and `/` if `keep_slashes`).
@@ -317,6 +345,25 @@ mod tests {
 	use super::*;
 	use crate::import::{PlaylistFormat, detect_format, parse_playlist};
 	use crate::index::tests::track;
+
+	#[test]
+	fn windows_paths_become_urls() {
+		let url = |path: &str| file_url_in(path, true);
+		assert_eq!(url(r"C:\Music\a b.flac"), "file:///C:/Music/a%20b.flac");
+		assert_eq!(url(r"\\nas\music\a.flac"), "file://nas/music/a.flac");
+		// On other systems `\` is an ordinary character in a name.
+		assert_eq!(file_url_in(r"/m/a\b.flac", false), "file:///m/a%5Cb.flac");
+	}
+
+	#[test]
+	fn suggested_names_leave_out_what_windows_forbids() {
+		let name = r#"What? "Live" 1/2"#;
+		assert_eq!(suggested_file_name_in(name, true), "What- -Live- 1-2.m3u8");
+		assert_eq!(
+			suggested_file_name_in(name, false),
+			r#"What? "Live" 1-2.m3u8"#
+		);
+	}
 
 	fn sample() -> (Playlist, Track) {
 		let known = track(

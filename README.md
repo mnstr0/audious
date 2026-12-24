@@ -1,6 +1,6 @@
 # Audious <small><i>(ah-dee-OHS)</i></small>
 
-A local hi-res music player for Linux, written in Rust, with an early, experimental [macOS build](#building-on-macos). Bit-perfect and exclusive output, a library, playlist tabs, GPU-drawn visualizers, a window that recolors itself to match each cover, and a keyboard layout where one hand on `W A S D` reaches everything.
+A local hi-res music player for Linux, written in Rust, with an early, experimental [macOS build](#building-on-macos) and an untested [Windows build](docs/WINDOWS.md). Bit-perfect and exclusive output, a library, playlist tabs, GPU-drawn visualizers, a window that recolors itself to match each cover, and a keyboard layout where one hand on `W A S D` reaches everything.
 
 <p align="center">
 	<img src="assets/screenshots/audious-gui.png" alt="The Audious desktop player: one of its visualizers across the top, the library tree on the left, playlist tabs in the centre and the now-playing panel with release art and bit-perfect output details on the right" width="100%">
@@ -131,6 +131,10 @@ The macOS version is **early and experimental**. Apple Silicon Macs can use the 
 
 **Follow the full guide, [docs/MACOS.md](docs/MACOS.md)**, for the exact commands, a check after each step, the folder permissions macOS asks for, updating, uninstalling, troubleshooting, and [what's different on macOS](docs/MACOS.md#whats-different-on-macos) (in short: `⌘` instead of `Ctrl`, the system menu bar, Core Audio, with an exclusive mode that is new and still being tested, and no media keys yet).
 
+### Building on Windows
+
+The Windows version is **experimental**: it compiles, but hasn't been run on a Windows computer yet. It has no exclusive output, media keys or track notifications so far. **[docs/WINDOWS.md](docs/WINDOWS.md)** has the build steps and what's different there.
+
 ## Keyboard shortcuts
 
 The player is built for the left hand resting on `W A S D`: every arrow key has a WASD twin, `Shift` turns a move into a player control, `Alt` moves the keyboard around the window and `Alt + Shift` moves tracks.
@@ -153,7 +157,7 @@ The player is built for the left hand resting on `W A S D`: every arrow key has 
 | `~/.local/share/audious/` | Playlists and session state (in `playlists/`), play history, measured ReplayGain values |
 | `~/.cache/audious/` | Library cache (rebuilt by a rescan if deleted) |
 
-On macOS, the first two are both `~/Library/Application Support/audious/`, and the library cache is in `~/Library/Caches/audious/`. A corrupt settings file is saved as `settings.json.bad` so it can be recovered. Importing from Audacious only reads its files (in `~/.config/audacious/` on both systems); they are never changed.
+On macOS, the first two are both `~/Library/Application Support/audious/`, and the library cache is in `~/Library/Caches/audious/`. For Windows, see [docs/WINDOWS.md](docs/WINDOWS.md#whats-different-on-windows). A corrupt settings file is saved as `settings.json.bad` so it can be recovered. Importing from Audacious only reads its files (in `~/.config/audacious/` on Linux and macOS); they are never changed.
 
 ## Development
 
@@ -220,7 +224,7 @@ Work from other projects stays under its own licence:
 
 | What | Licence | Where to find it |
 |---|---|---|
-| Background Music effect (from audacious-plugins), the built-in themes, GPUI, Lucide icons, libopus (built into the macOS app), and the patched crates in `vendor/` (GPUI's renderers, and Symphonia with a fix from [Sonora](https://github.com/sonorahq/sonora)) | BSD-style, MIT, Apache-2.0, ISC, MPL-2.0 | [`THIRD-PARTY-NOTICES.md`](THIRD-PARTY-NOTICES.md), with the licence files next to each part ([themes](crates/audious-gui/assets/themes/README.md), [icons](crates/audious-gui/assets/icons/LICENSE-LUCIDE), [`vendor/`](vendor/README.md), [`crates/audious-gui/assets/licences/`](crates/audious-gui/assets/licences/)) |
+| Background Music effect (from audacious-plugins), the built-in themes, GPUI, Lucide icons, libopus (built into the macOS and Windows programs), and the patched crates in `vendor/` (GPUI's renderers, and Symphonia with a fix from [Sonora](https://github.com/sonorahq/sonora)) | BSD-style, MIT, Apache-2.0, ISC, MPL-2.0 | [`THIRD-PARTY-NOTICES.md`](THIRD-PARTY-NOTICES.md), with the licence files next to each part ([themes](crates/audious-gui/assets/themes/README.md), [icons](crates/audious-gui/assets/icons/LICENSE-LUCIDE), [`vendor/`](vendor/README.md), [`crates/audious-gui/assets/licences/`](crates/audious-gui/assets/licences/)) |
 | Map data for the Earth visualizers, from [Natural Earth](https://www.naturalearthdata.com) | Public domain (no licence terms; credited as a courtesy) | [`THIRD-PARTY-NOTICES.md`](THIRD-PARTY-NOTICES.md), with the files it comes from |
 | Heights and depths for the Earth visualizers, from NOAA's [ETOPO 2022](https://doi.org/10.25921/fd45-gt74) | Free to use and redistribute, no warranty (NOAA's terms; citation requested) | [`THIRD-PARTY-NOTICES.md`](THIRD-PARTY-NOTICES.md), with the citation and terms in full |
 | Dry land for the Earth visualizers (in `earth_land.rs`), from NASA's [Blue Marble: Next Generation](https://science.nasa.gov/earth/earth-observatory/blue-marble-next-generation/) | Not subject to copyright in the US and free to use, including commercially, without implying NASA's endorsement (NASA's media guidelines; credit asked) | [`THIRD-PARTY-NOTICES.md`](THIRD-PARTY-NOTICES.md), with the credit line and the changes made |

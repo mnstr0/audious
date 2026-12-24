@@ -680,8 +680,9 @@ impl Engine {
 	fn card_name(&self) -> Option<&str> {
 		#[cfg(any(target_os = "linux", target_os = "macos"))]
 		return self.card.as_ref().map(|c| c.name.as_str());
+		// There is never a card here: see the stand-in `Card` type.
 		#[cfg(not(any(target_os = "linux", target_os = "macos")))]
-		None
+		self.card.as_ref().map(|()| "the sound card")
 	}
 
 	/// Look up the output device again after it was lost, and in exclusive mode take the card
@@ -1718,6 +1719,9 @@ impl Engine {
 
 	/// The rate the sound server runs the sound card at. `None` if we can't tell or play past
 	/// it. Always `None` on macOS, where opening a stream sets the device to the track's rate.
+	///
+	/// Windows accepts any rate and converts it without saying so to the one chosen in its sound
+	/// settings, which is what cpal reports as the device's default.
 	fn read_server_rate(&self) -> Option<u32> {
 		#[cfg(target_os = "linux")]
 		{
@@ -1727,7 +1731,14 @@ impl Engine {
 				.flatten()
 		}
 		#[cfg(not(target_os = "linux"))]
-		None
+		{
+			use cpal::traits::DeviceTrait;
+			if !cfg!(target_os = "windows") {
+				return None;
+			}
+			let mixer = self.device.default_output_config().ok()?;
+			Some(mixer.sample_rate())
+		}
 	}
 
 	fn try_open_sink(&mut self, spec: StreamSpec) -> Result<Sink> {

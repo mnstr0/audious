@@ -9,6 +9,10 @@
 //! It reads two tables, never the share itself (which could hang while the network is down):
 //! - `/proc/self/mounts`: what is mounted right now.
 //! - `/etc/fstab`: what the system is set up to mount, including shares not connected yet.
+//!
+//! macOS and Windows have neither table. On Windows, a share opened by its network name
+//! (`\\server\share`) is recognised by that name, and Windows' own error numbers tell when the
+//! server can't be reached. A share connected as a drive letter (`Z:`) looks like a local disk.
 
 use std::io::{self, ErrorKind};
 use std::path::Path;
@@ -16,6 +20,11 @@ use std::path::Path;
 /// Linux error number for "Host is down". Rust's `ErrorKind` has no variant for it, so we
 /// compare the raw number the operating system gave us.
 const EHOSTDOWN: i32 = 112;
+
+/// Windows' error numbers for a server or share that can't be reached: "unexpected network
+/// error", "network name deleted", "bad network path", "bad network name", "semaphore timeout",
+/// "network unreachable", "host unreachable" and "host down".
+const WINDOWS_NETWORK_ERRORS: &[i32] = &[59, 64, 53, 67, 121, 1231, 1232, 1256];
 
 /// Filesystem types (as listed in `/proc/self/mounts`) that store files on another machine.
 const NETWORK_FS_TYPES: &[&str] = &[
@@ -63,12 +72,16 @@ fn is_outage_given_tables(path: &Path, err: &io::Error, mounts: &str, fstab: &st
 	// share is almost always the connection. Errors that say something specific about the file
 	// itself (missing, no permission, bad data) are not outages.
 	!is_about_the_file(err)
-		&& deepest_mount(path, mounts).is_some_and(|(_, fs_type)| is_network_fs(fs_type))
+		&& (is_windows_share(path, cfg!(target_os = "windows"))
+			|| deepest_mount(path, mounts).is_some_and(|(_, fs_type)| is_network_fs(fs_type)))
 }
 
 /// Whether `path` is on a network filesystem that is mounted right now (SMB/CIFS, NFS,
 /// SSHFS...). Reads the mount table only, never the share. False if it can't be read.
 pub fn is_on_network_share(path: &Path) -> bool {
+	if is_windows_share(path, cfg!(target_os = "windows")) {
+		return true;
+	}
 	let mounts = std::fs::read_to_string("/proc/self/mounts").unwrap_or_default();
 	deepest_mount(path, &mounts).is_some_and(|(_, fs_type)| is_network_fs(fs_type))
 }
@@ -94,6 +107,19 @@ fn is_disconnected_share_given(path: &Path, mounts: &str, fstab: &str) -> bool {
 			.any(|(mount_point, fs_type)| mount_point == share && is_network_fs(fs_type))
 }
 
+/// Whether `path` is a Windows network path such as `\\server\share\song.flac`. The longer
+/// spelling `\\?\UNC\server\...` counts too, but `\\?\C:\...` is a local disk.
+fn is_windows_share(path: &Path, windows: bool) -> bool {
+	if !windows {
+		return false;
+	}
+	let text = path.to_string_lossy().replace('/', "\\");
+	match text.strip_prefix(r"\\?\") {
+		Some(long) => long.starts_with(r"UNC\"),
+		None => text.starts_with(r"\\"),
+	}
+}
+
 /// Whether a filesystem type stores its files on another machine.
 fn is_network_fs(fs_type: &str) -> bool {
 	NETWORK_FS_TYPES.contains(&fs_type)
@@ -111,7 +137,19 @@ fn is_network_error(err: &io::Error) -> bool {
 			| ErrorKind::ConnectionAborted
 			| ErrorKind::TimedOut
 			| ErrorKind::StaleNetworkFileHandle
-	) || err.raw_os_error() == Some(EHOSTDOWN)
+	) || err
+		.raw_os_error()
+		.is_some_and(|code| is_network_error_number(code, cfg!(target_os = "windows")))
+}
+
+/// Whether the system's error number `code` means the network. The numbers mean different things
+/// on each system: 112 is "host is down" on Linux but "the disk is full" on Windows.
+fn is_network_error_number(code: i32, windows: bool) -> bool {
+	if windows {
+		WINDOWS_NETWORK_ERRORS.contains(&code)
+	} else {
+		code == EHOSTDOWN
+	}
 }
 
 /// Errors that describe a problem with the file, not with reaching it.
@@ -232,9 +270,34 @@ systemd-1 /home/me/Music/Artists_SMB autofs rw 0 0
 	}
 
 	#[test]
+	fn error_numbers_are_read_for_the_right_system() {
+		assert!(is_network_error_number(112, false));
+		assert!(!is_network_error_number(112, true), "the disk is full");
+		assert!(is_network_error_number(53, true), "bad network path");
+		assert!(!is_network_error_number(53, false));
+	}
+
+	#[test]
+	fn windows_shares_are_known_by_their_name() {
+		let share = |path: &str| is_windows_share(Path::new(path), true);
+		assert!(share(r"\\nas\music\a.flac"));
+		assert!(share("//nas/music/a.flac"));
+		assert!(share(r"\\?\UNC\nas\music\a.flac"));
+		assert!(!share(r"\\?\C:\Music\a.flac"));
+		assert!(!share(r"C:\Music\a.flac"));
+		assert!(!is_windows_share(Path::new("//nas/music/a.flac"), false));
+	}
+
+	#[test]
 	fn network_errors_are_outages_anywhere() {
 		let local = Path::new("/");
-		let host_down = io::Error::from_raw_os_error(EHOSTDOWN);
+		// "Host is down" on this system.
+		let number = if cfg!(target_os = "windows") {
+			1256
+		} else {
+			EHOSTDOWN
+		};
+		let host_down = io::Error::from_raw_os_error(number);
 		assert!(is_network_outage(local, &host_down));
 		assert!(is_network_outage(
 			local,

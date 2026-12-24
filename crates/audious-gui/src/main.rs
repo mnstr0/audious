@@ -2,6 +2,10 @@
 //!
 //! `audious-gui [FILES...]` opens the player; files given on the command line start playing.
 
+// Without this, Windows opens a console window next to the player. Debug builds keep it, to show
+// the log. Other systems ignore it.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 mod about_dialog;
 mod actions;
 mod blur_scope;
@@ -44,7 +48,9 @@ mod mini_player;
 #[cfg(target_os = "linux")]
 mod mpris;
 mod native_menus;
-// Desktop notifications on track change: D-Bus on Linux, the notification centre on macOS.
+// Desktop notifications on track change: D-Bus on Linux, the notification centre on macOS. Not
+// on Windows yet.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod notifications;
 mod now_playing;
 mod opened_files;
@@ -52,6 +58,7 @@ mod palette;
 mod playlist_view;
 mod playlists_panel;
 mod pointer;
+mod quiet_command;
 mod script_fonts;
 mod settings_dialog;
 mod silk;
@@ -135,6 +142,7 @@ fn main() {
 		bridge::start_library(&state, cx);
 		#[cfg(target_os = "linux")]
 		mpris::start(&state, cx);
+		#[cfg(any(target_os = "linux", target_os = "macos"))]
 		notifications::start(&state, cx);
 		if native_menus::native_menu_bar() {
 			native_menus::install(&state, cx);
@@ -284,9 +292,13 @@ fn gpu_message(specs: &GpuSpecs, visualizer_was_on: bool) -> Option<String> {
 		return None;
 	}
 	let mut message = format!(
-		"Rendering on the CPU ({}): no working GPU driver was found, so the UI may be slow. \
-		 Check your Vulkan driver (vulkan-radeon, vulkan-intel or nvidia-utils).",
-		specs.device_name
+		"Rendering on the CPU ({}): no working GPU driver was found, so the UI may be slow. {}",
+		specs.device_name,
+		if cfg!(target_os = "windows") {
+			"Install the driver from your graphics card's maker."
+		} else {
+			"Check your Vulkan driver (vulkan-radeon, vulkan-intel or nvidia-utils)."
+		}
 	);
 	if visualizer_was_on {
 		message.push_str(

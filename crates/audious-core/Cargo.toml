@@ -16,11 +16,14 @@ thiserror.workspace = true
 log.workspace = true
 opusic-sys.workspace = true
 
-[target.'cfg(target_os = "macos")'.dependencies]
-# On macOS, build libopus from the source opusic-sys carries and put it inside the program, so
-# Audious.app runs on Macs without Homebrew's opus. Needs `cmake` to build. Linux keeps using the
-# system's libopus (the `opus` package). See THIRD-PARTY-NOTICES.md for its licence.
+[target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
+# On macOS and Windows, build libopus from the source opusic-sys carries and put it inside the
+# program, so Audious runs there without a separate opus library. Needs `cmake` to build. Linux
+# keeps using the system's libopus (the `opus` package). See THIRD-PARTY-NOTICES.md for its
+# licence.
 opusic-sys = { workspace = true, features = ["bundled"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
 # Apple's Core Audio functions, for exclusive mode on macOS (coreaudio_exclusive.rs): hog mode,
 # the DAC's physical sample format and its own volume control. cpal already uses these crates,
 # so nothing new is downloaded; the features match cpal's, plus `objc2-core-audio-types` for
