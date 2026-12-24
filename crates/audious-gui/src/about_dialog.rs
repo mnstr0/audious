@@ -4,7 +4,7 @@
 //! Removal and Extra Stereo plugins, its Desktop Notifications plugin, meltform, CAVA, Sonora and the
 //! PlayStation 3's music visualizers and menu wave), the map
 //! data of the Earth
-//! visualizers (Natural Earth, NOAA's ETOPO 2022, NASA's Blue Marble, Black Marble and CGI Moon Kit, and ESA's Hipparcos stars), the built-in color themes with their licences,
+//! visualizers (Natural Earth, NOAA's ETOPO 2022, NASA's Blue Marble, Black Marble and CGI Moon Kit, ESA's Hipparcos stars, and JPL's planet positions), the built-in color themes with their licences,
 //! plus the licence notices for code taken from other projects. "Show licence texts" opens the
 //! full licence text of every theme and of everything in [`NOTICES`].
 //!
@@ -252,6 +252,20 @@ const HIPPARCOS_TEXT: &str = "The Earth visualizers' stars are the real ones, in
 	shared freely but not for commercial purposes. The stars were taken from NASA HEASARC's \
 	copy of the catalogue, with close pairs merged into one, by scripts/gen-earth-stars.py. \
 	Audious is not affiliated with or endorsed by ESA.";
+
+const PLANETS_URL: &str = "https://ssd.jpl.nasa.gov/planets/approx_pos.html";
+const PLANETS_TITLE: &str =
+	"Approximate Positions of the Planets (planets for the Earth visualizers)";
+/// Only formulas and the numbers in them are used, and neither source states a licence for those,
+/// so this is a credit, not a licence notice.
+const PLANETS_TEXT: &str = "The Earth visualizers' planets are where the real ones are right \
+	now. Their places are worked out with the formulas and orbit figures of \"Approximate \
+	Positions of the Planets\" by E. M. Standish and J. G. Williams (1992), published by the \
+	Solar System Dynamics group of NASA's Jet Propulsion Laboratory. How bright they look follows \
+	A. Mallama and J. L. Hilton, \"Computing apparent planetary magnitudes for The Astronomical \
+	Almanac\", Astronomy and Computing 25 (2018), 10-24 \
+	(https://doi.org/10.1016/j.ascom.2018.08.002). Both were checked against JPL's Horizons \
+	system. Audious is not affiliated with or endorsed by NASA, JPL or the authors.";
 
 const THEMES_HEADING: &str = "Built-in themes";
 const THEMES_TEXT: &str = "These color themes come with Audious, converted from their \
@@ -546,6 +560,15 @@ pub fn body(scroll: &ScrollHandle, window: &mut Window, cx: &mut App) -> impl In
 					HIPPARCOS_TITLE,
 					HIPPARCOS_TEXT,
 					HIPPARCOS_URL,
+					scroll,
+					window,
+					cx,
+				))
+				.child(project_section(
+					"planets-link",
+					PLANETS_TITLE,
+					PLANETS_TEXT,
+					PLANETS_URL,
 					scroll,
 					window,
 					cx,
@@ -1084,6 +1107,25 @@ mod tests {
 			 Miguel Román, NASA's Goddard Space Flight Center"
 		));
 		assert!(BLACK_MARBLE_TEXT.contains("not affiliated with or endorsed by NASA"));
+	}
+
+	#[test]
+	fn credits_jpl_and_the_authors_for_the_planets() {
+		assert_eq!(
+			PLANETS_URL,
+			"https://ssd.jpl.nasa.gov/planets/approx_pos.html"
+		);
+		assert!(PLANETS_TITLE.contains("Approximate Positions of the Planets"));
+		for credit in [
+			"E. M. Standish and J. G. Williams",
+			"NASA's Jet Propulsion Laboratory",
+			"A. Mallama and J. L. Hilton",
+			"https://doi.org/10.1016/j.ascom.2018.08.002",
+			"Horizons",
+		] {
+			assert!(PLANETS_TEXT.contains(credit), "{credit} is not credited");
+		}
+		assert!(PLANETS_TEXT.contains("not affiliated with or endorsed by NASA"));
 	}
 
 	#[test]

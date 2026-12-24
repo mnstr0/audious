@@ -4,8 +4,8 @@ Audious itself is licensed under the Apache Licence 2.0 ([`LICENSE-APACHE`](LICE
 with its own copyright notice in [`NOTICE`](NOTICE). It also contains, or is
 built with, work from the projects below, each under its own licence. This file lists the parts
 taken from Audacious and Zed, the bundled themes and icons, the data behind the Earth
-visualizers (Natural Earth, NOAA's ETOPO 2022, NASA's Blue Marble and Black Marble, NASA's CGI Moon Kit and
-ESA's Hipparcos Catalogue), the crates patched in `vendor/`,
+visualizers (Natural Earth, NOAA's ETOPO 2022, NASA's Blue Marble and Black Marble, NASA's CGI Moon Kit,
+ESA's Hipparcos Catalogue and JPL's planet positions), the crates patched in `vendor/`,
 libopus (built into the macOS app), and the MPL-2.0 crates (whose licence asks binaries to say where their source is). Every Rust crate
 built into Audious, with its licence text, is listed in
 [`THIRD-PARTY-CRATES.md`](THIRD-PARTY-CRATES.md), made by `scripts/update-crate-licences.sh`
@@ -447,3 +447,25 @@ them, the stars the eye can see on a dark night); stars closer together than 0.0
 together (colour indexes averaged by their light); and places, magnitudes and colour indexes are
 rounded to whole hundredths. Audious is not
 affiliated with or endorsed by ESA.
+
+## Planet positions and brightness (NASA/JPL; Mallama and Hilton)
+
+`earth_planets.rs` works out where Mercury, Venus, Mars, Jupiter and Saturn are in the Earth
+visualizers' sky, and how bright they look, with formulas and figures from:
+
+> E. M. Standish and J. G. Williams, 1992: *Approximate Positions of the Planets*, published
+> by the Solar System Dynamics group, Jet Propulsion Laboratory, California Institute of
+> Technology: <https://ssd.jpl.nasa.gov/planets/approx_pos.html> (Table 1, for 1800 to 2050).
+
+> A. Mallama and J. L. Hilton, 2018: *Computing apparent planetary magnitudes for The
+> Astronomical Almanac*, Astronomy and Computing 25, 10-24:
+> <https://doi.org/10.1016/j.ascom.2018.08.002>.
+
+The tests compare the results with positions and magnitudes from JPL's
+[Horizons system](https://ssd.jpl.nasa.gov/horizons/).
+
+Neither source states a licence for its formulas and figures. Only those are used: the code is
+our own, and no text, code or images were copied. They are credited here as a courtesy and so
+that they can be checked. Changes made: the finer effects in the brightness formulas (such as
+Mars's turning) are left out. Audious is not affiliated with or endorsed by NASA, JPL, Caltech
+or the authors.

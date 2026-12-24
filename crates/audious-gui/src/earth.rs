@@ -8,7 +8,7 @@
 //! react to the music: it moves while music plays and rests when it stops.
 //!
 //! How a frame is put together, from the back to the front (see [`paint_earth`]):
-//! 1. **The sky** ([`crate::earth_sky`]): the real stars, Moon and sun, where they are right now.
+//! 1. **The sky** ([`crate::earth_sky`]): the real stars, planets, Moon and sun, where they are right now.
 //! 2. **The land**: its climate's soft colors ([`crate::earth_maps`]), then sharp shapes for the
 //!    mountains, dry land and ice sheets (see [`paint_land_layers`]), and over them the snow and
 //!    the ice's own look ([`crate::earth_ice`]).
@@ -51,7 +51,8 @@ use crate::earth_maps::{Maps, Rgb, in_layer, inside};
 use crate::earth_sheet::{Ink, Inks, Sheet, Tolerance};
 use crate::earth_shots::{rounds, shot_at, shots_ended, showing};
 use crate::earth_sky::{
-	DOT_POINTS, Sky, circle, dot_outline, paint_flash, paint_moon, paint_stars, paint_sun, sky_at,
+	DOT_POINTS, Sky, circle, dot_outline, paint_flash, paint_moon, paint_planets, paint_stars,
+	paint_sun, sky_at,
 };
 use crate::earth_snow::{SNOW, THICK_SNOW};
 use crate::lava_lamp::mix;
@@ -596,6 +597,7 @@ pub fn paint_earth(
 	let exposure = light.exposure();
 	window.with_content_mask(Some(ContentMask { bounds }), |window| {
 		paint_stars(bounds, camera, sky.stars, exposure.max(1.0), colors, window);
+		paint_planets(bounds, camera, sky, exposure.max(1.0), colors, window);
 		paint_moon(camera, sky, colors, window);
 		window.paint_layer(|window| paint_sun(camera, sky.sun, colors, window));
 		paint_plain_land(camera, colors, window);

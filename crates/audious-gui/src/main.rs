@@ -22,6 +22,7 @@ mod earth_light;
 mod earth_lights;
 mod earth_maps;
 mod earth_moon;
+mod earth_planets;
 mod earth_sheet;
 mod earth_shots;
 mod earth_sky;

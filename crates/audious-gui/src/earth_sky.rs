@@ -1,4 +1,4 @@
-//! The Earth visualizer's sky: the real sun, Moon and stars, where they are right now.
+//! The Earth visualizer's sky: the real sun, Moon, planets and stars, where they are right now.
 //!
 //! **The sun.** Where the sun is overhead is worked out from the clock (see
 //! [`sun_direction`]), so the day side of the globe is the real day side, with the season's
@@ -14,6 +14,9 @@
 //! **The stars** are the 5,000 or so the eye can see, from ESA's Hipparcos Catalogue (see
 //! [`crate::earth_stars::BRIGHT_STARS`]), in their real places as the Earth turns under them,
 //! each giving its true share of light in its real color, from how hot it is.
+//!
+//! **The planets** the eye can see, Mercury, Venus, Mars, Jupiter and Saturn, are drawn like
+//! stars, in their real places among them (see [`crate::earth_planets`]).
 
 use std::sync::OnceLock;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -27,6 +30,7 @@ use crate::earth_globe::{
 	project_far, scaled, squashed, stretched_unit, surface,
 };
 use crate::earth_moon::{MOON_FACE, MOON_FACE_CELLS};
+use crate::earth_planets::{Planet, planets_at};
 use crate::earth_stars::BRIGHT_STARS;
 use crate::lava_lamp::mix;
 
@@ -40,6 +44,15 @@ const STAR_SIZE: f32 = 1.4;
 /// the whole sky is without changing how the stars compare: a smaller number dims them all,
 /// a bigger one brightens them all.
 const STAR_FULL: f32 = 1.0;
+
+/// The biggest dot (pixels) drawn at its true share of light, about the size of the brightest
+/// star's, and how fast bigger ones grow past it (1 would be in full). Venus gives 20 times the
+/// light of the brightest star, and would be a plain disc instead of a point of light (see
+/// [`planet_look`]).
+const PLANET_TRUE_SIZE: f32 = 4.3;
+const PLANET_GROWTH: f32 = 0.2;
+/// How far from the sun (degrees) a planet starts to come out of its glare, and is clear of it.
+const PLANET_CLEAR: (f32, f32) = (4.0, 12.0);
 
 /// How a screen shows brightness (its gamma): a dot at opacity `a` over black gives about
 /// `a` to this power of the dot's full light.
@@ -232,8 +245,8 @@ pub fn star_turn(unix_seconds: f64) -> f32 {
 	sidereal_turn(days_since_2000(unix_seconds)).rem_euclid(std::f64::consts::TAU) as f32
 }
 
-/// Where the sun and the Moon are, as seen from the Earth's middle, and how far the Earth has
-/// turned under the stars (radians, see [`star_turn`]).
+/// Where the sun, the Moon and the planets are, as seen from the Earth's middle, and how far the
+/// Earth has turned under the stars (radians, see [`star_turn`]).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Sky {
 	pub sun: Vector,
@@ -241,6 +254,7 @@ pub struct Sky {
 	/// How far the Moon is from the Earth's middle (Earth radii).
 	pub moon_distance: f32,
 	pub stars: f32,
+	pub planets: [Planet; 5],
 }
 
 /// The time by the system clock: seconds after 1 January 1970, UTC (or 0 without a working
@@ -251,7 +265,7 @@ pub fn unix_now() -> f64 {
 		.map_or(0.0, |since| since.as_secs_f64())
 }
 
-/// The sun, the Moon and the stars at `seconds` after 1 January 1970, UTC.
+/// The sun, the Moon, the planets and the stars at `seconds` after 1 January 1970, UTC.
 pub fn sky_at(seconds: f64) -> Sky {
 	let (moon, moon_distance) = moon_place(seconds);
 	Sky {
@@ -259,6 +273,7 @@ pub fn sky_at(seconds: f64) -> Sky {
 		moon,
 		moon_distance,
 		stars: star_turn(seconds),
+		planets: planets_at(days_since_2000(seconds)),
 	}
 }
 
@@ -401,19 +416,73 @@ pub fn paint_stars(
 		.zip(star_colors())
 		.zip(star_directions());
 	for ((&star, &real), &home) in stars {
-		let direction = turned(home, spin);
-		let Some((x, y)) = project_far(camera, direction) else {
-			continue;
-		};
-		let light = star_light(f32::from(star[2]) / 100.0) * exposure;
-		let (diameter, alpha) = star_look(light);
-		let in_picture = bounds.dilate(px(diameter)).contains(&point(px(x), px(y)));
-		if !in_picture || hidden_by_globe(camera, direction, diameter) {
-			continue;
-		}
-		if let Some(path) = fill_path(&[&dot_outline(x, y, diameter)]) {
-			window.paint_path(path, colors.star(real).opacity(alpha));
-		}
+		let look = star_look(star_light(f32::from(star[2]) / 100.0) * exposure);
+		paint_star(
+			bounds,
+			camera,
+			turned(home, spin),
+			look,
+			colors.star(real),
+			window,
+		);
+	}
+}
+
+/// Paint the planets of `sky` among the stars, just like [`paint_stars`].
+pub fn paint_planets(
+	bounds: Bounds<Pixels>,
+	camera: Camera,
+	sky: Sky,
+	exposure: f32,
+	colors: EarthColors,
+	window: &mut Window,
+) {
+	let spin = sky.stars.sin_cos();
+	for planet in sky.planets {
+		let direction = turned(planet.direction, spin);
+		let clear = clear_of_glare(direction, sky.sun, sun_shows(camera, sky.sun));
+		let look = planet_look(star_light(planet.magnitude) * exposure * clear);
+		let color = colors.star(star_color(planet.color_index));
+		paint_star(bounds, camera, direction, look, color, window);
+	}
+}
+
+/// How much of the light of a planet in `direction` isn't lost in the glare of the `sun` (0 to 1),
+/// when that much of the sun `shows` (see [`sun_shows`]).
+fn clear_of_glare(direction: Vector, sun: Vector, shows: f32) -> f32 {
+	let angle = dot(direction, sun).clamp(-1.0, 1.0).acos().to_degrees();
+	let (from, to) = PLANET_CLEAR;
+	1.0 - shows * (1.0 - smoothstep(from, to, angle))
+}
+
+/// The dot for a planet giving `light`, as [`star_look`] gives a star's, but growing slower past
+/// [`PLANET_TRUE_SIZE`].
+fn planet_look(light: f32) -> (f32, f32) {
+	let (diameter, alpha) = star_look(light);
+	let extra = (diameter / PLANET_TRUE_SIZE).max(1.0);
+	(diameter * extra.powf(PLANET_GROWTH - 1.0), alpha)
+}
+
+/// Paint the dot of a star or planet in `direction`, `look` (diameter and opacity) big and bright,
+/// unless it is outside the picture (`bounds`) or behind the globe.
+fn paint_star(
+	bounds: Bounds<Pixels>,
+	camera: Camera,
+	direction: Vector,
+	look: (f32, f32),
+	color: Hsla,
+	window: &mut Window,
+) {
+	let Some((x, y)) = project_far(camera, direction) else {
+		return;
+	};
+	let (diameter, alpha) = look;
+	let in_picture = bounds.dilate(px(diameter)).contains(&point(px(x), px(y)));
+	if !in_picture || hidden_by_globe(camera, direction, diameter) {
+		return;
+	}
+	if let Some(path) = fill_path(&[&dot_outline(x, y, diameter)]) {
+		window.paint_path(path, color.opacity(alpha));
 	}
 }
 
@@ -659,6 +728,7 @@ mod tests {
 			moon,
 			moon_distance: 60.0,
 			stars: 0.0,
+			planets: planets_at(0.0),
 		};
 		// Straight ahead past the Earth, it is in the same direction, only further away.
 		let (ahead, away) = moon_from(c, sky(c.forward));
@@ -870,6 +940,31 @@ mod tests {
 		// Sirius (-1.44) is drawn about three times as wide as a plain dot.
 		let (sirius, _) = star_look(star_light(-1.44));
 		assert!((sirius / STAR_SIZE - 3.08).abs() < 0.05, "{sirius}");
+	}
+
+	#[test]
+	fn planets_look_like_stars_but_venus_stays_a_point_of_light() {
+		// Up to the brightest star, a planet looks the same as a star.
+		for magnitude in [1.5, 0.5, -1.4] {
+			let light = star_light(magnitude);
+			assert_eq!(planet_look(light), star_look(light), "{magnitude}");
+		}
+		// Brighter ones are still bigger, but never plain discs.
+		let size = |magnitude: f32| planet_look(star_light(magnitude)).0;
+		let (saturn, jupiter, venus) = (size(0.5), size(-2.4), size(-4.7));
+		assert!(
+			saturn < jupiter && jupiter < venus && venus < 6.0,
+			"{venus}"
+		);
+	}
+
+	#[test]
+	fn planets_are_lost_in_the_suns_glare_unless_the_earth_hides_it() {
+		let sun = surface(0.0, 0.0);
+		let beside = |degrees: f32| surface(degrees.to_radians(), 0.0);
+		assert_eq!(clear_of_glare(beside(1.0), sun, 1.0), 0.0);
+		assert_eq!(clear_of_glare(beside(30.0), sun, 1.0), 1.0);
+		assert_eq!(clear_of_glare(beside(1.0), sun, 0.0), 1.0);
 	}
 
 	#[test]
