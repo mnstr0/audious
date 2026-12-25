@@ -481,6 +481,11 @@ impl AppState {
 		self.player.as_ref().map(Player::scope)
 	}
 
+	/// Whether there is an engine to play with (there is none if its output couldn't be opened).
+	pub fn has_player(&self) -> bool {
+		self.player.is_some()
+	}
+
 	/// Install a (new) engine. Dropping the old one stops it and releases its device.
 	pub fn set_player(&mut self, player: Option<Player>) {
 		self.exclusive = player.as_ref().and_then(|p| p.exclusive().cloned());

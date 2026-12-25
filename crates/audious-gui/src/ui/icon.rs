@@ -83,6 +83,8 @@ icons! {
 	SkipForward => "skip-forward.svg",
 	SortAscending => "sort-ascending.svg",
 	SortDescending => "sort-descending.svg",
+	/// A loudspeaker box: choose where the music plays.
+	Speaker => "speaker.svg",
 	Square => "square.svg",
 	Volume1 => "volume-1.svg",
 	Volume2 => "volume-2.svg",

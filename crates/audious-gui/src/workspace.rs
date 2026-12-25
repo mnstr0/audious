@@ -24,6 +24,7 @@ use std::time::{Duration, Instant};
 use crate::state_update::update_state;
 use crate::ui::IconName;
 use crate::ui::button::{Button, ButtonCustomVariant};
+use crate::ui::menu::{PopupMenu, PopupMenuItem, open_menu};
 use crate::ui::notification::{Notification, ProgressAction, ProgressNotice};
 use crate::ui::slider::{Slider, SliderEvent, SliderState};
 use crate::ui::window_frame::SHADOW;
@@ -32,14 +33,14 @@ use crate::ui::{
 	rems_from_px, spotlight_anchor, v_flex,
 };
 use gpui::{
-	Animation, AnimationExt, AnyElement, AnyView, App, AppContext, ClickEvent, Context,
+	Anchor, Animation, AnimationExt, AnyElement, AnyView, App, AppContext, ClickEvent, Context,
 	CursorStyle, Decorations, DismissEvent, DragMoveEvent, EmptyView, Entity, ExternalPaths,
 	FocusHandle, Focusable, FontWeight, HighlightStyle, Hsla, ImageSource, InteractiveElement,
 	IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, NavigationDirection, ObjectFit,
 	ParentElement, PathPromptOptions, Pixels, Point, Render, SharedString, Size,
-	StatefulInteractiveElement, StyleRefinement, Styled, StyledImage, StyledText, Task, Window,
-	WindowControlArea, black, canvas, div, ease_in_out, img, prelude::FluentBuilder, px,
-	transparent_black,
+	StatefulInteractiveElement, StyleRefinement, Styled, StyledImage, StyledText, Subscription,
+	Task, Window, WindowControlArea, anchored, black, canvas, deferred, div, ease_in_out, img,
+	prelude::FluentBuilder, px, transparent_black,
 };
 
 use crate::about_dialog;
@@ -777,6 +778,10 @@ pub struct Workspace {
 	wanted_size: Option<WantedSize>,
 	/// Counts down to checking the size after a resize; each resize replaces it.
 	settle_timer: Option<Task<()>>,
+	/// The status bar's open output device menu, and what listens for it closing.
+	output_menu: Option<(Entity<PopupMenu>, Subscription)>,
+	/// Lists the output devices for that menu; clicking the button again replaces it.
+	output_menu_loading: Option<Task<()>>,
 }
 
 impl Workspace {
@@ -985,6 +990,8 @@ impl Workspace {
 			mini_press: false,
 			wanted_size: None,
 			settle_timer: None,
+			output_menu: None,
+			output_menu_loading: None,
 		}
 	}
 
@@ -1368,6 +1375,7 @@ impl Workspace {
 
 	fn render_status_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
 		let theme = cx.theme().clone();
+		let output_button = self.render_output_button(cx);
 		let s = self.state.read(cx);
 		let format_text = s
 			.now
@@ -1497,6 +1505,7 @@ impl Workspace {
 				)
 			})
 			.when_some(playlist_info, |d, t| d.child(t))
+			.child(output_button)
 			.when(exclusive_output_supported(), |d| {
 				// Wrapped so Settings' "Show me" can find it and draw a ring around it.
 				d.child(
@@ -1555,6 +1564,37 @@ impl Workspace {
 						this.toggle_now_playing(&ToggleNowPlaying, window, cx)
 					})),
 			)
+	}
+
+	/// The status bar's button for choosing the output device, with its menu above it while open.
+	fn render_output_button(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+		div()
+			.relative()
+			.child(
+				Button::new("choose-output-device")
+					.icon(IconName::Speaker)
+					.ghost()
+					.xsmall()
+					.selected(self.output_menu.is_some())
+					.tooltip("Choose output device")
+					// On press, not on click: pressing also counts as a click outside the open
+					// menu, which has closed it by the time the button is released. A click
+					// would then always find it closed and open it again.
+					.on_mouse_down(
+						MouseButton::Left,
+						cx.listener(|this, _, window, cx| this.toggle_output_menu(window, cx)),
+					),
+			)
+			.when_some(self.output_menu.as_ref(), |d, (menu, _)| {
+				d.child(
+					div().absolute().top_0().right_0().child(deferred(
+						anchored()
+							.anchor(Anchor::BottomRight)
+							.snap_to_window_with_margin(px(8.))
+							.child(div().occlude().mb_1().child(menu.clone())),
+					)),
+				)
+			})
 	}
 
 	/// The playlist, which also accepts files dragged in from Dolphin (or any file manager).
@@ -2666,6 +2706,103 @@ impl Workspace {
 		self.restart_engine(window, cx);
 	}
 
+	/// Close the status bar's output device menu if it is open; otherwise open it.
+	fn toggle_output_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+		if self.output_menu.take().is_some() {
+			cx.notify();
+		} else {
+			self.open_output_menu(window, cx);
+		}
+	}
+
+	/// Open the status bar's menu of output devices. They are listed anew each time, so a device
+	/// that was just connected shows up, and on a background thread, because asking the sound
+	/// system can be slow.
+	fn open_output_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+		let list = cx
+			.background_executor()
+			.spawn(async { audious_core::output::list_devices() });
+		self.output_menu_loading = Some(cx.spawn_in(window, async move |this, cx| {
+			let devices = list.await;
+			let _ = this.update_in(cx, |this, window, cx| match devices {
+				Ok(devices) => {
+					let devices = devices.into_iter().map(|d| (d.id, d.name)).collect();
+					this.show_output_menu(devices, window, cx);
+				}
+				Err(e) => {
+					let message = format!("Couldn't list the output devices: {e}");
+					window.push_notification(Notification::error(message), cx);
+				}
+			});
+		}));
+	}
+
+	/// Show the output device menu for `devices`, given as `(id, name)`.
+	fn show_output_menu(
+		&mut self,
+		devices: Vec<(String, String)>,
+		window: &mut Window,
+		cx: &mut Context<Self>,
+	) {
+		let settings = &self.state.read(cx).settings;
+		let choices = output_choices(
+			devices,
+			settings.output_device.as_deref(),
+			settings.exclusive,
+		);
+		let max_height = window.viewport_size().height * 0.6;
+		let workspace = cx.entity().downgrade();
+		let menu = open_menu(false, window, cx, move |menu, _, _| {
+			choices
+				.into_iter()
+				.fold(menu.max_height(max_height), |menu, choice| {
+					let workspace = workspace.clone();
+					let OutputChoice { id, name, current } = choice;
+					menu.item(PopupMenuItem::new(name.clone()).checked(current).on_click(
+						move |window, cx| {
+							let _ = workspace.update(cx, |this, cx| {
+								this.choose_output(id.clone(), &name, window, cx)
+							});
+						},
+					))
+				})
+		});
+		let closed = cx.subscribe(&menu, |this, _, _: &DismissEvent, cx| {
+			this.output_menu = None;
+			cx.notify();
+		});
+		self.output_menu = Some((menu, closed));
+		cx.notify();
+	}
+
+	/// Play through the output device `id` (`None`: the system's default), carrying on where
+	/// playback was. This is shared output, so exclusive mode is switched off.
+	fn choose_output(
+		&mut self,
+		id: Option<String>,
+		name: &str,
+		window: &mut Window,
+		cx: &mut Context<Self>,
+	) {
+		let settings = &self.state.read(cx).settings;
+		let unchanged = id.is_some() && settings.output_device == id && !settings.exclusive;
+		// Picking the device in use changes nothing, so don't interrupt the music. Two cases do
+		// start over: the engine couldn't start (this is how to retry), and the system's default,
+		// which may be another device by now.
+		if unchanged && self.state.read(cx).has_player() {
+			return;
+		}
+		update_state(&self.state, cx, |s| {
+			s.settings.output_device = id;
+			s.settings.exclusive = false;
+		});
+		self.replace_engine(cx);
+		// If it failed, the error notification explains why.
+		if self.state.read(cx).has_player() {
+			window.push_notification(Notification::info(format!("Output: {name}")), cx);
+		}
+	}
+
 	/// Switch bit-perfect mode on or off (see [`AppState::toggle_bit_perfect`]) and say what
 	/// happened in a notification.
 	fn toggle_bit_perfect(
@@ -2684,7 +2821,7 @@ impl Workspace {
 	}
 
 	/// Replace the audio engine after an output setting changed, resuming where playback was.
-	pub(crate) fn restart_engine(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+	fn replace_engine(&mut self, cx: &mut Context<Self>) {
 		let resume = self.state.read(cx).resume_target();
 		bridge::start_player(&self.state, cx);
 		if let Some((playlist, row, position, paused)) = resume {
@@ -2692,6 +2829,11 @@ impl Workspace {
 				s.resume_at(playlist, row, position, paused)
 			});
 		}
+	}
+
+	/// Replace the audio engine (see [`Self::replace_engine`]) and say which output it uses.
+	pub(crate) fn restart_engine(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+		self.replace_engine(cx);
 		let s = self.state.read(cx);
 		let note = match (&s.exclusive, s.settings.exclusive) {
 			(Some(x), _) => Some(Notification::success(format!(
@@ -3521,9 +3663,63 @@ fn duplicates_removed_message(removed: usize, playlist: &str) -> String {
 	}
 }
 
+/// One entry of the status bar's output device menu.
+#[derive(Debug, PartialEq)]
+struct OutputChoice {
+	/// The device's id, or `None` for the system's default.
+	id: Option<String>,
+	name: String,
+	/// Whether it is the one in use, so it gets the tick.
+	current: bool,
+}
+
+/// The output device menu's entries: the system's default, then `devices` (`(id, name)`).
+/// `chosen` is the device in the settings. Exclusive mode plays to a card of its own instead,
+/// so then nothing is ticked.
+fn output_choices(
+	devices: Vec<(String, String)>,
+	chosen: Option<&str>,
+	exclusive: bool,
+) -> Vec<OutputChoice> {
+	std::iter::once((None, "System default".to_string()))
+		.chain(devices.into_iter().map(|(id, name)| (Some(id), name)))
+		.map(|(id, name)| OutputChoice {
+			current: !exclusive && id.as_deref() == chosen,
+			id,
+			name,
+		})
+		.collect()
+}
+
 #[cfg(test)]
 mod tests {
 	use super::*;
+
+	/// The names of the ticked entries in an output menu listing two devices.
+	fn ticked(chosen: Option<&str>, exclusive: bool) -> Vec<String> {
+		let devices = vec![
+			("id:mac".to_string(), "MacBook Speakers".to_string()),
+			("id:jbl".to_string(), "JBL".to_string()),
+		];
+		let choices = output_choices(devices, chosen, exclusive);
+		assert_eq!(choices.len(), 3);
+		assert_eq!(choices[0].id, None);
+		let ticked = choices.into_iter().filter(|c| c.current);
+		ticked.map(|c| c.name).collect()
+	}
+
+	#[test]
+	fn output_menu_ticks_the_device_in_use() {
+		assert_eq!(ticked(None, false), ["System default"]);
+		assert_eq!(ticked(Some("id:jbl"), false), ["JBL"]);
+	}
+
+	#[test]
+	fn output_menu_ticks_nothing_in_exclusive_mode_or_for_a_missing_device() {
+		assert!(ticked(Some("id:jbl"), true).is_empty());
+		assert!(ticked(None, true).is_empty());
+		assert!(ticked(Some("id:unplugged"), false).is_empty());
+	}
 
 	#[test]
 	fn dim_layer_darkens_by_a_fifth_when_not_playing() {
