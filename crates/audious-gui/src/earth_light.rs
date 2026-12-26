@@ -103,19 +103,25 @@ const LAST_SQUARES: f32 = 3.0;
 /// casts, and how much its sunny side stands out.
 const CLOUD_WHITE: f32 = 0.95;
 const CLOUD_SOLID: f32 = 0.96;
-const CLOUD_SHADOW: f32 = 0.55;
+const CLOUD_SHADOW: f32 = 0.75;
 const CLOUD_ROUND: f32 = 0.6;
 /// Clouds tower up, so their sides catch a low sun that only skims the ground: how much of its
 /// light they get, and the sun's angles (as for [`SUNSET`]) where that starts and is full.
 const CLOUD_SIDES: f32 = 0.035;
 const CLOUD_SIDES_REACH: (f32, f32) = (SUNSET - 0.09, SUNSET + 0.07);
 /// How high the clouds are (Earth radii), and how far from under a cloud its shadow falls at
-/// most.
+/// most. That is further than real shadows fall, or the clouds' soft edges would cover them.
 const CLOUD_HEIGHT: f32 = 0.004;
-const SHADOW_REACH: f32 = 0.02;
-/// How wide a patch of cloud is averaged, next to how far apart the places looked at are, and
-/// how many spots in a row it takes at most by the globe's edge.
-const CLOUD_SOFT: f32 = 1.2;
+const SHADOW_REACH: f32 = 0.045;
+/// How far the sun is from straight overhead (the sine of the angle) where shadows fall about
+/// 0.7 of that far. The smaller it is, the sooner they come out from under their clouds.
+const SHADOW_COMES_OUT: f32 = 0.25;
+/// How wide a patch of cloud is averaged, next to how far apart the places looked at are: wide
+/// enough that a bright cloud's edge spreads over a few squares of the sheet, or it would look
+/// blocky. The same for the clouds' shadows, and how many spots long a patch is at most by the
+/// globe's edge.
+const CLOUD_SOFT: f32 = 2.0;
+const SHADOW_SOFT: f32 = 1.2;
 const MOST_SPOTS: f32 = 6.0;
 
 /// The sun's reflection on the sea: how tight its wide shine and its bright middle are, and
@@ -444,19 +450,23 @@ impl<'a> Light<'a> {
 	/// so that patch is long and thin: it is looked at in several spots in a row.
 	fn cloud_seen(&self, p: Vector, direction: Vector, slant: f32) -> f32 {
 		let across = CLOUD_SOFT * self.apart / self.camera.ground_scale(p);
-		let spots = (1.0 / slant).round().clamp(1.0, MOST_SPOTS);
-		if spots < 2.0 {
-			return self.cloud(p, across);
-		}
+		let long = (1.0 / slant).clamp(1.0, MOST_SPOTS);
 		// Along the ground, away from the camera.
 		let away = normalised(plus(direction, scaled(p, -dot(p, direction))));
-		let sum: f32 = (0..spots as usize)
-			.map(|k| {
-				let along = (k as f32 + 0.5 - spots / 2.0) * across;
-				self.cloud(normalised(plus(p, scaled(away, along))), across)
-			})
-			.sum();
-		sum / spots
+		// One spot in the middle and more on either side. The outermost count only as far as the
+		// patch reaches over them: were they to join all at once, that would show as a line
+		// across the clouds.
+		let (mut sum, mut side) = (self.cloud(p, across), 1.0);
+		loop {
+			let share = ((long + 1.0) / 2.0 - side).min(1.0);
+			if share <= 0.0 {
+				return sum / long;
+			}
+			for along in [-side * across, side * across] {
+				sum += share * self.cloud(normalised(plus(p, scaled(away, along))), across);
+			}
+			side += 1.0;
+		}
 	}
 
 	/// The light along the line of sight at `(x, y)` on screen.
@@ -568,10 +578,10 @@ impl<'a> Light<'a> {
 		let cloud = self.cloud_seen(above, direction, steep.max(1e-3));
 		// A little way towards the sun: what is there shades this place.
 		let across = plus(self.sun, scaled(place, -up));
-		let towards = plus(place, scaled(across, SHADOW_REACH));
+		let towards = plus(place, scaled(across, shadow_reach(length(across))));
 		// Shadows are soft, so one look at a wider patch will do.
 		let shading = if up > -0.1 {
-			let across = CLOUD_SOFT * self.apart / self.camera.ground_scale(towards);
+			let across = SHADOW_SOFT * self.apart / self.camera.ground_scale(towards);
 			self.cloud(towards, across / steep.max(0.25))
 		} else {
 			0.0
@@ -654,6 +664,13 @@ impl<'a> Light<'a> {
 		let (a, b) = (self.sunlight[left], self.sunlight[left + 1]);
 		std::array::from_fn(|k| a[k] + (b[k] - a[k]) * (place - left as f32))
 	}
+}
+
+/// How far a cloud's shadow falls (Earth radii), next to `off`: how far the sun is from straight
+/// overhead (the sine of the angle). Under a sun right overhead the shadow is hidden by its cloud,
+/// but it soon comes out as the sun gets lower.
+fn shadow_reach(off: f32) -> f32 {
+	SHADOW_REACH / off.hypot(SHADOW_COMES_OUT)
 }
 
 /// How much light a slope gets where a flat floor would get `facing` (0 to 1): a little more
@@ -974,6 +991,43 @@ mod tests {
 		};
 		let (averaged, spotted) = (change(true), change(false));
 		assert!(averaged < 0.7 * spotted, "{averaged} against {spotted}");
+	}
+
+	#[test]
+	fn shadows_soon_come_out_from_under_their_clouds() {
+		let falls = |off: f32| off * shadow_reach(off);
+		assert_eq!(falls(0.0), 0.0, "the sun is right overhead");
+		// Already with the sun 20 degrees from overhead.
+		assert!(falls(0.34) > 0.75 * SHADOW_REACH, "{}", falls(0.34));
+		for k in 0..100 {
+			let (near, far) = (falls(k as f32 / 100.0), falls((k + 1) as f32 / 100.0));
+			assert!(near < far && far <= SHADOW_REACH, "{near} then {far}");
+		}
+	}
+
+	#[test]
+	fn no_line_shows_across_clouds_where_they_are_averaged_further() {
+		let maps = Maps::new(0);
+		let c = camera_at(0.0);
+		let mut light = Light::new(
+			c,
+			scaled(c.forward, -1.0),
+			c.forward,
+			0.0,
+			Some(&maps),
+			EarthColors::Natural,
+		);
+		light.look_every(4.0);
+		// Many places, each looked at from straight above to very nearly level with the ground.
+		for k in 0..50 {
+			let place = surface(k as f32 * 0.02 - 0.5, 0.3);
+			let sideways = compass(place).0;
+			let cloud = |step: i32| light.cloud_seen(place, sideways, 1.0 - step as f32 / 1000.0);
+			for step in 0..900 {
+				let jump = (cloud(step + 1) - cloud(step)).abs();
+				assert!(jump < 0.01, "{jump} at place {k}, step {step}");
+			}
+		}
 	}
 
 	#[test]

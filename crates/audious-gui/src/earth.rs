@@ -143,9 +143,10 @@ const ICE_TOLERANCE: Tolerance = Tolerance {
 	dark: 0.004,
 	bright: 0.008,
 };
+/// Bright clouds need as much care as the dark: any less exact and their squares show.
 const LIGHT_TOLERANCE: Tolerance = Tolerance {
 	dark: 0.006,
-	bright: 0.03,
+	bright: 0.006,
 };
 
 /// How far from the globe's edge (pixels) the ground's grain stays (see [`crate::earth_grain`]).

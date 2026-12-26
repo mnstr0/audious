@@ -54,7 +54,7 @@ pub struct Sheet {
 	bands: Vec<Band>,
 }
 
-/// A band of a sheet, worked out on a thread of its own. It keeps the lists that takes, to fill
+/// A band of a sheet, worked out on one thread. It keeps the lists that takes, to fill
 /// them again next time: asking for that much memory many times a second, on several threads,
 /// makes the program's memory grow.
 #[derive(Default)]
@@ -161,26 +161,37 @@ impl Sheet {
 		let down = (f32::from(bounds.size.height) / step).ceil() as usize + 1;
 		let columns = across.next_multiple_of(LARGEST) + 1;
 		let rows = down.next_multiple_of(LARGEST) + 1;
-		// The sheet is worked out in bands, each on a thread of its own, as it is a lot of work
-		// for one frame.
+		// The sheet is worked out in bands on several threads, as it is a lot of work for one
+		// frame. Each thread gets thin bands from all over the picture, as some parts are empty
+		// space and others full of clouds: with one thick band each, some would soon be idle.
 		let blocks = rows / LARGEST;
 		let threads = thread::available_parallelism().map_or(1, |cores| cores.get() / 2);
-		let band = blocks.div_ceil(threads.clamp(1, MOST_THREADS)).max(1);
+		let threads = threads.clamp(1, MOST_THREADS);
+		let band = blocks.div_ceil(threads * BANDS_EACH).max(1);
 		let inks = &inks;
 		let firsts = (0..blocks).step_by(band);
 		self.bands.resize_with(firsts.len(), Band::default);
+		let mut shares: Vec<Vec<(Grid, &mut Band)>> = Vec::new();
+		shares.resize_with(threads, Vec::new);
+		for (k, (first, kept)) in firsts.zip(&mut self.bands).enumerate() {
+			let last = (first + band).min(blocks);
+			let grid = Grid {
+				left,
+				top: top + (first * LARGEST) as f32 * step,
+				step,
+				columns,
+				rows: (last - first) * LARGEST + 1,
+			};
+			shares[k % threads].push((grid, kept));
+		}
 		// Threads in a scope all end before it does, so they may borrow `inks` and the bands.
 		thread::scope(|scope| {
-			for (first, kept) in firsts.zip(&mut self.bands) {
-				let last = (first + band).min(blocks);
-				let grid = Grid {
-					left,
-					top: top + (first * LARGEST) as f32 * step,
-					step,
-					columns,
-					rows: (last - first) * LARGEST + 1,
-				};
-				scope.spawn(move || kept.work_out(grid, tolerance, scale, inks));
+			for share in shares {
+				scope.spawn(move || {
+					for (grid, kept) in share {
+						kept.work_out(grid, tolerance, scale, inks);
+					}
+				});
 			}
 		});
 	}
@@ -219,6 +230,7 @@ impl Band {
 		let mut known = mem::take(&mut self.known);
 		known.clear();
 		known.resize(columns * rows, Cell::new(None));
+		let place = |column: i32, row: i32| (left + column as f32 * step, top + row as f32 * step);
 		let at = |column: usize, row: usize| -> Ink {
 			let cell = &known[row * columns + column];
 			cell.get().unwrap_or_else(|| {
@@ -245,6 +257,29 @@ impl Band {
 				cut(column, row, LARGEST, tolerance, &at, &ends_at, &mut cuts);
 			}
 		}
+		// The same past the edges of the grid too, where nothing is kept.
+		let inside = |column: i32, row: i32| {
+			let (column, row) = (usize::try_from(column).ok()?, usize::try_from(row).ok()?);
+			(column < columns && row < rows).then_some((column, row))
+		};
+		let anywhere = |column: i32, row: i32| -> Ink {
+			inside(column, row).map_or_else(
+				|| {
+					let (x, y) = place(column, row);
+					ink(x, y)
+				},
+				|(column, row)| at(column, row),
+			)
+		};
+		let ends_anywhere = |column: i32, row: i32| -> [Ink; 2] {
+			inside(column, row).map_or_else(
+				|| {
+					let (x, y) = place(column, row);
+					ends(x, y)
+				},
+				|(column, row)| ends_at(column, row),
+			)
+		};
 		self.squares.clear();
 		for square in &cuts {
 			let area = Area {
@@ -264,13 +299,37 @@ impl Band {
 				self.cut_finely(area, EDGE_CUTS, scale, EDGE, ink, &ends);
 				continue;
 			}
-			let between = |x: f32, y: f32| area.between(corners, x, y);
 			let light = corners.iter().flat_map(|ink| &ink[..3]).sum::<f32>() / 12.0;
 			let allowed = tolerance.at(light).max(BENT);
-			let ends = |x: f32, y: f32| [area.between(start, x, y), area.between(end, x, y)];
-			if area.crossed(corners, blend, allowed, &between)
-				|| (slipped && area.crossed_at_ends([start, end], allowed, &ends))
-			{
+			// Bigger squares were found to be exact enough when they were cut.
+			if square.size > 1 {
+				self.add(area, [start, end]);
+				continue;
+			}
+			let outer = OUTER
+				.map(|(across, down)| (square.column as i32 + across, square.row as i32 + down));
+			let curved = Curved {
+				area,
+				corners,
+				outer: outer.map(|(column, row)| anywhere(column, row)),
+			};
+			let between = |x: f32, y: f32| curved.at(x, y);
+			// On the crest of a soft bump the corners are alike, and only the middle shows it.
+			let middle = between(area.left + area.wide / 2.0, area.top + area.high / 2.0);
+			let bent =
+				blend.off_corners(corners) > allowed || blend.off_by((0.0, 0.0), middle) > allowed;
+			if !bent && !slipped {
+				self.add(area, [start, end]);
+				continue;
+			}
+			let outer = outer.map(|(column, row)| ends_anywhere(column, row));
+			let [curved_start, curved_end] = [(start, 0), (end, 1)].map(|(corners, time)| Curved {
+				area,
+				corners,
+				outer: outer.map(|ends| ends[time]),
+			});
+			let ends = |x: f32, y: f32| [curved_start.at(x, y), curved_end.at(x, y)];
+			if bent || area.crossed_at_ends([start, end], allowed, &ends) {
 				self.cut_finely(area, BENT_CUTS, scale, allowed, &between, &ends);
 			} else {
 				self.add(area, [start, end]);
@@ -342,6 +401,8 @@ impl Band {
 
 /// The most threads a sheet is worked out on.
 const MOST_THREADS: usize = 4;
+/// How many bands of a sheet each thread works out.
+const BANDS_EACH: usize = 4;
 
 /// A band of a sheet, as a grid of the smallest squares.
 #[derive(Debug, Clone, Copy)]
@@ -361,9 +422,9 @@ const EDGE: f32 = 0.3;
 const EDGE_CUTS: u32 = 2;
 /// Where a square is further off at its corners or middle than its [`Tolerance`] (or `BENT`,
 /// as less costs a lot and can't be seen), its colors bend in a way one gradient can't follow.
-/// It is then cut in four, `BENT_CUTS` times over, into a smooth mix of its corners. So squares
-/// always meet their neighbors smoothly, and nothing jumps as the picture drifts across them.
-const BENT: f32 = 0.012;
+/// It is then cut in four, `BENT_CUTS` times over, into a smooth surface through its corners (see [`Curved`]).
+/// So squares always meet their neighbors smoothly, and nothing jumps as the picture drifts across them.
+const BENT: f32 = 0.006;
 const BENT_CUTS: u32 = 1;
 /// A corner whose color changes by more than this in half a sheet's time has had a sharp edge
 /// slip past it. Clouds and shadows drift far too slowly for that.
@@ -440,6 +501,70 @@ impl Area {
 			moving.off_middle(middle) > allowed
 		}
 	}
+}
+
+/// The corners next to a square's own, along the lines of its four sides, counted in squares from
+/// its top left: left and right of its top, of its bottom, then above and below its left side and
+/// its right side.
+const OUTER: [(i32, i32); 8] = [
+	(-1, 0),
+	(2, 0),
+	(-1, 1),
+	(2, 1),
+	(0, -1),
+	(0, 2),
+	(1, -1),
+	(1, 2),
+];
+/// Where a curve would bend further than this from a straight mix, there is a sharp edge, and the
+/// curve would swing out past it.
+const MOST_CURVE: f32 = 0.06;
+
+/// The colors in one of the smallest squares as a smooth surface through its corners and those
+/// next to them. A straight mix of the four corners alone has a crease along every side, and in
+/// bright clouds the creases show as a grid of faint stripes.
+struct Curved {
+	area: Area,
+	corners: [Ink; 4],
+	/// The colors at the places [`OUTER`] lists.
+	outer: [Ink; 8],
+}
+
+impl Curved {
+	/// The color at `(x, y)`. Along a side it depends only on the corners in line with that side,
+	/// so squares next to each other agree there.
+	fn at(&self, x: f32, y: f32) -> Ink {
+		let across = (x - self.area.left) / self.area.wide;
+		let down = (y - self.area.top) / self.area.high;
+		let [a, b, c, d] = self.corners;
+		let o = self.outer;
+		let top = bend([o[0], a, b, o[1]], across);
+		let bottom = bend([o[2], c, d, o[3]], across);
+		let left = bend([o[4], a, c, o[5]], down);
+		let right = bend([o[6], b, d, o[7]], down);
+		let flat = self.area.between(self.corners, x, y);
+		std::array::from_fn(|k| {
+			let sideways = left[k] + (right[k] - left[k]) * across;
+			let downwards = top[k] + (bottom[k] - top[k]) * down;
+			(flat[k] + sideways + downwards).clamp(0.0, 1.0)
+		})
+	}
+}
+
+/// How far a smooth curve through four evenly spaced colors lies from the straight line between
+/// the middle two, `share` (0 to 1) of the way from one to the other.
+fn bend([before, from, to, after]: [Ink; 4], share: f32) -> Ink {
+	let left = 1.0 - share;
+	let curve: Ink = std::array::from_fn(|k| {
+		// How much the line's direction changes at either end.
+		let turn_from = 2.0 * from[k] - before[k] - to[k];
+		let turn_to = 2.0 * to[k] - from[k] - after[k];
+		0.5 * share * left * (left * turn_from + share * turn_to)
+	});
+	if curve.iter().any(|curve| curve.abs() > MOST_CURVE) {
+		return [0.0; 4];
+	}
+	curve
 }
 
 /// Whether the color at any corner of a square jumps between `middle` and `end`, two moments of its
@@ -845,6 +970,26 @@ mod tests {
 				.iter()
 				.filter(|(square, _)| f32::from(square.size.width) <= 4.0);
 			assert!(small.count() >= 4, "the cloud is missing at step {step}");
+		}
+	}
+
+	#[test]
+	fn soft_waves_show_no_creases_between_squares() {
+		// Bright waves eight of the smallest squares long, like the soft edges of clouds. A
+		// straight mix of each square's corners would be 0.02 off at the crests.
+		let ink = |x: f32, _: f32| {
+			let light = 0.6 + 0.3 * (x * std::f32::consts::TAU / 32.0).sin();
+			[light, light, light, 1.0]
+		};
+		let exact = Tolerance {
+			dark: 0.006,
+			bright: 0.006,
+		};
+		for (square, moving) in still(4.0, 1.0, exact, ink) {
+			let middle = square.center();
+			let wanted = ink(middle.x.into(), middle.y.into());
+			let off = moving.start.off_by((0.0, 0.0), wanted);
+			assert!(off < 0.01, "{off} off at {middle:?}");
 		}
 	}
 

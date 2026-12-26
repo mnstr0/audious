@@ -84,11 +84,7 @@ impl Spot {
 	/// The same on a map halved `level` times (see [`halved`]).
 	fn on_map(p: Vector, level: usize) -> Self {
 		let (columns, rows) = (COLUMNS >> level, ROWS >> level);
-		let per_degree = PER_DEGREE / (1 << level) as f32;
-		let longitude = quick_angle(p.0, p.2);
-		let latitude = quick_angle(p.1, (p.0 * p.0 + p.2 * p.2).sqrt());
-		let x = (longitude + 180.0) * per_degree - 0.5;
-		let y = ((90.0 - latitude) * per_degree - 0.5).clamp(0.0, (rows - 1) as f32);
+		let (x, y) = place_on_map(p, level);
 		let (left, top) = (x.floor(), y.floor());
 		let (across, down) = (x - left, y - top);
 		// Past either edge of the map, longitude carries on from the other.
@@ -118,6 +114,48 @@ impl Spot {
 			.map(|k| value(self.squares[k]) * self.shares[k])
 			.sum()
 	}
+}
+
+/// How far across and down direction `p` is on a map halved `level` times (see [`halved`]),
+/// counted in its squares from the middle of the first.
+fn place_on_map(p: Vector, level: usize) -> (f32, f32) {
+	let rows = ROWS >> level;
+	let per_degree = PER_DEGREE / (1 << level) as f32;
+	let longitude = quick_angle(p.0, p.2);
+	let latitude = quick_angle(p.1, (p.0 * p.0 + p.2 * p.2).sqrt());
+	(
+		(longitude + 180.0) * per_degree - 0.5,
+		((90.0 - latitude) * per_degree - 0.5).clamp(0.0, (rows - 1) as f32),
+	)
+}
+
+/// The value (0 to 255) in direction `p` of a `map` halved `level` times, feathered: a mix of
+/// the nine squares round it. Mixing only four, as [`Spot`] does, bends sharply from square to
+/// square, which shows as steps along the edge of a bright cloud.
+fn feathered(map: &[u8], p: Vector, level: usize) -> f32 {
+	let (columns, rows) = (COLUMNS >> level, ROWS >> level);
+	let (x, y) = place_on_map(p, level);
+	let (column, row) = (x.round(), y.round());
+	// How much the square before, the nearest and the one after count, `off` (-0.5 to 0.5)
+	// from the nearest one's middle. They always add up to 1.
+	let shares = |off: f32| {
+		[
+			0.5 * (0.5 - off).powi(2),
+			0.75 - off * off,
+			0.5 * (0.5 + off).powi(2),
+		]
+	};
+	let (across, down) = (shares(x - column), shares(y - row));
+	let mut sum = 0.0;
+	for (j, down) in (-1..).zip(down) {
+		let row = (row as i32 + j).clamp(0, rows as i32 - 1) as usize;
+		for (i, across) in (-1..).zip(across) {
+			// Past either edge of the map, longitude carries on from the other.
+			let column = (column as i32 + i).rem_euclid(columns as i32) as usize;
+			sum += across * down * f32::from(map[row * columns + column]);
+		}
+	}
+	sum
 }
 
 /// The angle (degrees) whose tangent is `y / x`, in the right quarter turn, like `atan2`. It is
@@ -218,24 +256,30 @@ impl Maps {
 
 	/// How thick the clouds are in direction `p` (0 to 1), on average over a patch `across`
 	/// wide (an angle, radians). Looking at one spot instead would miss or catch thin wisps by
-	/// chance, so they would flicker as they move.
+	/// chance, so they would flicker as they move. Their edges are feathered (see [`feathered`]).
 	pub fn clouds(&self, p: Vector, across: f32) -> f32 {
-		over_patch(&self.clouds, p, across)
+		let at = |level: usize| feathered(&self.clouds[level], p, level) / 255.0;
+		between_maps(self.clouds.len(), across, at)
 	}
 }
 
 /// The value (0 to 1) of a map in direction `p`, on average over a patch `across` wide (an angle,
 /// radians). `maps` are the map and its smaller versions (see [`smaller_and_smaller`]).
 pub fn over_patch(maps: &[Vec<u8>], p: Vector, across: f32) -> f32 {
+	between_maps(maps.len(), across, |level| {
+		Spot::on_map(p, level).mixed(|square| f32::from(maps[level][square])) / 255.0
+	})
+}
+
+/// The mix of the two out of `count` ever smaller maps whose squares are nearest to `across`
+/// wide (an angle, radians), where `at` gives the value on the map halved so many times.
+fn between_maps(count: usize, across: f32, at: impl Fn(usize) -> f32) -> f32 {
 	// The map whose squares are about that wide, blended with the next so no change shows.
 	let level = (across.to_degrees() * PER_DEGREE)
 		.max(1.0)
 		.log2()
-		.min((maps.len() - 1) as f32);
+		.min((count - 1) as f32);
 	let (finer, share) = (level as usize, level.fract());
-	let at = |level: usize| {
-		Spot::on_map(p, level).mixed(|square| f32::from(maps[level][square])) / 255.0
-	};
 	if share < 0.01 {
 		return at(finer);
 	}
@@ -767,6 +811,29 @@ mod tests {
 		for longitude in [0.0, 0.1, 0.3, -179.95] {
 			let wide = maps.clouds(on_globe(longitude, 10.0), 2.0 * square);
 			assert!((wide - 100.0 / 255.0).abs() < 0.01, "{wide}");
+		}
+	}
+
+	#[test]
+	fn cloud_edges_are_feathered_without_sharp_bends() {
+		// Clear sky west of longitude 0, solid cloud east of it.
+		let mut map = vec![0; COLUMNS * ROWS];
+		for row in map.chunks_mut(COLUMNS) {
+			row[COLUMNS / 2..].fill(255);
+		}
+		let maps = Maps {
+			clouds: smaller_and_smaller(map),
+			..Maps::new(0)
+		};
+		// Looked at ten times in every square, from two squares before the edge to two after.
+		let covers: Vec<f32> = (-20..=20)
+			.map(|k| maps.clouds(on_globe(k as f32 / 10.0 / PER_DEGREE, 10.0), 0.0))
+			.collect();
+		assert!(covers[0] < 0.01 && covers[40] > 0.99, "{covers:?}");
+		let steps: Vec<f32> = covers.windows(2).map(|pair| pair[1] - pair[0]).collect();
+		for pair in steps.windows(2) {
+			// Mixing only the nearest squares, the slope would jump by 0.1 at once.
+			assert!((pair[1] - pair[0]).abs() < 0.03, "{steps:?}");
 		}
 	}
 
